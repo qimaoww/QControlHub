@@ -85,7 +85,9 @@ export async function testSourceReceipts() {
   for(const shared of [false,true]) for(const outcome of ['recovered','delayed','superseded','rejected','readback']) {
     const test=await createConfigFixture('xray',{shared});test.confirm=true;test.taskStatus='succeeded';
     try {
-      const form=document.querySelector('.a-main form:has([name=content])'),input=form.elements.content;
+      test.clickButton('配置源码');
+      test.clickButton('编辑源码');
+      const form=document.querySelector('dialog[open] form:has([name=content])'),input=form.elements.content;
       input.value+='\n ';input.dispatchEvent(new Event('input',{bubbles:true}));const draft=input.value;
       form.elements.intent.value='deploy';
       test.loseSourceResponse=['recovered','delayed','superseded'].includes(outcome);
@@ -105,7 +107,7 @@ export async function testSourceReceipts() {
         let delayed;
         const reads=test.calls.filter(call=>call.path.endsWith('/workspace')).length;
         if(outcome==='delayed'){delayed=deferred();test.workspaceGate=delayed.promise;}
-        test.clickButton(outcome==='delayed'||outcome==='rejected'?'核对保存结果':'重新读取配置');
+        test.clickButton(outcome==='delayed'||outcome==='rejected'?'核对保存结果':'重新读取配置',form);
         if(outcome==='rejected') {
           await waitFor(()=>!test.root.hasAttribute('aria-busy'),'unconfirmed readback did not finish');
           assert(form.querySelector('[type=submit]').disabled&&test.saved().version===1,'missing task receipt unlocked a rejected transaction');
@@ -116,7 +118,7 @@ export async function testSourceReceipts() {
             delayed.resolve();test.workspaceGate=null;
             await waitFor(()=>!test.root.hasAttribute('aria-busy'),'draft change during recovery did not release lock');
             assert(input.value===draft+'\n '&&form.querySelector('[type=submit]').disabled,'late recovery overwrote a newer source draft');
-            test.clickButton('核对保存结果');
+            test.clickButton('核对保存结果',form);
           }
           await waitFor(()=>!form.querySelector('[type=submit]').disabled,'same-page source recovery did not unlock confirmed state');
           assert(test.writes.length===writes&&input.value===readableConfigSource(test.saved().content,'xray'),'source recovery replayed write or retained wrong baseline');

@@ -54,7 +54,8 @@ async function run() {
   }
   const open = button(shared ? "准备内核" : "安装内核", core());
   assert.ok(open && !open.disabled, "manual first installation is blocked"); open.click();
-  const installBox = await waitFor(() => dialog("Browser install · mihomo"), "native installation dialog missing");
+  const installBox = await waitFor(() => dialog("mihomo"), "native installation dialog missing");
+  assert.equal(installBox.querySelector('.a-dialog-head .a-probe-name strong')?.textContent, 'Browser install', 'installation dialog lost target identity');
   const form = installBox.querySelector("form"), submit = form.querySelector('[type=submit]');
   assert.ok(!submit.disabled, "manual installation is disabled");
   assert.equal([...form.elements.release_channel.options].map(option => option.value).join(','), shared ? "stable" : "stable,development,custom", "host release selection escaped its scope");

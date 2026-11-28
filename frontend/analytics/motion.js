@@ -253,7 +253,7 @@ export function createAnalyticsMotion(scope) {
       // Deferring this makes the complete form flash before its fade-in starts.
       const drawer = element.classList.contains("a-drawer");
       play(element, drawer ? [{ translate: "-100% 0" }, { translate: "0 0" }] :
-        [{ opacity: 0, translate: "0 12px", scale: ".975" }, { opacity: 1, translate: "0 0", scale: "1" }],
+        [{ opacity: 0, translate: "0 var(--a-dialog-enter-offset, 12px)", scale: ".975" }, { opacity: 1, translate: "0 0", scale: "1" }],
       { name: drawer ? "menu" : "dialog", duration: drawer ? 360 : 300 });
     } else { retire(element, { modal: true }); stop(element); }
   }, { capture: true });

@@ -795,7 +795,7 @@ strong, b { font-weight: 600; }
  .a-live-page .a-port-list td[data-column="端口"] { padding-inline:10px; white-space:nowrap; }
 }
 .a-live-page .a-card-head h2 { font-size:var(--text-section); }
-.a-live-page .a-port-list td:first-child { font-size:1rem; font-weight:600; }
+.a-live-page .a-port-list td:first-child { white-space:nowrap; font-size:1rem; font-weight:600; }
 .a-live-page .a-card-head { min-height:52px; }
 .a-live-page .a-card-head > .a-actions { margin-inline-start:auto; }
 
@@ -865,7 +865,7 @@ strong, b { font-weight: 600; }
  .a-instance-controls > .a-actions { display:grid; grid-auto-flow:column; grid-auto-columns:minmax(0,1fr); }
  .a-instance-controls .a-button { min-height:40px; }
  .a-share-editor .a-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
- body:has(.a-nodes-page,.a-live-page,.a-shared-page,.a-quota-page) .a-dialog:not(.a-task-dialog)[open] { margin:auto 0 0; width:100%; max-width:100%; max-height:calc(100dvh - 24px); border-radius:14px 14px 0 0; padding-bottom:env(safe-area-inset-bottom); }
+ body:has(.a-nodes-page,.a-live-page,.a-shared-page,.a-quota-page) .a-dialog:not(.a-task-dialog)[open] { --a-dialog-enter-offset:0px; transform-origin:center bottom; margin:auto 0 0; width:100%; max-width:100%; max-height:calc(100dvh - 24px); border-radius:14px 14px 0 0; padding-bottom:env(safe-area-inset-bottom); }
 }
 .a-nodes-page .a-probe-toolbar > .a-field > label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
 .a-nodes-page .a-probe-addresses[data-ip-stack="dual"] { grid-template-columns:minmax(min(132px,45%),1fr) minmax(0,2.15fr); }
