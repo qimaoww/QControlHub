@@ -590,7 +590,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         ? outboundFallbackPicker(ctx, entries, current.outbound_fallbacks?.[inbound.tag] || [], primary, engine === 'mihomo')
         : null;
       const form=ctx.form([
-        inbound&&muted(`${agent.name} · ${engine} · ${agent.shared_allocation?'当前共享实例':'主实例'} · 入站 ${inbound.tag} · 端口 ${inbound.port}`),
+        inbound&&muted(`${engine} · ${agent.shared_allocation?'当前共享实例':'主实例'} · 入站 ${inbound.tag} · 端口 ${inbound.port}`),
         selecting?field('主出口','tag',primary,{options:[['','请选择出站'],...entries.map(item=>[item.tag,item.tag === 'DIRECT' && engine === 'mihomo' ? '直连出口 · DIRECT' : item.tag])],required:true}):deleting?stack(muted(`删除 ${object.tag}？`),replacementField(object)):field('配置区域','section',sectionName,{options:sections,disabled:Boolean(object)}),
         fallbackPicker?.element,
         group('出站配置',field(engine==='mihomo'?'出站 YAML':'出站 JSON','fragment',readableConfigSource(content,engine),{multiline:12,spellcheck:false,readonly:selecting||deleting}), deleting||sectionName==='proxy-groups'),
@@ -680,6 +680,31 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const choices=list(current.managed_objects).filter(item=>!item.inbound&&item.enabled&&item.tag!==object.tag);
     return field('替代出站','replacement_tag','',{options:[['','保留现有引用；被引用时提示调整'],...choices.map(item=>[item.tag,item.tag])]});
   }
+  // Older workspaces return the managed inventory without the row projection.
+  // Keep custom records visible and only link actions to explicit server targets.
+  function inventoryRows() {
+    if (Array.isArray(current.inbound_rows)) return current.inbound_rows;
+    const targets=list(current.inbound_targets);
+    let source;
+    try { source=JSON.parse(current.source_content ?? current.config?.content ?? "{}"); } catch { /* YAML still has the server's managed inventory. */ }
+    return list(current.managed_objects).filter(object=>object.inbound).map(object=>{
+      const native=list(source?.[object.section]).filter(entry=>entry?.tag===object.tag || entry?.name===object.tag);
+      const record=native.length===1?native[0]:{};
+      const matches=targets.filter(entry=>entry.tag===object.tag);
+      const target=matches.length===1?matches[0]:undefined;
+      return {section:object.section,tag:object.tag,target_tag:target?.tag,port:target?.port || record.listen_port || record.port,
+        listen:record.listen,protocol_label:object.kind || record.type || record.protocol || '自定义',knownEnabled:object.enabled};
+    });
+  }
+  function rowActions(primary, secondary, title) {
+    const options=secondary.filter(Boolean);
+    if(!options.length)return actions(primary);
+    return actions(primary,button('更多',()=>{
+      const menu=stack(...options);menu.classList.add('a-config-row-menu');
+      const box=ctx.dialog(title,menu);
+      menu.addEventListener('click',event=>{if(event.target.closest('button:not(:disabled)'))box.close();},{capture:true});
+    },{glyph:'more','aria-label':title,'aria-haspopup':'dialog',className:'a-row-more'}));
+  }
   function draw() {
     deployment.resetPorts();
     const selection=current, inbounds=list(current.inbounds), targets=list(current.inbound_targets);
@@ -705,17 +730,17 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     }));
     const controls=writable&&button('添加入站',()=>inboundEdit(null,'add'),{tone:'primary'});
     const status=deployment.element;
-    const rows=list(current.inbound_rows).map(row=>{
+    const rows=inventoryRows().map(row=>{
       const input=inbounds[row.projection_index];
       const target=row.target_tag&&targets.find(item=>item.tag===row.target_tag&&item.port===row.port);
       const object=row.target_tag&&managed.find(item=>item.inbound&&item.section===row.section&&item.tag===row.target_tag&&managedCounts.get(`${item.section}\0${item.tag}`)===1);
       const protocol=input&&!input.source_only&&current.protocols.find(item=>item.key===input.protocol);
       const saved=!current.snapshot_task_id;
       return [row.port||row.port_spec||'无固定端口',stack(row.tag||'—',muted([row.listen,row.network].filter(Boolean).join(' · '))),protocol?.name||row.protocol_label||'自定义',
-        deployment.inboundState(row.port,isChangedSnapshot()?undefined:object?.enabled),actions(
+        deployment.inboundState(row.port,isChangedSnapshot()?undefined:(object?.enabled??row.knownEnabled)),rowActions(
+        writable&&button('修改',()=>row.preset_editable&&protocol?inboundEdit(row,'modify',selection):files(selection)),[
         saved&&target&&ctx.can('agent-config.read')&&button('访问限制',()=>restrictions(target,selection)),
         writable&&saved&&target&&object&&toggle(object),
-        writable&&button('修改',()=>row.preset_editable&&protocol?inboundEdit(row,'modify',selection):files(selection)),
         ctx.can('client-access.read')&&row.client_export&&input&&button('复制入站连接',event=>void ctx.mutate(event.currentTarget,()=>copyInbound(input,selection))),
         writable&&row.target_tag&&button('删除',()=>removeInbound({tag:row.target_tag,port:row.port},selection),{tone:'danger'}),
         writable&&target&&['xray','sing-box','mihomo'].includes(engine)&&button('出站',()=>{
@@ -723,7 +748,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
           const chooser=ctx.dialog(`${target.tag} · 出站操作`,actions(['add','bind','modify','delete'].map((operation,index)=>button(['添加并绑定','绑定已有出站','修改绑定出站','删除绑定出站'][index],()=>{chooser.close();void outbound(target,operation,selection);},{disabled:['modify','delete'].includes(operation)&&!outboundObjects.some(item=>item.tag===binding)}))));
         }),
         writable&&saved&&target&&engine==='ss-rust'&&button('端口配置项',()=>commonEditor(target,selection)),
-      )];
+      ],`入站操作 · ${row.tag||row.port||'无固定端口'}`)];
     });
     const outboundObjects=managed.filter(item=>!item.inbound);
     const headers=['端口','监听','协议','状态','操作'];
@@ -734,9 +759,10 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       element.setAttribute('role',roles[element.tagName]);
     }
     for(const row of portTable.querySelectorAll('tbody tr')) [...row.cells].forEach((cell,index)=>cell.dataset.label=headers[index]);
-    const inboundSection=section('入站配置',stack(deployment.feedback,portTable),actions(status,controls),current.snapshot_task_id?'读取的节点配置':'面板保存的配置');
+    const inboundSection=section('入站配置',stack(deployment.feedback,portTable),controls,current.snapshot_task_id?'读取的节点配置':null);
+    inboundSection.querySelector('.a-card-head > div').append(status);
     surface.replaceChildren(...[receipt,inboundSection,
-      ['xray','sing-box','mihomo'].includes(engine)&&section('出站配置',table(['名称','类型','目标状态','操作'],outboundObjects.map(object=>[object.tag,object.kind||object.section,badge(object.enabled?'启用':'停用'),writable&&actions(toggle(object),button('修改',()=>outboundObject(object)),button('删除',()=>outboundObject(object,'delete'),{tone:'danger'}))]),{label:'出站配置'}),writable&&button('添加出站',()=>outboundObject(null,'add'))),
+      ['xray','sing-box','mihomo'].includes(engine)&&section('出站配置',table(['名称','类型','目标状态','操作'],outboundObjects.map(object=>[object.tag,object.kind||object.section,badge(object.enabled?'启用':'停用'),writable&&rowActions(button('修改',()=>outboundObject(object)),[toggle(object),button('删除',()=>outboundObject(object,'delete'),{tone:'danger'})],`出站操作 · ${object.tag}`)]),{label:'出站配置'}),writable&&button('添加出站',()=>outboundObject(null,'add'))),
     ].filter(Boolean));
     sourceTools?.replaceChildren(...(current.config?[
       button('展开源码',()=>files()),

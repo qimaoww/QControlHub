@@ -22,6 +22,15 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   const form = `(${dialog}?.querySelector('form'))`;
   const click = (label, within = dialog) => run(`[...${within}.querySelectorAll('button')].find(button=>button.textContent===${JSON.stringify(label)}).click()`);
   const dismiss = () => run(`${dialog}.querySelector('[aria-label="关闭"]').click()`);
+  async function rowActions(target) {
+    const hasMenu = await run(`[...${target}.querySelectorAll('button')].some(button => button.textContent === '更多')`);
+    if (!hasMenu) return [];
+    await click('更多', target);
+    const labels = await run(`[...${dialog}.querySelectorAll('.a-config-row-menu button')].map(button => button.textContent)`);
+    await dismiss();
+    await until("!document.querySelector('dialog[open]')");
+    return labels;
+  }
   const names = `${rows}.map(row=>row.cells[2].textContent).join('/')`;
   const expectRows = labels => until(`${names}===${JSON.stringify(labels)}`);
   const load = async () => {
@@ -61,7 +70,7 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   await run(`location.hash=${JSON.stringify(`#live-config?agent=${agent}&engine=ss-rust`)}`);
   await expectRows('Shadowsocks 2022');
   const unnamed = `${rows}[0]`;
-  assert(await run(`${unnamed}.cells[0].textContent==='22222' && ${unnamed}.cells[4].textContent.includes('复制入站连接')`), 'unnamed SS Rust entry lost its port or client export');
+  assert(await run(`${unnamed}.cells[0].textContent==='22222'`) && (await rowActions(unnamed)).includes('复制入站连接'), 'unnamed SS Rust entry lost its port or client export');
   await run(`${unnamed}.scrollIntoView({block:'center'})`);
   await screenshot(page, `unnamed-ss2022-${viewports[0].join('x')}`);
   await click('修改', unnamed);
@@ -71,8 +80,11 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   await run(`location.hash=${JSON.stringify(route)}`);
   await expectRows('VMess/http/端口转发');
   const initial = await read();
-  assert(await run(`${row('native-range')}.cells[0].textContent==='21101-21102' && !/访问限制|复制入站连接|出站/.test(${row('native-range')}.cells[4].textContent)`),'ranged listener inherited a fixed-port operation');
-  assert(await run(`${row('quoted-port')}.textContent.includes('复制入站连接') && !${row('forward')}.textContent.includes('复制入站连接') && !document.querySelector('.a-port-list').textContent.includes('123e4567')`),'export capability or credential visibility drifted');
+  assert(await run(`${row('native-range')}.cells[0].textContent==='21101-21102'`) &&
+    !(await rowActions(row('native-range'))).some(label => /访问限制|复制入站连接|出站/.test(label)), 'ranged listener inherited a fixed-port operation');
+  assert((await rowActions(row('quoted-port'))).includes('复制入站连接') &&
+    !(await rowActions(row('forward'))).includes('复制入站连接') &&
+    await run("!document.querySelector('.a-port-list').textContent.includes('123e4567')"), 'export capability or credential visibility drifted');
   for (const viewport of viewports) {
     await resize(viewport);
     assert(await run("document.documentElement.scrollWidth<=innerWidth+1"),'native inventory overflows viewport');
@@ -127,7 +139,8 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   await editSource(vmess);
   await submit();
   await expectRows('VMess/VMess/端口转发');
-  await click('展开源码','document.querySelector(".a-main")');
+  await click('配置源码','document.querySelector(".a-main")');
+  await click('编辑源码','document.querySelector(".a-main")');
   await until(`!!${form}?.elements.content`);
   await editSource(portable);
   await submit();
@@ -236,7 +249,7 @@ export async function testConfigInboundsRuntime(preview = false) {
     const test = await fixture(engine);
     test.select('second');
     const source = document.querySelector('.a-main [name=content]').value;
-    assert(test.row('second').textContent.includes('访问限制'), 'native inbound has no policy entry');
+    assert(test.rowLabels(test.row('second')).includes('访问限制'), 'native inbound has no policy entry');
     for (const [index,label] of ['停用','启用'].entries()) {
       test.clickButton(label,test.row('second')); await waitFor(()=>editor()?.elements.intent,'managed state editor missing');
       const form=editor(); test.confirm=true; form.requestSubmit(); form.requestSubmit(); await test.settle(index+1);
@@ -300,7 +313,7 @@ export async function testConfigInboundsRuntime(preview = false) {
   const narrow=await fixture('xray',{noFleet:true});assert(document.querySelector('.a-main [name=content]')&&!narrow.calls.some(call=>call.path==='/agents'),'configuration deep link requires fleet permission');narrow.dispose();
   for (const engine of ['mihomo','xray','sing-box','ss-rust']) for (const shared of [false,true]) {
     const native=await fixture(engine,{native:true,shared});
-    assert(native.row('first').textContent.includes('修改')&&native.row('first').textContent.includes('访问限制'),'native listener lost policy/edit/delete');
+    assert(native.row('first').textContent.includes('修改')&&native.rowLabels(native.row('first')).includes('访问限制'),'native listener lost policy/edit/delete');
     native.setAgentContent(native.saved().content.replaceAll('21001','23101'));
     native.clickButton('读取托管配置');
     await waitFor(()=>native.snapshotReads===1&&!native.root.hasAttribute('aria-busy'),'native reverse read failed');
@@ -331,7 +344,7 @@ async function testSourceCorrection() {
     const edit = value => { input.value=value; input.dispatchEvent(new Event('input',{bubbles:true})); };
     test.confirm=true;
     test.sourceFailure={status:400}; edit('{}'); form.requestSubmit();
-    assert(form.querySelector('.a-save-state').textContent==='有未保存的修改','source draft still claims saved');
+    assert(test.root.querySelector('.a-save-state').textContent==='有未保存的修改','source draft still claims saved');
     await waitFor(()=>form.textContent.includes('测试源码保存失败')&&!form.hasAttribute('aria-busy'),'source rejection did not settle');
     assert(input.value==='{}'&&!form.querySelector('[type=submit]').disabled&&!test.writes.length,'validation failure discarded or permanently blocked draft');
     const valid=engine==='ss-rust'?test.saved().content:JSON.stringify({inbounds:[{type:'http',tag:'corrected',listen:'127.0.0.1',listen_port:21001}],outbounds:[{type:'direct',tag:'original'}]});
@@ -339,7 +352,7 @@ async function testSourceCorrection() {
     edit(valid); form.requestSubmit(); form.requestSubmit(); await test.settle(1);
     assert(test.writes[0].content===valid&&test.writes[0].version===1,'retry submitted old source or baseline');
     assert(input.value===test.normalizedSource&&input.defaultValue===test.normalizedSource,'saved editor does not match normalized server source');
-    assert(!form.textContent.includes('测试源码保存失败')&&form.textContent.includes('已保存'),'saved state retained old error');
+    assert(!form.textContent.includes('测试源码保存失败')&&test.root.querySelector('.a-save-state').textContent.includes('已保存'),'saved state retained old error');
     test.clickButton('重置修改'); assert(input.value===test.normalizedSource,'reset restored stale source');
     test.taskStatus='succeeded'; await pause();
     test.dispose();
@@ -400,7 +413,7 @@ async function testNodeConfigHistory(){
     test.restoreError=403;test.clickButton('恢复此档案',test.topDialog());await pause();assert(test.saved().version===2,'authorization failure changed config');
     test.restoreError=null;let release;test.restoreGate=new Promise(resolve=>{release=resolve;});test.clickButton('恢复此档案',test.topDialog());test.clickButton('恢复此档案',test.topDialog());await pause();assert(test.topDialog()?.open,'pending restore closed early');release();await waitFor(()=>test.saved().version===3&&!test.topDialog(),'restore failed');
     assert(test.restores.length===1&&test.restores[0].expected_version===2&&test.revisions.size===3,'restore replaced history or used historical CAS');assert(!test.calls.some(call=>call.path==='/tasks'),'restore implicitly deployed');
-    assert(!source.querySelector('[type=submit]').disabled&&!source.textContent.includes('测试源码保存失败')&&source.elements.content.value===(engine==='mihomo'?test.saved().content:formatConfigContent(test.saved().content,"JSON"))&&source.querySelector('.a-save-state').textContent.includes('已保存'),'successful restore retained the old source conflict or draft');
+    assert(!source.querySelector('[type=submit]').disabled&&!source.textContent.includes('测试源码保存失败')&&source.elements.content.value===(engine==='mihomo'?test.saved().content:formatConfigContent(test.saved().content,"JSON"))&&test.root.querySelector('.a-save-state').textContent.includes('已保存'),'successful restore retained the old source conflict or draft');
     test.click('history');await waitFor(()=>test.topDialog()?.querySelector('tbody tr'),'restored history missing');test.clickButton('预览',test.topDialog().querySelector('tbody tr'));await waitFor(()=>test.topDialog()?.querySelector('pre'),'current archive preview missing');assert(![...test.topDialog().querySelectorAll('button')].some(button=>button.textContent==='恢复此档案'),'current revision permits duplicate restore');test.dispose();
   }
   const readonly=await fixture('xray',{history:true,readonly:true});readonly.click('history');await waitFor(()=>readonly.topDialog()?.querySelector('tbody tr'),'readonly history missing');readonly.clickButton('预览',[...readonly.topDialog().querySelectorAll('tbody tr')].at(-1));await waitFor(()=>readonly.topDialog()?.querySelector('pre'),'readonly preview missing');assert(![...readonly.topDialog().querySelectorAll('button')].some(button=>button.textContent==='恢复此档案'),'readonly restore exposed');readonly.dispose();

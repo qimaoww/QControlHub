@@ -1,5 +1,5 @@
 import { assert, waitFor, delay } from './assertions.mjs';
-import { startNativeNodes, openCoreSettings } from './agent-detail-actions.mjs';
+import { openNodeSettings, startNativeNodes, openCoreSettings } from './agent-detail-actions.mjs';
 
 const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
 const modal = () => [...document.querySelectorAll('dialog[open]')].at(-1);
@@ -9,7 +9,7 @@ const fits = root => {
   assert.ok(rect.left >= 0 && rect.right <= innerWidth + 1 && root.scrollWidth <= root.clientWidth + 1, '节点或弹窗被裁切');
 };
 const settings = async id => {
-  button('查看设置', document.querySelector(`.a-probe[data-agent-id="${id}"]`)).click();
+  openNodeSettings(id);
   return await waitFor(() => modal()?.textContent.includes('节点设置') && modal(), '节点设置未加载');
 };
 const close = async box => { box.querySelector('[aria-label=关闭]').click(); await waitFor(() => !box.isConnected, '节点设置未关闭'); };
@@ -31,6 +31,19 @@ export async function testSharedNodeRuntime({ mode, testAPI, populatedAgents }) 
   assert.ok(button('添加节点'), '共享接收者无法添加自有节点');
   if (mode.endsWith('mobile')) { assert.equal(innerWidth, 390); assert.ok(matchMedia('(pointer:coarse)').matches); }
   fits(shared);
+  shared.querySelector('.a-node-expand').click();
+  const detail = document.querySelector('.a-probe-grid > .a-node-detail');
+  button('节点设置',detail).click();
+  detail.querySelector('a[href*="?instance="]').click();
+  const page = await waitFor(() => document.querySelector('.a-instance-layout'), '本人共享实例未打开');
+  assert.ok(page.innerText.includes('正在运行') && page.innerText.includes('有修改待部署'), '运行状态遮住待部署的配置');
+  assert.ok(!page.querySelector('input[name=name],[data-engine-capability]') && !button('卸载内核',page), '本人实例暴露宿主设置');
+  assert.ok(!button('重启服务',page).disabled && !button('停止服务',page).disabled, '本人实例动作与权限不符');
+  fits(page);
+  location.hash = '#node-settings?instance=bravo';
+  await waitFor(() => document.querySelector('.a-shared-page')?.textContent.includes('无法查看此共享实例') && !document.querySelector('.a-instance-layout'), '自有节点错误进入接收方界面');
+  location.hash = '#node-settings';
+  await waitFor(() => document.querySelector('article[data-agent-id=alpha]'), '未返回节点页');
   const box = await settings('alpha'); fits(box);
   assert.equal(box.querySelectorAll('[data-core-installed]').length, 1, '共享详情显示未授权内核');
   openCoreSettings(box);

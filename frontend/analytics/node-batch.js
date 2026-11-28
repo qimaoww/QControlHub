@@ -2,6 +2,7 @@ import { batchAgentEligibility, batchTaskOptions, batchCoreVersionLabel } from '
 import { coreInstallBlockReason } from '../modules/core-install-state.js';
 import { coreSourceForInstall } from '../modules/core-install-source.js';
 import { createServiceActionGuard } from '../modules/agent-service-state.js';
+import { nodeName } from './node-region.js';
 import { poll } from './live-dom.js';
 import { node, button, actions, stack, table, field, muted, notice, list, pathID } from './ui.js';
 import { actionName, taskDetail } from './operations.js';
@@ -169,7 +170,8 @@ export function openNodeBatch(ctx, getAgents) {
     return Object.assign(() => {
       const result = row.result;
       const text = result?.task ? ({pending:'等待执行',running:'执行中',succeeded:'执行成功',failed:'执行失败',canceled:'已取消'}[result.task.status] || '已提交') : result?.error || (result ? '正在提交' : '');
-      return [field(row.name, `batch:${row.id}`, row.selected, { type: 'checkbox', disabled: busy || Boolean(row.reason), 'aria-label': `批量操作：${row.name}`,
+      const agent = agents.find(item => item.id === row.id);
+      return [field(nodeName(ctx, agent || {id:row.id, name:row.name, region_code:''}), `batch:${row.id}`, row.selected, { type: 'checkbox', disabled: busy || Boolean(row.reason), 'aria-label': `批量操作：${row.name}`,
         onchange(event) { row.selected = event.target.checked; controls(); } }), muted(row.reason || '可执行'), stack(result?.error ? notice(text, 'error') : node('span', {}, text), notice(result?.task?.error || '', 'error'), actions(
         button('重试提交', () => void ctx.mutate(null, async () => {
           if (busy || !row.result?.error) return;

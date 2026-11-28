@@ -39,6 +39,11 @@ const icons = {
   "tools": '<path d="m14 5 5 5m-4-7a6 6 0 0 0-7 7l-5 7a3 3 0 0 0 4 4l7-7a6 6 0 0 0 7-7l-4 4-4-4z"/>',
 
   brand: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  chevron: '<path d="m9 5 7 7-7 7"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6M8 13h8m-8 4h8"/>',
@@ -168,7 +173,7 @@ export function autoFilter(ctx, fields, load, resetValues = {}) {
 }
 export const notice = (message, tone = "error") => node("p", { className: `a-notice ${tone}`, role: tone === "error" ? "alert" : "status" }, message);
 
-export function table(columns, rows, { emptyText, paginate = 12, label = "记录", rowKey, motion = true, columnWidths, loading = false } = {}) {
+export function table(columns, rows, { emptyText, paginate = 12, label = "记录", rowKey, afterRow, motion = true, columnWidths, loading = false } = {}) {
   const body = node("tbody");
   const scroll = node("div", { className: "a-table-scroll", tabindex: "0", role: "region", "aria-label": label },
     node("table", {}, columnWidths && node("colgroup", {}, columnWidths.map(width => node("col", { width }))),
@@ -183,8 +188,14 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
   let page = 1;
   function show(value, animate = motion) {
     page = Math.max(1, Math.min(last, value));
-    patch(body, node("tbody", {}, rows.slice((page - 1) * size, page * size).map((row, index) =>
-      node("tr", rowKey ? { "data-refresh-key": rowKey(row, (page - 1) * size + index) } : {}, (typeof row === "function" ? row() : row).map((cell, index) => node("td", { "data-column": columns[index] }, cell ?? "—"))))));
+    const start = (page - 1) * size;
+    const rendered = rows.slice(start, page * size).flatMap((row, index) => {
+      const cells = typeof row === "function" ? row() : row;
+      const attrs = rowKey ? { "data-refresh-key": rowKey(row, start + index) } : {};
+      const record = node("tr", attrs, cells.map((cell, i) => node("td", { "data-column": columns[i] }, cell ?? "—")));
+      return [record, afterRow?.(row)];
+    });
+    patch(body, node("tbody", {}, rendered));
     const summary = `共 ${rows.length} 条 · 第 ${page} / ${last} 页`;
     if (count.textContent !== summary) count.textContent = summary;
     previous.disabled = page === 1;
@@ -200,13 +211,15 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
   const result = node("div", {}, noRows, scroll, pagination);
   if (loading) result.dataset.readingTable = '';
   result.setReadError = () => { noRows.textContent = '尚未读取到数据'; noRows.hidden = rows.length > 0; scroll.hidden = false; };
-  result.tableState = { signature: JSON.stringify([columns, paginate, label, columnWidths, emptyText]), rows, rowKey };
+  result.tableState = { signature: JSON.stringify([columns, paginate, label, columnWidths, emptyText]), rows, rowKey, afterRow };
   result.setLoading = value => { loading = value; if (value) result.dataset.readingTable = ''; else delete result.dataset.readingTable; noRows.textContent = loading ? '正在读取…' : emptyText || '暂无记录'; noRows.hidden = rows.length > 0; scroll.hidden = !rows.length && !loading; };
   result.updateRows = value => { rows = value; result.tableState.rows = value; if (!paginate) size = Math.max(1, rows.length); last = Math.max(1, Math.ceil(rows.length / size)); show(page, false); pagination.hidden = last <= 1; result.setLoading(false); };
   result.reconcileTable = fresh => {
     if (result.tableState.signature !== fresh.tableState?.signature) return false;
     rowKey = fresh.tableState.rowKey;
+    afterRow = fresh.tableState.afterRow;
     result.tableState.rowKey = rowKey;
+    result.tableState.afterRow = afterRow;
     result.updateRows(fresh.tableState.rows); return true;
   };
   return result;

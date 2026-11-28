@@ -1,5 +1,5 @@
 import { assert, waitFor, delay } from './assertions.mjs';
-import { startNativeNodes } from './agent-detail-actions.mjs';
+import { openNodeSettings, startNativeNodes } from './agent-detail-actions.mjs';
 
 export async function testAgentDeleteActions({ testAPI, onlineAgent }) {
   testAPI.agents = [{ ...onlineAgent('alpha'), status: 'offline' }, onlineAgent('bravo')];
@@ -7,7 +7,7 @@ export async function testAgentDeleteActions({ testAPI, onlineAgent }) {
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
   const modal = () => [...document.querySelectorAll('dialog[open]')].at(-1);
   const idle = () => waitFor(() => !document.querySelector('#app[aria-busy=true]'), '删除未结束');
-  const open = async id => { await idle(); button('查看设置', document.querySelector(`.a-probe[data-agent-id="${id}"]`)).click(); return await waitFor(() => modal()?.querySelector('h2')?.textContent.includes('节点设置') && modal(), '删除节点设置未打开'); };
+  const open = async id => { await idle(); openNodeSettings(id); return await waitFor(() => modal()?.querySelector('h2')?.textContent.includes('节点设置') && modal(), '删除节点设置未打开'); };
   let settings = await open('alpha');
   assert.ok(settings.textContent.includes('离线'), '离线删除测试状态错误');
   const remove = () => button('删除节点', settings);

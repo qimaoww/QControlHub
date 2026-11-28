@@ -9,6 +9,20 @@ export function applyAppearance(settings = {}) {
   const scale = panelSettingOptions.ui_font_scale.includes(Number(settings.ui_font_scale)) ? Number(settings.ui_font_scale) : panelDefaults.ui_font_scale;
   document.documentElement.style.fontSize = `${scale}%`;
 }
+let compactFormatter, compactZone;
+export function compactDate(value) {
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return '时间未知';
+  const zone = preferences.time_zone && preferences.time_zone !== 'browser' ? preferences.time_zone : undefined;
+  if (!compactFormatter || compactZone !== zone) {
+    const fields = { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false };
+    try { compactFormatter = new Intl.DateTimeFormat('zh-CN', {...fields, timeZone:zone}); }
+    catch { compactFormatter = new Intl.DateTimeFormat('zh-CN', fields); }
+    compactZone = zone;
+  }
+  return compactFormatter.format(timestamp);
+}
+
 export function formatDate(value) {
   const timestamp = new Date(value).getTime();
   if (!value || !Number.isFinite(timestamp) || timestamp <= 0) return "—";

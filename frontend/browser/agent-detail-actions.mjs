@@ -39,8 +39,8 @@ async function testSettingsPanels(box, testAPI) {
   assert.ok(!corePanel.querySelector('[name=name],[data-agent-timezone]'), '内核设置混入节点表单');
   name.value = '未提交的节点名称'; name.focus(); name.setSelectionRange(1, 3);
   const top = box.scrollTop;
-  testAPI.agents[0].metrics.network_rx_bps = 1024;
-  await waitFor(() => document.querySelector('.a-probe-network').textContent.includes('1\u00a0KB/s'), '节点未实时更新');
+  testAPI.agents[0].metrics.network_rx_bps = 1048576;
+  await waitFor(() => document.querySelector('.a-probe-network').querySelector('strong').textContent === '1.00', '节点未实时更新');
   assert.ok(!nodePanel.querySelector('.a-probe-network,.a-probe-meters,[data-ip-family]'), '节点设置重复列表概览');
   assert.equal(document.activeElement, name, '设置刷新丢失焦点'); assert.equal(name.selectionStart, 1, '设置刷新丢失选择'); assert.equal(box.scrollTop, top, '设置刷新重置滚动');
   openCoreSettings(box);
@@ -77,6 +77,16 @@ export async function startNativeNodes() {
   await waitFor(() => document.querySelector('.a-probe-toolbar'), '新主题节点未加载');
 }
 
+export function openNodeSettings(id) {
+  const tile = id ? document.querySelector(`article[data-agent-id="${CSS.escape(id)}"]`) : document.querySelector('article[data-agent-id]');
+  const trigger = tile.querySelector('.a-node-expand');
+  if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+  const detail = document.querySelector('.a-probe-grid > .a-node-detail');
+  const choose = label => [...detail.querySelectorAll('button')].find(control => control.textContent === label && control.checkVisibility());
+  choose('节点设置').click();
+  choose('查看设置').click();
+}
+
 export function openCoreSettings(box) {
   [...box.querySelectorAll('button')].find(control => control.textContent === '内核设置').click();
   assert.ok(!box.querySelector('[data-settings-panel=core]').hidden && box.querySelector('[data-settings-panel=node]').hidden, '节点与内核设置未独立切换');
@@ -85,7 +95,7 @@ export function openCoreSettings(box) {
 export async function testWriteOnlyCoreUninstall({ testAPI }) {
   await startNativeNodes();
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
-  button('查看设置', document.querySelector('[data-agent-id="alpha"]')).click();
+  openNodeSettings('alpha');
   const settings = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(box => box.textContent.includes('节点设置')), '节点设置未打开');
   openCoreSettings(settings);
   const service = settings.querySelector('[data-refresh-key=mihomo]');
@@ -125,7 +135,7 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   await startNativeNodes();
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
   const modal = () => [...document.querySelectorAll('dialog[open]')].at(-1);
-  button('查看设置').click();
+  openNodeSettings();
   const settings = await waitFor(() => modal()?.textContent.includes('节点设置') && modal(), '节点设置未打开');
   openCoreSettings(settings);
   const core = () => settings.querySelector('[data-refresh-key=mihomo]');
@@ -250,7 +260,7 @@ async function testNativeInstallSource({ testAPI, onlineAgent }) {
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(control => control.textContent === text);
   const modal = () => [...document.querySelectorAll('dialog[open]')].at(-1);
   const idle = () => waitFor(() => !document.querySelector('#app[aria-busy=true]'), 'installation did not unlock');
-  button('查看设置').click();
+  openNodeSettings();
   const settings = await waitFor(() => modal()?.querySelector('input[name=name]') && modal(), 'settings missing');
   openCoreSettings(settings);
   button('切换版本', settings.querySelector('[data-refresh-key=mihomo]')).click();
@@ -315,7 +325,7 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
   testAPI.agents[0].features.push('core-uninstall-v1');
   await startNativeNodes();
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(control => control.textContent === text);
-  button('查看设置').click();
+  openNodeSettings();
   const box = await waitFor(() => document.querySelector('dialog[open] input[name=name]')?.closest('dialog'), 'runtime details missing');
   const core = engine => box.querySelector(`[data-refresh-key="${engine}"]`);
   const stable = core('mihomo'), draft = box.querySelector('input[name=name]');
@@ -392,7 +402,7 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
     testAPI.agents.push(onlineAgent('without-metrics-permission'));
     await waitFor(() => document.querySelector('[data-agent-id=without-metrics-permission]'), 'node discovery incorrectly requires metrics.read');
     assert.ok(!button('添加节点') && !button('批量操作'), 'roster read grant exposes mutation controls');
-    button('查看设置').click();
+    openNodeSettings();
     const details = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(dialog => dialog.querySelector('h2')?.textContent.includes('节点设置')), 'readonly node details missing');
     assert.ok(!button('查看指标历史', details), 'metric history exposed without metrics.read');
     details.querySelector('[aria-label=关闭]').click();

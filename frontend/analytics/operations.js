@@ -1,3 +1,4 @@
+import { nodeName } from './node-region.js';
 import { panelDefaults, panelSettingOptions, taskFilterActions } from "../modules/runtime-defaults.js";
 import { createPoller } from "../modules/poller.js";
 import { bindPreferenceFields } from "./preferences.js";
@@ -709,7 +710,7 @@ export async function quotaPage(ctx) {
     const expected = ++sequence;
     const managed = ctx.can("agents.read") ? (await readOrderedNodes(ctx.api)).filter(agent => agent.can_manage !== false && ctx.can("agents.manage", agent)) : [];
     if (!ctx.current() || sequence !== expected) return;
-    managedTable.updateRows(managed.map(agent => [node("strong", {}, agent.name), status(agent.status),
+    managedTable.updateRows(managed.map(agent => [nodeName(ctx,agent), status(agent.status),
       button("共享设置", () => editAgentSharing(ctx, agent), { "data-sharing-agent": agent.id })]));
     management.hidden = !managed.length;
   }
@@ -717,5 +718,6 @@ export async function quotaPage(ctx) {
   const managedRead = readRegion(ctx, '可管理的共享节点', readManaged, () => {}, {view:managedTable});
   void managedRead.load();
   ctx.onRefresh(() => Promise.all([invitations.refresh(), managedRead.load()]));
-  return stack(managedRead.element, management, invitations);
+  const page=stack(managedRead.element,management,invitations);
+  page.classList.add("a-quota-page");return page;
 }

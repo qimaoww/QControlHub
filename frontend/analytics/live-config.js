@@ -10,11 +10,12 @@ import { liveConfigReadAction, submitLiveConfigChange } from "../modules/live-co
 import { readPresetRoute } from "../modules/preset-route.js";
 import { diagnosticError } from "../modules/errors.js";
 import { configStudio } from "./config-studio.js";
-import { nodeName } from "./node-region.js";
+import { nodeName, nodeDialogContext } from "./node-region.js";
 import { formatConfigContent } from "../modules/code-format.js";
 import { bindJSONEditor, sourcePreview } from './json-editor.js';
 import { formatSharedPorts } from "../modules/user-model.js";
 import { filterbar, node, button, actions, stack, section, table, badge, field, pathID, list, muted, notice, formData, empty, code, link } from "./ui.js";
+import { compactDate } from './appearance.js';
 import { date, status, taskDetail } from "./operations.js";
 
 const terminal = new Set(["succeeded", "failed", "canceled"]);
@@ -43,6 +44,7 @@ export async function liveConfigPage(ctx) {
   ctx = {...ctx, api:(path, options={})=>mutations.request(path, {
     ...options, body:options.body === undefined ? undefined : JSON.stringify(options.body),
   })};
+  const pageContext=ctx;
   const selection = readPresetRoute(location.hash) || {};
   const params = new URLSearchParams(location.hash.split("?")[1]);
   const requested = selection.agentId || location.hash.match(/^#preset-node-(.+)$/)?.[1] || "";
@@ -70,8 +72,21 @@ export async function liveConfigPage(ctx) {
   const studioHost = stack(section('入站配置', loadingTable(['端口', '监听', '协议', '状态', '操作'], '入站配置')),
     section('出站配置', loadingTable(['名称', '类型', '目标状态', '操作'], '出站配置')));
   const sourceBody = node('div', { className: 'a-card-body' }, loadingForm(['名称', '说明', '配置正文']));
-  const sourceActions = actions(button('保存历史', () => {}, { disabled: true }));
-  const page = stack(filterbar(select, flagsHost), studioHost, section('配置源码', sourceBody, sourceActions));
+  let renderSource=()=>{};
+  const historySlot=actions(), savedSlot=node('div',{className:'a-muted'});
+  const sourceActions=actions();
+  const sourceSection=section('配置源码',sourceBody,sourceActions);
+  const objectTab=button('配置对象',()=>showPane('objects')), sourceTab=button('配置源码',()=>showPane('source'));
+  const tabs=node('div',{className:'a-view-control','aria-label':'配置视图'},objectTab,sourceTab);
+  const scopeBar=node('div',{className:'a-live-target'},select,flagsHost,historySlot);
+  const page=stack(scopeBar,node('div',{className:'a-live-tabs'},tabs,savedSlot),studioHost,sourceSection);
+  page.classList.add('a-live-page');
+  function showPane(view) {
+    studioHost.hidden=view!=='objects';sourceSection.hidden=view!=='source';
+    if(view==='source')renderSource();
+    objectTab.setAttribute('aria-pressed',String(view==='objects'));sourceTab.setAttribute('aria-pressed',String(view==='source'));
+  }
+  showPane(params.get('source')==='import' || params.get('source')==='managed'?'source':'objects');
   ctx.mount?.(page);
   const setOptions = (root, options, value, disabled = false) => {
     const input = root.querySelector('select'); input.replaceChildren(input.querySelector('button'), ...options.map(([id, label]) => node('option', { value: id }, label))); input.value = value; input.disabled = disabled;
@@ -128,6 +143,7 @@ export async function liveConfigPage(ctx) {
   // cancelled switch never gets here and cannot update the account choice.
   if (requested || remembered && remembered !== target.id) ctx.preferences?.patch('live-config', { agent: target.id });
   const agent = workspace.agent || target;
+  ctx=nodeDialogContext(pageContext,agent);
   const record = recordFailure;
   if (record) ctx = {...ctx,recordFailure:(error,operation,stage) => record(Object.assign(error,{agentID:agent.id,engine,resource:`/agents/${agent.id}/configs/${engine}`}),operation,stage)};
   const runtime = agent.runtime?.[engine] || {};
@@ -154,13 +170,13 @@ export async function liveConfigPage(ctx) {
     sourceMode: mode, managedReadSupported: agent.features?.includes("managed-config-read-v1"),
     existingAvailable: Boolean(runtime.existing_config_available),
   });
-  const flags = actions(status(agent.status), badge(agent.shared_allocation ? "共享实例" : "主实例"),
+  const flags = actions(status(agent.status), !agent.shared_allocation && muted("主实例"),
     agent.shared_allocation && muted(`本人端口 · ${formatSharedPorts(agent.shared_allocation.ports) || "未分配"}`),
-    agent.shared_allocation && ctx.can("agents.read") && link("实例管理", `#settings-node-${pathID(agent.id)}`));
+    agent.shared_allocation && ctx.can("agents.read") && link("本人共享实例", `#node-settings?instance=${pathID(agent.id)}`));
   selectedMode = mode;
   setOptions(modeField, [['personal', '面板保存的配置'], ...(hostManaged && canReadCurrent ? [['managed', 'QAgent 托管配置']] : []), ...(canReadHost ? [['import', '导入系统配置']] : [])], mode);
   flagsHost.replaceChildren(flags);
-  const liveNotice = node("p", { className: "a-save-state", role: "status" }, saved ? `已保存 · ${date(saved.updated_at)}` : "尚未保存");
+  const liveNotice=node("p",{className:"a-save-state",role:"status"});savedSlot.replaceChildren(liveNotice);liveNotice.textContent=saved ? `已保存 · ${compactDate(saved.updated_at)}` : "尚未保存";
   const errorText = runtime.existing_config_unsupported_reason;
   if(importSource && errorText)void ctx.recordFailure?.(new Error(errorText),`${agent.name} (${agent.id}) · ${engine} 系统配置导入`,"import_discovery");
   const api = (path, options) => ctx.api(path, { method: options?.method, body: options?.body ? JSON.parse(options.body) : undefined });
@@ -210,7 +226,7 @@ export async function liveConfigPage(ctx) {
     node("div", { className: "a-grid" },
       field("名称", "name", saved?.name || `${agent.name} ${engine}`, { required: true, maxlength: 100, readonly: !editable }),
       field("说明", "description", saved?.description || "", { maxlength: 300, readonly: !editable }), intent),
-    sourcePaths, node("div", { className: "a-editor" }, content), formatNotice, dependencyPreview, liveNotice, recovery,
+    sourcePaths, node("div", { className: "a-editor" }, content), formatNotice, dependencyPreview, recovery,
   ], importSource ? "导入并迁移" : "保存并部署", async (values, element) => {
     if (!editable || sourceBlocked) return;
     if (!importSource && !canDeploy) throw new Error("没有配置部署权限，草稿已保留。");
@@ -297,7 +313,7 @@ export async function liveConfigPage(ctx) {
             form.elements.content.value=readableSource(saved.content);
           }
           form.elements.content.defaultValue=readableSource(saved.content);
-          liveNotice.textContent=`已保存 · ${date(saved.updated_at)}`;
+          liveNotice.textContent=`已保存 · ${compactDate(saved.updated_at)}`;
           sourceBlocked=false;recovery.replaceChildren();ctx.setDirty(false);syncDraft();
           const feedback=form.querySelector(':scope > .a-notice');
           if (feedback) feedback.textContent="";
@@ -306,12 +322,21 @@ export async function liveConfigPage(ctx) {
         });
       })));
   }
+  const sourcePreviewHost=node('div',{className:'a-live-source-preview'});
+  let previewedContent=null;
+  function showSource() {
+    const value=form.elements.content.value;
+    if(value===previewedContent)return;
+    previewedContent=value;
+    sourcePreviewHost.replaceChildren(value?sourcePreview(value,engine):muted(importSource?'尚未读取系统配置':'暂无配置正文'));
+  }
   const dirty = () => form.elements.content.value !== form.elements.content.defaultValue || form.elements.name.value !== (saved?.name || `${agent.name} ${engine}`) || form.elements.description.value !== (saved?.description || "");
   const syncDraft = () => {
     const changed = dirty();
     ctx.setDirty(changed);
     if (reset) reset.disabled = !changed;
-    liveNotice.textContent = changed ? "有未保存的修改" : source ? `已读取 · ${date(source.readAt)}` : saved ? `已保存 · ${date(saved.updated_at)}` : "尚未保存";
+    if (!sourceSection.hidden && sourcePreviewHost.isConnected) showSource();
+    liveNotice.textContent = changed ? "有未保存的修改" : source ? `已读取 · ${date(source.readAt)}` : saved ? `已保存 · ${compactDate(saved.updated_at)}` : "尚未保存";
   };
   function acceptSavedSource(config, sourceContent = config.content) {
     sourceContent = readableSource(sourceContent);
@@ -383,7 +408,7 @@ export async function liveConfigPage(ctx) {
         liveNotice.textContent = `已读取 · ${date(source.readAt)}`;
       } catch (error) {
         if (error.name === "AbortError" || !ctx.current()) throw new DOMException("目标已切换", "AbortError");
-        liveNotice.textContent = saved ? `已保存 · ${date(saved.updated_at)}` : "尚未保存";
+        liveNotice.textContent = saved ? `已保存 · ${compactDate(saved.updated_at)}` : "尚未保存";
         throw new Error(diagnosticError(error.message), { cause: error });
       }
     });
@@ -449,8 +474,26 @@ export async function liveConfigPage(ctx) {
     beforeDeploy,
   });
   studioHost.replaceChildren(...(importSource && !canImport ? [notice(errorText || "当前未发现可导入的系统服务配置。")] : []), inbounds);
-  sourceBody.replaceChildren(form);
-  sourceActions.replaceChildren(actions(sourceTools, read, reset, format, readHistory));
+  const editorTools=actions(read,reset,format);
+  const editor=stack(form,editorTools);
+  editor.hidden=true;
+  const openEditor=()=>{
+    const box=ctx.dialog(importSource?'系统配置快照':editable?'编辑配置源码':'查看配置源码',editor,{wide:true});
+    editor.hidden=false;form.querySelector('fieldset').append(liveNotice);
+    box.classList.add('a-source-dialog');
+    box.onRequestClose=async()=>{
+      if(dirty()){
+        if(!await ctx.confirm('放弃未保存的源码修改？','放弃修改')||!ctx.current())return;
+        if(reset)reset.click();
+      }
+      box.close();
+    };
+    box.addEventListener('close',()=>{if(ctx.current()){editor.hidden=true;sourceBody.append(editor);savedSlot.replaceChildren(liveNotice);showSource();}},{once:true});
+  };
+  renderSource=showSource;showSource();
+  sourceBody.replaceChildren(sourcePreviewHost,sourceTools,editor);
+  sourceActions.replaceChildren(button(importSource?'查看快照':editable?'编辑源码':'查看源码',openEditor));
+  historySlot.replaceChildren(...(readHistory?[readHistory]:[]));
   return page;
   }
 }

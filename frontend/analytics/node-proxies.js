@@ -69,7 +69,18 @@ export function nodeProxyManager(ctx, agent, current, close) {
       readError = '';
     } catch (error) {
       if (!current() || generation !== request) return;
-      if ([401, 403, 404].includes(error.status)) { close(); return; }
+      if (error.status === 404) {
+        // Older control planes have no proxy endpoint. Verify the node is
+        // still owned before keeping the rest of its settings on screen.
+        let authorized;
+        try { authorized = await ctx.api('/agents', { signal: requestSignal(), fresh: true }); }
+        catch { if (current()) close(); return; }
+        if (!current() || generation !== request) return;
+        if (!Array.isArray(authorized) || !authorized.some(item => item.id === agent.id && item.can_manage !== false)) close();
+        else { snapshot = undefined; readError = '当前面板未提供代理管理'; element.hidden = true; }
+        return;
+      }
+      if ([401, 403].includes(error.status)) { close(); return; }
       readError = '节点任务状态暂不可用，将自动重试';
     }
     render();

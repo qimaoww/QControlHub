@@ -67,7 +67,7 @@ export async function testCommonConfigRuntime(){
   const malicious='测试读取失败：</textarea><img src=x onerror="bad()"><script>bad()</script>';
   const escaped=await fixture('xray');escaped.fieldError=malicious;escaped.common();
   await waitFor(()=>form()&&form().textContent.includes(malicious),'field failure text missing');
-  assert(!dialog().querySelector('img,script')&&form().querySelector('[type=submit]').disabled&&!escaped.writes.length,'failed field injected markup or permits mutation');escaped.dispose();
+  assert(!dialog().querySelector('img:not(.a-probe-flag > img[src^="/api/v1/region-flags/"]),script,[onerror]')&&form().querySelector('[type=submit]').disabled&&!escaped.writes.length,'failed field injected markup or permits mutation');escaped.dispose();
   const isolated=await fixture('xray');await operation(isolated,'modify');const key=form().elements.key.value;form().elements.fragment.value='{"level":"draft-only"}';form().elements.fragment.dispatchEvent(new Event('input',{bubbles:true}));form().elements.mutation.value='delete';form().elements.mutation.dispatchEvent(new Event('change',{bubbles:true}));await field(key);assert(form().elements.fragment.readOnly&&!form().elements.fragment.value.includes('draft-only'),'modify draft leaked into delete preview');isolated.dispose();
   const conflict=await fixture('xray');await operation(conflict,'modify');form().elements.fragment.value='{"level":"keep-this-draft"}';conflict.fail=true;conflict.confirm=true;conflict.submit('deploy');await waitFor(()=>form()?.textContent.includes('草稿已保留'),'common conflict lost draft feedback');assert(form().elements.fragment.value.includes('keep-this-draft')&&form().querySelector('button[type=submit]').disabled,'common conflict permits stale resubmit');conflict.dispose();
   const late=await fixture('xray');let release;late.fieldGate=new Promise(resolve=>{release=resolve;});late.common();await waitFor(form,'deferred common form missing');late.dispose();release();await pause();assert(!dialog()&&!late.writes.length,'late common field escaped disposed session');
@@ -128,7 +128,7 @@ async function testSSRustOverrides(){
     };
     try{
       const original=JSON.parse(test.saved().content),current=await edit(),entry=JSON.parse(current.elements.content.value).servers.find(item=>item.remarks===tag);
-      assert(!dialog().querySelector('img,script')&&entry.remarks===tag,'inbound identity escaped text or injected markup');
+      assert(!dialog().querySelector('img:not(.a-probe-flag > img[src^="/api/v1/region-flags/"]),script,[onerror]')&&entry.remarks===tag,'inbound identity escaped text or injected markup');
       assert(!test.calls.some(call=>call.path.includes('/server-inbounds/')),'custom configuration unexpectedly fetched a native fragment');
       assert(!Object.hasOwn(entry,'mode')&&!Object.hasOwn(entry,'outbound_bind_addr'),'inherited globals were copied into native port overrides');
       await submit(current,{...entry,mode:'udp_only',outbound_udp_allow_fragmentation:false},1);

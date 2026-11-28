@@ -1,0 +1,290 @@
+import { createServiceActionGuard } from '../modules/agent-service-state.js';
+import { coreInstallBlockReason } from '../modules/core-install-state.js';
+import { sharedConfigPresentation, sharedInstancePresentation } from '../modules/shared-instance-model.js';
+import { sharedPortsLabel } from '../modules/user-model.js';
+import { compactDate } from './appearance.js';
+import { nodeName } from './node-region.js';
+import { proxyIngressLabel } from './proxy-ingresses.js';
+import { bytes, status, actionName, taskDetail } from './operations.js';
+import { readRegion, loadingForm } from './loading.js';
+import { patch, poll } from './live-dom.js';
+import { actions, badge, button, icon, link, list, muted, node, notice, pathID, section, stack } from './ui.js';
+
+export function sharedInstancePage(ctx, id) {
+  const host = stack(loadingForm(['节点', '本人授权', '内核']));
+  const page = stack(host);
+  page.classList.add('a-shared-page');
+  const guard = createServiceActionGuard(ctx.can);
+  const saves = new Map(),
+    busy = new Set();
+  let current = null,
+    owner = null;
+  const engines = (agent) => list(agent.capabilities);
+  const scope = (a, e) => JSON.stringify([a.id, a.shared_allocation.id, e, a.runtime?.[e]?.instance?.id]);
+  const detail = () => link('授权明细', '#my-quota?share=' + pathID(current.shared_allocation.id));
+  function fact(title, value) {
+    return stack(muted(title), node('strong', {}, value));
+  }
+  function allocation(grant) {
+    const used = grant.used_bytes ?? 0,
+      limit = grant.limit_bytes;
+    return section(
+      '本人授权',
+      node(
+        'div',
+        { className: 'a-card-body a-stack' },
+        muted('已用流量'),
+        node(
+          'p',
+          { className: 'a-quota-value' },
+          node('strong', {}, bytes(used)),
+          muted(' / ' + (limit ? bytes(limit) : '不限量')),
+        ),
+        limit > 0 &&
+          node('progress', { value: Math.min(limit, used), max: limit, 'aria-label': '共享流量用量' }),
+        fact('本人端口', sharedPortsLabel(grant.ports)),
+        fact('托管入口', proxyIngressLabel(grant)),
+        detail(),
+      ),
+    );
+  }
+  function isBlocked(agent, engine, action) {
+    if (!engines(agent).includes(engine)) return true;
+    if (action === 'install') return !!coreInstallBlockReason(agent, engine, ctx.can);
+    const runtime = agent.runtime?.[engine] || {};
+    return guard(action, agent.status === 'online', runtime.installed, runtime.service_status, agent, engine);
+  }
+  async function loadAgent(signal) {
+    const agents = list(await ctx.api('/agents', { signal }));
+    const agent = agents.find((a) => a.id === id && a.can_manage === false && a.shared_allocation?.enabled);
+    if (!agent) throw Object.assign(new Error('当前账号无法查看此共享实例。'), { status: 403 });
+    return agent;
+  }
+  async function operate(engine, action) {
+    if (!current || busy.has(engine) || isBlocked(current, engine, action)) return;
+    const expected = scope(current, engine);
+    busy.add(engine);
+    draw();
+    try {
+      const label = action === 'install' ? '准备内核' : actionName(action);
+      const consequence = {
+        install: '仅准备缺少的稳定版，已安装的内核会复用。',
+        stop: '当前实例的连接将中断。',
+        restart: '重启期间当前实例的连接会短暂中断。',
+        start: '使用本人实例已部署的配置启动。',
+      }[action];
+      if (
+        action !== 'status' &&
+        !(await ctx.confirm(
+          stack(nodeName(ctx, current), muted(engine + ' · 仅本人共享实例'), notice(consequence)),
+          label,
+        ))
+      )
+        return;
+      const latest = await loadAgent(ctx.signal);
+      if (!ctx.current()) return;
+      if (expected !== scope(latest, engine) || isBlocked(latest, engine, action))
+        throw new Error('实例或授权已变化，请重新核对。');
+      const task = await ctx.api('/tasks', {
+        method: 'POST',
+        body: {
+          agent_id: id,
+          engine,
+          action,
+          expected_instance_id: latest.shared_allocation.id || latest.runtime?.[engine]?.instance?.id,
+          ...(action === 'install' ? { core_version: 'stable' } : {}),
+        },
+      });
+      if (ctx.current()) {
+        ctx.announce('任务已提交');
+        if (ctx.can('tasks.read')) await taskDetail(ctx, task.id, { targetAgent: latest });
+      }
+    } finally {
+      busy.delete(engine);
+      if (ctx.current()) await read.load();
+    }
+  }
+  function engineCard(agent, engine) {
+    const runtime = agent.runtime?.[engine] || {},
+      instance = runtime.instance;
+    const state = sharedInstancePresentation(agent, engine),
+      config = sharedConfigPresentation(agent, engine);
+    const operateButton = (action) =>
+      button(
+        action === 'install' ? '准备内核' : action === 'status' ? '查询状态' : actionName(action),
+        (event) => void ctx.mutate(event.currentTarget, () => operate(engine, action)),
+        { disabled: busy.has(engine) || isBlocked(agent, engine, action) },
+      );
+    const edit =
+      ctx.can('agent-config.read') &&
+      link(
+        ctx.can('agent-config.write') ? '编辑配置' : '查看配置',
+        `#live-config?agent=${pathID(agent.id)}&engine=${pathID(engine)}`,
+        'primary',
+      );
+    const record = saves.get(engine);
+    const card = section(
+      actions(icon('cpu'), engine),
+      node(
+        'div',
+        { className: 'a-card-body a-stack' },
+        muted(
+          '安装状态 · ' +
+            (runtime.installed === true ? '已安装' : runtime.installed === false ? '未安装' : '待核实'),
+        ),
+        runtime.installed !== false &&
+          node(
+            'div',
+            { className: 'a-instance-dates' },
+            fact(
+              '上次部署',
+              instance?.deployed_at
+                ? compactDate(instance.deployed_at)
+                : instance?.deployed_version
+                  ? '时间未知'
+                  : '尚无部署记录',
+            ),
+            fact(
+              '最新保存',
+              record?.at
+                ? compactDate(record.at)
+                : record?.verified && !record.hasConfig
+                  ? '尚未保存'
+                  : '待核实',
+            ),
+          ),
+        runtime.installed !== false &&
+          notice(state.reason || state.version, config.tone === 'pending' ? 'warn' : ''),
+        node(
+          'div',
+          { className: 'a-instance-controls' },
+          actions(edit, runtime.installed === false ? operateButton('install') : operateButton('status')),
+          runtime.installed !== false && actions(...['start', 'stop', 'restart'].map(operateButton)),
+        ),
+      ),
+      badge(state.label, state.tone),
+    );
+    card.dataset.refreshKey = engine;
+    return card;
+  }
+  function draw() {
+    if (!current || !ctx.current()) return;
+    const a = current,
+      g = a.shared_allocation,
+      cores = engines(a);
+    const recent = cores.map((engine) => a.runtime?.[engine]?.instance?.operation).filter(Boolean);
+    const result = stack(
+      node(
+        'header',
+        { className: 'a-instance-head' },
+        node('h1', {}, nodeName(ctx, a)),
+        actions(
+          muted('本人共享实例'),
+          muted('所有者 · ' + (g.owner_username || (owner?.grant === g.id && owner.name) || '—')),
+        ),
+      ),
+      node(
+        'div',
+        { className: 'a-instance-layout' },
+        node(
+          'div',
+          { className: 'a-stack a-instance-engines' },
+          cores.length ? cores.map((engine) => engineCard(a, engine)) : notice('暂无可用内核'),
+        ),
+        allocation(g),
+        node(
+          'a',
+          { className: 'a-grant-strip', href: '#my-quota?share=' + pathID(g.id) },
+          fact('本人端口', sharedPortsLabel(g.ports)),
+          fact(
+            '已用 / 总额度',
+            bytes(g.used_bytes ?? 0) + ' / ' + (g.limit_bytes ? bytes(g.limit_bytes) : '不限量'),
+          ),
+          icon('chevron'),
+        ),
+      ),
+      recent.length > 0 &&
+        section(
+          '最近操作',
+          stack(
+            recent.map((t) =>
+              actions(
+                actionName(t.action),
+                muted(t.engine),
+                status(t.status),
+                ctx.can('tasks.read') && button('查看回执', () => taskDetail(ctx, t.id, { targetAgent: a })),
+              ),
+            ),
+          ),
+        ),
+    );
+    patch(host, result);
+  }
+  async function readOwner(grant) {
+    if (grant.owner_username || owner?.grant === grant.id) return;
+    const request = { grant: grant.id };
+    owner = request;
+    try {
+      const access = await ctx.api('/agent-access');
+      if (owner !== request || !ctx.current() || current?.shared_allocation.id !== grant.id) return;
+      const share = list(access.shares).find((item) => item.id === grant.id && item.agent_id === id);
+      if (share) {
+        request.name = share.owner_username || '管理员';
+        draw();
+      }
+    } catch {
+      if (owner === request) owner = null;
+    }
+  }
+  async function savedTimes(agent) {
+    if (!ctx.can('agent-config.read')) return;
+    await Promise.all(
+      engines(agent).map(async (engine) => {
+        const inst = agent.runtime?.[engine]?.instance;
+        const key = JSON.stringify([scope(agent, engine), inst?.saved_config_id, inst?.saved_version]);
+        if (saves.get(engine)?.key === key) return;
+        const slot = { key };
+        saves.set(engine, slot);
+        try {
+          const w = await ctx.api(`/agents/${pathID(id)}/configs/${pathID(engine)}/workspace`);
+          if (
+            !ctx.current() ||
+            saves.get(engine) !== slot ||
+            w.agent?.shared_allocation?.id !== agent.shared_allocation.id
+          )
+            return;
+          Object.assign(slot, { verified: true, at: w.config?.updated_at, hasConfig: !!w.config });
+          draw();
+        } catch {
+          if (saves.get(engine) === slot) saves.delete(engine);
+        }
+      }),
+    );
+  }
+  const read = readRegion(
+    ctx,
+    '本人共享实例',
+    loadAgent,
+    (agent) => {
+      if (current?.shared_allocation.id !== agent.shared_allocation.id) saves.clear();
+      current = agent;
+      draw();
+      void readOwner(agent.shared_allocation);
+      void savedTimes(agent);
+    },
+    {
+      clear() {
+        current = null;
+        owner = null;
+        saves.clear();
+        host.replaceChildren();
+      },
+      view: host,
+    },
+  );
+  page.prepend(read.element);
+  void read.load();
+  ctx.onRefresh(read.load);
+  poll(ctx, read.load, 5000);
+  return page;
+}

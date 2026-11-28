@@ -184,7 +184,7 @@ export function startAnalytics({ app, session }) {
     const error=new Error(message);
     showFailure(error);
   };
-  function dialog(title, content, { wide = false, closeWhilePending = false } = {}) {
+  function dialog(title, content, { wide = false, closeWhilePending = false, subject, subjectName } = {}) {
     const active = document.activeElement;
     const closeButton = button("", () => {
       if (pending && !box.closeWhilePending) { announce("操作正在提交，请等待结果。", "warn"); return; }
@@ -192,11 +192,17 @@ export function startAnalytics({ app, session }) {
       else box.close();
     }, { glyph: "close", title: "关闭", className: "a-icon-button" });
     closeButton.setAttribute("aria-label", "关闭");
-    const heading = node("h2", { id: `a-dialog-title-${++dialogSequence}` }, title);
+    const heading = node("h2", { id: `a-dialog-title-${++dialogSequence}` });
+    const setHeading = value => {
+      const prefix=subjectName && subjectName+" · ";
+      heading.replaceChildren(typeof value==="string" && prefix && value.startsWith(prefix) ? value.slice(prefix.length) : value);
+    };
+    setHeading(title);
     const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""}`, "aria-labelledby": heading.id },
-      node("div", { className: "a-dialog-head" }, heading, closeButton),
+      node("div", { className: "a-dialog-head" }, subject ? stack(heading,subject) : heading, closeButton),
       node("div", { className: "a-dialog-body" }, content));
     box.closeWhilePending = closeWhilePending;
+    box.setHeading = setHeading;
     document.body.append(box);
     box.addEventListener("cancel", event => {
       if ((pending && !box.closeWhilePending) || box.onRequestClose) event.preventDefault();
@@ -211,12 +217,12 @@ export function startAnalytics({ app, session }) {
     notifications.position();
     return box;
   }
-  async function confirm(message, label = "确认") {
+  async function confirm(message, label = "确认", options) {
     return new Promise(resolve => {
-      const box = dialog(label, stack(node("p", {}, message), actions(
+      const box = dialog(label, stack(message instanceof Node ? message : node("p", {}, message), actions(
         button("取消", () => box.close(), { autofocus: true }),
         button(label, () => { resolve(true); box.close(); }, { tone: "primary" }),
-      )));
+      )), options);
       box.addEventListener("close", () => resolve(false), { once: true });
     });
   }
@@ -439,8 +445,10 @@ export function startAnalytics({ app, session }) {
     const entry = destinations.flatMap(([, entries]) => entries).find(([id]) => id === route);
     const title = entry?.[1] || "控制台";
     shell(title);
+    const instanceRoute = route === 'node-settings' && new URLSearchParams(location.hash.split('?')[1]).has('instance');
+    if (instanceRoute) shellTitle.replaceChildren(node('a', {href:'#node-settings'},title), icon('chevron'), '本人共享实例');
     refreshButton.hidden = false; refreshButton.disabled = false;
-    document.title = `${title} · QControlHub`;
+    document.title = `${instanceRoute ? "本人共享实例" : title} · QControlHub`;
     const stage = node("div", { className: "a-stack", "aria-busy": "true" }, empty("正在加载…"));
     main.append(stage);
     let mounted = false;

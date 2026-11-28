@@ -1,3 +1,4 @@
+import { openNodeSettings } from './agent-detail-actions.mjs';
 import { testProxyReports, testReopenedProxyTasks } from './node-proxies.mjs';
 import { assert, delay, waitFor } from './assertions.mjs';
 
@@ -75,7 +76,6 @@ export async function testNodeAddressRuntime({ testAPI, mode }) {
   await testReopenedProxyTasks(agent, refresh);
   if (new URLSearchParams(location.search).has('preview')) {
     agent.can_manage = true; await refresh();
-    const control = [...document.querySelectorAll('article[data-agent-id=alpha] button')].find(button => button.textContent === '查看设置');
-    control.click(); await waitFor(() => document.querySelector('[data-node-address=alpha]'), '预览设置未打开');
+    openNodeSettings('alpha'); await waitFor(() => document.querySelector('[data-node-address=alpha]'), '预览设置未打开');
   }
 }

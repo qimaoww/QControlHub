@@ -1,3 +1,4 @@
+import { openNodeSettings } from './agent-detail-actions.mjs';
 import { assert, waitFor } from './assertions.mjs';
 
 // Exercise the real node settings dialog with independently timed upstream
@@ -66,8 +67,7 @@ export async function testReopenedProxyTasks(agent, refresh) {
   agent.features = [...agent.features, 'managed-proxies-v1'];
   await refresh();
   const open = async () => {
-    const control = [...document.querySelectorAll('article[data-agent-id=alpha] button')].find(button => button.textContent === '查看设置');
-    control.click();
+    openNodeSettings('alpha');
     return waitFor(() => document.querySelector('dialog[open] .a-node-proxies'), '节点设置未重新打开');
   };
   const previous = window.fetch;

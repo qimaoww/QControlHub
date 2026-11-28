@@ -50,7 +50,8 @@ export async function testConfigLayoutRuntime({ testAPI }) {
       assert.equal(source.closest(".a-editor").getAnimations().length, 0, "工具操作重复播放源码动画");
     }
     const accessReads = testAPI.calls.filter(call => call.path === "/access-controls").length;
-    button("访问限制").click(); await delay(40);
+    button("更多").click();
+    button("访问限制",document.querySelector("dialog[open] .a-config-row-menu")).click(); await delay(40);
     assert.equal(testAPI.calls.filter(call => call.path === "/access-controls").length, accessReads, "未保存源码仍读取可提交的访问限制");
     assert.equal(source.value, draft, "访问限制覆盖源码草稿");
     button("重置修改").click(); assert.equal(source.value, original); assert.ok(button("重置修改").disabled, "重置后仍显示待重置");
@@ -63,7 +64,7 @@ export async function testConfigLayoutRuntime({ testAPI }) {
     change(target().elements.engine, "mihomo"); await accepts("离开页面");
     assert.equal(target().elements.engine.value, "mihomo"); assert.equal(editor().value, testAPI.layoutConfigs.get("alpha-mihomo").content);
     change(target().elements.engine, "xray"); await settled(); await waitFor(() => target().elements.engine.value === "xray", "无法返回 Xray");
-    button("通用配置项").focus(); button("通用配置项").click();
+    button("配置源码").click(); button("通用配置项").focus(); button("通用配置项").click();
     const common = await confirm("通用配置项");
     change(common.querySelector('[name="mutation"]'), "modify");
     await waitFor(() => common.querySelector('[name="fragment"]').value.includes("1.1.1.1"), "通用配置未通过字段 API 读取");
@@ -134,23 +135,25 @@ export async function testConfigLayoutRuntime({ testAPI }) {
     change(target().elements.engine, "sing-box"); await waitFor(() => target()?.elements.engine.value === "sing-box" && editor(), "无效正文阻止离开"); await settled();
     await testJSONEditor({change,target,editor,settled,button});
   }
-  const workspace = editor().closest(".a-card"), frame = editor().getBoundingClientRect(), panel = workspace.getBoundingClientRect();
-  const inbound = root().querySelector('[aria-label="入站配置"]').getBoundingClientRect();
-  const heading = workspace.querySelector("h2");
-  const headingStyle = getComputedStyle(heading);
-  const headingContentHeight = heading.clientHeight - parseFloat(headingStyle.paddingTop) - parseFloat(headingStyle.paddingBottom);
-  assert.ok(headingContentHeight <= parseFloat(headingStyle.lineHeight) + 1, "源码标题被工具按钮挤压换行");
-  assert.ok(inbound.bottom <= panel.top + 1, "入站工具不在源码之前");
-  assert.ok(frame.width >= workspace.querySelector("form").clientWidth - 2, "源码被侧栏挤压");
-  assert.ok(workspace.querySelector(".a-card-head").contains(button("重置修改")), "重置不在源码操作区");
-  assert.ok(workspace.querySelector(".a-card-head").contains(button("格式化 JSON")), "格式化不在源码操作区");
-  assert.ok(button("添加入站") && button("保存历史"), "缺少入站或历史入口");
-  assert.equal(workspace.querySelectorAll('form > .a-actions button:not([type="submit"])').length, 0, "保存区混入源码工具");
-  for (const control of [...target().querySelectorAll("select"), ...workspace.querySelectorAll(".a-card-head button")]) {
-    const bounds = control.getBoundingClientRect(); assert.ok(bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth + 1, "选择器或源码工具溢出视口");
-    assert.ok(bounds.height >= (matchMedia("(pointer: coarse)").matches ? 44 : control.tagName === "SELECT" ? 40 : 36), "配置操作触摸尺寸不足");
+  button("配置对象").click();
+  const inbound = root().querySelector('[aria-label="入站配置"]');
+  assert.ok(inbound.checkVisibility() && button("添加入站") && button("保存历史"), "对象视图缺少入站或历史入口");
+  button("配置源码").click();
+  const workspace=editor().closest(".a-card");
+  assert.ok(!inbound.checkVisibility() && workspace.querySelector('.a-live-source-preview').checkVisibility(), "对象与源码视图未独立切换");
+  const heading=workspace.querySelector("h2"), style=getComputedStyle(heading);
+  assert.ok(heading.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)<=parseFloat(style.lineHeight)+1,"源码标题换行");
+  const edit=button("编辑源码");
+  edit.focus(); edit.click();
+  const dialog=await confirm("编辑配置源码");
+  const inputField=dialog.querySelector('textarea[name=content]'), frame=inputField.getBoundingClientRect(), panel=dialog.getBoundingClientRect();
+  assert.ok(frame.width>0 && panel.right<=innerWidth+1 && frame.left>=panel.left+12 && frame.right<=panel.right-12,"源码编辑框溢出");
+  assert.ok(button("重置修改",dialog) && button("格式化 JSON",dialog),"编辑弹窗缺少重置或格式化");
+  for(const control of target().querySelectorAll('select')){
+    if(!control.checkVisibility())continue;
+    const bounds=control.getBoundingClientRect();assert.ok(bounds.left>=0 && bounds.right<=innerWidth+1,"选择器溢出视口");
   }
-  assert.ok(frame.left - panel.left >= 16 && panel.right - frame.right >= 16, "源码贴住卡片边界");
+  await close(dialog);assert.equal(document.activeElement,edit,"关闭源码编辑器未返回入口");
   assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, "实时配置横向溢出");
   if (new URLSearchParams(location.search).has("preview")) await new Promise(() => {});
 }

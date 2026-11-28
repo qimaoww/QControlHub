@@ -1,3 +1,4 @@
+import { nodeName } from './node-region.js';
 import { actions, badge, field, node, pathID } from './ui.js';
 import { bindJSONEditor } from './json-editor.js';
 import { readableConfigSource } from '../modules/code-format.js';
@@ -13,7 +14,7 @@ export async function editInboundSource(ctx, {target, agent, engine, base, works
   result.fragment = readableConfigSource(result.fragment, engine);
   const editor = field(engine === 'mihomo' ? '入站配置 · YAML' : '入站配置 · JSON','fragment',result.fragment,{multiline:18,required:true,spellcheck:false});
   const form = ctx.form([
-    actions(badge(agent.name),badge(engine),badge(agent.shared_allocation?'共享实例':'主实例'),badge(`端口 ${target.port || '无固定端口'}`)),
+    actions(nodeName(ctx,agent),badge(engine),badge(agent.shared_allocation?'共享实例':'主实例'),badge(`端口 ${target.port || '无固定端口'}`)),
     node('div',{className:'a-editor'},editor),
   ],'保存并部署',async values=>{
     if (!isCurrent()) throw new Error('配置已变化，已保留当前输入，请重新打开入站');

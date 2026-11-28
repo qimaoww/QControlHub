@@ -88,7 +88,8 @@ export function preparedDialog(ctx, title, labels, build, { wide = true, submit 
     if (filled) return ctx.dialog(heading, element, options);
     filled = true;
     box.closeWhilePending = false;
-    box.querySelector('.a-dialog-head h2').textContent = heading;
+    if (box.setHeading) box.setHeading(heading);
+    else box.querySelector('.a-dialog-head h2').textContent = heading;
     content.replaceChildren(element);
     return box;
   };

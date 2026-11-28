@@ -1,3 +1,4 @@
+import { nodeName } from './node-region.js';
 import { actions, badge, field, muted, notice, node } from "./ui.js";
 
 export function inboundAccessState({ agent, engine, entry, siblings, can }) {
@@ -13,7 +14,7 @@ export function inboundAccessState({ agent, engine, entry, siblings, can }) {
 export function editInboundAccess(ctx, { agent, engine, entry, siblings, beforeDeploy, onSaved }) {
   const { shared, editable, multiRust, destinationEditable, sourceEditable } = inboundAccessState({ agent, engine, entry, siblings, can: ctx.can });
   const form = ctx.form([
-    actions(badge(agent.name), badge(engine), badge(shared ? "共享实例" : "主实例"), badge(`端口 ${entry.port}`)),
+    actions(nodeName(ctx,agent), badge(engine), badge(shared ? "共享实例" : "主实例"), badge(`端口 ${entry.port}`)),
     muted(engine === "ss-rust" ? "大陆来源限制通过节点防火墙按端口生效；目标限制由同一 ssserver 进程统一加载。" : "限制作用于当前实例的此入站，保存后需部署生效。"),
     shared && engine === "ss-rust" && notice("Shadowsocks Rust 共享实例不支持节点范围的大陆访问策略，请由节点所有者管理。"),
     multiRust && notice("Shadowsocks Rust 多端口配置不能启用大陆目标限制；需拆分为单独进程。"),

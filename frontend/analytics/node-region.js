@@ -120,3 +120,11 @@ export function nodeRegion(ctx, agent, onSaved) {
   select(selected); void load();
   return box;
 }
+
+export function nodeDialogContext(ctx, agent) {
+  const subject = () => ({subject:nodeName(ctx,agent), subjectName:agent.name});
+  return {...ctx,
+    dialog:(title,body,options)=>ctx.dialog(title,body,{...options,...subject()}),
+    confirm:(message,label)=>ctx.confirm(message,label,subject()),
+  };
+}

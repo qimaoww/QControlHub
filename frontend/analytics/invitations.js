@@ -1,3 +1,4 @@
+import { nodeName } from './node-region.js';
 import { proxyIngressLabel } from "./proxy-ingresses.js";
 import { agentShareStatus, sharedPortsLabel } from '../modules/user-model.js';
 import { node, button, actions, stack, grid, section, badge, muted, notice, pathID, list } from './ui.js';
@@ -10,6 +11,12 @@ export function quotaInvitations(ctx) {
   const current = () => ctx.current() && ctx.state.data === data;
   model.access = null;
   const view = stack();
+  const accessible = new Map();
+  const shareNode = share => nodeName(ctx,accessible.get(share.agent_id)||{id:share.agent_id,name:share.agent_name||share.agent_id,region_code:share.region_code||''});
+  if(ctx.can('agents.read'))void ctx.api('/agents').then(agents=>{
+    if(!current())return;
+    list(agents).forEach(a=>accessible.set(a.id,a));drawCards();drawDetails();
+  }).catch(()=>{});
   let box = null, loading = false, drawDetails = () => {};
   const feedback = notice('');
   const own = () => list(model.access?.shares);
@@ -22,7 +29,7 @@ export function quotaInvitations(ctx) {
     if (!current() || !actionable(share) || model.pending || loading) return;
     model.openID = share.id;
     const detail = stack();
-    box = ctx.dialog(`${share.agent_name || '共享节点'} · ${share.status === 'pending' ? '共享邀请' : '共享详情'}`, detail);
+    box = ctx.dialog(share.status === 'pending' ? '共享邀请' : '共享详情', detail);
     box.onRequestClose = close;
     function draw() {
       if (!current() || !box?.isConnected) return;
@@ -34,14 +41,14 @@ export function quotaInvitations(ctx) {
         ['可用内核', list(share.engines).join(' / ') || '未分配'], ['授权端口', sharedPortsLabel(share.ports)], ['托管入口', proxyIngressLabel(share)],
         ['总额度', share.limit_bytes ? bytes(share.limit_bytes) : '不限量'], ['已用流量', bytes(share.used_bytes)],
       ];
-      const terms = stack(node('dl', { className: 'a-traffic-facts' }, facts.map(([label, value]) =>
+      const terms = stack(shareNode(share),node('dl', { className: 'a-traffic-facts' }, facts.map(([label, value]) =>
         node('div', {}, node('dt', {}, label), node('dd', {}, value)))),
       node('div', { className: 'a-field' }, node('span', { className: 'a-field-label' }, 'HTTP-01 允许域名'),
         node('span', {}, list(share.http_domains).join(' · ') || '未授权')));
       const reload = button('重新读取', () => void read(draw), { disabled: model.pending || loading });
       const accept = share.status === 'pending' && button('接受邀请', () => void respond('accept', share, draw), { tone: 'primary', disabled: model.pending || loading || !list(share.engines).length });
       const reject = button(share.status === 'pending' ? '拒绝邀请' : '退出共享', () => void respond('reject', share, draw), { tone: 'danger', disabled: model.pending || loading });
-      patch(detail, stack(terms, notice(feedback.textContent), actions(reload, accept, reject)));
+      patch(detail, stack(terms, notice(feedback.textContent), actions(reload, accept, share.status==='accepted' && ctx.can('agents.read') && node('a',{className:'a-button primary',href:'#node-settings?instance='+pathID(share.agent_id)},'打开本人实例'),reject)));
     }
     drawDetails = draw;
     draw();
@@ -54,7 +61,7 @@ export function quotaInvitations(ctx) {
       return;
     }
     patch(view, stack(grid(own().map(share => {
-      const card = section(share.agent_name || share.agent_id,
+      const card = section(shareNode(share),
       node('div', { className: 'a-card-body a-stack' },
         node('dl', { className: 'a-traffic-facts' }, [
           ['已用 / 总额度', node('strong', {}, `${bytes(share.used_bytes)} / ${share.limit_bytes ? bytes(share.limit_bytes) : '不限量'}`)],
@@ -113,7 +120,8 @@ export function quotaInvitations(ctx) {
   }
   void read().then(() => {
     if (!current()) return;
-    const previous = own().find(share => share.id === model.openID);
+    const requested = new URLSearchParams(location.hash.split('?')[1]).get('share');
+    const previous = own().find(share => share.id === (model.openID || requested));
     if (previous && !model.pending) open(previous);
   });
   const result = section('我使用的共享与额度', node('div', { className: 'a-card-body a-stack' }, view, feedback));
