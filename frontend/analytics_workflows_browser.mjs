@@ -76,18 +76,18 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
     const agent = agents.find(item => item.id === agentID);
     assert.equal(agent.region_code, 'JP');
     assert.ok(await evaluate(page, `(() => {
-      const identity=[...document.querySelectorAll('.a-probe,.a-probe-identity')].find(item=>item.querySelector('.a-probe-flag[data-region-code="JP"]'));
+      const identity=[...document.querySelectorAll('.a-probe,.a-probe-identity')].find(item=>item.querySelector('.a-probe-flag[data-region-code="JP"]'))?.closest('article,tr');
       return identity && identity.querySelector('[data-ip-family=v4] [dir]').textContent===${JSON.stringify(agent.metrics.public_ipv4)}
         && identity.querySelector('[data-ip-family=v6] [dir]').textContent===${JSON.stringify(agent.metrics.public_ipv6)}
         && identity.querySelector('.a-probe-flag').getAttribute('aria-label')==='日本'
         && identity.querySelector('[data-ip-stack=dual]').querySelectorAll('.a-ip-copy').length===2
-        && (()=>{const rows=[...identity.querySelectorAll('.a-probe-address')];const copies=rows.map(row=>row.querySelector('button').getBoundingClientRect());return Math.abs(copies[0].right-copies[1].right)<1 && rows.every(row=>row.scrollWidth<=row.clientWidth+1)})()
+        && (()=>{const rows=[...identity.querySelectorAll('.a-probe-address')];const copies=rows.map(row=>row.querySelector('button').getBoundingClientRect());return (identity.matches('article') ? copies[0].right < copies[1].left : Math.abs(copies[0].right-copies[1].right)<1) && rows.every(row=>row.scrollWidth<=row.clientWidth+1)})()
         && document.documentElement.scrollWidth<=innerWidth+1;
     })()`), 'card/list display both real API address families and the resolved region');
     for (const [family, value] of [['v4',agent.metrics.public_ipv4],['v6',agent.metrics.public_ipv6]]) {
       const selector=`.a-probe-flag[data-region-code="JP"]`;
       await evaluate(page, `(() => {
-        const identity=[...document.querySelectorAll('.a-probe,.a-probe-identity')].find(item=>item.querySelector(${JSON.stringify(selector)}));
+        const identity=[...document.querySelectorAll('.a-probe,.a-probe-identity')].find(item=>item.querySelector(${JSON.stringify(selector)}))?.closest('article,tr');
         window.__ipCopyControl=identity.querySelector('[data-ip-family=${family}] button');
         window.__ipCopyControl.click();
       })()`);
@@ -175,7 +175,9 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   const token=(await api(page,identity,'GET','/enrollment-tokens')).find(token=>token.name==='独立主题添加验证');assert.ok(token?.id);
   assert.ok(await evaluate(page,"[...document.querySelectorAll('dialog[open] pre')].some(item=>item.textContent.includes('/install-agent.sh')&&item.textContent.includes('X-QControlHub-Enrollment'))"));
   await close();await api(page,identity,'DELETE',`/enrollment-tokens/${token.id}`,undefined,204);
-  await evaluate(page,`document.querySelector(${JSON.stringify('[data-agent-id="'+agentID+'"]')}).querySelectorAll('footer button')[0].click()`);
+  await evaluate(page,`document.querySelector(${JSON.stringify('[data-agent-id="'+agentID+'"]')}).querySelector('.a-node-expand').click()`);
+  await click('节点设置','.a-probe-grid > .a-node-detail');
+  await click('查看设置','.a-probe-grid > .a-node-detail');
   await wait(page,"!!document.querySelector('dialog[open] [name=name]')");
   await evaluate(page,"(()=>{const form=document.querySelector('dialog[open] [name=name]').form;form.elements.name.value='主题工作流节点';form.requestSubmit()})()");
   await wait(page,"!document.querySelector('[aria-busy=true]') && document.querySelector('.a-main').textContent.includes('主题工作流节点')");
@@ -222,14 +224,14 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await wait(page,"!document.querySelector('[aria-busy=true]') && document.querySelector('.a-main').textContent.includes('theme-inbound')");
   const workspace=await api(page,identity,'GET',`/agents/${agentID}/configs/mihomo/workspace`);assert.ok(workspace.inbounds.some(input=>input.tag==='theme-inbound'&&input.port===23477));assert.ok(workspace.config?.version);await close();
   for(const task of (await api(page,identity,'GET',`/tasks?agent_id=${agentID}&limit=100`)).filter(task=>['pending','running'].includes(task.status)))await api(page,identity,'DELETE',`/tasks/${task.id}`,undefined,204);
-  await click('展开源码','.a-main');await wait(page,"!!document.querySelector('dialog[open] [name=content]') && !document.querySelector('dialog[open] [aria-busy=true]')");await screenshot(page,'analytics-config-files');
+  await click('配置源码','.a-main');await click('展开源码','.a-main');await wait(page,"!!document.querySelector('dialog[open] [name=content]') && !document.querySelector('dialog[open] [aria-busy=true]')");await screenshot(page,'analytics-config-files');
   await api(page,identity,'PUT',`/agents/${agentID}/configs/mihomo`,{name:workspace.config.name,description:workspace.config.description,content:workspace.config.content,version:workspace.config.version});
   await evaluate(page,"document.querySelector('dialog[open] [name=content]').form.requestSubmit()");
   await confirmDeploy(false);
   await wait(page,"!document.querySelector('[aria-busy=true]') && [...document.querySelectorAll('dialog[open] [role=alert]')].some(item=>item.textContent)");
   assert.ok(await evaluate(page,"!!document.querySelector('dialog[open] [name=content]')?.value"),'a stale save preserves the editor and draft');
   assert.equal((await api(page,identity,'GET',`/agents/${agentID}/configs/mihomo/workspace`)).config.version,workspace.config.version+1);
-  await close();await click('展开源码','.a-main');await wait(page,"!!document.querySelector('dialog[open] [name=content]') && !document.querySelector('[aria-busy=true]')");
+  await close();await click('配置源码','.a-main');await click('展开源码','.a-main');await wait(page,"!!document.querySelector('dialog[open] [name=content]') && !document.querySelector('[aria-busy=true]')");
   await evaluate(page,"document.querySelector('dialog[open] [name=content]').form.requestSubmit()");
   await confirmDeploy();
   await wait(page,"!document.querySelector('[aria-busy=true]') && ![...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent==='展开源码')");
@@ -240,7 +242,9 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
     for (const task of (await api(page,identity,'GET',`/tasks?agent_id=${agentID}&limit=100`)).filter(task=>['pending','running'].includes(task.status))) await api(page,identity,'DELETE',`/tasks/${task.id}`,undefined,204);
   };
   await cancelPending();
-  await evaluate(page,"(()=>{const row=[...document.querySelectorAll('.a-main tr')].find(row=>row.textContent.includes('theme-inbound'));[...row.querySelectorAll('button')].find(button=>button.textContent==='访问限制').click()})()");
+  await click('配置对象','.a-main');
+  await evaluate(page,"(()=>{const row=[...document.querySelectorAll('.a-main tr')].find(row=>row.textContent.includes('theme-inbound'));[...row.querySelectorAll('button')].find(button=>button.textContent==='更多').click()})()");
+  await click('访问限制','.a-config-row-menu');
   await wait(page,"!!document.querySelector('dialog[open] [name=block_mainland_destination]') && !document.querySelector('[aria-busy=true]')");
   assert.ok(await evaluate(page,"document.querySelector('dialog[open]').textContent.includes('主实例')"),'inbound policy identifies the actual instance');
   await evaluate(page,"(()=>{const input=document.querySelector('dialog[open] [name=block_mainland_destination]');globalThis.__policyInput=input;globalThis.__policyChecked=input.checked;input.checked=!input.checked;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();globalThis.__policyScroll=scrollY})()");
@@ -250,7 +254,8 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await evaluate(page,"(()=>{globalThis.__policyInput.checked=globalThis.__policyChecked;[...document.querySelectorAll('dialog[open] button')].find(button=>button.getAttribute('aria-label')==='关闭').click();delete globalThis.__policyInput;delete globalThis.__policyChecked;delete globalThis.__policyScroll})()");
   await wait(page,"!document.querySelector('dialog[open]')");
   for (const [enabled,label] of [[false,'停用'],[true,'启用']]) {
-    await evaluate(page,`(()=>{const row=[...document.querySelectorAll('.a-main tr')].find(row=>row.textContent.includes('theme-inbound'));const button=[...row.querySelectorAll('button')].find(button=>button.textContent.trim()===${JSON.stringify(label)});if(!button)throw new Error('port state action missing');button.click()})()`);
+    await evaluate(page,"[...document.querySelectorAll('.a-main tr')].find(row=>row.textContent.includes('theme-inbound')).querySelector('.a-row-more').click()");
+    await click(label,'.a-config-row-menu');
     await wait(page,"!!document.querySelector('dialog[open] [name=intent]') && !document.querySelector('[aria-busy=true]')");
     await evaluate(page,"document.querySelector('dialog[open] [name=intent]').form.requestSubmit()");
     await confirmDeploy();
@@ -313,7 +318,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await wait(page,"!document.querySelector('[aria-busy=true]') && (!!document.querySelector('dialog[open] tbody tr') || [...document.querySelectorAll('dialog[open] [role=alert]')].some(item=>item.textContent))");
   assert.ok(await evaluate(page,"!!document.querySelector('dialog[open] tbody tr') && document.querySelector('dialog[open]').textContent.includes('成功')"),await evaluate(page,"document.querySelector('dialog[open]')?.textContent"));
   await screenshot(page,'analytics-traffic-batch');await close();
-  await navigate(`#live-config?agent=${fixture.analyticsXray}&engine=xray`);await click('出站','.a-main');await click('添加并绑定');
+  await navigate(`#live-config?agent=${fixture.analyticsXray}&engine=xray`);await click('更多','.a-port-list');await click('出站','.a-config-row-menu');await click('添加并绑定');
   await wait(page,"!!document.querySelector('dialog[open] [name=fragment]') && !document.querySelector('[aria-busy=true]')");
   await wait(page,"document.querySelector('dialog[open] [data-outbound-protocol]')?.value==='direct' && document.querySelector('dialog[open] [name=fragment]')?.value.includes('freedom') && document.querySelector('dialog[open] [name=fragment]').readOnly && !document.querySelector('[aria-busy=true]')");
   await evaluate(page,"document.querySelector('dialog[open] [name=fragment]').form.requestSubmit()");
@@ -322,7 +327,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   const xray=await api(page,identity,'GET',`/agents/${fixture.analyticsXray}/configs/xray/workspace`);
   const document=JSON.parse(xray.config.content);assert.ok(document.outbounds.some(item=>item.tag==='exit-23479'));assert.ok(document.routing.rules.some(item=>item.inboundTag?.includes('theme-xray')&&item.outboundTag==='exit-23479'));
   for(const task of (await api(page,identity,'GET',`/tasks?agent_id=${fixture.analyticsXray}&limit=100`)).filter(task=>['pending','running'].includes(task.status)))await api(page,identity,'DELETE',`/tasks/${task.id}`,undefined,204);
-  await click('展开源码','.a-main');await wait(page,"!!document.querySelector('dialog[open] [name=content]') && !document.querySelector('[aria-busy=true]')");
+  await click('配置源码','.a-main');await click('展开源码','.a-main');await wait(page,"!!document.querySelector('dialog[open] [name=content]') && !document.querySelector('[aria-busy=true]')");
   assert.ok(await evaluate(page,"!document.querySelector('dialog[open] [name=file]') && document.querySelector('dialog[open] [name=content]').value.includes('inbounds') && document.querySelector('dialog[open] [name=content]').value.includes('outbounds')"));await screenshot(page,'analytics-xray-files');
   await evaluate(page,"document.querySelector('dialog[open] [name=content]').form.requestSubmit()");
   await confirmDeploy();

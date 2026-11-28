@@ -140,7 +140,7 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   await submit();
   await expectRows('VMess/VMess/端口转发');
   await click('配置源码','document.querySelector(".a-main")');
-  await click('编辑源码','document.querySelector(".a-main")');
+  await click('展开源码','document.querySelector(".a-main")');
   await until(`!!${form}?.elements.content`);
   await editSource(portable);
   await submit();

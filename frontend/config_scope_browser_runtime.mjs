@@ -93,7 +93,7 @@ export async function testConfigScopeRuntime(preview = false) {
   const shared=await configFixture({executable:true});
   assert(form().elements.intent.type==="hidden"&&form().elements.intent.value==="deploy"&&form().querySelector('[type=submit]').textContent==="保存并部署"&&!form().querySelector('[type=submit]').disabled,"authorized recipient cannot save and deploy its own configuration");
   assert(document.querySelector('.a-main').textContent.includes("本人端口 · 21001"),"shared workspace lacks recipient port scope");
-  assert(document.querySelector('a[href="#settings-node-shared"]')?.textContent==="实例管理","shared workspace lacks instance management");
+  assert(document.querySelector('a[href="#node-settings?instance=shared"]')?.textContent==="本人共享实例","shared workspace lacks instance management");
   assert(!button("读取托管配置")&&!button("读取系统配置"),"shared borrower was offered host snapshots");
   assert(!button("启动")&&!button("重启"),"lifecycle controls leaked into source editing");
   await shared.pages.liveConfig("import");

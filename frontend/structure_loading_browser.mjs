@@ -111,6 +111,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   ]) {
     await navigate(route);
     await evaluate(page, source);
+    if (trigger === '展开源码') await click('配置源码');
     await click(trigger);
     await wait(page, `!!document.querySelector('dialog[open] [aria-label=关闭]') && window.__held.length > 0`);
     assert.ok(await evaluate(page, `!!document.querySelector('dialog[open] label,dialog[open] th')`), `${title}: fields or headers precede reads`);

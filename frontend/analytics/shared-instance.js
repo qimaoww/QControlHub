@@ -6,12 +6,12 @@ import { compactDate } from './appearance.js';
 import { nodeName } from './node-region.js';
 import { proxyIngressLabel } from './proxy-ingresses.js';
 import { bytes, status, actionName, taskDetail } from './operations.js';
-import { readRegion, loadingForm } from './loading.js';
+import { readRegion } from './loading.js';
 import { patch, poll } from './live-dom.js';
 import { actions, badge, button, icon, link, list, muted, node, notice, pathID, section, stack } from './ui.js';
 
 export function sharedInstancePage(ctx, id) {
-  const host = stack(loadingForm(['节点', '本人授权', '内核']));
+  const host = stack(node('p', {className:'a-muted',role:'status'}, '正在读取本人共享实例…'));
   const page = stack(host);
   page.classList.add('a-shared-page');
   const guard = createServiceActionGuard(ctx.can);
@@ -21,7 +21,8 @@ export function sharedInstancePage(ctx, id) {
     owner = null;
   const engines = (agent) => list(agent.capabilities);
   const scope = (a, e) => JSON.stringify([a.id, a.shared_allocation.id, e, a.runtime?.[e]?.instance?.id]);
-  const detail = () => link('授权明细', '#my-quota?share=' + pathID(current.shared_allocation.id));
+  const grantURL = (grant) => grant.id ? '#my-quota?share=' + pathID(grant.id) : '#my-quota';
+  const detail = () => link('授权明细', grantURL(current.shared_allocation));
   function fact(title, value) {
     return stack(muted(title), node('strong', {}, value));
   }
@@ -180,7 +181,7 @@ export function sharedInstancePage(ctx, id) {
         node('h1', {}, nodeName(ctx, a)),
         actions(
           muted('本人共享实例'),
-          muted('所有者 · ' + (g.owner_username || (owner?.grant === g.id && owner.name) || '—')),
+          muted('所有者 · ' + (g.owner_username || (owner && owner.grant === g.id && owner.name) || '—')),
         ),
       ),
       node(
@@ -194,7 +195,7 @@ export function sharedInstancePage(ctx, id) {
         allocation(g),
         node(
           'a',
-          { className: 'a-grant-strip', href: '#my-quota?share=' + pathID(g.id) },
+          { className: 'a-grant-strip', href: grantURL(g) },
           fact('本人端口', sharedPortsLabel(g.ports)),
           fact(
             '已用 / 总额度',
