@@ -104,6 +104,13 @@ async function testNativeAddressRefresh(testAPI) {
     assert.ok(!card().querySelector('.a-ip-copy'), 'unavailable address retains a stale copy target');
     await update(original.labels, { public_ipv4: '198.35.26.96', public_ipv6: '2001:4860:4860::8888', public_ipv6_source:'agent-config' }, () => address(card(), 'v4') === '198.35.26.96' && !!row(card(), 'v6'));
     assert.equal(row(card(), 'v6').title, 'Agent 本地直连探测', 'IPv6 source missing');
+    const longIPv6 = '2606:4700:1234:5678:9abc:def0:1111:2222';
+    await update(original.labels, { public_ipv4:'', observed_public_ip:'', public_ipv6:longIPv6 }, () =>
+      card().querySelector('.a-probe-addresses[data-ip-stack=v6]') && address(card(), 'v6') === longIPv6);
+    const only = row(card(), 'v6');
+    assert.ok(!row(card(), 'v4') && Math.abs(only.offsetWidth - only.parentElement.clientWidth) <= 1, '单 IPv6 没有使用整行地址栏');
+    only.querySelector('button').click();
+    await waitFor(() => copied === longIPv6, '未完整复制单栈 IPv6');
     assert.ok(document.documentElement.scrollWidth <= innerWidth + 1 && card().scrollWidth <= card().clientWidth + 1, 'address content overflows');
   } finally {
     settings?.close();

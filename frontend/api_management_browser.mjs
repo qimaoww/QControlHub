@@ -14,7 +14,7 @@ export async function runAPIManagementBrowser({ base, mode, createPage, login, c
   await evaluate(page, `(() => {const form=document.querySelector('dialog[open] form'); form.elements.name.value='集成测试 API 管理'; form.elements.mode.value='read_write'; form.elements.mode.dispatchEvent(new Event('change',{bubbles:true}));form.elements.ip_allowlist.value='127.0.0.1\\n2001:db8:1234::/48';for(const control of form.elements)if(control.name?.startsWith('permission:'))control.checked=(control.name.endsWith('.read')&&control.name!=='permission:secrets.read')||['permission:overview.read','permission:configs.write'].includes(control.name);})()`);
   await screenshot(page, 'api-create');
   await evaluate(page, "document.querySelector('dialog[open] form').requestSubmit()");
-  await wait(page, "!!document.querySelector('dialog[open] [data-sensitive]')");
+  await wait(page, "!!document.querySelector('dialog[open] [data-sensitive]') && !document.querySelector('#app[aria-busy=true]')");
   await evaluate(page, "window.__managementKey=document.querySelector('dialog[open] [data-sensitive]').textContent;document.querySelector('dialog[open] [aria-label=关闭]').click()");
   await wait(page, "!document.querySelector('dialog[open]') && document.querySelector('.a-main tbody')?.textContent.includes('集成测试 API 管理')");
   const result = await evaluate(page, `(async()=>{

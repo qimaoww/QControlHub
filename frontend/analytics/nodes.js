@@ -45,6 +45,7 @@ export async function nodesPage(ctx) {
   const canManage = agent => ctx.can('agents.manage', agent) && agent.can_manage !== false;
   const guard = createServiceActionGuard(ctx.can);
   const search = field('搜索节点', 'search', '', { type: 'search', placeholder: '名称、节点 ID 或地址' });
+  search.prepend(icon('search'));
   const results = node('div');
   const history = cardHistory(ctx);
   let expandedID = '', detailTab='overview', gridColumns=2;
@@ -283,7 +284,7 @@ export async function nodesPage(ctx) {
         const m=agent.metrics||{},online=agent.status==='online';
         const identity=node('div',{className:'a-probe-identity','data-agent-id':agent.id},
           node('div',{className:'a-probe-name'},regionFlag(agent),expand(agent)),
-          actions(status(agent.status),muted(agent.can_manage===false?'共享实例':'主实例')));
+          actions(status(agent.status),node('span',{className:'a-muted','data-owned':String(agent.can_manage!==false)},agent.can_manage===false?'共享实例':'主实例')));
         function rate(key){
           return online && m.network_available && m.network_rate_available!==false && Number.isFinite(m[key]) ? (m[key]/1048576).toFixed(2) : '—';
         }

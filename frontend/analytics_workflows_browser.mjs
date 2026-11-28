@@ -190,7 +190,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await screenshot(page,'analytics-node-settings');await click('查看指标历史');await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent.includes('指标历史')) && !document.querySelector('[aria-busy=true]')");await close();
   await close(); await navigate('#my-quota');
   await evaluate(page,`document.querySelector(${JSON.stringify('[data-sharing-agent="'+agentID+'"]')}).click()`);
-  await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent.includes('共享 Agent')) && !document.querySelector('[aria-busy=true]')");await click('添加用户');
+  await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent==='共享设置') && !document.querySelector('[aria-busy=true]')");await click('添加用户');
   await evaluate(page,"(()=>{const form=document.querySelector('dialog[open] form');form.querySelector('[name=username]').value='alice';form.querySelector('[name=ports]').value='23450-23451';form.querySelector('[name=limit_gib]').value='1';form.querySelector('[name=engines]').checked=true;form.querySelector('[name=proxy_mode][value=nginx]').checked=true;form.querySelector('[name=proxy_mode][value=caddy]').checked=true;form.requestSubmit()})()");
   await wait(page,"document.querySelector('.a-toast-region')?.textContent.includes('共享设置已保存') && !document.querySelector('[aria-busy=true]')");
   const sharing=await api(page,identity,'GET',`/agents/${agentID}/sharing`);assert.deepEqual(sharing.shares[0].ports,[23450,23451]);assert.equal(sharing.shares[0].status,'pending');assert.deepEqual(sharing.shares[0].proxy_ingresses.map(g=>g.mode).sort(),['caddy','nginx']);assert.ok(sharing.shares[0].proxy_ingresses.every(g=>g.scope==='type'&&!('port' in g)));
@@ -207,7 +207,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await wait(page,"document.querySelector('.a-top h1')?.textContent==='用户管理' && !document.querySelector('[aria-busy=true]')");
   await evaluate(page,"[...document.querySelectorAll('tbody tr')].find(row=>row.cells[0].textContent==='alice').querySelectorAll('button')[1].click()");
   await wait(page,"!!document.querySelector('dialog[open] [data-label],dialog[open] tbody') && !document.querySelector('[aria-busy=true]')");
-  await evaluate(page,`[...document.querySelectorAll('dialog[open] tbody tr')].find(row=>row.cells[0]?.textContent===${JSON.stringify(sharing.shares[0].agent_name)}).querySelector('button').click()`);
+  await evaluate(page,`[...document.querySelectorAll('dialog[open] tbody tr')].find(row=>(row.cells[0]?.querySelector('.a-probe-name strong')?.textContent ?? row.cells[0]?.textContent)===${JSON.stringify(sharing.shares[0].agent_name)}).querySelector('button').click()`);
   await wait(page,"document.querySelectorAll('dialog[open] [name=proxy_mode]:checked').length===2");
   await evaluate(page,"document.querySelector('dialog[open] details').open=true");
   await screenshot(page,'analytics-user-sharing-types');
@@ -280,7 +280,8 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await close();await cancelPending();
   const exitWorkspace=await api(page,identity,'GET',`/agents/${agentID}/configs/mihomo/workspace`);
   assert.ok(exitWorkspace.managed_objects.some(item=>!item.inbound&&item.tag==='unused-exit'));
-  await evaluate(page,"(()=>{const row=[...document.querySelectorAll('.a-main tr')].find(row=>row.textContent.includes('unused-exit'));[...row.querySelectorAll('button')].find(button=>button.textContent==='删除').click()})()");
+  await evaluate(page,"(()=>{const row=[...document.querySelectorAll('.a-main tr')].find(row=>row.textContent.includes('unused-exit'));row.querySelector('.a-row-more').click()})()");
+  await click('删除','.a-config-row-menu');
   await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent==='删除出站') && !!document.querySelector('dialog[open] [name=intent]')");
   await evaluate(page,"document.querySelector('dialog[open] [name=intent]').form.requestSubmit()");
   await confirmDeploy();

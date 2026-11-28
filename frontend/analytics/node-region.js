@@ -2,12 +2,20 @@ import { bindPreferenceFields } from "./preferences.js";
 import { geoRegionDetails } from '../modules/region-model.js';
 import { node, button, actions, field, muted, notice, list, pathID } from './ui.js';
 
+// Avoid requesting a failed public flag asset on every telemetry refresh.
+const flagRetryAfter = new Map();
+
 export function regionFlag(region, lazy = false) {
   const flag = node('span', { className: 'a-probe-flag', role: 'img', 'aria-label': region?.name || '国家／地区未知', title: region ? `${region.name} (${region.code})` : '国家／地区未知' });
   if (!region) { flag.textContent = '—'; return flag; }
   flag.dataset.regionCode = region.code;
-  const image = node('img', { src: `/api/v1/region-flags/${region.flagCode.toLowerCase()}`, alt: '', decoding: 'async', loading: lazy ? 'lazy' : 'eager', draggable: 'false' });
-  image.addEventListener('error', () => { image.parentNode?.replaceChildren(region.code); }, { once: true });
+  const code = region.flagCode.toLowerCase();
+  if (Date.now() < (flagRetryAfter.get(code) || 0)) { flag.textContent = region.code; return flag; }
+  const image = node('img', { src: `/api/v1/region-flags/${code}`, alt: '', decoding: 'async', loading: lazy ? 'lazy' : 'eager', draggable: 'false' });
+  image.addEventListener('error', () => {
+    flagRetryAfter.set(code, Date.now() + 60_000);
+    image.parentNode?.replaceChildren(region.code);
+  }, { once: true });
   flag.append(image);
   return flag;
 }
