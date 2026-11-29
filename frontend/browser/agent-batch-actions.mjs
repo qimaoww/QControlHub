@@ -112,6 +112,9 @@ export async function testAgentBatchActions(fixture) {
   body.scrollTop = 43; const scroll = body.scrollTop;
   const calls = path => testAPI.calls.filter(call => call.method === 'GET' && call.path === path).length;
   const beforePoll = calls('/agents'), beforeOverview = calls('/overview'), beforeEnrollment = calls('/enrollment-tokens');
+  const reason = row('alpha').querySelector('details.a-batch-receipt');
+  assert.ok(reason && !reason.open && reason.textContent.includes('alpha temporary failure'), '失败原因应可按需查看');
+  reason.open = true;
   const failedResults = ['alpha', 'bravo'].map(id => row(id).lastElementChild.textContent);
   testAPI.agents[0].runtime['sing-box'] = { installed: true, service_status: 'active' };
   await delay(6500);
@@ -119,6 +122,7 @@ export async function testAgentBatchActions(fixture) {
   assert.equal(calls('/overview'), beforeOverview, '轮询重复读取仪表盘');
   assert.equal(calls('/enrollment-tokens'), beforeEnrollment, '轮询重复读取接入记录');
   assert.equal(row('alpha'), firstRow, '持续刷新重建批量结果');
+  assert.ok(reason.isConnected && reason.open, '刷新收起了正在查看的失败原因');
   assert.ok(form.isConnected && choose('alpha').checked && choose('bravo').checked, '刷新丢失结果或选择');
   assert.equal(location.hash, route); assert.equal(body.scrollTop, scroll, '刷新改变滚动位置');
   for (const [index, id] of ['alpha', 'bravo'].entries()) assert.equal(row(id).lastElementChild.textContent, failedResults[index], '刷新丢失失败详情');

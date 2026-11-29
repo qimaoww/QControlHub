@@ -201,8 +201,12 @@ export function openNodeBatch(ctx, getAgents) {
       const result = row.result;
       const text = result?.task ? ({pending:'等待执行',running:'执行中',succeeded:'执行成功',failed:'执行失败',canceled:'已取消'}[result.task.status] || '已提交') : result?.error || (result ? '正在提交' : '');
       const agent = agents.find(item => item.id === row.id);
-      return [field(nodeName(ctx, agent || {id:row.id, name:row.name, region_code:''}), `batch:${row.id}`, row.selected, { type: 'checkbox', disabled: busy || Boolean(row.reason), 'aria-label': `批量操作：${row.name}`,
-        onchange(event) { row.selected = event.target.checked; controls(); } }), node('span', {className:row.reason?'a-muted':'a-batch-eligible'},row.reason || '可执行'), stack(result?.error ? notice(text, 'error') : node('span', {}, text), notice(result?.task?.error || '', 'error'), actions(
+      const error = result?.error || result?.task?.error;
+      const receipt = error
+        ? node('details',{className:'a-batch-receipt'},node('summary',{},result?.error ? '提交失败 · 查看原因' : text + ' · 查看原因'),node('p',{},error))
+        : node('span',{className:'a-batch-receipt'},text);
+      return [field(nodeName(ctx, agent || {id:row.id, name:row.name, region_code:''}), `batch:${row.id}`, row.selected, { type: 'checkbox', disabled: busy || showingResults || Boolean(row.reason), 'aria-label': `批量操作：${row.name}`,
+        onchange(event) { row.selected = event.target.checked; controls(); } }), node('span', {className:row.reason?'a-muted':'a-batch-eligible'},row.reason || '可执行'), stack(receipt,actions(
         button('重试提交', () => void ctx.mutate(null, async () => {
           if (busy || !row.result?.error) return;
           const options = { ...row.result.options };
