@@ -44,6 +44,25 @@ func TestImportSourceSelectionPinsProvenanceAndAuthorization(t *testing.T) {
 	if err != nil || claim == nil || claim.ExistingSourceID != first {
 		t.Fatalf("source did not reach Agent: %+v %v", claim, err)
 	}
+	if err := db.CompleteTask(ctx, node.ID, read.ID, core.TaskResultRequest{LeaseID: claim.LeaseID, Error: "source temporarily unavailable"}); err != nil {
+		t.Fatal(err)
+	}
+	retryPath := "/tasks/" + read.ID + "/retry"
+	heartbeat := func(visible []core.ExistingCoreSource) {
+		t.Helper()
+		err := db.Heartbeat(ctx, node.ID, core.HeartbeatRequest{Features: features, Runtime: map[core.Engine]core.RuntimeState{core.EngineXray: {Installed: true, ExistingConfigAvailable: true, ExistingSources: visible}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	heartbeat(sources[1:])
+	owner.call("POST", retryPath, nil, http.StatusConflict, nil)
+	heartbeat(sources)
+	owner.call("POST", retryPath, nil, http.StatusCreated, &read)
+	claim, err = db.ClaimTask(ctx, node.ID)
+	if err != nil || claim == nil || claim.ID != read.ID || claim.ExistingSourceID != first {
+		t.Fatalf("retry lost its source: %+v %v", claim, err)
+	}
 	dependency := core.ImportDependency{Field: "routing.rules[0].ip[0]", Source: "/srv/规则 one.dat", Resolved: "/srv/archive/规则 one.dat", Destination: "/usr/local/lib/qagent/cores/imports/digest/file.dat", Kind: "input"}
 	content := `{"inbounds":[{"protocol":"http","port":21002}],"outbounds":[{"protocol":"freedom"}],"opaque":{"large":9007199254740995}}`
 	digest := strings.Repeat("d", 64)

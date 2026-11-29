@@ -38,7 +38,7 @@ func TestSharedProcessQuota(t *testing.T) {
 	if err := m.collectLocked(ctx, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := sharedTrafficUsed(m.records, a.Policy.SharedQuota.ID); got != 95 || a.Blocked {
+	if got := sharedTrafficTotals(m.records)[a.Policy.SharedQuota.ID]; got != 95 || a.Blocked {
 		t.Fatalf("pending share bytes %d, blocked %v", got, a.Blocked)
 	}
 	for i := range policies[:2] {
@@ -233,7 +233,7 @@ add rule inet hostpolicy after udp dport %d ct mark != 42 drop
 	send(false, false)
 	send(true, false)
 	expected := uint64(2 * (overhead + len("qch-process")))
-	if got := sharedTrafficUsed(m.records, share); got != expected {
+	if got := sharedTrafficTotals(m.records)[share]; got != expected {
 		t.Fatalf("process IP bytes %d, want %d", got, expected)
 	}
 	addr := net.JoinHostPort(host, fmt.Sprint(policies[0].Port))
@@ -266,7 +266,7 @@ add rule inet hostpolicy after udp dport %d ct mark != 42 drop
 	}
 	send(true, true)
 	send(false, false)
-	if got := sharedTrafficUsed(m.records, share); got != 2*expected {
+	if got := sharedTrafficTotals(m.records)[share]; got != 2*expected {
 		t.Fatalf("drop changed bill: %d", got)
 	}
 }

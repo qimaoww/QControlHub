@@ -382,7 +382,7 @@ func (s *Server) recordAudit(request *http.Request, action, target, detail strin
 		return
 	}
 	entry := s.auditEntry(request, action, target, detail)
-	if store.HasRequestTransaction(request.Context()) {
+	if store.UsesSingleConnection(request.Context()) {
 		_ = s.writeAudit(request.Context(), entry)
 		return
 	}

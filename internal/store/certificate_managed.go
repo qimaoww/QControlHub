@@ -359,12 +359,23 @@ func (s *Store) ImportManagedCertificate(ctx context.Context, agentID string, re
 }
 
 func (s *Store) ManagedCertificateSources(ctx context.Context) ([]core.ManagedCertificateSource, error) {
+	return s.managedCertificateSources(ctx, "")
+}
+
+func (s *Store) managedCertificateSources(ctx context.Context, certificateID string) ([]core.ManagedCertificateSource, error) {
+	args := []any{certificateActor(ctx)}
+	filter := ""
+	if certificateID != "" {
+		args = append(args, certificateID)
+		filter = " AND s.certificate_id=$2"
+	}
+
 	rows, err := s.pool.Query(ctx, `SELECT s.id,s.agent_id,a.name,s.config_id,s.task_id,s.engine,s.share_id,s.domain,COALESCE(s.certificate_id,''),
  CASE WHEN s.status IN ('paused','detached','deleted') THEN s.status WHEN a.revoked_at IS NOT NULL OR NOT s.present THEN 'unverified'
  WHEN s.source_kind='node' AND ((s.share_id='' AND a.owner_id<>s.owner_id) OR (s.share_id<>'' AND NOT EXISTS(SELECT 1 FROM agent_shares sh WHERE sh.id=s.share_id AND sh.agent_id=s.agent_id AND sh.user_id=s.owner_id AND sh.enabled AND sh.status='accepted' AND s.engine=ANY(sh.engines)))) THEN 'unverified'
  WHEN s.source_kind='node' AND NOT a.features @> '"managed-node-certificates-v1"'::jsonb THEN 'unsupported'
  WHEN COALESCE(a.last_seen<now()-interval '1 minute',true) THEN 'offline' ELSE s.status END,CASE WHEN NOT s.present THEN '来源部署关系尚未确认或共享权限已变更；保留现有证书，停止导入新版本' ELSE s.error END,s.last_synced,s.source_kind
- FROM managed_certificate_sources s JOIN agents a ON a.id=s.agent_id WHERE s.owner_id=$1 ORDER BY a.name,s.domain`, certificateActor(ctx))
+ FROM managed_certificate_sources s JOIN agents a ON a.id=s.agent_id WHERE s.owner_id=$1`+filter+` ORDER BY a.name,s.domain,s.id`, args...)
 	if err != nil {
 		return nil, err
 	}

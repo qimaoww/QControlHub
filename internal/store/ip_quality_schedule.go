@@ -135,7 +135,7 @@ func (s *Store) queueIPQualityCheck(ctx context.Context, agentID, ownerID string
 		admin, authorized = role == core.RoleAdmin, err == nil && !disabled
 	}
 	scoped := WithConfigScope(ctx, ownerID, admin)
-	if keyContext, keyErr := s.apiKeyWorkContext(scoped, "ip-quality-schedule", agentID); keyErr != nil {
+	if keyContext, keyErr := apiKeyWorkContext(scoped, tx, "ip-quality-schedule", agentID); keyErr != nil {
 		if !errors.Is(keyErr, ErrForbidden) {
 			return keyErr
 		}

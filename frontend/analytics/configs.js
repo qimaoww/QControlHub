@@ -141,7 +141,7 @@ export async function archivePage(ctx) {
     const box = ctx.dialog(`${config.name} · 保存历史`, content, { wide: true });
     const local = dialogContext(ctx, box);
     let previewRead;
-    const recordsRead = readRegion(local, '配置历史', signal => local.api(`/configs/${pathID(config.id)}/revisions?limit=100`, { signal }), records => {
+    const recordsRead = readRegion(local, '配置历史', signal => local.api(`/configs/${pathID(config.id)}/revisions?limit=100&view=summary`, { signal }), records => {
       recordsView.updateRows(list(records).map(record => [
         date(record.updated_at), record.name, record.version === config.version ? badge('当前') : muted('历史档案'),
         button('预览', () => {

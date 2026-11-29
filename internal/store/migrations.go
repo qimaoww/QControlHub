@@ -313,6 +313,16 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("migrate proxy type authorizations: %w", err)
 		}
 	}
+	if appliedVersion < 110 {
+		// Revisit sessions whose deleted participant was cleaned by an older panel.
+		if _, err := tx.Exec(ctx, `INSERT INTO agent_deletion_jobs(agent_id)
+			SELECT DISTINCT a.id FROM network_diagnostic_sessions d
+			JOIN agents a ON a.id IN (d.node1,d.node2)
+			WHERE a.revoked_at IS NOT NULL AND d.state IN ('preparing','running','stopping','cleanup_pending')
+			ON CONFLICT DO NOTHING`); err != nil {
+			return fmt.Errorf("queue orphaned diagnostic cleanup: %w", err)
+		}
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO qcontrolhub_schema_migrations (version) VALUES ($1)`, currentSchemaVersion); err != nil {
 		return fmt.Errorf("record schema migration version: %w", err)
 	}
@@ -320,12 +330,5 @@ func (s *Store) migrate(ctx context.Context) error {
 		return fmt.Errorf("commit schema migration: %w", err)
 	}
 	slog.Info("PostgreSQL schema migration committed", "from_version", appliedVersion, "to_version", currentSchemaVersion, "elapsed", time.Since(started))
-	// The log table is partitioned by receive day and needs a partition for
-	// today before the first upload arrives, so this runs once the migration
-	// committed. Creating the partitions inside the transaction would be fine
-	// too, but keeping it outside lets the maintenance loop reuse the same path.
-	if err := s.EnsureCoreLogPartitions(ctx, time.Now().UTC()); err != nil {
-		return fmt.Errorf("prepare core log partitions: %w", err)
-	}
 	return nil
 }

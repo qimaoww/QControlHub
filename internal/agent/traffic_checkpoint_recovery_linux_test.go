@@ -322,3 +322,35 @@ func TestTrafficManagerKernelTableWipeAndCrossPeriodRolloverRecovery(t *testing.
 		t.Fatalf("after period rollover across reboot/wipe = %+v; want baseline=0, rx=0, blocked=false, periodStart=%v", rolled, p1End)
 	}
 }
+
+func TestLargeTrafficSnapshotRetainsEveryPolicyAcrossRestart(t *testing.T) {
+	manager, backend, now, policy := newAccuracyTrafficManager(t)
+	policies := make([]core.PortTrafficPolicy, core.LegacyTrafficPorts+1)
+	for i := range policies {
+		policies[i] = policy
+		policies[i].ID = fmt.Sprintf("trf_%016x", i)
+		policies[i].Port = 20000 + i
+	}
+	if err := manager.SetPolicies(t.Context(), policies, policy.AgentID); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range policies {
+		r := manager.records[p.ID]
+		backend.counters[trafficCounterName(r, "in", "tcp")] = uint64(p.Port)
+	}
+	*now = now.Add(time.Second)
+	collectTrafficLockedForTest(t, manager, false)
+	restarted := NewTrafficManager(manager.statePath)
+	restarted.backend = backend
+	restarted.now = manager.now
+	collectTrafficLockedForTest(t, restarted, false)
+	snapshot := restarted.Snapshot()
+	if len(snapshot) != len(policies) {
+		t.Fatalf("restored %d policies, want %d", len(snapshot), len(policies))
+	}
+	for i, p := range policies {
+		if got := snapshot[i]; got.PolicyID != p.ID || got.UsedBytes != uint64(p.Port) || !got.EnforcementAvailable {
+			t.Fatalf("restored policy at port %d: %+v", p.Port, got)
+		}
+	}
+}

@@ -68,6 +68,8 @@ type TaskResultEnvelope struct {
 }
 
 type WireMessage struct {
+	TrafficOffset             int                        `json:"traffic_offset,omitempty"`
+	TrafficTotal              int                        `json:"traffic_total,omitempty"`
 	TLSRecovery               *TLSMigrationResult        `json:"tls_recovery,omitempty"`
 	TLSProgress               *TLSMigrationProgress      `json:"tls_progress,omitempty"`
 	Diagnostics               []DiagnosticCommand        `json:"diagnostics,omitempty"`

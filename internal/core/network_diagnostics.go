@@ -173,14 +173,16 @@ type DiagnosticResult struct {
 	At       time.Time       `json:"at"`
 }
 type DiagnosticSession struct {
-	ByteLimit int64                       `json:"byte_limit,omitempty"`
-	ID        string                      `json:"id"`
-	OwnerID   string                      `json:"owner_id"`
-	Request   DiagnosticRequest           `json:"request"`
-	State     string                      `json:"state"`
-	Results   map[string]DiagnosticResult `json:"results"`
-	CreatedAt time.Time                   `json:"created_at"`
-	Deadline  time.Time                   `json:"deadline"`
+	ClientDispatched bool                        `json:"client_dispatched,omitempty"`
+	RevokedAgents    []string                    `json:"revoked_agents,omitempty"`
+	ByteLimit        int64                       `json:"byte_limit,omitempty"`
+	ID               string                      `json:"id"`
+	OwnerID          string                      `json:"owner_id"`
+	Request          DiagnosticRequest           `json:"request"`
+	State            string                      `json:"state"`
+	Results          map[string]DiagnosticResult `json:"results"`
+	CreatedAt        time.Time                   `json:"created_at"`
+	Deadline         time.Time                   `json:"deadline"`
 }
 
 func (r DiagnosticResult) Terminal() bool {

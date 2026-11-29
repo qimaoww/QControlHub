@@ -274,7 +274,7 @@ func (s *Store) CompleteTask(ctx context.Context, agentID, taskID string, result
 	if (action == core.ActionReadConfig || action == core.ActionReadManagedConfig) && status == core.TaskSucceeded {
 		if _, err := tx.Exec(ctx, `
 			UPDATE tasks SET config_content=NULL
-			WHERE agent_id=$1 AND engine=$2 AND action=$3 AND id<>$4 AND config_content IS NOT NULL
+			WHERE agent_id=$1 AND engine=$2 AND action=$3 AND status='succeeded' AND id<>$4 AND config_content IS NOT NULL
 			AND shared_instance=$5 AND shared_traffic_id=$6`,
 			agentID, engine, action, taskID, shared, shareID); err != nil {
 			return err

@@ -146,8 +146,5 @@ func (s *Store) prepareTLSFrontendPortsTx(ctx context.Context, tx pgx.Tx, task *
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM agent_share_ports WHERE agent_id=$1`, task.AgentID).Scan(&total); err != nil {
 		return err
 	}
-	if total > 256 {
-		return fmt.Errorf("%w: an Agent supports at most 256 reserved shared ports", ErrConflict)
-	}
-	return nil
+	return checkTrafficCount(ctx, tx, task.AgentID, total)
 }

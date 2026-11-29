@@ -11,6 +11,7 @@ import (
 // inside an API Key mutation. Authorization is rechecked before the outer
 // commit, so rejected or concurrently revoked writes cannot partially persist.
 type requestTransactionKey struct{}
+type sessionConnectionKey struct{}
 type requestPool struct{ *pgxpool.Pool }
 type storePool interface {
 	Begin(context.Context) (pgx.Tx, error)
@@ -26,41 +27,47 @@ type storePool interface {
 	Stat() *pgxpool.Stat
 }
 
-func (p *requestPool) Begin(ctx context.Context) (pgx.Tx, error) {
+// A session advisory lock and the operations it protects share one connection.
+// API-key transactions take precedence and continue to nest via savepoints.
+type requestExecutor interface {
+	storeExecutor
+	Begin(context.Context) (pgx.Tx, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
+}
+
+func (p *requestPool) executor(ctx context.Context) requestExecutor {
 	if tx, ok := ctx.Value(requestTransactionKey{}).(pgx.Tx); ok {
-		return tx.Begin(ctx)
+		return tx
 	}
-	return p.Pool.Begin(ctx)
+	if conn, ok := ctx.Value(sessionConnectionKey{}).(*pgxpool.Conn); ok {
+		return conn
+	}
+	return p.Pool
+}
+func (p *requestPool) Begin(ctx context.Context) (pgx.Tx, error) {
+	return p.executor(ctx).Begin(ctx)
 }
 func (p *requestPool) BeginTx(ctx context.Context, o pgx.TxOptions) (pgx.Tx, error) {
 	if tx, ok := ctx.Value(requestTransactionKey{}).(pgx.Tx); ok {
 		return tx.Begin(ctx)
 	}
+	if conn, ok := ctx.Value(sessionConnectionKey{}).(*pgxpool.Conn); ok {
+		return conn.BeginTx(ctx, o)
+	}
 	return p.Pool.BeginTx(ctx, o)
 }
 func (p *requestPool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	if tx, ok := ctx.Value(requestTransactionKey{}).(pgx.Tx); ok {
-		return tx.Exec(ctx, sql, args...)
-	}
-	return p.Pool.Exec(ctx, sql, args...)
+	return p.executor(ctx).Exec(ctx, sql, args...)
 }
 func (p *requestPool) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if tx, ok := ctx.Value(requestTransactionKey{}).(pgx.Tx); ok {
-		return tx.Query(ctx, sql, args...)
-	}
-	return p.Pool.Query(ctx, sql, args...)
+	return p.executor(ctx).Query(ctx, sql, args...)
 }
 func (p *requestPool) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if tx, ok := ctx.Value(requestTransactionKey{}).(pgx.Tx); ok {
-		return tx.QueryRow(ctx, sql, args...)
-	}
-	return p.Pool.QueryRow(ctx, sql, args...)
+	return p.executor(ctx).QueryRow(ctx, sql, args...)
 }
 func (p *requestPool) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	if tx, ok := ctx.Value(requestTransactionKey{}).(pgx.Tx); ok {
-		return tx.SendBatch(ctx, b)
-	}
-	return p.Pool.SendBatch(ctx, b)
+	return p.executor(ctx).SendBatch(ctx, b)
 }
 
 // WithoutRequestTransaction is used for post-commit audit and last-use writes.
@@ -71,6 +78,12 @@ func WithoutRequestTransaction(ctx context.Context) context.Context {
 func HasRequestTransaction(ctx context.Context) bool {
 	_, ok := ctx.Value(requestTransactionKey{}).(pgx.Tx)
 	return ok
+}
+
+// UsesSingleConnection reports whether sibling DB operations must run sequentially.
+func UsesSingleConnection(ctx context.Context) bool {
+	_, pinned := ctx.Value(sessionConnectionKey{}).(*pgxpool.Conn)
+	return pinned || HasRequestTransaction(ctx)
 }
 
 type requestCommitCallbacksKey struct{}

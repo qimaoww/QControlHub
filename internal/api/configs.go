@@ -167,7 +167,12 @@ func (s *Server) listConfigRevisions(w http.ResponseWriter, request *http.Reques
 		}
 		limit = parsed
 	}
-	revisions, err := s.store.ListConfigRevisions(request.Context(), request.PathValue("id"), limit)
+	view := request.URL.Query().Get("view")
+	if view != "" && view != "summary" {
+		writeError(w, http.StatusBadRequest, "view must be summary or omitted")
+		return
+	}
+	revisions, err := s.store.ListConfigRevisionPage(request.Context(), request.PathValue("id"), limit, view != "summary")
 	if err != nil {
 		writeStoreError(w, err)
 		return

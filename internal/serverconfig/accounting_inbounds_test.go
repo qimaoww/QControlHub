@@ -178,3 +178,24 @@ func TestAccountingRejectsOversizedExpandedImport(t *testing.T) {
 		t.Fatalf("expanded import exceeded the save limit without rejection: %v", err)
 	}
 }
+
+func TestAccountingExpandsLargeStaticRange(t *testing.T) {
+	content := `{"inbounds":[{"tag":"range","port":"21000-21256","protocol":"http"}],"outbounds":[{"protocol":"freedom","tag":"direct"}]}`
+	plan, err := PrepareIndependentEgress(core.EngineXray, content)
+	if err != nil || len(plan.Ports) != 257 {
+		t.Fatalf("large static range: %d ports, %v", len(plan.Ports), err)
+	}
+}
+
+func TestAccountingOutputBudgetAtSaveLimit(t *testing.T) {
+	var size accountingOutputSize
+	if err := size.add(core.MaxConfigBytes - 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := size.addJSON(map[string]any{}); err != nil {
+		t.Fatalf("exact size rejected: %v", err)
+	}
+	if err := size.add(1); err == nil {
+		t.Fatal("accepted generated output above the save limit")
+	}
+}

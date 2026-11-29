@@ -79,8 +79,15 @@ func (s *Store) RetryTask(ctx context.Context, id string) (core.Task, error) {
 		return s.createConfigImport(ctx, previous.AgentID, previous.Engine, ConfigImportRequest{}, id)
 	}
 	var transition bool
-	if err := s.pool.QueryRow(ctx, `SELECT capability_transition FROM tasks WHERE id=$1`, id).Scan(&transition); err != nil {
+	var sourceID *string
+	if err := s.pool.QueryRow(ctx, `SELECT capability_transition,existing_source_id FROM tasks WHERE id=$1`, id).Scan(&transition, &sourceID); err != nil {
 		return core.Task{}, err
+	}
+	if previous.Action == core.ActionReadConfig && !previous.SharedInstance {
+		if sourceID == nil {
+			return core.Task{}, fmt.Errorf("%w: 历史任务缺少来源记录，请重新选择系统服务", ErrConflict)
+		}
+		previous.ExistingSourceID = *sourceID
 	}
 	shareID, err := sharedTaskRetryOwner(ctx, s.pool, previous)
 	if err != nil {
@@ -116,14 +123,14 @@ func (s *Store) RetryTask(ctx context.Context, id string) (core.Task, error) {
 	defer tx.Rollback(ctx)
 	task, err := s.createTaskTx(ctx, tx, core.TaskRequest{
 		InstallIfMissing: previous.InstallIfMissing, ExpectedConfigVersion: expectedVersion,
-		TCPSettings: previous.TCPSettings,
-		AgentID:     previous.AgentID, Action: previous.Action, Engine: previous.Engine,
+		TCPSettings: previous.TCPSettings, ExistingSourceID: previous.ExistingSourceID,
+		AgentID: previous.AgentID, Action: previous.Action, Engine: previous.Engine,
 		ConfigID: configID, CoreVersion: previous.CoreVersion, CoreSource: previous.CoreSource,
 	}, 0)
 	if err != nil {
 		return core.Task{}, err
 	}
-	if previous.SharedInstance && (!task.SharedInstance || task.SharedTrafficID != shareID) {
+	if previous.SharedInstance != task.SharedInstance || (previous.SharedInstance && task.SharedTrafficID != shareID) {
 		return core.Task{}, fmt.Errorf("%w: 共享实例已变化，请从本人配置重新提交操作", ErrConflict)
 	}
 	if err := tx.Commit(ctx); err != nil {

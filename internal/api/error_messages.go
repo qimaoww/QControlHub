@@ -265,6 +265,7 @@ var errorMessages = map[string]string{
 	"agent_id is required":                                              "请先选择节点。",
 	"configuration engine does not match the URL":                       "配置内核与请求地址不一致，请重新选择内核。",
 	"revision limit must be between 1 and 100":                          "历史版本查询数量必须在 1 到 100 之间。",
+	"view must be summary or omitted":                                   "历史版本视图参数只支持 summary，也可以省略。",
 	"revision version must be positive":                                 "历史版本号必须是正整数。",
 	"expected_version must be positive":                                 "预期配置版本号必须是正整数，请刷新配置后重试。",
 	"limit must be a positive integer":                                  "查询数量必须是正整数。",

@@ -136,7 +136,9 @@ func (s *Store) createConfigImport(ctx context.Context, agentID string, engine c
 		return core.Task{}, fmt.Errorf("%w: 同一托管目标已有任务，请完成后再确认迁移", ErrConflict)
 	}
 	task := core.Task{AgentID: agentID, Engine: engine, Action: core.ActionImportExisting, Status: core.TaskPending, CreatedAt: time.Now().UTC(), ConfigContent: plan.Content}
-	if err = s.checkTaskPortUseTx(ctx, tx, &task, true); err != nil {
+	candidate := task
+	candidate.ConfigID = id
+	if err = s.checkTaskPortUseTx(ctx, tx, &candidate, true); err != nil {
 		return core.Task{}, err
 	}
 	task.ID, err = core.NewID("tsk")

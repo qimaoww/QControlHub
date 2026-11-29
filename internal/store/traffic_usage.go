@@ -14,7 +14,7 @@ import (
 )
 
 func (s *Store) UpdatePortTrafficUsage(ctx context.Context, agentID string, usages []core.PortTrafficUsage, reportedAt time.Time) error {
-	if len(usages) > 256 {
+	if len(usages) > core.MaxTrafficPorts {
 		return fmt.Errorf("%w: too many traffic usage records", ErrInvalid)
 	}
 	if len(usages) == 0 {

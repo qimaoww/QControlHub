@@ -71,6 +71,9 @@ type clientAccessSnapshot struct {
 func loadClientAccessSnapshot(ctx context.Context, source clientAccessDataSource) (clientAccessSnapshot, error) {
 	var snapshot clientAccessSnapshot
 	group, groupContext := errgroup.WithContext(ctx)
+	if store.UsesSingleConnection(ctx) {
+		group.SetLimit(1)
+	}
 	group.Go(func() error {
 		var err error
 		snapshot.agents, err = source.ListAgents(groupContext)

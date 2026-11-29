@@ -455,6 +455,10 @@ func summarize(name string) string {
 func querySchema(path, key string) object {
 	s := object{"type": "string"}
 	switch key {
+	case "view":
+		if strings.HasSuffix(path, "/revisions") {
+			s["enum"] = []string{"summary"}
+		}
 	case "limit":
 		s = object{"type": "integer", "minimum": 1}
 		if path == "/api/v1/tasks" {
@@ -514,6 +518,9 @@ func querySchema(path, key string) object {
 	return s
 }
 func queryDescription(path, key string) string {
+	if key == "view" && strings.HasSuffix(path, "/revisions") {
+		return "summary 返回档案元数据，content 为空字符串。省略时返回完整正文。"
+	}
 	if key == "wireguard_client" {
 		return "选择此入站内的 WireGuard 客户端公钥（标准 Base64，按 URL 编码），仅导出该设备的配置。"
 	}

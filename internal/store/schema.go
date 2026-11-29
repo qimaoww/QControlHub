@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 109
+const currentSchemaVersion = 110
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -1253,6 +1253,8 @@ ALTER TABLE panel_settings DROP COLUMN IF EXISTS komari_url;
 ALTER TABLE panel_settings DROP COLUMN IF EXISTS komari_api_key;
 UPDATE agents SET labels=labels - 'komari_uuid' WHERE labels ? 'komari_uuid';
 
+-- NULL marks legacy reads for which an explicit source can no longer be proven.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS existing_source_id text;
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS notification_failure_attempt integer NOT NULL DEFAULT -1;
 CREATE INDEX IF NOT EXISTS notification_failed_tasks ON tasks(finished_at,id) WHERE status='failed' AND notification_failure_attempt<attempt;
 -- Notification source journal, per-user rule state and a durable bounded outbox.

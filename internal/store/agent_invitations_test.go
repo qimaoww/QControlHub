@@ -320,7 +320,7 @@ func TestAgentInvitationEditsAndResponsesPreserveTrafficLockOrder(t *testing.T) 
 	}
 	defer tx.Rollback(ctx)
 	for _, share := range sharing.Shares {
-		if err := bindSharedTrafficPortsTx(ctx, tx, share.ID, agent.ID, []core.PortTrafficEndpoint{
+		if err := db.bindSharedTrafficPortsTx(ctx, tx, share.ID, agent.ID, []core.PortTrafficEndpoint{
 			{Engine: core.EngineMihomo, Port: share.Ports[0], Name: share.Username, Protocol: core.TrafficProtocolBoth},
 		}); err != nil {
 			t.Fatal(err)
