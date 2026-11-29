@@ -210,7 +210,7 @@ export function createAnalyticsMotion(scope) {
   function hideTip() {
     scope.clearTimer(tipTimer);
     if (tooltipOwner) {
-      tooltipOwner.setAttribute('title', tooltipOwner.dataset.aMotionTitle || "");
+      if (!tooltipOwner.hasAttribute('data-overflow-title')) tooltipOwner.setAttribute('title', tooltipOwner.dataset.aMotionTitle || "");
       delete tooltipOwner.dataset.aMotionTitle;
       if (tooltipOwner.dataset.aMotionDescription === "true") tooltipOwner.removeAttribute("aria-description");
       delete tooltipOwner.dataset.aMotionDescription;
@@ -220,13 +220,19 @@ export function createAnalyticsMotion(scope) {
   }
   function showTip(owner) {
     hideTip();
-    const text = owner?.getAttribute("title");
+    const overflowTitle = owner?.getAttribute("data-overflow-title");
+    if (overflowTitle != null) {
+      const measured = owner.querySelector('[data-overflow-text]');
+      if (!measured || measured.scrollWidth <= measured.clientWidth) return;
+    }
+    const text = overflowTitle ?? owner?.getAttribute("title");
     if (!text || !owner.isConnected || owner.closest('[hidden],[inert]')) return;
     const modal = document.querySelector('dialog:modal');
     if (modal && !modal.contains(owner)) return;
     tooltipOwner = owner; owner.dataset.aMotionTitle = text; owner.removeAttribute("title");
     if (!owner.hasAttribute("aria-description")) { owner.setAttribute("aria-description", text); owner.dataset.aMotionDescription = "true"; }
     tooltip = document.createElement("div"); tooltip.className = "a-tooltip";
+    tooltip.toggleAttribute('data-overflow-tip', overflowTitle != null);
     tooltip.setAttribute("role", "tooltip"); tooltip.setAttribute("popover", "manual"); tooltip.textContent = text;
     document.body.append(tooltip);
     try { tooltip.showPopover(); } catch { hideTip(); return; }
@@ -259,11 +265,11 @@ export function createAnalyticsMotion(scope) {
   }, { capture: true });
   scope.listen(document, "pointerover", event => {
     if (event.pointerType === "touch") return;
-    const owner = event.target.closest?.('[title]');
+    const owner = event.target.closest?.('[title],[data-overflow-title]');
     if (owner) { scope.clearTimer(tipTimer); tipTimer = scope.timer(() => showTip(owner), 240); }
   });
   scope.listen(document, "focusin", event => {
-    const owner = event.target.closest?.('[title]');
+    const owner = event.target.closest?.('[title],[data-overflow-title]');
     if (owner) { scope.clearTimer(tipTimer); tipTimer = scope.timer(() => showTip(owner), 100); }
   });
   for (const event of ["pointerout", "focusout", "pointerdown", "keydown"])
@@ -313,6 +319,7 @@ export function createAnalyticsMotion(scope) {
   });
   const observer = new MutationObserver(records => {
     if (tooltipOwner && !tooltipOwner.isConnected) hideTip();
+    if (tooltipOwner?.hasAttribute('data-overflow-title') && tooltipOwner.dataset.overflowTitle !== tooltip.textContent) hideTip();
     if (tooltipOwner?.hasAttribute('title')) {
       const text = tooltipOwner.getAttribute('title');
       tooltipOwner.dataset.aMotionTitle = text; tooltipOwner.removeAttribute('title');

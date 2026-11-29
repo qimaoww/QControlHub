@@ -63,11 +63,113 @@ export function nodeName(ctx, agent) {
   return node('span', { className: 'a-probe-name' }, nodeRegionFlag(ctx, agent), node('strong', {}, agent.name));
 }
 
+function regionOptions(codes) {
+  const common = ['CN', 'HK', 'MO', 'TW', 'SG', 'JP', 'US', 'GB', 'DE', 'FR', 'KR', 'CA', 'AU', 'NL', 'IN'];
+  const rank = code => common.indexOf(code) < 0 ? common.length : common.indexOf(code);
+  const english = globalThis.Intl?.DisplayNames ? new Intl.DisplayNames(['en'], { type: 'region' }) : null;
+  return codes.map(geoRegionDetails).filter(Boolean).map(region => ({ ...region, english: english?.of(region.code) || region.code }))
+    .sort((left, right) => rank(left.code) - rank(right.code) || left.name.localeCompare(right.name, 'zh-CN'));
+}
+
+async function saveRegion(ctx,agent,countryCode,signal) {
+  const saved=await ctx.api(`/agents/${pathID(agent.id)}/region`,{method:'PUT',body:{country_code:countryCode},signal});
+  if (ctx.current()) for (const key of ctx.state.data.agentRegions?.keys() || []) {
+    if (JSON.parse(key)[0]===agent.id) ctx.state.data.agentRegions.delete(key);
+  }
+  return saved;
+}
+
+export function nodeRegionFields(ctx,agent,available,signal) {
+  const mode=field('国家／地区','region_mode','auto',{options:[['auto','自动识别'],['manual','手动指定']]});
+  const search=field('搜索国家／地区','region_search','',{type:'search',placeholder:'中文、英文或地区代码'});
+  const select=mode.querySelector('select'), input=search.querySelector('input');
+  const choices=node('div',{className:'ns-region-options','aria-label':'可选国家／地区'});
+  const current=node('div',{className:'ns-region-current'});
+  const change=button('更改地区',()=>setPicker(manual.hidden),{'aria-controls':'ns-region-picker'});
+  const retry=button('重新读取地区',()=>void load());
+  const feedback=notice('');
+  const manual=node('div',{id:'ns-region-picker',className:'ns-region-picker'},search,choices,feedback,retry);
+  const view=node('div',{className:'ns-region'},mode,node('div',{className:'ns-region-selection'},current,change),manual);
+  let baseline,selected,regions,loading=false;
+  const dirty=()=>select.value!==(baseline?'manual':'auto') || select.value==='manual' && selected!==baseline;
+  function showCurrent() {
+    const awaitingDetection = select.value === 'auto' && Boolean(baseline);
+    const r=geoRegionDetails(select.value==='manual'?selected:awaitingDetection?'':agent.region_code);
+    const value=r?.code || '';
+    const key=select.value+'-'+value+'-'+awaitingDetection;
+    if(current.dataset.value!==key){
+      current.dataset.value=key;
+      current.replaceChildren(regionFlag(r),r?r.name:awaitingDetection?'保存后自动识别':select.value==='auto'?'暂无识别结果':'请选择地区');
+    }
+  }
+  function drawOptions() {
+    const q=input.value.trim().toLowerCase();
+    const hits=(regions || []).filter(r=>[r.name,r.english,r.code].some(v=>v.toLowerCase().includes(q)));
+    choices.replaceChildren(...hits.map(r=>button([regionFlag(r,true),r.name,muted(r.code)],()=>{
+      selected=r.code;
+      for(const b of choices.children)b.setAttribute('aria-pressed',String(b.dataset.regionChoice===selected));
+      setPicker(false);change.focus();showCurrent();view.dispatchEvent(new Event('change',{bubbles:true}));
+    },{'data-region-choice':r.code,'aria-pressed':String(selected===r.code)})));
+    if(regions && !hits.length)choices.append(muted('没有匹配的国家／地区'));
+  }
+  async function load() {
+    if(regions || loading || !available())return;
+    loading=true;retry.hidden=true;feedback.textContent='正在读取地区…';
+    try{
+      const codes=list(await ctx.api('/regions',{signal}));
+      if(!available())return;
+      regions=regionOptions(codes);feedback.textContent='';drawOptions();
+    } catch(error){
+      if(!signal.aborted && available()){feedback.textContent=error.message;retry.hidden=false;}
+    } finally{loading=false;}
+  }
+  function setPicker(open) {
+    manual.hidden = !open;
+    change.setAttribute('aria-expanded', String(open));
+    change.textContent = open ? '收起' : '更改地区';
+    if (open) {
+      input.value = '';
+      if (regions) drawOptions();
+      else void load();
+      input.focus({ preventScroll: true });
+    }
+  }
+  function modeChanged(open = true) {
+    change.hidden = select.value !== 'manual';
+    if (!change.hidden && !selected) selected = geoRegionDetails(agent.region_code)?.code || '';
+    setPicker(!change.hidden && open);
+    showCurrent();
+  }
+  function reset() {
+    baseline=geoRegionDetails(agent.labels?.region_code)?.code || '';
+    selected=baseline;select.value=baseline?'manual':'auto';input.value='';
+    modeChanged(false);
+  }
+  function update() {
+    if(!dirty() && baseline!==(geoRegionDetails(agent.labels?.region_code)?.code || ''))reset();
+    else showCurrent();
+  }
+  async function save() {
+    if(!dirty() || !available())return;
+    if(select.value==='manual' && !regions?.some(r=>r.code===selected))throw new Error('请选择已加载的国家／地区');
+    const saved=await saveRegion(ctx,agent,select.value==='manual'?selected:'',signal);
+    if(!available())return;
+    agent.labels={...agent.labels};
+    if(saved.country_code)agent.labels.region_code=saved.country_code;
+    else {delete agent.labels.region_code;agent.region_code='';}
+    reset();
+  }
+  select.addEventListener('change',modeChanged);input.addEventListener('input',drawOptions);
+  input.addEventListener('keydown',e=>{if(e.key==='Enter')e.preventDefault();});
+  retry.hidden=true;queueMicrotask(()=>{if(available())reset();});
+  return {view,save,dirty,reset,update};
+}
+
 export function nodeRegion(ctx, agent, onSaved) {
   const search = field('搜索国家／地区', 'region_search', '', { type: 'search', placeholder: '中文、英文名称或代码', autocomplete: 'off' });
   const choices = node('div', { className: 'a-region-options', role: 'group', 'aria-label': '国家／地区' });
   const feedback = notice(''), selectedText = node('div', { className: 'a-actions a-muted' });
-  const automatic = button('自动识别', () => select(''), { 'aria-pressed': 'false' });
+  const automatic = button('恢复自动识别', () => select(''), { 'aria-pressed': 'false' });
   const retry = button('重试加载', () => void load()); retry.hidden = true;
   const initial = geoRegionDetails(agent.labels?.region_code)?.code || '';
   let selected = initial, regions = [], loading = true, changed = false;
@@ -75,9 +177,8 @@ export function nodeRegion(ctx, agent, onSaved) {
   const signal = AbortSignal.any([ctx.signal, controller.signal]);
   const form = ctx.form([actions(automatic, selectedText), search, choices, feedback, actions(retry)], '保存国家／地区', async () => {
     if (loading || (selected && !regions.some(region => region.code === selected))) throw new Error('请选择可用的国家／地区。');
-    const saved = await ctx.api(`/agents/${pathID(agent.id)}/region`, { method: 'PUT', body: { country_code: selected }, signal });
+    const saved = await saveRegion(ctx,agent,selected,signal);
     if (!ctx.current() || !box.open) return;
-    for (const key of ctx.state.data.agentRegions?.keys() || []) if (JSON.parse(key)[0] === agent.id) ctx.state.data.agentRegions.delete(key);
     await onSaved(saved.country_code || '');
     if (!ctx.current() || !box.open) return;
     changed = false; ctx.setDirty(false); box.close(); ctx.announce(saved.country_code ? '国家／地区已保存' : '已恢复自动识别');
@@ -108,11 +209,7 @@ export function nodeRegion(ctx, agent, onSaved) {
     try {
       const codes = list(await ctx.api('/regions', { signal }));
       if (!ctx.current() || !box.open) return;
-      const common = ['CN', 'HK', 'MO', 'TW', 'SG', 'JP', 'US', 'GB', 'DE', 'FR', 'KR', 'CA', 'AU', 'NL', 'IN'];
-      const rank = code => common.indexOf(code) < 0 ? common.length : common.indexOf(code);
-      const english = globalThis.Intl?.DisplayNames ? new Intl.DisplayNames(['en'], { type: 'region' }) : null;
-      regions = codes.map(geoRegionDetails).filter(Boolean).map(region => ({ ...region, english: english?.of(region.code) || region.code }))
-        .sort((left, right) => rank(left.code) - rank(right.code) || left.name.localeCompare(right.name, 'zh-CN'));
+      regions = regionOptions(codes);
       loading = false; draw(); select(selected); submit.disabled = !regions.length;
     } catch (error) {
       if (!ctx.current() || !box.open || error.name === 'AbortError') return;

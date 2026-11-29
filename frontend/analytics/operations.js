@@ -1,3 +1,4 @@
+import { binaryBytes } from "./node-telemetry.js";
 import { nodeName } from './node-region.js';
 import { panelDefaults, panelSettingOptions, taskFilterActions } from "../modules/runtime-defaults.js";
 import { createPoller } from "../modules/poller.js";
@@ -703,15 +704,31 @@ export async function tasksPage(ctx) {
 
 export async function quotaPage(ctx) {
   const invitations = quotaInvitations(ctx);
-  const managedTable = table(["节点", "状态", "操作"], [], { label: "可管理的共享 Agent", rowKey: row => row[2].dataset.sharingAgent });
-  const management = section("共享 Agent 设置", managedTable);
+  const managedTable = table(["节点", "状态", "已授权用户", "已分配内核", "已用共享流量", "操作"], [], { label: "可管理的共享 Agent", rowKey: row => row.at(-1).dataset.sharingAgent });
+  const management = section("我管理的共享", managedTable);
   let sequence = 0;
   async function readManaged() {
     const expected = ++sequence;
     const managed = ctx.can("agents.read") ? (await readOrderedNodes(ctx.api)).filter(agent => agent.can_manage !== false && ctx.can("agents.manage", agent)) : [];
     if (!ctx.current() || sequence !== expected) return;
-    managedTable.updateRows(managed.map(agent => [nodeName(ctx,agent), status(agent.status),
-      button("共享设置", () => editAgentSharing(ctx, agent), { "data-sharing-agent": agent.id })]));
+    const rows=[];
+    for(let i=0;i<managed.length;i+=4){
+      const batch=await Promise.all(managed.slice(i,i+4).map(async agent=>{
+        let users='暂不可读', engines='暂不可读', used='暂不可读';
+        try {
+          const {shares}=await ctx.api('/agents/'+pathID(agent.id)+'/sharing',{signal:ctx.signal});
+          const grants=list(shares), active=grants.filter(s=>s.enabled && s.status==='accepted');
+          users=active.length ? active.map(s=>s.display_name || s.username).join('、') : '未授权';
+          engines=[...new Set(active.flatMap(s=>list(s.engines)))].join('、') || '未分配';
+          used=binaryBytes(grants.reduce((sum,s)=>sum+(s.used_bytes || 0),0));
+        }catch(error){if(error.name==='AbortError')throw error;}
+        return [nodeName(ctx,agent),status(agent.status),users,engines,used,
+          button('共享设置',()=>editAgentSharing(ctx,agent),{'data-sharing-agent':agent.id})];
+      }));
+      if(!ctx.current() || sequence!==expected)return;
+      rows.push(...batch);
+    }
+    managedTable.updateRows(rows);
     management.hidden = !managed.length;
   }
   managedTable.setLoading(true);

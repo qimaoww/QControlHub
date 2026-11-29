@@ -20,7 +20,10 @@ func TestSPAConsoleSurfaceMatchesInitialRelease(t *testing.T) {
 			`/enrollment-tokens/${pathID(token.id)}/command`, `method: 'DELETE'`,
 			`token.command_available`, `已接入的节点不会被卸载`, `/enrollment-command`,
 			`ctx.can('enrollment.manage')`, `ctx.can('host.manage',agent)`,
-			`createServiceActionGuard(ctx.can)`, `m.cpu_percent`, `agent.last_seen`,
+			`createServiceActionGuard(ctx.can)`, `agent.last_seen`,
+		},
+		"analytics/node-telemetry.js": {
+			`m.cpu_percent`, `m.memory_used_bytes`, `m.disk_used_bytes`, `m.network_rx_bps`, `m.network_tx_bps`,
 		},
 		"analytics/config-studio.js": {
 			`field('协议','protocol'`, `保存并部署`, `await taskDetail(ctx,result.task.id)`,

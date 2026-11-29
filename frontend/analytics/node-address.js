@@ -12,7 +12,7 @@ export function nodeAddress(ctx, agent, { available, form }) {
   const fields = [
     field('地址模式', 'node_address_mode', baseline.mode, { options: [['auto', '自动获取'], ['manual', '手动设置']] }),
     field('节点默认连接地址', 'node_address', baseline.address, { maxlength: 253, placeholder: 'IPv4、IPv6 或域名' }),
-    node('details',{className:'a-node-fold'},node('summary',{},'地址来源'),effective),
+    node('div',{className:'ns-observations'},node('strong',{},'实时观测'),effective),
   ];
   async function save() {
     if (!current() || busy) return;
@@ -64,5 +64,11 @@ export function nodeAddress(ctx, agent, { available, form }) {
   form.addEventListener('input', sync);
   form.addEventListener('change', sync);
   submit.addEventListener('mutationend', sync);
-  return { view: stack(fields), save, update, dirty: () => !same(values(), baseline) };
+  function reset() {
+    baseline = nodeAddressSetting(agent.labels);
+    form.elements.node_address_mode.value = baseline.mode;
+    form.elements.node_address.value = baseline.address;
+    sync();
+  }
+  return { view: stack(fields), save, update, reset, dirty: () => !same(values(), baseline) };
 }

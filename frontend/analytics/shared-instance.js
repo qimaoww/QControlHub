@@ -5,7 +5,8 @@ import { sharedPortsLabel } from '../modules/user-model.js';
 import { compactDate } from './appearance.js';
 import { nodeName } from './node-region.js';
 import { proxyIngressLabel } from './proxy-ingresses.js';
-import { bytes, status, actionName, taskDetail } from './operations.js';
+import { binaryBytes as bytes } from './node-telemetry.js';
+import { status, actionName, taskDetail } from './operations.js';
 import { readRegion } from './loading.js';
 import { patch, poll } from './live-dom.js';
 import { actions, badge, button, icon, link, list, muted, node, notice, pathID, section, stack } from './ui.js';
@@ -24,7 +25,7 @@ export function sharedInstancePage(ctx, id) {
   const grantURL = (grant) => grant.id ? '#my-quota?share=' + pathID(grant.id) : '#my-quota';
   const detail = () => link('授权明细', grantURL(current.shared_allocation));
   function fact(title, value) {
-    return stack(muted(title), node('strong', {}, value));
+    return node('div',{className:'nm-grant-fact'},muted(title), node('strong', {}, value));
   }
   function allocation(grant) {
     const used = grant.used_bytes ?? 0,
@@ -209,10 +210,11 @@ export function sharedInstancePage(ctx, id) {
           '最近操作',
           stack(
             recent.map((t) =>
-              actions(
-                actionName(t.action),
+              node('div',{className:'nm-recent-action'},
+                node('strong',{},actionName(t.action)),
                 muted(t.engine),
                 status(t.status),
+                muted(compactDate(t.created_at)),
                 ctx.can('tasks.read') && button('查看回执', () => taskDetail(ctx, t.id, { targetAgent: a })),
               ),
             ),

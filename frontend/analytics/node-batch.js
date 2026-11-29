@@ -207,7 +207,7 @@ export function openNodeBatch(ctx, getAgents) {
         : node('span',{className:'a-batch-receipt'},text);
       return [field(nodeName(ctx, agent || {id:row.id, name:row.name, region_code:''}), `batch:${row.id}`, row.selected, { type: 'checkbox', disabled: busy || showingResults || Boolean(row.reason), 'aria-label': `批量操作：${row.name}`,
         onchange(event) { row.selected = event.target.checked; controls(); } }), node('span', {className:row.reason?'a-muted':'a-batch-eligible'},row.reason || '可执行'), stack(receipt,actions(
-        button('重试提交', () => void ctx.mutate(null, async () => {
+        button('重试此项', () => void ctx.mutate(null, async () => {
           if (busy || !row.result?.error) return;
           const options = { ...row.result.options };
           busy = true; controls();
@@ -236,7 +236,8 @@ export function openNodeBatch(ctx, getAgents) {
     box.setHeading(result ? '批量提交结果' : '批量操作');
     operationFields.hidden = targetsHead.hidden = submit.hidden = result;
     summary.hidden = back.hidden = !result;
-    dismiss.textContent = result ? '完成' : '取消';
+    dismiss.textContent = result ? '返回列表' : '取消';
+    dismiss.classList.toggle('primary',result);
     controls();
     if (!result) all.focus();
     else dismiss.focus();

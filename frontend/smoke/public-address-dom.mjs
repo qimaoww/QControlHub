@@ -2,20 +2,21 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { clientAccessExport } from "../modules/client-access-model.js";
 export async function run() {
-// The native node surface must keep address families upright and readable,
-// wrap long IPv6 values, and reserve the adjacent copy control's hit target.
+// The selected protocol owns both the visible text and its copy action. Long
+// IPv6 keeps its suffix on desktop and wraps inside the expanded mobile row.
 {
   const css = readFileSync(new URL("../analytics/theme.css", import.meta.url), "utf8");
   const nodes = readFileSync(new URL("../analytics/nodes.js", import.meta.url), "utf8");
-  const ui = readFileSync(new URL("../analytics/ui.js", import.meta.url), "utf8");
-  assert.match(nodes, /muted\(row.label\)/);
-  assert.match(ui, /muted = \(message\) => node\("span"/);
-  assert.match(css, /\.a-probe-address \{[^}]*font-size: 12px/);
-  assert.match(css, /\.a-probe-address \.a-muted \{ font-size: 11px/);
-  assert.match(css, /\.a-probe-address-value \{[^}]*grid-template-columns: minmax\(0,1fr\) auto/);
-  assert.match(css, /\.a-probe-address-value > \[dir\] \{ min-width: 0; overflow-wrap: anywhere/);
-  assert.match(css, /\.a-ip-copy.a-button \{ flex: none/);
-  assert.match(css, /@media \(pointer: coarse\) \{ \.a-ip-copy.a-button \{ width: 44px; min-height: 44px/);
+  assert.match(nodes, /node\('span',\{'data-family':item.cls,'data-selected':''\},item.label\)/);
+  assert.match(nodes, /button\(item.label,[\s\S]*?selectedFamily\.set\(agent.id, item.cls\)/);
+  assert.match(nodes, /copyText\(row.value,ctx.current\)/);
+  assert.match(css, /\.nm-family :is\(span,\.a-button\) \{[^}]*font:[^}]*var\(--font-ui\)/);
+  assert.match(css, /\.nm-endpoint-value \.nm-ip-value \{[^}]*font:[^}]*var\(--font-ui\)/);
+  assert.match(css, /\.nm-ip-prefix \{[^}]*text-overflow:ellipsis/);
+  assert.match(css, /\.nm-ip-suffix \{[^}]*flex:none/);
+  assert.match(css, /\.nm-endpoint-value \.nm-copy \{[^}]*flex:0 0 24px/);
+  assert.match(css, /\.nm-mobile-ip \.nm-copy \{[^}]*min-height:44px/);
+  assert.match(css, /\.nm-mobile-ip \.nm-ip-value \{[^}]*overflow-wrap:anywhere/);
 }
 
 // Native exports consume server-produced URIs. IPv6 brackets, hostname/IPv4

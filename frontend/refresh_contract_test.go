@@ -69,12 +69,16 @@ func TestRefreshPathsUseStableViewsAndScopedCoordinators(t *testing.T) {
 		"analytics/nodes.js": {
 			"if (!ctx.current() || sequence !== loadSequence) return;",
 			"if (dragging.active()) return;",
-			"patch(results.firstElementChild, fresh)",
+			"patch(results.firstElementChild,fresh)",
 			"dialogUpdates.forEach(update => update())",
-			"liveTable.updateRows(rows)",
+			"monitor.table(shown)",
 			"poll({ ...ctx, onRefreshError: failedRefresh }",
 			"if (error.status === 403",
-			"agents = []; draw(true)",
+			"agents = []; selectedFamily.clear(); history.observe([]); draw(true)",
+		},
+		"analytics/node-monitor.js": {
+			"'data-refresh-key':a.id",
+			"'data-refresh-key':'detail-'+a.id",
 		},
 		"analytics/client-access.js": {
 			"if (!ctx.current() || sequence !== readSequence) return;",
