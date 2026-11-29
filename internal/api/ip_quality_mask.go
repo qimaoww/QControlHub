@@ -9,9 +9,13 @@ import (
 	"strings"
 )
 
-// Match address tokens in the visible report, including embedded IPv4 tails.
-// ParseAddr verifies candidates so timestamps and unrelated text stay intact.
-var ipQualityAddressToken = regexp.MustCompile(`(?i)(?:[0-9a-f]{0,4}:){2,}(?:(?:[0-9]{1,3}\.){3}[0-9]{1,3}|[0-9a-f]{0,4})|(?:[0-9]{1,3}\.){3}[0-9]{1,3}`)
+// Consume field labels such as "IP:" and "source:" before matching addresses.
+// Otherwise the separator (and any trailing hex letters) can be mistaken for
+// part of the IPv6 literal. A label must contain a non-hex word character.
+const ipQualityFieldLabel = `[\w\p{Han}-]*[g-z_\p{Han}][\w\p{Han}-]*:`
+const ipQualityIPv4Token = `(?:[0-9]{1,3}\.){3}[0-9]{1,3}`
+
+var ipQualityAddressToken = regexp.MustCompile(`(?i)` + ipQualityFieldLabel + `|(?:[0-9a-f]{0,4}:){2,}(?:` + ipQualityIPv4Token + `|[0-9a-f]{0,4})|` + ipQualityIPv4Token)
 
 func maskIPQualityLines(lines []ipQualityLine) error {
 	const title = "IP质量体检报告："

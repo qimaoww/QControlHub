@@ -300,6 +300,9 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 				if len(n.Rhs) == 1 {
 					if call, ok := n.Rhs[0].(*ast.CallExpr); ok {
 						name := source(call.Fun)
+						if name == "url.ParseQuery" && len(call.Args) == 1 && strings.HasSuffix(source(call.Args[0]), ".RawQuery") {
+							queryVariables[source(n.Lhs[0])] = true
+						}
 						pkg := "api"
 						if strings.HasPrefix(name, "s.store.") {
 							pkg = "store"

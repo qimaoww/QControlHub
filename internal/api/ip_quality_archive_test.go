@@ -413,12 +413,12 @@ func TestIPQualityMaskedReport(t *testing.T) {
 		{"2001:db8::1", "2001:0DB8:0:0:0:0:0:1", "2001:db8:0:*:*:*:*:*"},
 		{"2001:db8:1:2:3:4::", "2001:db8:1:2:3:4:0:0", "2001:db8:1:*:*:*:*:*"},
 	} {
-		text := "IP质量体检报告：" + test.title + "\n出口 " + test.copy + " [" + test.copy + "]\n时间 12:34:56"
+		text := "IP质量体检报告：" + test.title + "\n出口 " + test.copy + " [" + test.copy + "]\nIP:" + test.copy + "\nsource:" + test.copy + "\n时间 12:34:56"
 		svg, err := renderIPQualitySVG(text, true)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "IP质量体检报告：" + test.want + "\n出口 " + test.want + " [" + test.want + "]\n时间 12:34:56"
+		want := "IP质量体检报告：" + test.want + "\n出口 " + test.want + " [" + test.want + "]\nIP:" + test.want + "\nsource:" + test.want + "\n时间 12:34:56"
 		if got := strings.Join(ipQualityRenderedLines(string(svg)), "\n"); got != want {
 			t.Fatalf("masked report = %q, want %q", got, want)
 		}

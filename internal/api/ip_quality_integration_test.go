@@ -235,7 +235,7 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 	if got := call("GET", archivePath+"?mask_ip=false", "quality-admin", nil, 200).Body.String(); got != original {
 		t.Fatal("masking modified the original archive")
 	}
-	for _, suffix := range []string{"?mask_ip=", "?mask_ip=typo", "?mask_ip=false&mask_ip=true"} {
+	for _, suffix := range []string{"?mask_ip=", "?mask_ip=typo", "?mask_ip=false&mask_ip=true", "?mask_ip=%zz", "?mask_ip=true;download=1"} {
 		call("GET", archivePath+suffix, "quality-admin", nil, 400)
 	}
 	call("GET", archivePath+"?mask_ip=true", "", nil, 401)

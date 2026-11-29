@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -73,7 +74,11 @@ func (s *Server) getIPQualityArchive(w http.ResponseWriter, request *http.Reques
 		writeStoreError(w, err)
 		return
 	}
-	query := request.URL.Query()
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "报告查询参数编码无效")
+		return
+	}
 	maskIP := false
 	if values, present := query["mask_ip"]; present {
 		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
