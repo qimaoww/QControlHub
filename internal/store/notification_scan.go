@@ -35,7 +35,7 @@ func readNotificationState(ctx context.Context, tx pgx.Tx, owner, rule, resource
 }
 func writeNotificationState(ctx context.Context, tx pgx.Tx, owner, rule, resource string, v notificationState) error {
 	b, _ := json.Marshal(v)
-	_, err := tx.Exec(ctx, `INSERT INTO notification_rule_states(owner_id,rule_id,resource,state) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,rule_id,resource) DO UPDATE SET state=EXCLUDED.state`, owner, rule, resource, b)
+	_, err := tx.Exec(ctx, `INSERT INTO notification_rule_states(owner_id,rule_id,resource,state) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,rule_id,resource) DO UPDATE SET state=EXCLUDED.state WHERE notification_rule_states.state IS DISTINCT FROM EXCLUDED.state`, owner, rule, resource, b)
 	return err
 }
 func (s *Store) queueNotification(ctx context.Context, tx pgx.Tx, owner string, c notify.Configuration, r notify.Rule, e notify.Event, key, resourceOwner string) error {

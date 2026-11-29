@@ -21,6 +21,9 @@ func janitor(ctx context.Context, dataStore *store.Store) {
 		case <-ticker.C:
 			operationContext, cancel := context.WithTimeout(ctx, 15*time.Second)
 			pruneCounter++
+			if err := dataStore.ExpireDiagnosticSessions(operationContext); err != nil {
+				slog.Error("expire network diagnostics", "error", err)
+			}
 			if err := dataStore.MaintainAccountData(operationContext, time.Now().UTC(), pruneCounter%60 == 0); err != nil {
 				slog.Error("maintain account data", "error", err)
 			}

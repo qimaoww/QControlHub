@@ -92,32 +92,44 @@ func sameSharedQuota(left, right *core.SharedTrafficQuota) bool {
 		left.LifetimeReceivedBytes == right.LifetimeReceivedBytes && left.LifetimeSentBytes == right.LifetimeSentBytes && left.Revoked == right.Revoked && slices.Equal(left.Engines, right.Engines)
 }
 
-func sharedTrafficUsed(records map[string]*trafficRecord, shareID string) uint64 {
-	var acknowledged, pending uint64
-	processPending := map[core.Engine]uint64{}
+// Each listener contributes its own unacknowledged bytes. Listeners on the
+// same private engine repeat the same process sample and the same share total.
+func sharedTrafficTotals(records map[string]*trafficRecord) map[string]uint64 {
+	type instance struct {
+		share  string
+		engine core.Engine
+	}
+	totals := make(map[string]uint64)
+	portPending := make(map[string]uint64)
+	processPending := make(map[instance]uint64)
 	for _, record := range records {
-		quota := record.Policy.SharedQuota
-		if quota == nil || quota.ID != shareID {
+		q := record.Policy.SharedQuota
+		if q == nil {
 			continue
 		}
-		if record.Process.Epoch != "" {
-			var settled uint64
-			if ack := quota.ProcessAck; ack != nil && ack.Epoch == record.Process.Epoch {
-				settled = ack.Bytes
-			}
-			if record.Process.Bytes > settled {
-				processPending[record.Policy.Engine] = max(processPending[record.Policy.Engine], record.Process.Bytes-settled)
-			}
+		totals[q.ID] = max(totals[q.ID], q.UsedBytes)
+		if record.ShareUsedBytes > q.PortUsedBytes {
+			portPending[q.ID] = saturatedTrafficAdd(portPending[q.ID], record.ShareUsedBytes-q.PortUsedBytes)
 		}
-		acknowledged = max(acknowledged, quota.UsedBytes)
-		if record.ShareUsedBytes > quota.PortUsedBytes {
-			pending = saturatedTrafficAdd(pending, record.ShareUsedBytes-quota.PortUsedBytes)
+		if record.Process.Epoch == "" {
+			continue
+		}
+		var settled uint64
+		if ack := q.ProcessAck; ack != nil && ack.Epoch == record.Process.Epoch {
+			settled = ack.Bytes
+		}
+		if record.Process.Bytes > settled {
+			key := instance{q.ID, record.Policy.Engine}
+			processPending[key] = max(processPending[key], record.Process.Bytes-settled)
 		}
 	}
-	for _, v := range processPending {
-		pending = saturatedTrafficAdd(pending, v)
+	for id, bytes := range portPending {
+		totals[id] = saturatedTrafficAdd(totals[id], bytes)
 	}
-	return saturatedTrafficAdd(acknowledged, pending)
+	for key, bytes := range processPending {
+		totals[key.share] = saturatedTrafficAdd(totals[key.share], bytes)
+	}
+	return totals
 }
 
 func (manager *TrafficManager) authorizeSharedDeployment(ctx context.Context, shareID string, endpoints []core.PortTrafficEndpoint, requireRetainedAccounting bool) error {
@@ -129,12 +141,13 @@ func (manager *TrafficManager) authorizeSharedDeployment(ctx context.Context, sh
 	if err := manager.collectLocked(ctx, false); err != nil {
 		return fmt.Errorf("shared traffic enforcement is unavailable: %w", err)
 	}
+	used := sharedTrafficTotals(manager.records)[shareID]
 	for _, endpoint := range endpoints {
 		var matched bool
 		for _, record := range manager.records {
 			quota := record.Policy.SharedQuota
 			if quota != nil && quota.ID == shareID && record.Policy.Port == endpoint.Port && record.Policy.Engine == endpoint.Engine {
-				if !quota.AllowsEngine(endpoint.Engine) || record.Blocked || (quota.LimitBytes > 0 && sharedTrafficUsed(manager.records, shareID) >= quota.LimitBytes) {
+				if !quota.AllowsEngine(endpoint.Engine) || record.Blocked || (quota.LimitBytes > 0 && used >= quota.LimitBytes) {
 					return errors.New("shared Agent access is revoked or its cumulative allowance is exhausted")
 				}
 				if manager.processSource != nil && (!quota.ProcessMetering || record.Process.GroupInode == 0) {

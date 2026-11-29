@@ -49,8 +49,8 @@ func TestSharedTrafficEndpointsFailClosed(t *testing.T) {
 	for port := 20000; port < 20257; port++ {
 		entries = append(entries, fmt.Sprintf("{name: p%d, type: trojan, port: %d}", port, port))
 	}
-	if _, err := SharedTrafficEndpoints(core.EngineMihomo, "listeners: ["+strings.Join(entries, ",")+"]"); err == nil {
-		t.Fatal("silently truncated excessive listeners")
+	if ports, err := SharedTrafficEndpoints(core.EngineMihomo, "listeners: ["+strings.Join(entries, ",")+"]"); err != nil || len(ports) != len(entries) {
+		t.Fatalf("large shared listener set: got %d, err=%v", len(ports), err)
 	}
 }
 

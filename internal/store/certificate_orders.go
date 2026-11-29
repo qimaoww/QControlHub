@@ -203,14 +203,22 @@ func (s *Store) ContinueCertificateOrder(ctx context.Context, id, orderID string
 		status = "canceling"
 		valid = []string{"queued", "running", "waiting_dns", "validating", "failed"}
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE certificate_orders SET status=$4,stage=CASE WHEN $4='canceling' THEN 'cleanup' ELSE 'continuing' END,error='',next_attempt=now(),updated_at=now() WHERE id=$1 AND certificate_id=$2 AND owner_id=$3 AND status=ANY($5::text[])`, orderID, id, certificateActor(ctx), status, valid)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE certificate_orders SET status=$4,stage=CASE WHEN $4='canceling' THEN 'cleanup' ELSE 'continuing' END,error='',next_attempt=now(),updated_at=now() WHERE id=$1 AND certificate_id=$2 AND owner_id=$3 AND status=ANY($5::text[])`, orderID, id, certificateActor(ctx), status, valid)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrConflict
 	}
-	if err = recordAPIKeyWork(ctx, s.pool, "certificate-order", orderID); err != nil {
+	if err = recordAPIKeyWork(ctx, tx, "certificate-order", orderID); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	if cancel && item.AgentID != "" {

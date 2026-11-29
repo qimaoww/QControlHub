@@ -27,12 +27,13 @@ func (s *Server) putSubStoreSettings(w http.ResponseWriter, request *http.Reques
 			return
 		}
 	}
-	release, err := s.store.TryLockSubStoreOperation(request.Context(), endpoint)
+	lockedCtx, release, err := s.store.TryLockSubStoreOperation(request.Context(), endpoint)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	defer release()
+	request = request.WithContext(lockedCtx)
 	current, err := s.store.SubStoreSyncSettings(request.Context())
 	if err != nil {
 		writeStoreError(w, err)

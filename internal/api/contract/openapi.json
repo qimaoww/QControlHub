@@ -2635,6 +2635,9 @@
           "byte_limit": {
             "type": "integer"
           },
+          "client_dispatched": {
+            "type": "boolean"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -2658,6 +2661,12 @@
               "$ref": "#/components/schemas/core_DiagnosticResult"
             },
             "type": "object"
+          },
+          "revoked_agents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "state": {
             "type": "string"
@@ -19203,6 +19212,18 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "description": "summary 返回档案元数据，content 为空字符串。省略时返回完整正文。",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "enum": [
+                "summary"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -21208,6 +21229,7 @@
                 "example": [
                   {
                     "byte_limit": 1,
+                    "client_dispatched": false,
                     "created_at": "2026-11-10T12:00:00Z",
                     "deadline": "2026-11-10T12:00:00Z",
                     "id": "resource_example",
@@ -21244,6 +21266,9 @@
                       "target_mode": "example"
                     },
                     "results": {},
+                    "revoked_agents": [
+                      "example"
+                    ],
                     "state": "example"
                   }
                 ],
@@ -21383,6 +21408,7 @@
               "application/json": {
                 "example": {
                   "byte_limit": 1,
+                  "client_dispatched": false,
                   "created_at": "2026-11-10T12:00:00Z",
                   "deadline": "2026-11-10T12:00:00Z",
                   "id": "resource_example",
@@ -21419,6 +21445,9 @@
                     "target_mode": "example"
                   },
                   "results": {},
+                  "revoked_agents": [
+                    "example"
+                  ],
                   "state": "example"
                 },
                 "schema": {
@@ -21596,6 +21625,7 @@
               "application/json": {
                 "example": {
                   "byte_limit": 1,
+                  "client_dispatched": false,
                   "created_at": "2026-11-10T12:00:00Z",
                   "deadline": "2026-11-10T12:00:00Z",
                   "id": "resource_example",
@@ -21632,6 +21662,9 @@
                     "target_mode": "example"
                   },
                   "results": {},
+                  "revoked_agents": [
+                    "example"
+                  ],
                   "state": "example"
                 },
                 "schema": {

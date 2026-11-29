@@ -150,12 +150,12 @@ func TestSubStoreCanonicalBackendsAndIndependentLocks(t *testing.T) {
 	if _, err := db.SaveSubStoreSyncSettings(bob, "https://substore.example/bob"); err != nil {
 		t.Fatal(err)
 	}
-	release, err := db.TryLockSubStoreOperation(alice)
+	_, release, err := db.TryLockSubStoreOperation(alice)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	otherRelease, err := db.TryLockSubStoreOperation(bob)
+	_, otherRelease, err := db.TryLockSubStoreOperation(bob)
 	if err != nil {
 		t.Fatalf("independent backends blocked each other: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestSubStoreCanonicalBackendsAndIndependentLocks(t *testing.T) {
 	if _, err := db.SaveSubStoreSyncSettings(bob, "https://SUBSTORE.example:443/alice/"); err != nil {
 		t.Fatal(err)
 	}
-	if unlock, err := db.TryLockSubStoreOperation(bob); !errors.Is(err, ErrConflict) {
+	if _, unlock, err := db.TryLockSubStoreOperation(bob); !errors.Is(err, ErrConflict) {
 		if unlock != nil {
 			unlock()
 		}

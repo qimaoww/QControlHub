@@ -11,6 +11,26 @@ import (
 
 const accountingPrefix = "qch-trf-"
 
+// Charge generated entries as they are built. The persisted configuration
+// still receives its exact size check after serialization.
+type accountingOutputSize int
+
+func (size *accountingOutputSize) add(n int) error {
+	if n > core.MaxConfigBytes-int(*size) {
+		return fmt.Errorf("expanded configuration exceeds %d bytes", core.MaxConfigBytes)
+	}
+	*size += accountingOutputSize(n)
+	return nil
+}
+
+func (size *accountingOutputSize) addJSON(value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return size.add(len(data))
+}
+
 type AccountingPort struct {
 	User      string   `json:"user,omitempty"`
 	Aliases   []string `json:"aliases,omitempty"`

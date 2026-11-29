@@ -128,6 +128,10 @@ func (s *Store) cleanupDeletedAgentBatch(ctx context.Context, id string) (progre
 		}
 		return true, tx.Commit(ctx)
 	}
+	stage = "release diagnostic participants"
+	if err := s.retireAgentDiagnostics(ctx, tx, id); err != nil {
+		return false, err
+	}
 	stage = "complete cleanup"
 	if _, err := tx.Exec(ctx, `DELETE FROM agent_deletion_jobs WHERE agent_id=$1`, id); err != nil {
 		return false, err

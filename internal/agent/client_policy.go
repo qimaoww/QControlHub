@@ -128,6 +128,7 @@ func (c *Client) advertisedFeatures() []string {
 		core.AgentFeatureNginxACME,
 		"managed-tls-nginx-acme-v1", // Remain compatible with older panels.
 		core.AgentFeaturePortTraffic,
+		core.AgentFeatureTrafficBatches,
 		core.AgentFeatureSharedTraffic,
 		core.AgentFeatureSharedEngines,
 		core.AgentFeatureIndependentEgress,

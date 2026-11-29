@@ -102,8 +102,9 @@ async function testNativeAddressRefresh(testAPI) {
     await update(original.labels, { public_ipv4: '104.22.17.83', observed_public_ip: '', public_ipv6: '' }, () => !row(card(), 'v4') && !row(card(), 'v6'));
     assert.ok(card().textContent.includes('暂无公网 IP'), 'relay-only addresses masquerade as public IPs');
     assert.ok(!card().querySelector('.a-ip-copy'), 'unavailable address retains a stale copy target');
-    await update(original.labels, { public_ipv4: '198.35.26.96', public_ipv6: '2001:4860:4860::8888', public_ipv6_source:'agent-config' }, () => address(card(), 'v4') === '198.35.26.96' && !!row(card(), 'v6'));
-    assert.equal(row(card(), 'v6').title, 'Agent 本地直连探测', 'IPv6 source missing');
+    await update(original.labels, { public_ipv4: '198.35.26.96', public_ipv6: '2001:4860:4860::8888' }, () => address(card(), 'v4') === '198.35.26.96' && !!row(card(), 'v6'));
+    assert.equal(row(card(), 'v6').title, 'Agent 探测（来源未知）', 'missing IPv6 evidence inferred a source');
+    await update(original.labels, { public_ipv4: '198.35.26.96', public_ipv6: '2001:4860:4860::8888', public_ipv6_source: 'agent-config' }, () => row(card(), 'v6')?.title === 'Agent 本地直连探测');
     const longIPv6 = '2001:4860:1234:5678:9abc:def0:1111:2222';
     await update(original.labels, { public_ipv4:'', observed_public_ip:'', public_ipv6:longIPv6 }, () =>
       card().querySelector('.a-probe-addresses[data-ip-stack=v6]') && address(card(), 'v6') === longIPv6);

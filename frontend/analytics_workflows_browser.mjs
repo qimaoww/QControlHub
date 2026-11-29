@@ -267,7 +267,14 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
     await close();
     await evaluate(page,"document.querySelectorAll('.a-toast [aria-label=关闭通知]').forEach(button=>button.click())");
     await wait(page,"!document.querySelector('.a-motion-tail') && !document.getAnimations().some(animation=>animation.id?.startsWith('analytics-'))");
-    assert.ok(await evaluate(page,"document.documentElement.scrollWidth<=innerWidth+1 && [...document.querySelectorAll('.a-port-list tbody td:first-child')].every(cell=>getComputedStyle(cell).whiteSpace==='nowrap')"));
+    assert.ok(await evaluate(page,`(() => {
+      const cells=[...document.querySelectorAll('.a-port-list tbody td[data-label="端口"]')];
+      return document.documentElement.scrollWidth<=innerWidth+1 && cells.length>0 && cells.every(cell=>{
+        const range=document.createRange();range.selectNodeContents(cell);
+        const lines=range.getClientRects(),box=cell.getBoundingClientRect();
+        return lines.length===1 && lines[0].left>=box.left-1 && lines[0].right<=box.right+1;
+      });
+    })()`),"inbound port values fit on one line inside their cells");
     await screenshot(page,enabled?'analytics-port-enabled-target':'analytics-port-disabled-target');
     await cancelPending();
   }

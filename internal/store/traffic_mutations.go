@@ -40,7 +40,7 @@ func (s *Store) CreatePortTrafficPolicy(ctx context.Context, raw core.PortTraffi
 		if quotaEnabled {
 			return core.PortTrafficPolicy{}, fmt.Errorf("%w: this port already has a traffic quota", ErrConflict)
 		}
-		policy, updateErr := updatePortTrafficPolicyRow(ctx, tx, existingID, request)
+		policy, updateErr := s.updatePortTrafficPolicyRow(ctx, tx, existingID, request)
 		if updateErr != nil {
 			return core.PortTrafficPolicy{}, updateErr
 		}
@@ -51,13 +51,6 @@ func (s *Store) CreatePortTrafficPolicy(ctx context.Context, raw core.PortTraffi
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return core.PortTrafficPolicy{}, err
-	}
-	var policyCount int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM port_traffic_policies WHERE agent_id=$1`, request.AgentID).Scan(&policyCount); err != nil {
-		return core.PortTrafficPolicy{}, err
-	}
-	if policyCount >= 256 {
-		return core.PortTrafficPolicy{}, fmt.Errorf("%w: an agent can have at most 256 traffic policies", ErrConflict)
 	}
 	id, err := core.NewID("trf")
 	if err != nil {
@@ -74,6 +67,9 @@ func (s *Store) CreatePortTrafficPolicy(ctx context.Context, raw core.PortTraffi
 		request.Cycle, request.CycleAnchor, request.LimitBytes, effectiveAutoBlock, enableQuota, now))
 	if err != nil {
 		return core.PortTrafficPolicy{}, mapError(err)
+	}
+	if err := s.checkActiveTrafficCapacity(ctx, tx, request.AgentID); err != nil {
+		return core.PortTrafficPolicy{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return core.PortTrafficPolicy{}, err
@@ -101,7 +97,7 @@ func (s *Store) UpdatePortTrafficPolicy(ctx context.Context, id string, raw core
 	if err := validateTrafficPolicyAgent(ctx, tx, request.AgentID, request.Engine); err != nil {
 		return core.PortTrafficPolicy{}, err
 	}
-	policy, err := updatePortTrafficPolicyRow(ctx, tx, id, request)
+	policy, err := s.updatePortTrafficPolicyRow(ctx, tx, id, request)
 	if err != nil {
 		return core.PortTrafficPolicy{}, err
 	}
@@ -111,37 +107,42 @@ func (s *Store) UpdatePortTrafficPolicy(ctx context.Context, id string, raw core
 	return policy, nil
 }
 
-func updatePortTrafficPolicyRow(ctx context.Context, tx pgx.Tx, id string, request core.PortTrafficPolicyRequest) (core.PortTrafficPolicy, error) {
+func (s *Store) updatePortTrafficPolicyRow(ctx context.Context, tx pgx.Tx, id string, request core.PortTrafficPolicyRequest) (core.PortTrafficPolicy, error) {
 	quotaEnabled := request.LimitBytes > 0
 	// A policy without a quota never auto-blocks, matching quota removal and
 	// auto-discovered monitoring records. This keeps monitor-only entries from
 	// holding a stale auto_block toggle in the management view.
 	autoBlock := quotaEnabled && *request.AutoBlock
 	policy, err := scanTrafficPolicy(tx.QueryRow(ctx, `
+		WITH prior AS (
+			SELECT (engine,port,protocol,cycle,cycle_anchor) IS DISTINCT FROM
+			       ($3::varchar,$4::integer,$5::varchar,$6::varchar,$7::date) AS counter_changed
+			FROM port_traffic_policies WHERE id=$1
+		)
 		UPDATE port_traffic_policies SET
 			name=$2,engine=$3,port=$4,protocol=$5::varchar(8),cycle=$6::varchar(8),cycle_anchor=$7::date,limit_bytes=$8,auto_block=$9,quota_enabled=$10,monitoring_enabled=true,metadata_managed=true,
-			reset_generation=reset_generation + CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN 1 ELSE 0 END,
-			received_bytes=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN 0 ELSE received_bytes END,
-			sent_bytes=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN 0 ELSE sent_bytes END,
-			reported_received_bytes=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN 0 ELSE reported_received_bytes END,
-			reported_sent_bytes=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN 0 ELSE reported_sent_bytes END,
-			used_bytes=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN 0 ELSE used_bytes END,
+			reset_generation=reset_generation + CASE WHEN counter_changed THEN 1 ELSE 0 END,
+			received_bytes=CASE WHEN counter_changed THEN 0 ELSE received_bytes END,
+			sent_bytes=CASE WHEN counter_changed THEN 0 ELSE sent_bytes END,
+			reported_received_bytes=CASE WHEN counter_changed THEN 0 ELSE reported_received_bytes END,
+			reported_sent_bytes=CASE WHEN counter_changed THEN 0 ELSE reported_sent_bytes END,
+			used_bytes=CASE WHEN counter_changed THEN 0 ELSE used_bytes END,
 			receive_bps=0,send_bps=0,blocked=false,enforcement_available=false,enforcement_error='',
-			period_start=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN NULL ELSE period_start END,
-			last_collected_at=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN NULL ELSE last_collected_at END,
-			accounting=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN NULL ELSE accounting END,
-			counter_epoch=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN '' ELSE counter_epoch END,
-			reported_lifetime_received_bytes=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN 0 ELSE reported_lifetime_received_bytes END,
-			reported_lifetime_sent_bytes=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN 0 ELSE reported_lifetime_sent_bytes END,
-			period_end=CASE WHEN port<>$4 OR protocol<>$5::varchar(8) OR cycle<>$6::varchar(8) OR cycle_anchor<>$7::date THEN NULL ELSE period_end END,
+			period_start=CASE WHEN counter_changed THEN NULL ELSE period_start END,
+			last_collected_at=CASE WHEN counter_changed THEN NULL ELSE last_collected_at END,
+			accounting=CASE WHEN counter_changed THEN NULL ELSE accounting END,
+			counter_epoch=CASE WHEN counter_changed THEN '' ELSE counter_epoch END,
+			reported_lifetime_received_bytes=CASE WHEN counter_changed THEN 0 ELSE reported_lifetime_received_bytes END,
+			reported_lifetime_sent_bytes=CASE WHEN counter_changed THEN 0 ELSE reported_lifetime_sent_bytes END,
+			period_end=CASE WHEN counter_changed THEN NULL ELSE period_end END,
 			last_reported_at=NULL,updated_at=now()
-		WHERE id=$1 RETURNING `+trafficPolicyColumns,
+		FROM prior WHERE id=$1 RETURNING `+trafficPolicyColumns,
 		id, request.Name, request.Engine, request.Port, request.Protocol, request.Cycle,
 		request.CycleAnchor, request.LimitBytes, autoBlock, quotaEnabled))
 	if err != nil {
 		return core.PortTrafficPolicy{}, mapError(err)
 	}
-	return policy, nil
+	return policy, s.checkActiveTrafficCapacity(ctx, tx, policy.AgentID)
 }
 
 func (s *Store) ResetPortTrafficPolicy(ctx context.Context, id string) (core.PortTrafficPolicy, error) {

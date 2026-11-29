@@ -100,7 +100,7 @@ func (s *Store) SaveEditedRetry(ctx context.Context, id, content string, version
 	if err != nil {
 		return core.Config{}, core.Task{}, err
 	}
-	if previous.SharedInstance && (!task.SharedInstance || task.SharedTrafficID != shareID) {
+	if previous.SharedInstance != task.SharedInstance || (previous.SharedInstance && task.SharedTrafficID != shareID) {
 		return core.Config{}, core.Task{}, fmt.Errorf("%w: 共享实例已变化，请从本人配置重新提交操作", ErrConflict)
 	}
 	if err = tx.Commit(ctx); err != nil {

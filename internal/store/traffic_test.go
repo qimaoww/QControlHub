@@ -544,3 +544,67 @@ func TestDailyTrafficMetadataFollowsLatestSampleNotGeneration(t *testing.T) {
 		t.Fatalf("generations were not aggregated: %+v", got[0])
 	}
 }
+
+func TestTrafficEngineChangeSeparatesAccountingGenerations(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	now := time.Now().UTC()
+	for _, mode := range []string{"edit", "discover"} {
+		t.Run(mode, func(t *testing.T) {
+			agent := allEnginesSharedTestAgent(t, db, ctx)
+			ep := core.PortTrafficEndpoint{AgentID: agent.ID, Name: mode, Port: 20000, Protocol: core.TrafficProtocolBoth, Engine: core.EngineMihomo}
+			if _, err := db.ReconcileAgentPortTrafficEndpoints(ctx, agent.ID, []core.PortTrafficEndpoint{ep}, false); err != nil {
+				t.Fatal(err)
+			}
+			policies, err := db.AgentPortTrafficPolicies(ctx, agent.ID)
+			if err != nil || len(policies) != 1 {
+				t.Fatalf("policies: %v", err)
+			}
+			old := policies[0]
+			start, end, err := core.TrafficPeriodAt(old.CycleAnchor, old.Cycle, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sample := core.PortTrafficUsage{PolicyID: old.ID, ResetGeneration: old.ResetGeneration, ReceivedBytes: 80, UsedBytes: 80, PeriodStart: start, PeriodEnd: end, EnforcementAvailable: true}
+			report := func(at time.Time) {
+				t.Helper()
+				if err := db.UpdatePortTrafficUsage(ctx, agent.ID, []core.PortTrafficUsage{sample}, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			report(now)
+			ep.Engine = core.EngineXray
+			if mode == "edit" {
+				_, err = db.UpdatePortTrafficPolicy(ctx, old.ID, core.PortTrafficPolicyRequest{AgentID: agent.ID, Name: old.Name, Engine: ep.Engine, Port: old.Port, Protocol: old.Protocol, Cycle: old.Cycle, CycleAnchor: old.CycleAnchor, LimitBytes: 100})
+			} else {
+				var changed []string
+				changed, err = db.ReconcileAgentPortTrafficEndpoints(ctx, agent.ID, []core.PortTrafficEndpoint{ep}, false)
+				if len(changed) != 1 || changed[0] != agent.ID {
+					t.Errorf("missing engine change notification: %v", changed)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			sample.ReceivedBytes, sample.UsedBytes = 120, 120
+			report(now.Add(time.Second))
+			policies, err = db.AgentPortTrafficPolicies(ctx, agent.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := policies[0]
+			if got.Engine != ep.Engine || got.UsedBytes != 0 || got.ResetGeneration != old.ResetGeneration+1 || got.EnforcementAvailable {
+				t.Fatalf("new engine after old report: engine=%s bytes=%d generation=%d available=%t", got.Engine, got.UsedBytes, got.ResetGeneration, got.EnforcementAvailable)
+			}
+			sample.ResetGeneration, sample.ReceivedBytes, sample.UsedBytes = got.ResetGeneration, 7, 7
+			report(now.Add(2 * time.Second))
+			var oldBytes, newBytes uint64
+			if err := db.pool.QueryRow(ctx, `SELECT
+				SUM(used_bytes) FILTER (WHERE engine=$2 AND reset_generation=$3),
+				SUM(used_bytes) FILTER (WHERE engine=$4 AND reset_generation=$5)
+				FROM port_traffic_daily_usage WHERE policy_id=$1`,
+				old.ID, old.Engine, old.ResetGeneration, got.Engine, got.ResetGeneration).Scan(&oldBytes, &newBytes); err != nil || oldBytes != 80 || newBytes != 7 {
+				t.Fatalf("daily accounting: old=%d new=%d err=%v", oldBytes, newBytes, err)
+			}
+		})
+	}
+}

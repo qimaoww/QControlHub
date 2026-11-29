@@ -18,10 +18,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/qimaoww/qcontrolhub/internal/authn"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/networkdiag"
+	"github.com/qimaoww/qcontrolhub/internal/trafficwire"
 )
 
 // ErrIdentityRejected means the control plane rejected the persisted Agent
@@ -432,7 +432,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 		HTTPClient:      c.http,
 		HTTPHeader:      handshake.Header,
 		CompressionMode: websocket.CompressionDisabled,
-		Subprotocols:    []string{"qcontrolhub.agent.v1"},
+		Subprotocols:    []string{trafficwire.Batched, trafficwire.Legacy},
 	})
 	handshakeCancel()
 	if err != nil {
@@ -447,7 +447,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 		return explainTLSError(err)
 	}
 	defer connection.Close(websocket.StatusNormalClosure, "agent reconnecting")
-	if connection.Subprotocol() != "qcontrolhub.agent.v1" {
+	if connection.Subprotocol() != trafficwire.Legacy && connection.Subprotocol() != trafficwire.Batched {
 		return errors.New("control plane did not negotiate the QControlHub Agent subprotocol")
 	}
 	connection.SetReadLimit(core.MaxConfigEnvelopeBytes)
@@ -472,7 +472,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	go func() {
 		for {
 			var message core.WireMessage
-			if err := wsjson.Read(sessionContext, connection, &message); err != nil {
+			if err := trafficwire.Read(sessionContext, connection, true, &message); err != nil {
 				cancel(err)
 				return
 			}
@@ -499,7 +499,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 				}
 			}
 			writeContext, writeCancel := context.WithTimeout(sessionContext, 15*time.Second)
-			err := wsjson.Write(writeContext, connection, message)
+			err := trafficwire.Write(writeContext, connection, message)
 			writeCancel()
 			if err != nil {
 				cancel(err)

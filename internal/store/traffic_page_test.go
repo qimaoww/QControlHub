@@ -370,4 +370,37 @@ func TestTrafficPageArchiveDeploymentUsesInstanceNode(t *testing.T) {
 	if err != nil || len(policies) != 1 || !policies[0].MonitoringEnabled {
 		t.Fatalf("archive monitor %+v %v", policies, err)
 	}
+	// An unrelated node can have a revision encrypted with an unavailable key.
+	// Every reconnect step must still use the selected node's deployed archive.
+	other := allEnginesSharedTestAgent(t, db, owner)
+	otherConfig, err := db.SaveAgentConfig(owner, core.Config{AgentID: other.ID, Name: "unrelated", Engine: c.Engine, Content: c.Content}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTask, err := db.CreateTask(owner, core.TaskRequest{AgentID: other.ID, Engine: c.Engine, ConfigID: otherConfig.ID, Action: core.ActionDeploy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherLease, err := db.ClaimTask(ctx, other.ID)
+	if err != nil || otherLease == nil || otherLease.ID != otherTask.ID {
+		t.Fatalf("unrelated lease: %v", err)
+	}
+	if err = db.CompleteTask(ctx, other.ID, otherTask.ID, core.TaskResultRequest{LeaseID: otherLease.LeaseID, Success: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.pool.Exec(ctx, `UPDATE config_revisions SET content='rf2:missing:fixture' WHERE config_id=$1`, otherConfig.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.RepairAppliedTrafficPolicies(ctx, other.ID); err == nil {
+		t.Fatal("repair ignored unreadable applied revision on its target node")
+	}
+	if configs, err := db.AgentConfigsForMonitoring(ctx, agent.ID); err != nil || len(configs) != 1 || configs[0].ID != c.ID {
+		t.Errorf("target node monitoring configurations: count=%d, err=%v", len(configs), err)
+	}
+	if _, err := db.ReconcileAgentPortTrafficEndpoints(ctx, agent.ID, ep, false); err != nil {
+		t.Errorf("target node reconciliation: %v", err)
+	}
+	if _, err = db.RepairAppliedTrafficPolicies(ctx, agent.ID); err != nil {
+		t.Fatal(err)
+	}
 }

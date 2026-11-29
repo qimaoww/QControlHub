@@ -152,7 +152,7 @@ func (s *Store) requireCurrentTrafficPolicyTx(ctx context.Context, tx pgx.Tx, id
 	if action == "remove-quota" && !p.QuotaEnabled {
 		return fmt.Errorf("%w: record has no quota", ErrConflict)
 	}
-	configs, err := s.trafficConfigurations(ctx, tx, false)
+	configs, err := s.trafficConfigurations(ctx, tx, trafficConfigQuery{agentID: p.AgentID})
 	if err != nil {
 		return err
 	}
@@ -194,6 +194,6 @@ func (s *Store) patchTrafficQuotaTx(ctx context.Context, tx pgx.Tx, id string, p
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	_, err = updatePortTrafficPolicyRow(ctx, tx, id, request)
+	_, err = s.updatePortTrafficPolicyRow(ctx, tx, id, request)
 	return err
 }

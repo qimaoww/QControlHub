@@ -31,12 +31,13 @@ func (s *Store) RefreshNotificationUpdate(ctx context.Context, manual bool, fetc
 	if manual {
 		gate = "checked_at<now()-interval '1 minute'"
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE notification_update_cache SET lease_until=now()+interval '30 seconds' WHERE id=1 AND (lease_until IS NULL OR lease_until<now()) AND `+gate)
+	var lease time.Time
+	err := s.pool.QueryRow(ctx, `UPDATE notification_update_cache SET lease_until=now()+interval '30 seconds' WHERE id=1 AND (lease_until IS NULL OR lease_until<now()) AND `+gate+` RETURNING lease_until`).Scan(&lease)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return s.NotificationUpdateStatus(ctx)
+	}
 	if err != nil {
 		return NotificationUpdate{}, err
-	}
-	if tag.RowsAffected() == 0 {
-		return s.NotificationUpdateStatus(ctx)
 	}
 	version, published, fetchErr := fetch(ctx)
 	failure := ""
@@ -47,9 +48,12 @@ func (s *Store) RefreshNotificationUpdate(ctx context.Context, manual bool, fetc
 	if failure != "" {
 		delay = "15 minutes"
 	}
-	_, err = s.pool.Exec(ctx, `UPDATE notification_update_cache SET version=CASE WHEN $2='' THEN $1 ELSE version END,error=$2,checked_at=now(),next_at=now()+$3::interval,lease_until=NULL,published_at=CASE WHEN $2='' THEN $4 ELSE published_at END WHERE id=1`, version, failure, delay, published)
+	tag, err := s.pool.Exec(ctx, `UPDATE notification_update_cache SET version=CASE WHEN $2='' THEN $1 ELSE version END,error=$2,checked_at=now(),next_at=now()+$3::interval,lease_until=NULL,published_at=CASE WHEN $2='' THEN $4 ELSE published_at END WHERE id=1 AND lease_until=$5`, version, failure, delay, published, lease)
 	if err != nil {
 		return NotificationUpdate{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.NotificationUpdateStatus(ctx)
 	}
 	if fetchErr != nil {
 		owners := map[string]bool{}
@@ -125,6 +129,6 @@ func (s *Store) scanUpdateRule(ctx context.Context, tx pgx.Tx, owner string, c n
 	return writeNotificationState(ctx, tx, owner, r.ID, "update", st)
 }
 func (s *Store) SetNotificationUpdateComparison(ctx context.Context, version string, available bool) error {
-	_, err := s.pool.Exec(ctx, `WITH removed AS (DELETE FROM notification_rule_states WHERE owner_id='' AND rule_id='_update-comparison' AND resource<>$1) INSERT INTO notification_rule_states(owner_id,rule_id,resource,state) VALUES('','_update-comparison',$1,jsonb_build_object('active',$2::boolean)) ON CONFLICT(owner_id,rule_id,resource) DO UPDATE SET state=EXCLUDED.state`, version, available)
+	_, err := s.pool.Exec(ctx, `WITH removed AS (DELETE FROM notification_rule_states WHERE owner_id='' AND rule_id='_update-comparison' AND resource<>$1) INSERT INTO notification_rule_states(owner_id,rule_id,resource,state) VALUES('','_update-comparison',$1,jsonb_build_object('active',$2::boolean)) ON CONFLICT(owner_id,rule_id,resource) DO UPDATE SET state=EXCLUDED.state WHERE notification_rule_states.state IS DISTINCT FROM EXCLUDED.state`, version, available)
 	return err
 }
