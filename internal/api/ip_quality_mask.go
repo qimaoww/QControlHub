@@ -1,7 +1,9 @@
 package api
 
 import (
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -92,10 +94,8 @@ func maskedIPQualityAddress(address netip.Addr) string {
 		octets := strings.Split(address.String(), ".")
 		return strings.Join(octets[:2], ".") + ".*.*"
 	}
-	// A nonzero suffix keeps any compressed zero run within the visible prefix.
+	// Show the /48 prefix explicitly, even when a zero group was compressed.
 	raw := address.As16()
-	for i := 12; i < len(raw); i++ {
-		raw[i] = 0xff
-	}
-	return strings.TrimSuffix(netip.AddrFrom16(raw).String(), "ffff:ffff") + "*:*"
+	return fmt.Sprintf("%x:%x:%x:*:*:*:*:*", binary.BigEndian.Uint16(raw[0:2]),
+		binary.BigEndian.Uint16(raw[2:4]), binary.BigEndian.Uint16(raw[4:6]))
 }

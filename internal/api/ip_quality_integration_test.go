@@ -263,10 +263,15 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 	}, ReportsText: []string{"IP质量体检报告：203.0.113.1\n"}}
 	badXML := core.IPQualityResult{Reports: report.Reports,
 		ReportsText: []string{"IP质量体检报告：203.0.113.1\n运营商：bad\ufffevalue"}}
+	const v6 = "2001:db8:1234:5678:90ab:cdef:1234:5678"
+	dualStack := core.IPQualityResult{
+		Reports:     []json.RawMessage{report.Reports[0], bytes.ReplaceAll(report.Reports[0], []byte("203.0.113.1"), []byte(v6))},
+		ReportsText: []string{report.ReportsText[0], "IP质量体检报告：" + v6},
+	}
 	for _, test := range []struct {
 		report core.IPQualityResult
 		status core.TaskStatus
-	}{{bad, core.TaskFailed}, {badXML, core.TaskFailed}, {report, core.TaskSucceeded}} {
+	}{{bad, core.TaskFailed}, {badXML, core.TaskFailed}, {dualStack, core.TaskSucceeded}} {
 		if err := json.Unmarshal(call("POST", "/ip-quality", "quality-admin", input, 201).Body.Bytes(), &task); err != nil {
 			t.Fatal(err)
 		}
@@ -305,6 +310,17 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 		} else if err := validateRenderedSVG(call("GET", "/ip-quality/"+task.ID+"/archives/4", "quality-admin", nil, 200).Body.Bytes()); err != nil {
 			t.Fatalf("successful task served invalid SVG: %v", err)
 		}
+	}
+
+	v6Archive := "/ip-quality/" + task.ID + "/archives/6"
+	for _, suffix := range []string{"?layout=aligned&mask_ip=true", "?download=1&mask_ip=true"} {
+		masked := call("GET", v6Archive+suffix, "quality-admin", nil, 200)
+		if got := strings.Join(ipQualityRenderedLines(masked.Body.String()), "\n"); got != "IP质量体检报告：2001:db8:1234:*:*:*:*:*" {
+			t.Fatalf("masked IPv6 archive = %q", got)
+		}
+	}
+	if got := ipQualityRenderedLines(call("GET", v6Archive, "quality-admin", nil, 200).Body.String()); len(got) != 1 || got[0] != dualStack.ReportsText[1] {
+		t.Fatal("original IPv6 archive changed")
 	}
 
 	t.Run("masked archive uses the original resource scope", func(t *testing.T) {

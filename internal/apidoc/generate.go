@@ -527,7 +527,7 @@ func querySchema(path, key string) object {
 }
 func queryDescription(path, key string) string {
 	if key == "mask_ip" {
-		return "传 true 在报告图片中隐藏 IPv4 或 IPv6 地址的最后两段，预览和下载均生效。省略或 false 返回完整地址。无法生成脱敏图时返回 409。"
+		return "传 true 时，报告中的 IPv4 仅保留前两段，IPv6 仅保留前三段（/48）。预览和下载均生效。省略或 false 返回完整地址。无法生成脱敏图时返回 409。"
 	}
 	if key == "view" && strings.HasSuffix(path, "/workspace") {
 		return "deployment 只返回授权节点、当前配置标识和版本以及部署回执。省略时返回完整工作区。"

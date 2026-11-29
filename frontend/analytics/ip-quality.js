@@ -25,7 +25,8 @@ export function ipQualityPage(ctx) {
   const dateField = field("检测日期", "date", "", { options: [["", "最新检测"]] });
   const select = dateField.querySelector("select");
   // While account preferences are loading, only request the masked rendition.
-  const maskField = field("隐藏报告 IP 后两段", "mask_ip", Boolean(ctx.preferences), { type: "checkbox", role: "switch" });
+  const maskField = field("报告 IP 脱敏", "mask_ip", Boolean(ctx.preferences), { type: "checkbox", role: "switch" });
+  maskField.title = "IPv4 保留前两段，IPv6 保留前三段";
   const mask = maskField.querySelector("input");
   mask.addEventListener("change", () => {
     maskTouched = true;

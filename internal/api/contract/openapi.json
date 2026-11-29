@@ -20976,7 +20976,7 @@
             }
           },
           {
-            "description": "传 true 在报告图片中隐藏 IPv4 或 IPv6 地址的最后两段，预览和下载均生效。省略或 false 返回完整地址。无法生成脱敏图时返回 409。",
+            "description": "传 true 时，报告中的 IPv4 仅保留前两段，IPv6 仅保留前三段（/48）。预览和下载均生效。省略或 false 返回完整地址。无法生成脱敏图时返回 409。",
             "in": "query",
             "name": "mask_ip",
             "required": false,
