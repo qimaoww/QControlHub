@@ -85,6 +85,13 @@ export async function createConfigFixture(engine, options = {}) {
     session:{role:options.shared ? "user" : "admin"}, data:{liveAgent:agent.id, liveEngine:options.multi ? "" : engine, liveConfigSource:options.import ? "import" : "",
       liveSources:saved ? {[`node|${engine}${options.import ? "|import" : ""}`]:{content:agentContent, agentContent}} : {}}};
   const tasks = new Map();
+  if (options.failedDeployment) {
+    test.taskStatus = "failed";
+    test.taskError = "监听端口已被占用";
+    const task = {id:"failed-deploy", attempt:1, created_at:saved.updated_at, finished_at:saved.updated_at, agent_id:agent.id, engine, action:"deploy", config_id:saved.id,
+      config_version:saved.version, shared_instance:Boolean(options.shared), shared_traffic_id:agent.shared_allocation?.id || ""};
+    tasks.set(task.id, task);
+  }
   let disabled = structuredClone(options.disabled || []);
   const inboundSection = engine === "mihomo" ? "listeners" : engine === "ss-rust" ? "servers" : "inbounds";
   const workspace = () => ({client_source:`source-${saved?.version || 0}`, agent:structuredClone(agent), config:saved && {...saved, version:saved.version+(test.stale?1:0)},
@@ -103,6 +110,7 @@ export async function createConfigFixture(engine, options = {}) {
     protocols:entries.map(entry => entry.protocol),
     catalog:{name:engine, format:engine === "mihomo" ? "YAML" : "JSON", fields, topic_groups:[]},
     present_fields:Object.fromEntries(fields.map(field=>[field.key, Object.hasOwn(root(), field.key)]))});
+  const preferences = {revision:0, values:{}};
   const api = async (path, request = {}) => {
     test.calls.push({path, method:request.method || "GET"});
     const body = request.body && JSON.parse(request.body);
@@ -114,6 +122,14 @@ export async function createConfigFixture(engine, options = {}) {
     if (path === "/branding") return {logo:""};
     if (path === "/auth/session") return session;
     if (path === "/settings") return {};
+    if (path === "/preferences/ui") {
+      if (request.method === "PATCH") {
+        assert(body.revision === preferences.revision, "preference revision mismatch");
+        for (const [page, fields] of Object.entries(body.values)) Object.assign(preferences.values[page] ||= {}, fields);
+        preferences.revision++;
+      }
+      return preferences;
+    }
     if (path === "/preferences/node-order") return { ids: [agent.id, ...(options.additionalAgents || []).map(item => item.id)], revision: 1 };
     if (path === "/agent-access") return {revision:1,shares:[]};
     if (path === "/certificates") {
@@ -248,7 +264,7 @@ export async function createConfigFixture(engine, options = {}) {
       test.accessWrites ||= [];test.accessWrites.push(body);
       Object.assign(target,{block_mainland_destination:body.block_mainland_destination,block_mainland_source:body.block_mainland_source});
       saved={...saved,version:saved.version+1,updated_at:savedDate(saved.version+1)};
-      const task={id:`access-${saved.version}`,agent_id:agent.id,engine,shared_instance:Boolean(options.shared),config_id:saved.id,config_version:saved.version,action:body.intent,status:test.taskStatus};
+      const task={id:`access-${saved.version}`,agent_id:agent.id,engine,shared_instance:Boolean(options.shared),shared_traffic_id:agent.shared_allocation?.id || "",config_id:saved.id,config_version:saved.version,action:body.intent,status:test.taskStatus};
       tasks.set(task.id,task);return {config:saved,task};
     }
     if (path === "/access-controls") {
@@ -304,9 +320,10 @@ export async function createConfigFixture(engine, options = {}) {
       const task = {id:request.headers?.['X-Config-Task-ID'] || `task-${saved.version}`, agent_id:agent.id, engine, shared_instance:Boolean(options.shared), shared_traffic_id:agent.shared_allocation?.id || "", config_id:saved.id,
         action:body.intent, config_version:saved.version, status:test.taskStatus};
       tasks.set(task.id, task);
+      const committed = saved;
       if (test.supersedeSourceResponse) saved={...saved,version:saved.version+1,content:saved.content+'\n '};
       if (test.loseSourceResponse) throw TypeError('测试保存响应中断');
-      return {config:saved, task};
+      return {config:committed, task};
     }
     if (request.method === "POST" && (path.endsWith("/server-inbounds") || path.includes("/fields/"))) {
       if (test.gate) await test.gate;
@@ -335,7 +352,7 @@ export async function createConfigFixture(engine, options = {}) {
         }
       }
       saved = {id:"cfg", agent_id:agent.id, engine, name:"配置", version:(saved?.version || 0)+1, content:content(),updated_at:savedDate((saved?.version || 0)+1)};
-      const task = {id:request.headers?.['X-Config-Task-ID'] || `task-${saved.version}`, agent_id:agent.id, engine, shared_instance:Boolean(options.shared), config_id:saved.id,
+      const task = {id:request.headers?.['X-Config-Task-ID'] || `task-${saved.version}`, agent_id:agent.id, engine, shared_instance:Boolean(options.shared), shared_traffic_id:agent.shared_allocation?.id || "", config_id:saved.id,
         action:body.intent, config_version:saved.version, status:test.taskStatus,
         install_if_missing:Boolean(body.install_if_missing && !agent.runtime[engine].installed)};
       tasks.set(task.id, task);
@@ -367,8 +384,8 @@ export async function createConfigFixture(engine, options = {}) {
   };
   const nativeFetch = globalThis.fetch;
   const permissions = ['overview.read','agents.read','agent-config.read','agent-config.write','configs.read','configs.write','configs.restore','tasks.read','tasks.execute','client-access.read','templates.read','settings.read'];
-  const session = {role:options.shared||options.readonly||options.noFleet||options.noTasks||options.noPeerRead?'user':'admin',username:options.shared?'shared-user':'owner',csrf_token:'fixture',
-    permissions:permissions.filter(permission=>(!options.readonly || ['agents.read','agent-config.read','configs.read','tasks.read','client-access.read'].includes(permission))&&!(options.noFleet&&permission==='agents.read')&&!(options.noTasks&&permission==='tasks.execute')&&!(options.noPeerRead&&permission==='client-access.read'))};
+  const session = {role:options.shared||options.readonly||options.noFleet||options.noTasks||options.noTaskRead||options.noPeerRead?'user':'admin',username:options.shared?'shared-user':'owner',csrf_token:'fixture',
+    permissions:permissions.filter(permission=>(!options.readonly || ['agents.read','agent-config.read','configs.read','tasks.read','client-access.read'].includes(permission))&&!(options.noFleet&&permission==='agents.read')&&!(options.noTasks&&permission==='tasks.execute')&&!(options.noTaskRead&&permission==='tasks.read')&&!(options.noPeerRead&&permission==='client-access.read'))};
   globalThis.fetch = async (url, request={}) => {
     if (!String(url).startsWith('/api/v1')) return nativeFetch(url,request);
     try {
@@ -408,7 +425,8 @@ export async function createConfigFixture(engine, options = {}) {
     if(kind==='advanced')return clickButton('通用配置项');
     if(kind==='add')return clickButton('添加入站');
     const item=row(selected);if(!item)return null;
-    return clickButton({modify:'修改',delete:'删除',toggle:item.textContent.includes('停用')?'停用':'启用',access:'访问限制',outbound:'出站'}[kind]||kind,item);
+    if (kind === 'toggle') return clickButton('停用', item) || clickButton('启用', item);
+    return clickButton({modify:'修改',delete:'删除',access:'访问限制',outbound:'出站'}[kind]||kind,item);
   };
   const settle = async (count=test.writes.length+1) => {
     await waitFor(()=>test.writes.length===count&&!appRoot.hasAttribute('aria-busy')&&!appRoot.querySelector('[aria-busy=true]'),`configuration mutation did not settle (writes=${test.writes.length}/${count}; notices=${[...document.querySelectorAll('.a-notice')].filter(item=>item.checkVisibility()).map(item=>item.textContent.slice(0,160)).join(';')})`);

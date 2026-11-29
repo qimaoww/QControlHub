@@ -259,7 +259,7 @@ export async function liveConfigPage(ctx) {
       return;
     }
     ctx.setDirty(false);
-    try { await inbounds.reload(); }
+    try { await inbounds.reload(saved); }
     catch (error) {
       if (error.name !== "AbortError" && ctx.current()) {
         blockSource(error, saved, Boolean(pendingTask));
@@ -285,7 +285,7 @@ export async function liveConfigPage(ctx) {
           const original=draft();
           const result = error.recoverConfigSubmission ? await error.recoverConfigSubmission() : {config:(await ctx.api(`${base}/workspace`)).config};
           if (!ctx.current() || !result.config) return;
-          const fresh=await inbounds.reload();
+          const fresh=await inbounds.reload(result.config);
           if (!ctx.current()) return;
           if (draft()!==original) throw new Error("核对期间源码已修改，已保留当前草稿，请再次核对。");
           if (!fresh || fresh.config?.id!==result.config.id || fresh.config?.version!==result.config.version)
@@ -416,7 +416,7 @@ export async function liveConfigPage(ctx) {
             acceptSavedSource(restored);
             inbounds.acceptConfig(restored);
             try {
-              const fresh = await inbounds.reload();
+              const fresh = await inbounds.reload(restored);
               if (fresh?.config?.id === restored.id && fresh.config.version === restored.version)
                 acceptSavedSource(fresh.config, fresh.source_content);
             }

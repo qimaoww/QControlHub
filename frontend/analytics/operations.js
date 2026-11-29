@@ -382,7 +382,7 @@ function taskContext(ctx, task, targetAgent) {
     task.install_if_missing && muted('缺少时安装稳定版；已有内核保持版本'));
 }
 
-export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent} = {}) {
+export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, matchesTask} = {}) {
   if (!ctx.can("tasks.read")) return;
   let task = {id:taskID,status:"loading",error:"",output:""};
   let diagnosticSignature = "";
@@ -426,16 +426,34 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent} = 
     await copyText([taskID, failure.textContent, output.textContent].filter(Boolean).join("\n\n"));
     ctx.announce("诊断已复制");
   }))), output);
+  function clearDetail(label, message) {
+    for (const history of historyDialogs) history.close();
+    previousAttempts.replaceChildren();
+    output.textContent = ""; output.hidden = true;
+    timing.textContent = ""; context.replaceChildren();
+    state.textContent = label; heading.replaceChildren(state);
+    failure.textContent = message;
+    task = {status:"denied"}; refresh.disabled = true;
+    paintDiagnosis(); stop();
+  }
+  function requireMatch(candidate) {
+    if (!matchesTask || matchesTask(candidate)) return;
+    const message = "部署状态已变化，请重新核对当前端口的结果。";
+    clearDetail("部署状态已变化", message);
+    throw new Error(message);
+  }
   async function read({ automatic = false } = {}) {
     if (reading || !active()) return;
     reading = true;
     try {
+      if (task.status !== "loading") requireMatch(task);
       // Completed output is immutable until its task metadata changes. Keep
       // independently authorizing this resource without transferring its log.
       const terminal = ['succeeded', 'failed', 'canceled'].includes(task.status);
       if (automatic && terminal) {
         const state = await ctx.api(`/tasks/${pathID(taskID)}?view=status`, { signal });
         if (!active()) return;
+        requireMatch(state);
         if (diagnosticSignature && ['status', 'attempt', 'finished_at', 'error'].every(key => state[key] === task[key])) {
           failure.textContent = errorSummary();
           return;
@@ -443,6 +461,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent} = 
       }
       const latest = await ctx.api(`/tasks/${pathID(taskID)}`, { signal });
       if (!active()) return;
+      requireMatch(latest);
       task = latest;
       engineLabel.textContent = taskEngine(task);
       actionLabel.textContent = actionName(task.action);
@@ -458,11 +477,13 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent} = 
       if (["succeeded","failed","canceled"].includes(task.status) && diagnosticSignature !== signature) {
         const diagnostic = await ctx.api(`/tasks/${pathID(taskID)}/diagnostics`, {signal});
         if (!active()) return;
+        requireMatch(task);
         const metadata = diagnostic.attempts || [];
         const attempts = [{...metadata.find(item=>item.attempt===task.attempt),attempt:task.attempt,error:diagnostic.error,output:diagnostic.output,source:diagnostic.source}];
         previousAttempts.replaceChildren(...metadata.filter(item=>item.attempt!==task.attempt).map(item=>button(`查看第 ${item.attempt} 次记录`, event=>void ctx.mutate(event.currentTarget,async()=>{
           const previous=await ctx.api(`/tasks/${pathID(taskID)}/diagnostics?attempt=${item.attempt}`,{signal});
           if (!active()) return;
+          requireMatch(task);
           const detail=[`领取次数：${item.attempt}`,`来源：${previous.source}`,previous.error,previous.output].filter(Boolean).join("\n\n");
           const history=ctx.dialog(`任务记录 · 第 ${item.attempt} 次`,stack(code(detail),actions(button("复制诊断",event=>void ctx.mutate(event.currentTarget,()=>copyText(detail))))),{wide:true});
           history.classList.add('a-task-dialog');
@@ -493,17 +514,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent} = 
         if(follow)output.scrollTop=output.scrollHeight;
       }
     } catch (error) {
-      if (active() && [403, 404].includes(error.status)) {
-        for (const history of historyDialogs) history.close();
-        previousAttempts.replaceChildren();
-        output.textContent = ''; output.hidden = true; state.textContent = '无权读取';
-        timing.textContent = '';
-        context.replaceChildren();
-        heading.replaceChildren(state);
-        failure.textContent = '无权读取此任务。';
-        task = { status: 'denied' }; refresh.disabled = true; stop();
-        paintDiagnosis();
-      }
+      if (active() && [403, 404].includes(error.status)) clearDetail("无权读取", "无权读取此任务。");
       throw error;
     } finally { reading = false; }
   }
