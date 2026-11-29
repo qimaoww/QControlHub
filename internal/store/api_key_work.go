@@ -45,8 +45,8 @@ func (s *Store) SetAPIKeyEnvironmentCreators(ctx context.Context, creators []str
 	return tx.Commit(ctx)
 }
 
-func (s *Store) apiKeyWorkContext(ctx context.Context, kind, id string) (context.Context, error) {
-	allowed, err := apiKeyWorkAllowed(ctx, s.pool, kind, id)
+func apiKeyWorkContext(ctx context.Context, db storeExecutor, kind, id string) (context.Context, error) {
+	allowed, err := apiKeyWorkAllowed(ctx, db, kind, id)
 	if err != nil {
 		return ctx, err
 	}
@@ -55,7 +55,7 @@ func (s *Store) apiKeyWorkContext(ctx context.Context, kind, id string) (context
 	}
 	var keyID string
 	var raw []byte
-	err = s.pool.QueryRow(ctx, `SELECT api_key_id,permissions FROM api_key_work WHERE kind=$1 AND work_id=$2`, kind, id).Scan(&keyID, &raw)
+	err = db.QueryRow(ctx, `SELECT api_key_id,permissions FROM api_key_work WHERE kind=$1 AND work_id=$2`, kind, id).Scan(&keyID, &raw)
 	if mapError(err) == ErrNotFound {
 		return ctx, nil
 	}

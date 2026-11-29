@@ -49,7 +49,7 @@ func loadTrafficState(path string) (trafficState, error) {
 		return trafficState{}, err
 	}
 	if len(contents) > trafficStateMaxBytes {
-		return trafficState{}, errors.New("traffic state exceeds 2 MiB")
+		return trafficState{}, fmt.Errorf("traffic state exceeds %d bytes", trafficStateMaxBytes)
 	}
 	var state trafficState
 	if err := json.Unmarshal(contents, &state); err != nil {
@@ -59,7 +59,7 @@ func loadTrafficState(path string) (trafficState, error) {
 }
 
 func validateLoadedTrafficState(state trafficState, now time.Time) error {
-	if len(state.Records) > 256 {
+	if len(state.Records) > core.MaxTrafficPorts {
 		return errors.New("traffic state contains too many policies")
 	}
 	for id, record := range state.Records {
@@ -80,6 +80,9 @@ func validateLoadedTrafficState(state trafficState, now time.Time) error {
 		if (record.CounterEpoch != "" && !core.ValidTrafficCounterEpoch(record.CounterEpoch)) ||
 			(record.ListenerEpoch != "" && !core.ValidTrafficCounterEpoch(record.ListenerEpoch)) {
 			return errors.New("traffic state contains an invalid counter epoch")
+		}
+		if record.Process.Epoch != "" && (record.Policy.SharedQuota == nil || !record.Process.SharedProcessUsage.Valid() || record.Process.Raw > math.MaxInt64) {
+			return errors.New("invalid process traffic checkpoint")
 		}
 		if !record.Accounting.Valid() {
 			return errors.New("traffic state contains invalid accounting metadata")
@@ -126,6 +129,13 @@ func saveTrafficState(path string, state trafficState) error {
 	if err := json.NewEncoder(temp).Encode(state); err != nil {
 		temp.Close()
 		return err
+	}
+	if info, err := temp.Stat(); err != nil || info.Size() > trafficStateMaxBytes {
+		temp.Close()
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("traffic state exceeds %d bytes", trafficStateMaxBytes)
 	}
 	if err := temp.Sync(); err != nil {
 		temp.Close()

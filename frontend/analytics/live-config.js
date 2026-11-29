@@ -399,7 +399,7 @@ export async function liveConfigPage(ctx) {
   });
   const readHistory = ctx.can("configs.read") && button("保存历史", () => preparedDialog(ctx, "节点配置历史", ["保存时间", "状态", "操作", "配置预览"], async ctx => {
     if (!saved) return;
-    const records = list(await ctx.api(`/configs/${pathID(saved.id)}/revisions?limit=100`));
+    const records = list(await ctx.api(`/configs/${pathID(saved.id)}/revisions?limit=100&view=summary`));
     const preview = node("div", {}, muted("选择一份记录预览"));
     const historyBox = ctx.dialog("节点配置历史", stack(table(["保存时间", "状态", "操作"], records.map(record => [
       date(record.updated_at), record.version === saved.version ? badge("当前") : "历史档案",

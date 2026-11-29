@@ -185,8 +185,11 @@ func dialPublicIPProbeWSS(t *testing.T, ctx context.Context, base, agentID strin
 	return connection
 }
 
-func dialPolicySocket(t *testing.T, ctx context.Context, base, agentID string, privateKey ed25519.PrivateKey) *websocket.Conn {
+func dialPolicySocket(t *testing.T, ctx context.Context, base, agentID string, privateKey ed25519.PrivateKey, protocols ...string) *websocket.Conn {
 	t.Helper()
+	if len(protocols) == 0 {
+		protocols = []string{"qcontrolhub.agent.v1"}
+	}
 	websocketURL := "ws" + strings.TrimPrefix(base, "http") + "/agent/v1/connect"
 	handshake, _ := http.NewRequestWithContext(ctx, http.MethodGet, websocketURL, nil)
 	if err := authn.SignRequest(handshake, nil, agentID, privateKey, time.Now().UTC()); err != nil {
@@ -194,7 +197,7 @@ func dialPolicySocket(t *testing.T, ctx context.Context, base, agentID string, p
 	}
 	handshake.Header.Set("X-Forwarded-For", "192.0.2.44")
 	connection, response, err := websocket.Dial(ctx, websocketURL, &websocket.DialOptions{
-		HTTPHeader: handshake.Header, Subprotocols: []string{"qcontrolhub.agent.v1"},
+		HTTPHeader: handshake.Header, Subprotocols: protocols,
 	})
 	if err != nil {
 		if response != nil {

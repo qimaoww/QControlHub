@@ -30,22 +30,23 @@ type configInboundRowResource struct {
 }
 
 type agentConfigWorkspaceResource struct {
-	SourceContent    string                           `json:"source_content,omitempty"`
-	OutboundBindings map[string]string                `json:"outbound_bindings"`
-	ClientSource     string                           `json:"client_source,omitempty"`
-	Deployment       store.ConfigManagementDeployment `json:"deployment"`
-	Management       serverconfig.ManagedState        `json:"management"`
-	ManagedObjects   []serverconfig.ManagedObject     `json:"managed_objects"`
-	AccountingPlan   *serverconfig.AccountingPlan     `json:"accounting_plan,omitempty"`
-	AccountingError  string                           `json:"accounting_error,omitempty"`
-	Agent            core.Agent                       `json:"agent"`
-	Config           *core.Config                     `json:"config,omitempty"`
-	Catalog          configschema.Catalog             `json:"catalog"`
-	Protocols        []serverconfig.Protocol          `json:"protocols"`
-	Inbounds         []serverconfig.Input             `json:"inbounds"`
-	InboundTargets   []configInboundTargetResource    `json:"inbound_targets"`
-	InboundRows      []configInboundRowResource       `json:"inbound_rows"`
-	PresentFields    map[string]bool                  `json:"present_fields"`
+	SourceContent     string                           `json:"source_content,omitempty"`
+	OutboundBindings  map[string]string                `json:"outbound_bindings"`
+	OutboundFallbacks map[string][]string              `json:"outbound_fallbacks"`
+	ClientSource      string                           `json:"client_source,omitempty"`
+	Deployment        store.ConfigManagementDeployment `json:"deployment"`
+	Management        serverconfig.ManagedState        `json:"management"`
+	ManagedObjects    []serverconfig.ManagedObject     `json:"managed_objects"`
+	AccountingPlan    *serverconfig.AccountingPlan     `json:"accounting_plan,omitempty"`
+	AccountingError   string                           `json:"accounting_error,omitempty"`
+	Agent             core.Agent                       `json:"agent"`
+	Config            *core.Config                     `json:"config,omitempty"`
+	Catalog           configschema.Catalog             `json:"catalog"`
+	Protocols         []serverconfig.Protocol          `json:"protocols"`
+	Inbounds          []serverconfig.Input             `json:"inbounds"`
+	InboundTargets    []configInboundTargetResource    `json:"inbound_targets"`
+	InboundRows       []configInboundRowResource       `json:"inbound_rows"`
+	PresentFields     map[string]bool                  `json:"present_fields"`
 }
 
 type configMutationResult struct {
@@ -176,7 +177,15 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 			result.Deployment.TaskID = ""
 			result.Deployment.TaskStatus = ""
 		}
-		source, sourceErr := serverconfig.PresetAccountingSource(engine, config.Content)
+		processMode, err := s.store.ConfigUsesProcessMetering(request.Context(), agent.ID, config.OwnerID)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		source, sourceErr := config.Content, error(nil)
+		if !processMode {
+			source, sourceErr = serverconfig.PresetAccountingSource(engine, config.Content)
+		}
 		if sourceErr != nil && snapshot == "" {
 			source, sourceErr = s.presetAccountingSource(request.Context(), config)
 		}
@@ -192,8 +201,12 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 		}
 		// Reading a saved plan only needs one verification pass. Stripping and
 		// compiling it again tripled this work on every post-save page refresh.
-		plan, planErr := serverconfig.PrepareAccounting(engine, config.Content)
-		if planErr != nil && engine == core.EngineSingBox {
+		planBuilder := serverconfig.PrepareAccounting
+		if processMode {
+			planBuilder = serverconfig.SharedProcessPlan
+		}
+		plan, planErr := planBuilder(engine, config.Content)
+		if !processMode && planErr != nil && engine == core.EngineSingBox {
 			plan, planErr = serverconfig.PlanPresetAccounting(engine, config.Content)
 		}
 		if planErr == nil {
@@ -201,7 +214,7 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 		} else {
 			result.AccountingError = planErr.Error()
 		}
-		result.OutboundBindings = serverconfig.ManagedOutboundBindings(engine, config.Content)
+		result.OutboundBindings, result.OutboundFallbacks = serverconfig.ManagedOutboundBindingTargets(engine, source)
 		result.Inbounds = serverconfig.ParseAll(engine, config.Content)
 		result.InboundRows = workspaceInboundRows(inventory, result.Inbounds)
 		// Selection for restrictions/deletion also includes native named

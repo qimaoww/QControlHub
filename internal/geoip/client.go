@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/githubfetch"
 	"github.com/qimaoww/qcontrolhub/internal/netpolicy"
@@ -64,6 +66,12 @@ type lookupFailureKey struct {
 	needProvince bool
 }
 
+type cachedFlag struct {
+	body    []byte
+	err     error
+	retryAt time.Time
+}
+
 type cachedTimeZone struct {
 	value     string
 	expiresAt time.Time
@@ -80,7 +88,8 @@ type Client struct {
 	mu               sync.Mutex
 	cache            map[string]cachedRegion
 	failures         map[lookupFailureKey]time.Time
-	flagCache        map[string][]byte
+	flagCache        map[string]cachedFlag
+	flagReads        singleflight.Group
 	freeAPICalls     []time.Time
 	timeZones        map[string]cachedTimeZone
 	timeZoneFailures map[string]time.Time
@@ -169,7 +178,7 @@ func New(httpClient *http.Client) *Client {
 		flagEndpoint:      defaultFlagEndpoint,
 		cache:             make(map[string]cachedRegion),
 		failures:          make(map[lookupFailureKey]time.Time),
-		flagCache:         make(map[string][]byte),
+		flagCache:         make(map[string]cachedFlag),
 		timeZones:         make(map[string]cachedTimeZone),
 		timeZoneFailures:  make(map[string]time.Time),
 	}
@@ -435,13 +444,54 @@ func (client *Client) Flag(ctx context.Context, isoCode string) ([]byte, error) 
 	if len(code) != 2 || code[0] < 'a' || code[0] > 'z' || code[1] < 'a' || code[1] > 'z' {
 		return nil, errors.New("flag requires a valid ISO country code")
 	}
-	client.mu.Lock()
-	if cached, ok := client.flagCache[code]; ok {
-		client.mu.Unlock()
-		return append([]byte(nil), cached...), nil
+	if entry, ok := client.readCachedFlag(code); ok {
+		return append([]byte(nil), entry.body...), entry.err
 	}
-	client.mu.Unlock()
-
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	result := client.flagReads.DoChan(code, func() (any, error) {
+		if entry, ok := client.readCachedFlag(code); ok {
+			return entry.body, entry.err
+		}
+		// Other views may still need the image when the first caller navigates away.
+		body, err := client.fetchFlag(context.WithoutCancel(ctx), code)
+		entry := cachedFlag{body: body, err: err}
+		if err != nil {
+			entry.retryAt = time.Now().Add(failureTTL)
+		}
+		client.mu.Lock()
+		if len(client.flagCache) >= maxCachedFlags {
+			for key := range client.flagCache {
+				delete(client.flagCache, key)
+				break
+			}
+		}
+		client.flagCache[code] = entry
+		client.mu.Unlock()
+		return body, err
+	})
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case r := <-result:
+		if r.Err != nil {
+			return nil, r.Err
+		}
+		return append([]byte(nil), r.Val.([]byte)...), nil
+	}
+}
+func (client *Client) readCachedFlag(code string) (cachedFlag, bool) {
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	entry, ok := client.flagCache[code]
+	if ok && entry.err != nil && !time.Now().Before(entry.retryAt) {
+		delete(client.flagCache, code)
+		return cachedFlag{}, false
+	}
+	return entry, ok
+}
+func (client *Client) fetchFlag(ctx context.Context, code string) ([]byte, error) {
 	requestContext, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(
@@ -473,11 +523,5 @@ func (client *Client) Flag(ctx context.Context, isoCode string) ([]byte, error) 
 	if !strings.Contains(normalized, "<svg") || strings.Contains(normalized, "<script") || strings.Contains(normalized, "<foreignobject") || strings.Contains(normalized, "onload=") {
 		return nil, errors.New("flag provider returned unsafe SVG")
 	}
-	client.mu.Lock()
-	if len(client.flagCache) >= maxCachedFlags {
-		client.flagCache = make(map[string][]byte)
-	}
-	client.flagCache[code] = append([]byte(nil), body...)
-	client.mu.Unlock()
 	return body, nil
 }

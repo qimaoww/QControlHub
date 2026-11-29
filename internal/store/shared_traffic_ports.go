@@ -105,10 +105,7 @@ func (s *Store) setSharedPortsTx(ctx context.Context, tx pgx.Tx, shareID, userID
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM agent_share_ports WHERE agent_id=$1`, agentID).Scan(&total); err != nil {
 		return err
 	}
-	if total > 256 {
-		return fmt.Errorf("%w: an Agent supports at most 256 reserved shared ports", ErrConflict)
-	}
-	return nil
+	return checkTrafficCount(ctx, tx, agentID, total)
 }
 
 // Validation uses the same read-only conflict checks as reservation, without
@@ -452,14 +449,14 @@ func (s *Store) bindCurrentSharedDeploymentTx(ctx context.Context, tx pgx.Tx, sh
 	if err := s.prepareTLSFrontendPortsTx(ctx, tx, &core.Task{AgentID: agentID, SharedTrafficID: shareID, Action: core.ActionDeploy, TLSFrontends: frontends}, userID); err != nil {
 		return err
 	}
-	return bindSharedTrafficPortsTx(ctx, tx, shareID, agentID, endpoints)
+	return s.bindSharedTrafficPortsTx(ctx, tx, shareID, agentID, endpoints)
 }
 
-func bindSharedTrafficPortsTx(ctx context.Context, tx pgx.Tx, shareID, agentID string, endpoints []core.PortTrafficEndpoint, tasks ...*core.Task) error {
-	return prepareSharedTrafficPortsTx(ctx, tx, shareID, agentID, endpoints, true)
+func (s *Store) bindSharedTrafficPortsTx(ctx context.Context, tx pgx.Tx, shareID, agentID string, endpoints []core.PortTrafficEndpoint, tasks ...*core.Task) error {
+	return s.prepareSharedTrafficPortsTx(ctx, tx, shareID, agentID, endpoints, true)
 }
 
-func prepareSharedTrafficPortsTx(ctx context.Context, tx pgx.Tx, shareID, agentID string, endpoints []core.PortTrafficEndpoint, activate bool) error {
+func (s *Store) prepareSharedTrafficPortsTx(ctx context.Context, tx pgx.Tx, shareID, agentID string, endpoints []core.PortTrafficEndpoint, activate bool) error {
 	for _, endpoint := range endpoints {
 		var reserved bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_shares s
@@ -517,14 +514,7 @@ func prepareSharedTrafficPortsTx(ctx context.Context, tx pgx.Tx, shareID, agentI
 			return mapError(err)
 		}
 	}
-	var total int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM port_traffic_policies WHERE agent_id=$1 AND monitoring_enabled`, agentID).Scan(&total); err != nil {
-		return err
-	}
-	if total > 256 {
-		return fmt.Errorf("%w: an Agent supports at most 256 monitored ports", ErrConflict)
-	}
-	return nil
+	return s.checkActiveTrafficCapacity(ctx, tx, agentID)
 }
 
 // A policy is a metering identity, never a port allocation. Retire it only

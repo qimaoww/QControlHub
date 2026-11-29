@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/qimaoww/qcontrolhub/internal/certificates"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
@@ -40,29 +42,24 @@ func (s *Store) RunCertificateMaintenance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	due := []core.Certificate{}
-	for rows.Next() {
-		var raw []byte
-		var c core.Certificate
-		var id, owner string
-		if err = rows.Scan(&id, &owner, &raw); err != nil {
-			rows.Close()
-			return err
-		}
-		if err = json.Unmarshal(raw, &c); err != nil {
-			rows.Close()
-			return err
-		}
-		c.ID, c.OwnerID = id, owner
-		due = append(due, c)
+	type renewalCandidate struct {
+		ID, Owner string
+		Metadata  []byte
 	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
+	due, err := pgx.CollectRows(rows, pgx.RowToStructByPos[renewalCandidate])
+	if err != nil {
 		return err
 	}
-	for _, c := range due {
+	for _, candidate := range due {
+		var c core.Certificate
+		if decodeErr := json.Unmarshal(candidate.Metadata, &c); decodeErr != nil {
+			_, retryErr := s.pool.Exec(ctx, `UPDATE panel_certificates SET next_attempt=now()+interval '1 day' WHERE id=$1`, candidate.ID)
+			retentionErr = errors.Join(retentionErr, retryErr, s.retainBackgroundFailure(ctx, candidate.Owner, "证书续签读取", candidate.ID, "certificate_decoding", decodeErr))
+			continue
+		}
+		c.ID, c.OwnerID = candidate.ID, candidate.Owner
 		ownerCtx := certificateOwnerContext(ctx, c.OwnerID)
-		if delegated, keyErr := s.apiKeyWorkContext(ownerCtx, "certificate-auto-renew", c.ID); keyErr != nil {
+		if delegated, keyErr := apiKeyWorkContext(ownerCtx, s.pool, "certificate-auto-renew", c.ID); keyErr != nil {
 			if _, err = s.pool.Exec(ctx, `UPDATE panel_certificates SET next_attempt=now()+interval '1 day' WHERE id=$1`, c.ID); err != nil {
 				return err
 			}
@@ -95,27 +92,30 @@ func (s *Store) RunCertificateMaintenance(ctx context.Context) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	for _, job := range jobs {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		connection, err := s.pool.Acquire(ctx)
+	// HTTP-01 requires a concurrent Agent read while the order waits at the CA.
+	// Keep one independent lock session per nonempty worker batch so waiting
+	// orders never reserve the last application connection.
+	var connection *pgx.Conn
+	if len(jobs) > 0 {
+		connection, err = pgx.ConnectConfig(ctx, s.pool.Config().ConnConfig)
 		if err != nil {
 			return err
 		}
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = connection.Close(cleanup)
+		}()
+	}
+	for _, job := range jobs {
 		var locked bool
-		err = connection.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1,7501))`, job.cert).Scan(&locked)
-		if err != nil || !locked {
-			connection.Release()
+		if err := connection.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1,7501))`, job.cert).Scan(&locked); err != nil {
+			return err
+		}
+		if !locked {
 			continue
 		}
 		func() {
-			defer func() {
-				unlockCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				defer done()
-				_, _ = connection.Exec(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,7501))`, job.cert)
-				connection.Release()
-			}()
 			var raw []byte
 			var secret, status, owner string
 			var attempt int
@@ -142,7 +142,7 @@ func (s *Store) RunCertificateMaintenance(ctx context.Context) error {
 			}
 			ownerCtx := certificateOwnerContext(ctx, owner)
 			if status != "canceling" && status != "succeeded" && status != "failed" && status != "canceled" {
-				delegated, e := s.apiKeyWorkContext(ownerCtx, "certificate-order", job.id)
+				delegated, e := apiKeyWorkContext(ownerCtx, s.pool, "certificate-order", job.id)
 				if e != nil {
 					return
 				}
@@ -171,6 +171,13 @@ func (s *Store) RunCertificateMaintenance(ctx context.Context) error {
 				// Agent reads independently enforce status and current grants.
 			}
 		}()
+		var unlocked bool
+		if err := connection.QueryRow(ctx, `SELECT pg_advisory_unlock(hashtextextended($1,7501))`, job.cert).Scan(&unlocked); err != nil {
+			return err
+		}
+		if !unlocked {
+			return errors.New("certificate worker lost its advisory lock")
+		}
 	}
 	if err := s.syncCertificateBindings(ctx); err != nil {
 		return err

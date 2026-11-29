@@ -82,7 +82,7 @@ func invalidateConfigReadSnapshotsTx(ctx context.Context, tx pgx.Tx, task core.T
 	globalBinary := task.Action == core.ActionInstall || task.Action == core.ActionUninstall || task.InstallIfMissing
 	_, err := tx.Exec(ctx, `UPDATE tasks SET config_content=NULL
 		WHERE agent_id=$1 AND engine=$2 AND action IN ('read-config','read-managed-config')
-		  AND config_content IS NOT NULL AND ($3::boolean OR shared_instance=$4 AND shared_traffic_id=$5)`,
+		  AND status='succeeded' AND config_content IS NOT NULL AND ($3::boolean OR shared_instance=$4 AND shared_traffic_id=$5)`,
 		task.AgentID, task.Engine, globalBinary, task.SharedInstance, task.SharedTrafficID)
 	return err
 }

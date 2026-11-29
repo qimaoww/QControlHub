@@ -11,7 +11,7 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-const maxDiscoveredTrafficPorts = 256
+const maxDiscoveredTrafficPorts = core.MaxTrafficPorts
 
 // DiscoverTrafficPorts extracts listening ports without requiring the
 // configuration to use one of QControlHub's generated protocol recipes. No

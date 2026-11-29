@@ -41,7 +41,7 @@ func (s *Store) ReconcileAgentPortTrafficEndpoints(ctx context.Context, agentID 
 
 // TrafficSyncCandidates includes tombstones even when their configuration is gone.
 func TrafficSyncCandidates(raw []core.PortTrafficEndpoint, policies []core.PortTrafficPolicy) ([]core.TrafficSyncCandidate, error) {
-	endpoints, err := normalizePortTrafficEndpointsWithLimit(raw, false)
+	endpoints, err := normalizePortTrafficEndpoints(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func (s *Store) SyncSelectedPortTrafficEndpoints(ctx context.Context, raw []core
 
 func (s *Store) reconcilePortTrafficEndpoints(ctx context.Context, raw []core.PortTrafficEndpoint, prune bool, selections []core.TrafficSyncSelection, agentID string) ([]string, error) {
 	// Selective sync budgets the selected final set, not every available candidate.
-	endpoints, err := normalizePortTrafficEndpointsWithLimit(raw, selections == nil)
+	endpoints, err := normalizePortTrafficEndpoints(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
@@ -118,7 +118,7 @@ func (s *Store) reconcilePortTrafficEndpoints(ctx context.Context, raw []core.Po
 	}
 	// Recheck versioned discoveries after the node lock. An old save/reconnect
 	// response must never create a monitor from a superseded revision.
-	configurations, err := s.trafficConfigurations(ctx, tx, true)
+	configurations, err := s.trafficConfigurations(ctx, tx, trafficConfigQuery{agentID: agentID, allOwners: true})
 	if err != nil {
 		return nil, err
 	}
@@ -210,8 +210,8 @@ func (s *Store) reconcilePortTrafficEndpoints(ctx context.Context, raw []core.Po
 		finalCountByAgent[policy.AgentID]++
 	}
 	for agentID, count := range finalCountByAgent {
-		if count > 256 {
-			return nil, fmt.Errorf("%w: agent %s would exceed 256 monitored ports", ErrConflict, agentID)
+		if err := checkTrafficCount(ctx, tx, agentID, count); err != nil {
+			return nil, err
 		}
 	}
 	changedAgents := make(map[string]struct{})
@@ -232,8 +232,8 @@ func (s *Store) reconcilePortTrafficEndpoints(ctx context.Context, raw []core.Po
 				continue
 			}
 			updateMetadata := !policy.QuotaEnabled && !policy.MetadataManaged
-			protocolChanged := updateMetadata && policy.Protocol != endpoint.Protocol
-			metadataChanged := updateMetadata && (policy.Name != endpoint.Name || policy.Engine != endpoint.Engine || protocolChanged)
+			counterChanged := updateMetadata && (policy.Engine != endpoint.Engine || policy.Protocol != endpoint.Protocol)
+			metadataChanged := counterChanged || updateMetadata && policy.Name != endpoint.Name
 			if policy.Discovered && !metadataChanged {
 				continue
 			}
@@ -259,11 +259,13 @@ func (s *Store) reconcilePortTrafficEndpoints(ctx context.Context, raw []core.Po
 					reported_lifetime_sent_bytes=CASE WHEN $6 THEN 0 ELSE reported_lifetime_sent_bytes END,
 					period_end=CASE WHEN $6 THEN NULL ELSE period_end END,
 					blocked=CASE WHEN $6 THEN false ELSE blocked END,
+					enforcement_available=CASE WHEN $6 THEN false ELSE enforcement_available END,
+					enforcement_error=CASE WHEN $6 THEN '' ELSE enforcement_error END,
 					last_reported_at=CASE WHEN $6 THEN NULL ELSE last_reported_at END,
 					traffic_history_initialized=CASE WHEN $6 THEN true ELSE traffic_history_initialized END,
 					updated_at=now()
-				WHERE id=$1`, policy.ID, endpoint.Name, endpoint.Engine, endpoint.Protocol, updateMetadata, protocolChanged)
-			if protocolChanged {
+				WHERE id=$1`, policy.ID, endpoint.Name, endpoint.Engine, endpoint.Protocol, updateMetadata, counterChanged)
+			if counterChanged {
 				changedAgents[endpoint.AgentID] = struct{}{}
 			}
 			continue
@@ -303,6 +305,11 @@ func (s *Store) reconcilePortTrafficEndpoints(ctx context.Context, raw []core.Po
 			return nil, mapError(err)
 		}
 	}
+	for id := range changedAgents {
+		if err := s.checkActiveTrafficCapacity(ctx, tx, id); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
@@ -315,12 +322,7 @@ func (s *Store) reconcilePortTrafficEndpoints(ctx context.Context, raw []core.Po
 }
 
 func normalizePortTrafficEndpoints(raw []core.PortTrafficEndpoint) ([]core.PortTrafficEndpoint, error) {
-	return normalizePortTrafficEndpointsWithLimit(raw, true)
-}
-
-func normalizePortTrafficEndpointsWithLimit(raw []core.PortTrafficEndpoint, enforceLimit bool) ([]core.PortTrafficEndpoint, error) {
 	byPort := make(map[string]core.PortTrafficEndpoint)
-	counts := make(map[string]int)
 	for _, endpoint := range raw {
 		endpoint.AgentID = strings.TrimSpace(endpoint.AgentID)
 		endpoint.Name = strings.TrimSpace(endpoint.Name)
@@ -340,10 +342,6 @@ func normalizePortTrafficEndpointsWithLimit(raw []core.PortTrafficEndpoint, enfo
 				byPort[key] = current
 			}
 			continue
-		}
-		counts[endpoint.AgentID]++
-		if enforceLimit && counts[endpoint.AgentID] > 256 {
-			return nil, errors.New("an agent can have at most 256 monitored ports")
 		}
 		byPort[key] = endpoint
 	}

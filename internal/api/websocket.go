@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/qimaoww/qcontrolhub/internal/authn"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/store"
+	"github.com/qimaoww/qcontrolhub/internal/trafficwire"
 )
 
 func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
@@ -24,14 +24,14 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	observedPublicIP := authn.VerifiedAgentPublicIP(request, s.trustedProxies)
 	connection, err := websocket.Accept(w, request, &websocket.AcceptOptions{
 		CompressionMode: websocket.CompressionDisabled,
-		Subprotocols:    []string{"qcontrolhub.agent.v1"},
+		Subprotocols:    []string{trafficwire.Batched, trafficwire.Legacy},
 	})
 	if err != nil {
 		slog.Warn("accept agent websocket", "agent_id", agentID(request), "error", err)
 		return
 	}
 	defer connection.Close(websocket.StatusNormalClosure, "connection closed")
-	if connection.Subprotocol() != "qcontrolhub.agent.v1" {
+	if connection.Subprotocol() != trafficwire.Legacy && connection.Subprotocol() != trafficwire.Batched {
 		_ = connection.Close(websocket.StatusPolicyViolation, "required subprotocol was not negotiated")
 		return
 	}
@@ -66,7 +66,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	go func() {
 		for {
 			var message core.WireMessage
-			if err := wsjson.Read(ctx, connection, &message); err != nil {
+			if err := trafficwire.Read(ctx, connection, false, &message); err != nil {
 				readErrors <- err
 				return
 			}
@@ -87,8 +87,13 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 		slog.Error("load agent traffic policies", "agent_id", id, "error", err)
 		return
 	}
-	if err := writeWire(ctx, connection, trafficPolicyHello(trafficPolicies, false)); err != nil {
-		return
+	// A downgraded node must advertise its current capabilities before we
+	// report an oversized legacy set. Never send a truncated or empty fallback.
+	waitForTrafficHello := connection.Subprotocol() == trafficwire.Legacy && len(trafficPolicies) > core.LegacyTrafficPorts
+	if !waitForTrafficHello {
+		if err := writeWire(ctx, connection, trafficPolicyHello(trafficPolicies, false)); err != nil {
+			return
+		}
 	}
 	taskTicker := time.NewTicker(wsIdleControlReconcileInterval)
 	defer taskTicker.Stop()
@@ -382,6 +387,9 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 				}
 				droppedTelemetry = 0
 				telemetryResyncNeeded = false
+				if connection.Subprotocol() != trafficwire.Batched {
+					message.Heartbeat.Features = slices.DeleteFunc(message.Heartbeat.Features, func(f string) bool { return f == core.AgentFeatureTrafficBatches })
+				}
 				compactTelemetryCapable = agentHasFeature(message.Heartbeat.Features, core.AgentFeatureCompactTelemetry)
 				networkDiagnostics = agentHasFeature(message.Heartbeat.Features, core.AgentFeatureNetworkDiagnostics)
 				if err := s.store.UpdateDiagnosticCapabilities(ctx, id, message.Heartbeat.Diagnostics); err != nil {
@@ -415,6 +423,8 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					lastStoredMetrics = mergeCompactHostMetrics(lastStoredMetrics, *message.Heartbeat.Metrics)
 					lastMetricsTrust = trust
 					lastMetricsStoredAt = now
+				} else {
+					lastStoredMetrics = nil
 				}
 				resetHeartbeatDeadline()
 				if capabilityChanged {
@@ -454,7 +464,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					}
 					// Send even an empty policy set: a share may have been revoked
 					// while this Agent was disconnected.
-					if hasSharedTrafficPolicies(trafficPolicies) || hasSharedTrafficPolicies(policies) {
+					if waitForTrafficHello || hasSharedTrafficPolicies(trafficPolicies) || hasSharedTrafficPolicies(policies) {
 						if err := writeWire(ctx, connection, trafficPolicyHello(policies, true)); err != nil {
 							return
 						}
@@ -678,5 +688,5 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 func writeWire(parent context.Context, connection *websocket.Conn, message core.WireMessage) error {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	return wsjson.Write(ctx, connection, message)
+	return trafficwire.Write(ctx, connection, message)
 }

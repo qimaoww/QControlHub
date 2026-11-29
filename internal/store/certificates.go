@@ -174,30 +174,52 @@ func (s *Store) DeleteCertificateAccount(ctx context.Context, id string) error {
 	return nil
 }
 func (s *Store) ListCertificates(ctx context.Context) ([]core.Certificate, error) {
+	return s.certificates(ctx, "")
+}
+
+func (s *Store) certificates(ctx context.Context, id string) ([]core.Certificate, error) {
 	owner := certificateActor(ctx)
-	rows, err := s.pool.Query(ctx, `SELECT c.metadata,c.version,c.auto_renew,c.next_attempt,c.created_at,c.owner_id,(SELECT v.created_at FROM certificate_versions v WHERE v.certificate_id=c.id AND v.version=c.version),COALESCE((SELECT CASE WHEN o.status='queued' AND o.stage='retry' THEN 'retrying' ELSE o.status END FROM certificate_orders o WHERE o.certificate_id=c.id ORDER BY o.created_at DESC LIMIT 1),''),COALESCE((SELECT o.error FROM certificate_orders o WHERE o.certificate_id=c.id ORDER BY o.created_at DESC LIMIT 1),''),(SELECT count(*) FROM certificate_bindings b JOIN configs f ON f.id=b.config_id WHERE b.certificate_id=c.id AND f.deleted_at IS NULL AND (c.owner_id=$1 OR b.owner_id=$1)),(SELECT count(*) FROM certificate_bindings b JOIN configs f ON f.id=b.config_id WHERE b.certificate_id=c.id AND f.deleted_at IS NULL AND (c.owner_id=$1 OR b.owner_id=$1) AND (b.version<c.version OR b.status<>'synced')) FROM panel_certificates c WHERE c.owner_id=$1 OR (EXISTS(SELECT 1 FROM certificate_grants g WHERE g.certificate_id=c.id AND g.user_id=$1) AND (NOT starts_with(c.owner_id,'usr_') OR EXISTS(SELECT 1 FROM panel_users u WHERE u.id=c.owner_id AND NOT u.disabled))) ORDER BY c.created_at DESC`, owner)
+	args := []any{owner}
+	filter := ""
+	if id != "" {
+		args = append(args, id)
+		filter = " AND c.id=$2"
+	}
+	rows, err := s.pool.Query(ctx, `SELECT c.metadata,c.id,c.version,c.auto_renew,c.next_attempt,c.created_at,c.owner_id,v.created_at,
+		COALESCE(o.status,''),COALESCE(o.error,''),b.total,b.pending,a.name
+		FROM panel_certificates c
+		LEFT JOIN certificate_versions v ON v.certificate_id=c.id AND v.version=c.version
+		LEFT JOIN agents a ON a.id=c.metadata->>'agent_id' AND c.owner_id=$1
+		LEFT JOIN LATERAL (
+			SELECT CASE WHEN status='queued' AND stage='retry' THEN 'retrying' ELSE status END AS status,error
+			FROM certificate_orders WHERE certificate_id=c.id ORDER BY created_at DESC,id DESC LIMIT 1
+		) o ON true
+		CROSS JOIN LATERAL (
+			SELECT count(*) AS total,count(*) FILTER(WHERE b.version<c.version OR b.status<>'synced') AS pending
+			FROM certificate_bindings b JOIN configs f ON f.id=b.config_id
+			WHERE b.certificate_id=c.id AND f.deleted_at IS NULL AND (c.owner_id=$1 OR b.owner_id=$1)
+		) b
+		WHERE (c.owner_id=$1 OR (EXISTS(SELECT 1 FROM certificate_grants g WHERE g.certificate_id=c.id AND g.user_id=$1)
+		AND (NOT starts_with(c.owner_id,'usr_') OR EXISTS(SELECT 1 FROM panel_users u WHERE u.id=c.owner_id AND NOT u.disabled))))`+filter+`
+		ORDER BY c.created_at DESC,c.id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []core.Certificate{}
 	for rows.Next() {
-		var raw []byte
 		var item core.Certificate
 		var orderStatus, orderError string
-		if err := rows.Scan(&raw, &item.Version, &item.AutoRenew, &item.NextAttempt, &item.CreatedAt, &item.OwnerID, &item.SavedAt, &orderStatus, &orderError, &item.BindingCount, &item.PendingCount); err != nil {
+		var agentName *string
+		// Decode metadata first, then overlay authoritative columns.
+		if err := rows.Scan(&item, &item.ID, &item.Version, &item.AutoRenew, &item.NextAttempt, &item.CreatedAt,
+			&item.OwnerID, &item.SavedAt, &orderStatus, &orderError, &item.BindingCount, &item.PendingCount, &agentName); err != nil {
 			return nil, err
 		}
-		bindingCount, pendingCount := item.BindingCount, item.PendingCount
-		savedAt := item.SavedAt
-		version, auto, next, created, resourceOwner := item.Version, item.AutoRenew, item.NextAttempt, item.CreatedAt, item.OwnerID
-		if err := json.Unmarshal(raw, &item); err != nil {
-			return nil, err
+		if agentName != nil {
+			item.AgentName = *agentName
 		}
-		item.Version, item.AutoRenew, item.NextAttempt, item.CreatedAt, item.OwnerID = version, auto, next, created, resourceOwner
-		item.BindingCount, item.PendingCount = bindingCount, pendingCount
-		item.SavedAt = savedAt
-		item.Owned = owner == resourceOwner
+		item.Owned = owner == item.OwnerID
 		if orderStatus != "" && orderStatus != "succeeded" && (orderStatus != "canceled" || item.Version == 0) {
 			item.Status = orderStatus
 			item.Error = orderError
@@ -215,6 +237,9 @@ func (s *Store) ListCertificates(ctx context.Context) ([]core.Certificate, error
 		return nil, err
 	}
 	rows.Close()
+	if len(out) == 0 {
+		return out, nil
+	}
 	ids := make([]string, 0, len(out))
 	for _, item := range out {
 		ids = append(ids, item.ID)
@@ -242,31 +267,25 @@ func (s *Store) ListCertificates(ctx context.Context) ([]core.Certificate, error
 	if err = counts.Err(); err != nil {
 		return nil, err
 	}
+	managed := make(map[string]*core.Certificate)
 	for i := range out {
-		out[i].BindingStatuses = states[out[i].ID]
+		item := &out[i]
+		item.BindingStatuses = states[item.ID]
+		if item.Owned && (item.Source == "caddy" || item.Source == "node") {
+			item.SyncStatus = "unverified"
+			item.SyncError = "来源节点或部署关系已移除；保留现有证书，停止导入新版本"
+			managed[item.ID] = item
+		}
 	}
-
-	sources, err := s.ManagedCertificateSources(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i := range out {
-		if (out[i].Source == "caddy" || out[i].Source == "node") && out[i].Owned {
-			out[i].SyncStatus = "unverified"
-			out[i].SyncError = "来源节点或部署关系已移除；保留现有证书，停止导入新版本"
+	if len(managed) > 0 {
+		sources, err := s.managedCertificateSources(ctx, id)
+		if err != nil {
+			return nil, err
 		}
 		for _, src := range sources {
-			if out[i].ID == src.CertificateID && (out[i].Source == "caddy" || out[i].Source == "node") {
-				out[i].SyncStatus = src.Status
-				out[i].SyncError = src.Error
-				out[i].LastSynced = src.LastSynced
-				out[i].SourceAgent = src.AgentName
+			if item := managed[src.CertificateID]; item != nil {
+				item.SyncStatus, item.SyncError, item.LastSynced, item.SourceAgent = src.Status, src.Error, src.LastSynced, src.AgentName
 			}
-		}
-	}
-	for i := range out {
-		if out[i].AgentID != "" && out[i].Owned {
-			_ = s.pool.QueryRow(ctx, `SELECT name FROM agents WHERE id=$1`, out[i].AgentID).Scan(&out[i].AgentName)
 		}
 	}
 	return out, nil
@@ -285,16 +304,17 @@ func redactCertificateOwnerMetadata(item *core.Certificate) {
 }
 
 func (s *Store) GetCertificate(ctx context.Context, id string) (core.Certificate, error) {
-	items, err := s.ListCertificates(ctx)
+	if id == "" {
+		return core.Certificate{}, ErrNotFound
+	}
+	items, err := s.certificates(ctx, id)
 	if err != nil {
 		return core.Certificate{}, err
 	}
-	for _, item := range items {
-		if item.ID == id {
-			return item, nil
-		}
+	if len(items) == 0 {
+		return core.Certificate{}, ErrNotFound
 	}
-	return core.Certificate{}, ErrNotFound
+	return items[0], nil
 }
 func (s *Store) createCertificateTx(ctx context.Context, tx pgx.Tx, item *core.Certificate) error {
 	if err := lockAgentUser(ctx, tx); err != nil {
@@ -533,11 +553,22 @@ func (s *Store) SetCertificateAutoRenew(ctx context.Context, id string, enabled 
 	if enabled && (item.Source != "acme" || item.Method == "dns-manual") {
 		return fmt.Errorf("%w: 此来源需人工续期或替换", ErrInvalid)
 	}
-	_, err = s.pool.Exec(ctx, `UPDATE panel_certificates SET auto_renew=$3,next_attempt=now() WHERE id=$1 AND owner_id=$2`, id, certificateActor(ctx), enabled)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	return recordAPIKeyWork(ctx, s.pool, "certificate-auto-renew", id)
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE panel_certificates SET auto_renew=$3,next_attempt=now() WHERE id=$1 AND owner_id=$2`, id, certificateActor(ctx), enabled)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrNotFound
+	}
+	if err := recordAPIKeyWork(ctx, tx, "certificate-auto-renew", id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) CertificateVersionHistory(ctx context.Context, id string) ([]core.Certificate, error) {

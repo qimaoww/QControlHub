@@ -18,10 +18,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/coder/websocket/wsjson"
 	"github.com/qimaoww/qcontrolhub/internal/authn"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/networkdiag"
+	"github.com/qimaoww/qcontrolhub/internal/trafficwire"
 )
 
 // ErrIdentityRejected means the control plane rejected the persisted Agent
@@ -192,6 +192,9 @@ func (c *Client) Run(ctx context.Context) error {
 	c.executor.migrateNativeAccounting(ctx)
 	if c.traffic != nil {
 		c.traffic.nativeSource = c.executor.nativeAccounting
+		c.traffic.releaseProcess = c.executor.releaseProcessGroup
+		c.traffic.processPorts = c.executor.sharedProcessPorts
+		c.traffic.processSource = c.executor.sharedProcessAccounting
 		c.traffic.sharedSource = c.executor.sharedAccounting
 		c.traffic.haltShared = func(ctx context.Context, engine core.Engine) error {
 			c.executor.specsMu.RLock()
@@ -429,7 +432,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 		HTTPClient:      c.http,
 		HTTPHeader:      handshake.Header,
 		CompressionMode: websocket.CompressionDisabled,
-		Subprotocols:    []string{"qcontrolhub.agent.v1"},
+		Subprotocols:    []string{trafficwire.Batched, trafficwire.Legacy},
 	})
 	handshakeCancel()
 	if err != nil {
@@ -444,7 +447,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 		return explainTLSError(err)
 	}
 	defer connection.Close(websocket.StatusNormalClosure, "agent reconnecting")
-	if connection.Subprotocol() != "qcontrolhub.agent.v1" {
+	if connection.Subprotocol() != trafficwire.Legacy && connection.Subprotocol() != trafficwire.Batched {
 		return errors.New("control plane did not negotiate the QControlHub Agent subprotocol")
 	}
 	connection.SetReadLimit(core.MaxConfigEnvelopeBytes)
@@ -461,11 +464,15 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	outbox := newWireOutbox(16)
 	telemetryBaseline := newCompactTelemetryState()
 	var compactEnabled atomic.Bool
+	// Seed the first heartbeat. Only the metrics worker advances the CPU
+	// and network baselines after this, including during heartbeat bursts.
+	var latestHost atomic.Pointer[core.HostMetrics]
+	latestHost.Store(c.collectHostMetrics(sessionContext))
 
 	go func() {
 		for {
 			var message core.WireMessage
-			if err := wsjson.Read(sessionContext, connection, &message); err != nil {
+			if err := trafficwire.Read(sessionContext, connection, true, &message); err != nil {
 				cancel(err)
 				return
 			}
@@ -482,6 +489,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 			if !ok {
 				return
 			}
+			c.prepareTelemetry(&message, latestHost.Load())
 			if compactEnabled.Load() {
 				switch message.Type {
 				case core.WireHeartbeat:
@@ -491,7 +499,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 				}
 			}
 			writeContext, writeCancel := context.WithTimeout(sessionContext, 15*time.Second)
-			err := wsjson.Write(writeContext, connection, message)
+			err := trafficwire.Write(writeContext, connection, message)
 			writeCancel()
 			if err != nil {
 				cancel(err)
@@ -591,9 +599,9 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 			case <-sessionContext.Done():
 				return
 			case <-metricsTrigger:
-				if msg, ok := c.buildMetricsMessage(sessionContext, true, nil); ok {
-					outbox.EnqueueMetric(msg)
-				}
+				latestHost.Store(c.collectHostMetrics(sessionContext))
+				extra := &core.HostMetrics{ClockSync: c.cachedClockSyncSnapshot(sessionContext), BBR: c.bbr.Cached()}
+				outbox.EnqueueMetric(core.WireMessage{Type: core.WireMetrics, Metrics: extra, TrafficUsage: c.traffic.Snapshot()})
 			}
 		}
 	}()

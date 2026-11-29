@@ -28,6 +28,9 @@ func configScopeFixtureConfig() Config {
 	return Config{AdminToken: configScopeFixtureAdminToken, OperatorTokens: []string{"legacy-alice-fixture", "legacy-bob-fixture"},
 		// Scope checks must not depend on an external geolocation provider.
 		GeoIPHTTPClient: &http.Client{Transport: connectionGeoTransport(func(request *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(request.URL.Path, ".svg") {
+				return regionTestResponse(http.StatusOK, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 3"><rect width="4" height="3"/></svg>`), nil
+			}
 			return regionTestResponse(http.StatusOK, `{"country_code":"US","country":"United States"}`), nil
 		})},
 	}

@@ -16,7 +16,7 @@ import (
 
 func TestSubStoreMutationsShareDatabaseLock(t *testing.T) {
 	db, ctx, _, alice, _ := newConfigScopeAPIFixture(t)
-	release, err := db.TryLockSubStoreOperation(ctx)
+	_, release, err := db.TryLockSubStoreOperation(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestSubStoreIndependentBackendsDoNotBlockAPIWrites(t *testing.T) {
 	db, ctx, _, alice, bob := newConfigScopeAPIFixture(t)
 	alice.call("PUT", "/substore-sync/settings", subStoreSettingsRequest{EndpointURL: "https://substore.example/alice"}, http.StatusOK, nil)
 	bob.call("PUT", "/substore-sync/settings", subStoreSettingsRequest{EndpointURL: "https://substore.example/bob"}, http.StatusOK, nil)
-	release, err := db.TryLockSubStoreOperation(store.WithConfigScope(ctx, alice.userID, false))
+	_, release, err := db.TryLockSubStoreOperation(store.WithConfigScope(ctx, alice.userID, false))
 	if err != nil {
 		t.Fatal(err)
 	}

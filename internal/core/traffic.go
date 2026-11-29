@@ -9,6 +9,13 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	LegacyTrafficPorts         = 256
+	MaxTrafficPorts            = math.MaxUint16
+	AgentFeatureTrafficBatches = "traffic-batches-v1"
+	TrafficUpgradeRequired     = "此节点的流量监控超过旧版 Agent 的 256 个端口上限，请升级 Agent 后重试"
+)
+
 type TrafficProtocol string
 
 const (
@@ -142,9 +149,10 @@ type TrafficSyncCandidate struct {
 }
 
 type PortTrafficUsage struct {
-	ShareID        string             `json:"share_id,omitempty"`
-	ShareUsedBytes uint64             `json:"share_used_bytes,omitempty"`
-	Accounting     *TrafficAccounting `json:"accounting,omitempty"`
+	ProcessUsage   *SharedProcessUsage `json:"process_usage,omitempty"`
+	ShareID        string              `json:"share_id,omitempty"`
+	ShareUsedBytes uint64              `json:"share_used_bytes,omitempty"`
+	Accounting     *TrafficAccounting  `json:"accounting,omitempty"`
 	// CollectedAt identifies the actual sample, not the heartbeat or network
 	// arrival. CounterEpoch changes only when the local accounting is reset.
 	CollectedAt           time.Time `json:"collected_at,omitzero"`

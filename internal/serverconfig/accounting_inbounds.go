@@ -1,6 +1,7 @@
 package serverconfig
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -73,6 +74,7 @@ func normalizeAccountingInbounds(engine core.Engine, root map[string]any) error 
 	kept := map[string]bool{}
 	seenPorts := map[int]string{}
 	count := 0
+	expansionBytes := 0
 	for _, section := range sections {
 		rawEntries, exists := root[section]
 		if !exists {
@@ -110,6 +112,20 @@ func normalizeAccountingInbounds(engine core.Engine, root map[string]any) error 
 			ports, err := accountingListenerPorts(engine, in[portKey])
 			if err != nil {
 				return fmt.Errorf("%s.%s：%w", field, portKey, err)
+			}
+			// Reject an oversized static range before cloning its settings per port.
+			if len(ports) > 1 {
+				if stringValue(in["protocol"]) == "" {
+					return fmt.Errorf("%s.protocol：展开监听端口时必须指定协议", field)
+				}
+				body, err := json.Marshal(in)
+				if err != nil {
+					return err
+				}
+				if len(body) > (core.MaxConfigBytes-expansionBytes)/(len(ports)-1) {
+					return fmt.Errorf("expanded configuration exceeds %d bytes", core.MaxConfigBytes)
+				}
+				expansionBytes += len(body) * (len(ports) - 1)
 			}
 			for _, port := range ports {
 				if previous := seenPorts[port]; previous != "" {
@@ -296,13 +312,31 @@ func rewriteAccountingInboundReferences(engine core.Engine, root map[string]any,
 		}
 		return nil
 	}
+	// A static port list can appear in several selectors. Account for its
+	// expanded names before allocating a new slice at each reference.
+	nameBytes := make(map[string]int)
+	for tag, names := range replacements {
+		if len(names) > 1 {
+			for _, name := range names {
+				nameBytes[tag] += len(name)
+			}
+		}
+	}
+	var generatedSize accountingOutputSize
+	var sizeErr error
 	accountingInboundSelectors(engine, root, func(rule map[string]any, key string) {
+		if sizeErr != nil {
+			return
+		}
 		switch values := rule[key].(type) {
 		case string:
 			if names := replacements[values]; len(names) > 0 && (len(names) != 1 || names[0] != values) {
 				if len(names) == 1 {
 					rule[key] = names[0]
 				} else {
+					if sizeErr = generatedSize.add(nameBytes[values]); sizeErr != nil {
+						return
+					}
 					rule[key] = stringsToAny(names)
 				}
 			}
@@ -312,6 +346,9 @@ func rewriteAccountingInboundReferences(engine core.Engine, root map[string]any,
 			for _, value := range values {
 				tag, ok := value.(string)
 				if names := replacements[tag]; ok && len(names) > 0 {
+					if sizeErr = generatedSize.add(nameBytes[tag]); sizeErr != nil {
+						return
+					}
 					for _, name := range names {
 						updated = append(updated, name)
 					}
@@ -325,7 +362,7 @@ func rewriteAccountingInboundReferences(engine core.Engine, root map[string]any,
 			}
 		}
 	})
-	return nil
+	return sizeErr
 }
 
 func stringsToAny(values []string) []any {

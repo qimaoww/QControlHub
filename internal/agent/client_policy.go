@@ -39,13 +39,7 @@ func (c *Client) buildHeartbeatMessage(ctx context.Context) core.WireMessage {
 			runtimeState[engine] = state
 		}
 	}
-	metrics, metricsErr := c.metrics.Collect(ctx)
-	if metricsErr != nil {
-		slog.Debug("host metrics collection was partial", "error", metricsErr)
-	}
-	metrics.ClockSync = c.cachedClockSync(ctx)
-	c.publicIP.applySnapshot(&metrics)
-	metrics.BBR = c.bbr.Collect(ctx)
+	metrics := core.HostMetrics{ClockSync: c.cachedClockSync(ctx), BBR: c.bbr.Collect(ctx)}
 	sharedInstances := c.executor.SharedInstanceStatuses(ctx)
 	if c.logs != nil {
 		logStates := c.logs.InstanceStatuses()
@@ -60,73 +54,57 @@ func (c *Client) buildHeartbeatMessage(ctx context.Context) core.WireMessage {
 	}
 	// An inactive instance can release its reserved ports only after the
 	// counter sample includes traffic received before the service stopped.
-	if c.traffic != nil {
-		c.traffic.collect(ctx, false)
+	for _, instance := range sharedInstances {
+		if c.traffic != nil && (instance.Status == "inactive" || instance.Status == "failed") {
+			c.traffic.collect(ctx, false)
+			break
+		}
 	}
 	c.diagnosticCapabilitiesMu.RLock()
 	diagnostics := c.diagnosticCapabilities
 	c.diagnosticCapabilitiesMu.RUnlock()
 	heartbeat := &core.HeartbeatRequest{
-		Diagnostics: &diagnostics,
-		Version:     c.config.Version, OS: operatingSystemPlatform(), Arch: runtime.GOARCH, Runtime: runtimeState,
+		Diagnostics: &diagnostics, Metrics: &metrics,
+		Version: c.config.Version, OS: operatingSystemPlatform(), Arch: runtime.GOARCH, Runtime: runtimeState,
 		Features: c.advertisedFeatures(), TrafficUsage: c.traffic.Snapshot(),
 		SharedInstances:     sharedInstances,
 		ProxyIngressReports: c.ingressReports(), ManagedProxies: readProxyReports(),
 	}
-	if metricsHaveData(metrics) || metrics.BBR != nil {
-		heartbeat.Metrics = &metrics
-	}
 	return core.WireMessage{Type: core.WireHeartbeat, Heartbeat: heartbeat}
 }
 
-func (c *Client) queueHeartbeat(ctx context.Context, outgoing chan<- core.WireMessage) error {
-	message := c.buildHeartbeatMessage(ctx)
-	select {
-	case outgoing <- message:
-		return nil
-	case <-ctx.Done():
-		return context.Cause(ctx)
+func (c *Client) collectHostMetrics(ctx context.Context) *core.HostMetrics {
+	sample, err := c.metrics.Collect(ctx)
+	if err != nil {
+		slog.Debug("host metrics collection was partial", "error", err)
 	}
+	return &sample
 }
 
-func (c *Client) buildMetricsMessage(ctx context.Context, nonBlockingClockSync bool, compact *compactTelemetryState) (core.WireMessage, bool) {
-	metrics, metricsErr := c.metrics.Collect(ctx)
-	if metricsErr != nil {
-		slog.Debug("host metrics collection was partial", "error", metricsErr)
+// The writer uses one complete host sample for both telemetry frame types.
+// A delayed heartbeat or queued metrics push cannot replay an earlier peak.
+// Keep the sample timestamp and network counters together even after clock steps.
+func (c *Client) prepareTelemetry(message *core.WireMessage, host *core.HostMetrics) {
+	var metrics **core.HostMetrics
+	switch message.Type {
+	case core.WireHeartbeat:
+		metrics = &message.Heartbeat.Metrics
+	case core.WireMetrics:
+		metrics = &message.Metrics
+	default:
+		return
 	}
-	if nonBlockingClockSync {
-		metrics.ClockSync = c.cachedClockSyncSnapshot(ctx)
-	} else {
-		metrics.ClockSync = c.cachedClockSync(ctx)
+	sample := *host
+	if extra := *metrics; extra != nil {
+		sample.BBR, sample.ClockSync = extra.BBR, extra.ClockSync
 	}
-	if !metricsHaveData(metrics) || !metrics.CPUAvailable {
-		return core.WireMessage{}, false
+	c.publicIP.applySnapshot(&sample)
+	if message.Type == core.WireHeartbeat && !metricsHaveData(sample) && sample.BBR == nil {
+		*metrics = nil
+		return
 	}
-	c.publicIP.applySnapshot(&metrics)
-	metrics.BBR = c.bbr.Cached()
-	message := core.WireMessage{Type: core.WireMetrics, Metrics: &metrics, TrafficUsage: c.traffic.Snapshot()}
-	if compact != nil {
-		message = compact.CompactMetrics(message)
-	}
-	return message, true
-}
-
-// queueMetrics sends a lightweight metrics-only push between full heartbeats
-// so the panel's live resource values refresh at the configured cadence
-// instead of waiting for the heartbeat cycle. Samples without a CPU reading
-// are skipped so one partial collection never overwrites the last complete
-// snapshot stored on the control plane.
-func (c *Client) queueMetrics(ctx context.Context, outgoing chan<- core.WireMessage) error {
-	message, ok := c.buildMetricsMessage(ctx, false, nil)
-	if !ok {
-		return nil
-	}
-	select {
-	case outgoing <- message:
-		return nil
-	case <-ctx.Done():
-		return context.Cause(ctx)
-	}
+	// Even an entirely unavailable metrics tick must clear a previous CPU peak.
+	*metrics = &sample
 }
 
 // advertisedFeatures is identical across service managers: OpenRC nodes
@@ -150,6 +128,7 @@ func (c *Client) advertisedFeatures() []string {
 		core.AgentFeatureNginxACME,
 		"managed-tls-nginx-acme-v1", // Remain compatible with older panels.
 		core.AgentFeaturePortTraffic,
+		core.AgentFeatureTrafficBatches,
 		core.AgentFeatureSharedTraffic,
 		core.AgentFeatureSharedEngines,
 		core.AgentFeatureIndependentEgress,
@@ -177,7 +156,7 @@ func (c *Client) advertisedFeatures() []string {
 		features = append(features, core.AgentFeatureHostPorts)
 	}
 	if sharedCoreTemplatesSupported(c.executor.Specs, c.executor.serviceManager()) {
-		features = append(features, core.AgentFeatureSharedCoreInstances, core.AgentFeatureSharedCorePrepare, core.AgentFeatureSharedCoreLifecycle)
+		features = append(features, core.AgentFeatureSharedProcessTraffic, core.AgentFeatureSharedCoreInstances, core.AgentFeatureSharedCorePrepare, core.AgentFeatureSharedCoreLifecycle, core.AgentFeatureSharedCoreRecovery)
 	}
 	if c.publicIP.Enabled() {
 		features = append(features, core.AgentFeaturePublicIPProbe)

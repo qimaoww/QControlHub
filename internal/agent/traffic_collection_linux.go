@@ -26,7 +26,7 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 	}
 	manager.rulesDirty = manager.rulesDirty || forceRules
 	if len(manager.records) == 0 && !manager.rulesDirty {
-		manager.snapshot = nil
+		manager.snapshot.Store(nil)
 		return manager.saveLocked()
 	}
 	if manager.backend == nil {
@@ -58,10 +58,15 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 		var snapshot nativeAccountingSnapshot
 		var err error
 		if key.shareID != "" {
-			if manager.sharedSource == nil {
-				continue
+			if record.Policy.SharedQuota.ProcessMetering {
+				if manager.processSource == nil {
+					err = errors.New("process accounting unavailable")
+				} else {
+					snapshot, err = manager.processSource(ctx, key.engine, key.shareID)
+				}
+			} else if manager.sharedSource != nil {
+				snapshot, err = manager.sharedSource(ctx, key.engine, key.shareID)
 			}
-			snapshot, err = manager.sharedSource(ctx, key.engine, key.shareID)
 		} else {
 			if manager.nativeSource == nil {
 				continue
@@ -76,6 +81,8 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 		// cancelled inspection as an attribution failure that stops a share.
 		return manager.collectLocked(ctx, forceRules)
 	}
+	stopResults := map[sourceKey]error{}
+	sampledProcesses := map[sourceKey]processCheckpoint{}
 	for _, id := range sortedTrafficRecordIDs(manager.records) {
 		record := manager.records[id]
 		shared := record.Policy.SharedQuota != nil
@@ -96,7 +103,7 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 			}
 			manager.dirty, manager.urgentDirty, manager.rulesDirty = true, true, true
 		}
-		hasSource := manager.nativeSource != nil && !shared || shared && manager.sharedSource != nil
+		hasSource := manager.nativeSource != nil && !shared || shared && (record.Policy.SharedQuota.ProcessMetering || manager.sharedSource != nil)
 		scopeIssue := nativeAccountingScopeIssue(record.Policy, snapshot)
 		nativeAllowed := hasSource && scopeIssue == ""
 		// A transient source failure must freeze an established native baseline,
@@ -154,7 +161,36 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 			err := sourceErr
 			if err == nil {
 				previousEpoch := record.CounterEpoch
-				if snapshot.Plan.Source == "nft-dual" {
+				if snapshot.Plan.Source == "process" {
+					sample, exists := sampledProcesses[key]
+					if !exists {
+						sample, err = sampleProcessCounter(record, record.Process, counters, snapshot.GroupInode)
+						sampledProcesses[key] = sample
+					}
+					if err == nil {
+						if record.Process.Epoch != sample.Epoch || record.Process.GroupInode != sample.GroupInode {
+							manager.rulesDirty = true
+							manager.urgentDirty = true
+						}
+						if record.Process != sample {
+							manager.dirty = true
+						}
+						record.Process = sample
+						// Settle remaining marked counters in their original epoch. Once
+						// acknowledged, the listener starts a clean history at the same nft cut.
+						if record.Accounting != nil && record.Accounting.Source == "nft-dual" {
+							receivedDelta, sentDelta = collectMarkedAccounting(counters, record, receivedDelta, sentDelta, false)
+							q := record.Policy.SharedQuota
+							if receivedDelta == 0 && sentDelta == 0 && q.CounterEpoch == record.CounterEpoch && q.LifetimeReceivedBytes == record.LifetimeReceivedBytes && q.LifetimeSentBytes == record.LifetimeSentBytes {
+								old := record.CounterEpoch
+								if err = rotateLostTrafficEpoch(record); err == nil {
+									retainListenerCounters(record, old, counters)
+									record.NeedsServerQuotaSync = false
+								}
+							}
+						}
+					}
+				} else if snapshot.Plan.Source == "nft-dual" {
 					err = prepareMarkedAccounting(record, snapshot)
 					if err == nil {
 						if !shared && previousEpoch != record.CounterEpoch {
@@ -229,7 +265,12 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 					// deployed services remain deployable under listener quota protection.
 					if shared && manager.haltShare != nil && !errors.Is(err, os.ErrNotExist) {
 						manager.haltReason = "共享出口计量不可用，实例已保护性停止；请检查统计状态并重新部署"
-						if stopErr := manager.haltShare(ctx, record.Policy.Engine, record.Policy.SharedQuota.ID); stopErr != nil {
+						stopErr, attempted := stopResults[key]
+						if !attempted {
+							stopErr = manager.haltShare(ctx, key.engine, key.shareID)
+							stopResults[key] = stopErr
+						}
+						if stopErr != nil {
 							record.AccountingError += "; stop instance: " + stopErr.Error()
 						}
 					}
@@ -240,9 +281,6 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 					if !record.Policy.AutoBlock || !record.PeriodEnd.After(now) ||
 						saturatedTrafficAdd(trafficUsed(record), record.QuotaBaselineBytes) < record.Policy.LimitBytes {
 						next.Blocked = false
-					}
-					if next.Blocked != record.Blocked {
-						manager.rulesDirty = true
 					}
 					desired[id] = &next
 					continue
@@ -298,22 +336,18 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 		next := *record
 		next.Blocked = blocked
 		desired[id] = &next
-		if blocked != record.Blocked {
-			manager.rulesDirty = true
-			manager.dirty = true
-			manager.urgentDirty = true
-		}
 	}
 	// One aggregate decision after sampling every port. Billing a full quota
 	// independently to each port would multiply the user's allowance.
+	sharedUsed := sharedTrafficTotals(desired)
 	for id, record := range desired {
 		if quota := record.Policy.SharedQuota; quota != nil {
-			record.Blocked = !quota.AllowsEngine(record.Policy.Engine) || (quota.LimitBytes > 0 && sharedTrafficUsed(desired, quota.ID) >= quota.LimitBytes)
-			if record.Blocked != manager.records[id].Blocked {
-				manager.rulesDirty = true
-				manager.dirty = true
-				manager.urgentDirty = true
-			}
+			record.Blocked = quota.ProcessMetering && record.AccountingError != "" || !quota.AllowsEngine(record.Policy.Engine) || (quota.LimitBytes > 0 && sharedUsed[quota.ID] >= quota.LimitBytes)
+		}
+		if record.Blocked != manager.records[id].Blocked {
+			manager.rulesDirty = true
+			manager.dirty = true
+			manager.urgentDirty = true
 		}
 	}
 

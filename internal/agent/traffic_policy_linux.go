@@ -17,14 +17,15 @@ func (manager *TrafficManager) settledSnapshot(ctx context.Context, task core.Ta
 	defer manager.mu.Unlock()
 	err := manager.collectLocked(ctx, false)
 	settled := err == nil
-	for _, usage := range manager.snapshot {
+	snapshot := manager.Snapshot()
+	for _, usage := range snapshot {
 		record := manager.records[usage.PolicyID]
 		if record != nil && record.Policy.Engine == task.Engine &&
 			sharedQuotaID(record.Policy.SharedQuota) == task.SharedTrafficID && !usage.EnforcementAvailable {
 			settled = false
 		}
 	}
-	return append([]core.PortTrafficUsage(nil), manager.snapshot...), settled
+	return snapshot, settled
 }
 
 func (manager *TrafficManager) refreshSnapshotLocked(available bool, message string) {
@@ -42,7 +43,12 @@ func (manager *TrafficManager) refreshSnapshotLocked(available bool, message str
 		if len(healthMessage) > 500 {
 			healthMessage = string([]rune(healthMessage)[:min(500, len([]rune(healthMessage)))])
 		}
-		result = append(result, core.PortTrafficUsage{
+		var process *core.SharedProcessUsage
+		if record.Process.Epoch != "" {
+			sample := record.Process.SharedProcessUsage
+			process = &sample
+		}
+		result = append(result, core.PortTrafficUsage{ProcessUsage: process,
 			PolicyID: id, ResetGeneration: record.Policy.ResetGeneration,
 			ReceivedBytes: record.ReceivedBytes, SentBytes: record.SentBytes,
 			UsedBytes: trafficUsed(record), ReceiveBPS: record.ReceiveBPS, SendBPS: record.SendBPS,
@@ -54,7 +60,7 @@ func (manager *TrafficManager) refreshSnapshotLocked(available bool, message str
 			ShareID:    sharedQuotaID(record.Policy.SharedQuota), ShareUsedBytes: record.ShareUsedBytes,
 		})
 	}
-	manager.snapshot = result
+	manager.snapshot.Store(&result)
 }
 
 func cloneTrafficAccounting(accounting *core.TrafficAccounting) *core.TrafficAccounting {
@@ -81,27 +87,52 @@ func sharedQuotaID(quota *core.SharedTrafficQuota) string {
 
 func sameSharedQuota(left, right *core.SharedTrafficQuota) bool {
 	return left == nil && right == nil || left != nil && right != nil &&
-		left.ProxyIngressRevision == right.ProxyIngressRevision && reflect.DeepEqual(left.ProxyIngresses, right.ProxyIngresses) && left.ID == right.ID && left.LimitBytes == right.LimitBytes && left.UsedBytes == right.UsedBytes &&
+		left.ProcessMetering == right.ProcessMetering && reflect.DeepEqual(left.ProcessAck, right.ProcessAck) && left.ProxyIngressRevision == right.ProxyIngressRevision && reflect.DeepEqual(left.ProxyIngresses, right.ProxyIngresses) && left.ID == right.ID && left.LimitBytes == right.LimitBytes && left.UsedBytes == right.UsedBytes &&
 		left.PortUsedBytes == right.PortUsedBytes && left.CounterEpoch == right.CounterEpoch &&
 		left.LifetimeReceivedBytes == right.LifetimeReceivedBytes && left.LifetimeSentBytes == right.LifetimeSentBytes && left.Revoked == right.Revoked && slices.Equal(left.Engines, right.Engines)
 }
 
-func sharedTrafficUsed(records map[string]*trafficRecord, shareID string) uint64 {
-	var acknowledged, pending uint64
+// Each listener contributes its own unacknowledged bytes. Listeners on the
+// same private engine repeat the same process sample and the same share total.
+func sharedTrafficTotals(records map[string]*trafficRecord) map[string]uint64 {
+	type instance struct {
+		share  string
+		engine core.Engine
+	}
+	totals := make(map[string]uint64)
+	portPending := make(map[string]uint64)
+	processPending := make(map[instance]uint64)
 	for _, record := range records {
-		quota := record.Policy.SharedQuota
-		if quota == nil || quota.ID != shareID {
+		q := record.Policy.SharedQuota
+		if q == nil {
 			continue
 		}
-		acknowledged = max(acknowledged, quota.UsedBytes)
-		if record.ShareUsedBytes > quota.PortUsedBytes {
-			pending = saturatedTrafficAdd(pending, record.ShareUsedBytes-quota.PortUsedBytes)
+		totals[q.ID] = max(totals[q.ID], q.UsedBytes)
+		if record.ShareUsedBytes > q.PortUsedBytes {
+			portPending[q.ID] = saturatedTrafficAdd(portPending[q.ID], record.ShareUsedBytes-q.PortUsedBytes)
+		}
+		if record.Process.Epoch == "" {
+			continue
+		}
+		var settled uint64
+		if ack := q.ProcessAck; ack != nil && ack.Epoch == record.Process.Epoch {
+			settled = ack.Bytes
+		}
+		if record.Process.Bytes > settled {
+			key := instance{q.ID, record.Policy.Engine}
+			processPending[key] = max(processPending[key], record.Process.Bytes-settled)
 		}
 	}
-	return saturatedTrafficAdd(acknowledged, pending)
+	for id, bytes := range portPending {
+		totals[id] = saturatedTrafficAdd(totals[id], bytes)
+	}
+	for key, bytes := range processPending {
+		totals[key.share] = saturatedTrafficAdd(totals[key.share], bytes)
+	}
+	return totals
 }
 
-func (manager *TrafficManager) authorizeSharedDeployment(ctx context.Context, shareID string, endpoints []core.PortTrafficEndpoint) error {
+func (manager *TrafficManager) authorizeSharedDeployment(ctx context.Context, shareID string, endpoints []core.PortTrafficEndpoint, requireRetainedAccounting bool) error {
 	if manager == nil || !core.ValidAgentShareID(shareID) || len(endpoints) == 0 {
 		return errors.New("shared traffic manager or allocation is unavailable")
 	}
@@ -110,13 +141,20 @@ func (manager *TrafficManager) authorizeSharedDeployment(ctx context.Context, sh
 	if err := manager.collectLocked(ctx, false); err != nil {
 		return fmt.Errorf("shared traffic enforcement is unavailable: %w", err)
 	}
+	used := sharedTrafficTotals(manager.records)[shareID]
 	for _, endpoint := range endpoints {
 		var matched bool
 		for _, record := range manager.records {
 			quota := record.Policy.SharedQuota
 			if quota != nil && quota.ID == shareID && record.Policy.Port == endpoint.Port && record.Policy.Engine == endpoint.Engine {
-				if !quota.AllowsEngine(endpoint.Engine) || record.Blocked || (quota.LimitBytes > 0 && sharedTrafficUsed(manager.records, shareID) >= quota.LimitBytes) {
+				if !quota.AllowsEngine(endpoint.Engine) || record.Blocked || (quota.LimitBytes > 0 && used >= quota.LimitBytes) {
 					return errors.New("shared Agent access is revoked or its cumulative allowance is exhausted")
+				}
+				if manager.processSource != nil && (!quota.ProcessMetering || record.Process.GroupInode == 0) {
+					return errors.New("shared process quota enforcement is not ready")
+				}
+				if (requireRetainedAccounting || quota.ProcessMetering) && record.AccountingError != "" {
+					return fmt.Errorf("shared port %d accounting is unavailable: %s", endpoint.Port, record.AccountingError)
 				}
 				matched = true
 				break

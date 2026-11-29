@@ -244,7 +244,7 @@ func (s *Store) UpdateUser(ctx context.Context, id string, update core.UserUpdat
 	}
 	if disabled || update.Role != nil || update.Permissions != nil {
 		if _, err := tx.Exec(ctx, `UPDATE tasks SET config_content=NULL
-			WHERE owner_id=$1 AND action IN ('read-config','read-managed-config')`, id); err != nil {
+			WHERE owner_id=$1 AND status='succeeded' AND action IN ('read-config','read-managed-config')`, id); err != nil {
 			return core.User{}, err
 		}
 	}

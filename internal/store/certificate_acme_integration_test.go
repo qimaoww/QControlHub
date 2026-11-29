@@ -559,7 +559,7 @@ func testCertificateFinishedOrderCleanup(t *testing.T, attempt int, cause error)
 // Use only an isolated, deliberately unavailable CA. Observe durable state while
 // the local request is in flight, then verify scheduling and cancellation.
 func TestCertificateWorkerPublishesExecutionAndRetryState(t *testing.T) {
-	db, ctx, _ := isolatedConfigScopeStore(t)
+	db, ctx := singleConnectionStore(t)
 	owner := WithConfigScope(ctx, "token_worker_status", false)
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once

@@ -768,3 +768,45 @@ func TestNotificationRemovingOneTargetRetainsOtherQueuedTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestFailureWithoutConfigVersionAdvancesNotificationScan(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	task, err := db.CreateTask(ctx, core.TaskRequest{AgentID: agent.ID, Engine: core.EngineMihomo, Action: core.ActionStatus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := db.ClaimTask(ctx, agent.ID)
+	if err != nil || lease == nil {
+		t.Fatalf("claim: %v %v", lease, err)
+	}
+	if err := db.CompleteTask(ctx, agent.ID, task.ID, core.TaskResultRequest{LeaseID: lease.LeaseID, Error: "service unavailable"}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := db.ScanNotifications(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var events int
+	if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM notification_events WHERE event->>'task_id'=$1`, task.ID).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("published events = %d, %v", events, err)
+	}
+}
+
+func TestNotificationUpdateKeepsNewLeaseResult(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	got, err := db.RefreshNotificationUpdate(ctx, true, func(ctx context.Context) (string, time.Time, error) {
+		if _, err := db.pool.Exec(ctx, "UPDATE notification_update_cache SET lease_until=now()-interval '1 second' WHERE id=1"); err != nil {
+			t.Fatal(err)
+		}
+		newer, err := db.RefreshNotificationUpdate(ctx, true, func(context.Context) (string, time.Time, error) { return "new", time.Now(), nil })
+		if err != nil || newer.Version != "new" {
+			t.Fatalf("new lease: %+v %v", newer, err)
+		}
+		return "old", time.Now(), nil
+	})
+	if err != nil || got.Version != "new" {
+		t.Fatalf("late response changed cache: %+v %v", got, err)
+	}
+}

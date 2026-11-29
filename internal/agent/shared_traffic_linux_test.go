@@ -115,6 +115,14 @@ func TestSharedTrafficCombinesPortsAndSurvivesCalendarRestartAndTopup(t *testing
 		snapshot[0].ShareUsedBytes != 60 || snapshot[1].ShareUsedBytes != 60 {
 		t.Fatalf("shared aggregate failed: %+v", snapshot)
 	}
+	ruleWrites := len(backend.scripts)
+	for range 3 {
+		*now = now.Add(time.Second)
+		manager.collect(ctx, false)
+	}
+	if got := len(backend.scripts) - ruleWrites; got != 0 {
+		t.Fatalf("unchanged exhausted allocation caused %d rule replacements", got)
+	}
 	*now = now.AddDate(0, 1, 0)
 	manager.collect(ctx, false)
 	if snapshot = manager.Snapshot(); !snapshot[0].Blocked || snapshot[0].ShareUsedBytes != 60 {
@@ -147,7 +155,7 @@ func TestSharedTrafficCombinesPortsAndSurvivesCalendarRestartAndTopup(t *testing
 	if err := restarted.SetPolicies(ctx, policies, "agt_shared"); err != nil {
 		t.Fatal(err)
 	}
-	if restarted.records[policies[0].ID].ShareUsedBytes != 60 || sharedTrafficUsed(restarted.records, policies[0].SharedQuota.ID) != 120 {
+	if restarted.records[policies[0].ID].ShareUsedBytes != 60 || sharedTrafficTotals(restarted.records)[policies[0].SharedQuota.ID] != 120 {
 		t.Fatal("port reset changed cumulative allowance")
 	}
 	for i := range policies[:2] {
@@ -201,18 +209,18 @@ func TestSharedTrafficEnforcesEngineRevocationWithoutResettingLedger(t *testing.
 	if len(halted) != 1 || halted[0] != core.EngineXray {
 		t.Fatalf("engine revocation did not stop only the affected service: %+v", halted)
 	}
-	if sharedTrafficUsed(manager.records, policies[0].SharedQuota.ID) != 80 {
+	if sharedTrafficTotals(manager.records)[policies[0].SharedQuota.ID] != 80 {
 		t.Fatal("engine revocation reset cumulative traffic")
 	}
 	if err := manager.authorizeSharedDeployment(ctx, policies[0].SharedQuota.ID,
-		[]core.PortTrafficEndpoint{{Engine: core.EngineXray, Port: 21002}}); err == nil {
+		[]core.PortTrafficEndpoint{{Engine: core.EngineXray, Port: 21002}}, false); err == nil {
 		t.Fatal("revoked engine could redeploy using its retained reservation")
 	}
 	if err := manager.authorizeSharedDeployment(ctx, policies[0].SharedQuota.ID,
-		[]core.PortTrafficEndpoint{{Engine: core.EngineMihomo, Port: 21001}}); err != nil {
+		[]core.PortTrafficEndpoint{{Engine: core.EngineMihomo, Port: 21001}}, false); err != nil {
 		t.Fatalf("authorized engine became unusable: %v", err)
 	}
-	if err := manager.authorizeSharedDeployment(ctx, policies[0].SharedQuota.ID, nil); err == nil {
+	if err := manager.authorizeSharedDeployment(ctx, policies[0].SharedQuota.ID, nil, false); err == nil {
 		t.Fatal("empty listener set bypassed shared authorization")
 	}
 }
@@ -228,14 +236,14 @@ func TestSharedTrafficRecoversServerTotalAndRejectsUnsafeExecution(t *testing.T)
 	if err := manager.SetPolicies(ctx, policies, "agt_shared"); err != nil {
 		t.Fatal(err)
 	}
-	if !manager.Snapshot()[0].Blocked || sharedTrafficUsed(manager.records, policies[0].SharedQuota.ID) != 120 {
+	if !manager.Snapshot()[0].Blocked || sharedTrafficTotals(manager.records)[policies[0].SharedQuota.ID] != 120 {
 		t.Fatal("missing local checkpoint reset acknowledged usage")
 	}
 	endpoints := []core.PortTrafficEndpoint{{Engine: core.EngineMihomo, Port: 21001}}
-	if err := manager.authorizeSharedDeployment(ctx, policies[0].SharedQuota.ID, endpoints); err == nil {
+	if err := manager.authorizeSharedDeployment(ctx, policies[0].SharedQuota.ID, endpoints, false); err == nil {
 		t.Fatal("exhausted local allowance permitted deployment")
 	}
-	if err := manager.authorizeSharedDeployment(ctx, policies[2].SharedQuota.ID, endpoints); err == nil {
+	if err := manager.authorizeSharedDeployment(ctx, policies[2].SharedQuota.ID, endpoints, false); err == nil {
 		t.Fatal("another allocation's port permitted deployment")
 	}
 	var halted []core.Engine
@@ -244,7 +252,7 @@ func TestSharedTrafficRecoversServerTotalAndRejectsUnsafeExecution(t *testing.T)
 		return nil
 	}
 	backend.err = errors.New("nftables is unavailable")
-	if err := manager.authorizeSharedDeployment(ctx, policies[2].SharedQuota.ID, []core.PortTrafficEndpoint{{Engine: core.EngineXray, Port: 21003}}); err == nil {
+	if err := manager.authorizeSharedDeployment(ctx, policies[2].SharedQuota.ID, []core.PortTrafficEndpoint{{Engine: core.EngineXray, Port: 21003}}, false); err == nil {
 		t.Fatal("unavailable enforcement permitted deployment")
 	}
 	if len(halted) != 2 {
@@ -363,7 +371,7 @@ func TestSharedTrafficMissingCheckpointStopsGuardedCoresUntilPolicyRecovery(t *t
 	if err := recovered.SetPolicies(context.Background(), policies, "agt_shared"); err != nil {
 		t.Fatal(err)
 	}
-	if recovered.awaitingPolicies || !recovered.Snapshot()[0].Blocked || sharedTrafficUsed(recovered.records, policies[0].SharedQuota.ID) != 120 {
+	if recovered.awaitingPolicies || !recovered.Snapshot()[0].Blocked || sharedTrafficTotals(recovered.records)[policies[0].SharedQuota.ID] != 120 {
 		t.Fatal("authenticated recovery lost the acknowledged cumulative quota")
 	}
 }
@@ -532,7 +540,26 @@ func TestSharedTrafficAcknowledgedEpochRepairsRestoredPendingUsage(t *testing.T)
 	if err := manager.SetPolicies(context.Background(), policies, "agt_shared"); err != nil {
 		t.Fatal(err)
 	}
-	if got := sharedTrafficUsed(manager.records, policies[0].SharedQuota.ID); got != 300 {
+	if got := sharedTrafficTotals(manager.records)[policies[0].SharedQuota.ID]; got != 300 {
 		t.Fatalf("acknowledged epoch retained phantom pending bytes: %d", got)
+	}
+}
+
+func TestSharedStartRequiresHealthyRetainedAccounting(t *testing.T) {
+	manager, _, policies, _ := sharedTrafficFixture(t)
+	ctx := context.Background()
+	manager.sharedSource = func(context.Context, core.Engine, string) (nativeAccountingSnapshot, error) {
+		return nativeAccountingSnapshot{}, errors.New("cannot verify deployed configuration")
+	}
+	if err := manager.SetPolicies(ctx, policies, "agt_shared"); err != nil {
+		t.Fatal(err)
+	}
+	p := policies[0]
+	endpoints := []core.PortTrafficEndpoint{{Engine: p.Engine, Port: p.Port}}
+	if err := manager.authorizeSharedDeployment(ctx, p.SharedQuota.ID, endpoints, true); err == nil {
+		t.Fatal("start passed with unverifiable retained accounting")
+	}
+	if err := manager.authorizeSharedDeployment(ctx, p.SharedQuota.ID, endpoints, false); err != nil {
+		t.Fatalf("repair deploy was blocked: %v", err)
 	}
 }
