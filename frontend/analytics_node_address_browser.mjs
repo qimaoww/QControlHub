@@ -19,6 +19,16 @@ export async function checkNodeAddress({ page, fixture, evaluate, wait, screensh
     await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 1100 }, page);
     await evaluate(page, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
     assert.ok(await evaluate(page, `(() => {const form=document.querySelector('[data-node-address="${id}"]');return form.scrollWidth<=form.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth+1})()`), `${width}x${height}: address form overflow`);
+    if (width === 844 && height === 390) {
+      assert.ok(await evaluate(page, `(() => {
+        const form=document.querySelector('[data-node-address="${id}"]');
+        const history=[...form.querySelectorAll('button')].find(button=>button.textContent==='查看指标历史');
+        history.scrollIntoView({block:'center'});
+        const rect=history.getBoundingClientRect();
+        const target=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
+        return history.contains(target);
+      })()`), 'landscape footer overlaps the last node action');
+    }
   }
   await call('Emulation.setDeviceMetricsOverride', { width: mode === 'mobile' ? 390 : 1920, height: mode === 'mobile' ? 844 : 1080, deviceScaleFactor: 1, mobile: mode === 'mobile' }, page);
   const capture = async label => {

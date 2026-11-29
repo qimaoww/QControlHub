@@ -201,6 +201,14 @@ export function startAnalytics({ app, session }) {
     const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""} ${surface}`.trim(), "aria-labelledby": heading.id },
       node("div", { className: "a-dialog-head" }, glyph && icon(glyph), subject ? stack(heading,subject) : heading, closeButton),
       node("div", { className: "a-dialog-body" }, content));
+    if (box.classList.contains('a-node-sheet')) {
+      // Scroll a normal block. Chromium can position a fieldset's last control
+      // under the footer when its anonymous content box is the scroll owner.
+      for (const fields of box.querySelectorAll('form > .a-form-fields')) {
+        const scroll = node('div', {className:'a-sheet-fields-scroll'});
+        fields.before(scroll); scroll.append(fields);
+      }
+    }
     box.closeWhilePending = closeWhilePending;
     box.setHeading = setHeading;
     document.body.append(box);

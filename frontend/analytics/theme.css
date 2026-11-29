@@ -951,13 +951,14 @@ strong, b { font-weight: 600; }
 .a-settings-sheet [data-settings-panel], .a-settings-sheet [data-settings-panel] > form {
   display:flex; flex-direction:column; min-height:0; gap:0;
 }
-.a-node-sheet form > .a-form-fields { min-height:0; overflow:auto; overscroll-behavior:contain; gap:1rem; padding:var(--sheet-pad); margin:0; }
+.a-sheet-fields-scroll { min-height:0; overflow:auto; overscroll-behavior:contain; }
+.a-sheet-fields-scroll > .a-form-fields { gap:1rem; padding:var(--sheet-pad); margin:0; }
 .a-node-sheet form > .a-actions:last-child, .a-confirm-sheet .a-dialog-body > .a-stack > .a-actions {
   flex:none; justify-content:flex-end; gap:.625rem; padding:.75rem var(--sheet-pad); border-top:1px solid var(--border); background:var(--paper);
 }
 .a-node-sheet form > .a-actions:last-child .a-button, .a-confirm-sheet .a-dialog-body > .a-stack > .a-actions .a-button { min-height:2.625rem; min-width:4.375rem; }
 .a-node-sheet form > [role=alert]:not(:empty) { margin:0 var(--sheet-pad) .75rem; }
-.a-enroll-sheet form > .a-form-fields { gap:1.25rem; }
+.a-enroll-sheet .a-form-fields { gap:1.25rem; }
 .a-enroll-sheet .a-disclosure { border:0; border-top:1px solid var(--border); border-radius:0; }
 .a-enroll-sheet .a-disclosure > summary, .a-node-fold > summary { padding:.875rem 0; cursor:pointer; font-weight:550; }
 .a-enroll-sheet .a-disclosure-body { padding:0; }
@@ -1027,7 +1028,6 @@ strong, b { font-weight: 600; }
 }
 @media (max-height:32rem) {
   .a-node-sheet { max-height:calc(100dvh - 12px); }
-  .a-node-sheet form > .a-form-fields { max-height:58dvh; }
 }
 
 .a-core-action-row { display:grid; grid-template-columns:minmax(5rem,1fr) minmax(0,2.8fr); align-items:center; gap:.5rem; padding:.5rem 0; border-top:1px solid var(--border); }
