@@ -12,6 +12,7 @@ import (
 )
 
 type clientMetadata struct {
+	RealityFormDefaults        *realityFormDefaults              `json:"reality_form_defaults,omitempty"`
 	Connection                 *clientConnectionMetadata         `json:"client_connection,omitempty"`
 	WebSocket                  *webSocketClientMetadata          `json:"websocket_client,omitempty"`
 	NativeTLS                  *core.NodeTLSCertificateReference `json:"native_tls,omitempty"`
@@ -43,6 +44,29 @@ type clientMetadata struct {
 	WireGuardKeepalive         *int                              `json:"wireguard_keepalive,omitempty"`
 }
 
+// Native listeners carry the effective values even when the user left the
+// overrides blank. Remember that choice for each field independently.
+type realityFormDefaults struct {
+	SNI         string `json:"sni"`
+	Target      bool   `json:"target,omitempty"`
+	ServerNames bool   `json:"server_names,omitempty"`
+}
+
+// RestoreRealityFormDefaults prepares the workspace response after preset
+// recognition and client export have inspected the effective native values.
+func (input *Input) RestoreRealityFormDefaults() {
+	defaults := input.realityFormDefaults
+	if defaults == nil || input.RealityServerName != defaults.SNI {
+		return
+	}
+	if defaults.Target && input.RealityTarget == xhttpRealityTarget(Input{RealityServerName: defaults.SNI}) {
+		input.RealityTarget = ""
+	}
+	if defaults.ServerNames && input.RealityServerNames == defaults.SNI {
+		input.RealityServerNames = ""
+	}
+}
+
 // Xray and Mihomo do not encode a client WS Host in their server listener.
 // Bind detached client values to the exact saved endpoint and peer.
 type webSocketClientMetadata struct {
@@ -61,6 +85,41 @@ type webSocketClientMetadata struct {
 func webSocketClientIdentity(input Input) webSocketClientMetadata {
 	return webSocketClientMetadata{Plain: !input.TLSEnabled, Tag: input.Tag, Listen: input.Listen, Port: input.Port, Path: input.TransportPath,
 		PeerHash: fmt.Sprintf("%x", sha256.Sum256([]byte(input.Credential))), CertificatePath: input.CertificatePath, PrivateKeyPath: input.PrivateKeyPath}
+}
+
+// PublicPresetMetadata contains only form intent and a binding to the native
+// listener. Only this package can construct a non-empty value.
+type PublicPresetMetadata struct{ encoded string }
+
+func (m PublicPresetMetadata) String() string { return m.encoded }
+
+// MarshalPresetMetadata keeps client secrets in the encrypted payload. A
+// form-only record can also be stored on panels without an encryption key.
+func MarshalPresetMetadata(engine core.Engine, input Input, previous string) (string, PublicPresetMetadata, error) {
+	private, err := MarshalClientMetadataWithPrevious(input, previous)
+	if err != nil || engine != core.EngineMihomo || input.Protocol != ProtocolVLESS || !input.RealityEnabled {
+		return private, PublicPresetMetadata{}, err
+	}
+	defaults := realityFormDefaults{Target: input.RealityTarget == "", ServerNames: input.RealityServerNames == ""}
+	if !defaults.Target && !defaults.ServerNames {
+		return private, PublicPresetMetadata{}, nil
+	}
+	defaults.SNI, err = normalizeRealityServerName(input.RealityServerName)
+	if err != nil {
+		return "", PublicPresetMetadata{}, err
+	}
+	metadata := clientMetadata{Version: 1, Protocol: input.Protocol, NativeBinding: clientConnectionBinding(input)}
+	if private != "" {
+		if err := json.Unmarshal([]byte(private), &metadata); err != nil {
+			return "", PublicPresetMetadata{}, err
+		}
+	}
+	metadata.RealityFormDefaults = &defaults
+	encoded, err := json.Marshal(metadata)
+	if private != "" {
+		return string(encoded), PublicPresetMetadata{}, err
+	}
+	return "", PublicPresetMetadata{encoded: string(encoded)}, err
 }
 
 // MarshalClientMetadata extracts client-only values for separately encrypted,
@@ -186,6 +245,9 @@ func ApplyClientMetadata(input *Input, encoded string) error {
 		if connection.RealitySNI != "" && input.RealityEnabled && slices.Contains(xhttpRealityNames(*input), connection.RealitySNI) {
 			input.RealityServerName = connection.RealitySNI
 		}
+	}
+	if input.parsedEngine == core.EngineMihomo && input.Protocol == ProtocolVLESS && input.RealityEnabled {
+		input.realityFormDefaults = metadata.RealityFormDefaults
 	}
 	f := metadata.Frontend
 	if metadata.ExternalFrontend != nil {

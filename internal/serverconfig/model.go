@@ -90,6 +90,7 @@ type Input struct {
 	// Protocol remains the internal protocol key for bound client metadata.
 	SourceOnly                   bool `json:"source_only,omitempty"`
 	parsedEngine                 core.Engine
+	realityFormDefaults          *realityFormDefaults
 	presetUnsupported            bool
 	clientUnsupported            bool
 	BlockUDP443                  *bool  `json:"block_udp_443,omitempty"`

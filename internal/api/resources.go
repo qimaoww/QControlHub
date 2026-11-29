@@ -255,6 +255,9 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 			writeStoreError(w, err)
 			return
 		}
+		for i := range result.Inbounds {
+			result.Inbounds[i].RestoreRealityFormDefaults()
+		}
 		result.PresentFields, err = configschema.RootKeys(engine, config.Content)
 		if err != nil {
 			writeError(w, http.StatusUnprocessableEntity, err.Error())

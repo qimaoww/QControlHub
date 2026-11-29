@@ -273,3 +273,63 @@ func TestConfigSubmissionReceiptAndOfflineReality(t *testing.T) {
 		})
 	}
 }
+
+func TestMihomoRealityFormDefaultsSurviveSave(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		name := "owner"
+		if shared {
+			name = "shared"
+		}
+		t.Run(name, func(t *testing.T) {
+			db, ctx, _, owner, recipient := newConfigScopeAPIFixture(t)
+			agent, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "Reality form", core.EngineMihomo)
+			client := owner
+			if shared {
+				grantConfigScopeAPIAgent(t, ctx, db, agent, recipient, 21001)
+				client = recipient
+			}
+			base := "/agents/" + agent.ID + "/configs/mihomo"
+			var plan serverconfig.Input
+			client.call("POST", base+"/plans", map[string]string{"protocol": serverconfig.ProtocolVLESS}, http.StatusCreated, &plan)
+			plan.Port = 21001
+			plan.RealityServerName = "first.example.test"
+			var version int
+			save := func(target, names, wantTarget, wantNames string) {
+				t.Helper()
+				plan.RealityTarget, plan.RealityServerNames = target, names
+				operation, originalTag := "modify", plan.Tag
+				if version == 0 {
+					operation, originalTag = "add", ""
+				}
+				var result configMutationResult
+				client.call("POST", base+"/server-inbounds", map[string]any{
+					"operation": operation, "original_tag": originalTag, "expected_version": version, "intent": "validate", "input": plan,
+				}, http.StatusOK, &result)
+				version = result.Config.Version
+				native, ok := serverconfig.Parse(core.EngineMihomo, result.Config.Content)
+				if !ok || native.RealityTarget != wantTarget || native.RealityServerNames != wantNames {
+					t.Fatalf("native Reality target=%q names=%q, want %q and %q", native.RealityTarget, native.RealityServerNames, wantTarget, wantNames)
+				}
+				var workspace agentConfigWorkspaceResource
+				client.call("GET", base+"/workspace", nil, http.StatusOK, &workspace)
+				if len(workspace.Inbounds) != 1 || len(workspace.InboundRows) != 1 || !workspace.InboundRows[0].PresetEditable {
+					t.Fatal("saved Mihomo Reality listener did not reopen as a preset")
+				}
+				plan = workspace.Inbounds[0]
+				if plan.RealityTarget != target || plan.RealityServerNames != names {
+					t.Fatalf("reopened target=%q names=%q, want %q and %q", plan.RealityTarget, plan.RealityServerNames, target, names)
+				}
+			}
+			name := plan.RealityServerName
+			save(name+":443", name, name+":443", name)
+			save("", name, name+":443", name)
+			save("cover.example.test:8443", "", "cover.example.test:8443", name)
+			save("", "", name+":443", name)
+			plan.RealityServerName = "second.example.test"
+			name = plan.RealityServerName
+			save("", "", name+":443", name)
+			names := "other.example.test," + name
+			save("", names, name+":443", names)
+		})
+	}
+}
