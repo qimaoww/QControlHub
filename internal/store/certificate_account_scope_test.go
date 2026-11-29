@@ -257,3 +257,50 @@ func TestCertificateAccountFailureStopsRetryAndPreservesCause(t *testing.T) {
 		})
 	}
 }
+
+func TestCertificateLookupReadsOnlyRequestedRecord(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	owner := certificateOwnerContext(ctx, "token_lookup")
+	node, _ := enrollTaskTestAgent(t, ctx, db)
+	_, err := db.pool.Exec(ctx, `INSERT INTO panel_certificates(id,owner_id,metadata)
+		SELECT 'crt_lookup_'||n,'token_lookup',jsonb_build_object('name','fixture','agent_id',$1::text,'source','acme')
+		FROM generate_series(1,25) n`, node.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(f func()) int64 {
+		before := db.pool.Stat().AcquireCount()
+		f()
+		return db.pool.Stat().AcquireCount() - before
+	}
+	listReads := count(func() {
+		items, err := db.ListCertificates(owner)
+		if err != nil || len(items) != 25 {
+			t.Fatalf("lookup list: %d %v", len(items), err)
+		}
+		for _, item := range items {
+			if item.AgentName != node.Name || item.ID == "" || !item.Owned {
+				t.Fatal("missing authoritative certificate identity")
+			}
+		}
+	})
+	if listReads > 2 {
+		t.Fatalf("25 certificate list reads: %d", listReads)
+	}
+	// Historical metadata for another certificate must not block this lookup.
+	if _, err = db.pool.Exec(ctx, `UPDATE panel_certificates SET metadata='{"version":"obsolete format"}' WHERE id='crt_lookup_25'`); err != nil {
+		t.Fatal(err)
+	}
+	reads := count(func() {
+		item, err := db.GetCertificate(owner, "crt_lookup_1")
+		if err != nil || item.ID != "crt_lookup_1" {
+			t.Fatalf("get certificate: %+v %v", item, err)
+		}
+	})
+	if reads > 2 {
+		t.Fatalf("single certificate reads: %d", reads)
+	}
+	if _, err = db.GetCertificate(certificateOwnerContext(ctx, "token_foreign"), "crt_lookup_1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign certificate lookup: %v", err)
+	}
+}

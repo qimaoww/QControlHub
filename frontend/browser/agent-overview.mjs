@@ -98,7 +98,8 @@ async function testNativeAddressRefresh(testAPI) {
     assert.ok(card().textContent.includes('暂无公网 IP'), 'relay-only addresses masquerade as public IPs');
     assert.ok(!card().querySelector('.a-ip-copy'), 'unavailable address retains a stale copy target');
     await update(original.labels, { public_ipv4: '198.35.26.96', public_ipv6: '2001:4860:4860::8888' }, () => address(card(), 'v4') === '198.35.26.96' && !!row(card(), 'v6'));
-    assert.equal(row(card(), 'v6').title, 'Agent 本地直连探测', 'IPv6 source missing');
+    assert.equal(row(card(), 'v6').title, 'Agent 探测（来源未知）', 'missing IPv6 evidence inferred a source');
+    await update(original.labels, { public_ipv4: '198.35.26.96', public_ipv6: '2001:4860:4860::8888', public_ipv6_source: 'agent-config' }, () => row(card(), 'v6')?.title === 'Agent 本地直连探测');
     assert.ok(document.documentElement.scrollWidth <= innerWidth + 1 && card().scrollWidth <= card().clientWidth + 1, 'address content overflows');
   } finally {
     settings?.close();

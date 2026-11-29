@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
@@ -71,5 +72,28 @@ func TestDiagnosticWaitsForDispatchedClient(t *testing.T) {
 	diagnosticComplete(&d)
 	if d.State != "succeeded" {
 		t.Fatalf("client finished: %s", d.State)
+	}
+}
+
+func TestDiagnosticExpiryWaitsForCleanup(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	for _, state := range []string{"preparing", "running", "stopping", "cleanup_pending", "succeeded", "failed", "canceled"} {
+		id := "ndg_" + state
+		d := core.DiagnosticSession{ID: id, State: state, Deadline: time.Now().Add(-time.Minute)}
+		if _, err := db.pool.Exec(ctx, `INSERT INTO tasks(id,engine,action,status,attempt,created_at) VALUES ($1,'','network-diagnostic','running',1,now())`, id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.pool.Exec(ctx, `INSERT INTO network_diagnostic_sessions(id,owner_id,owner_admin,request_id,node1,node2,document,state,deadline) VALUES ($1,'',true,$1,'a','b',$2,$3,$4)`, id, d, state, d.Deadline); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := db.ExpireDiagnosticSessions(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var waiting, terminal int
+	if err := db.pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE state='cleanup_pending'),count(*) FILTER(WHERE state IN ('succeeded','canceled','failed')) FROM network_diagnostic_sessions WHERE document->>'state'=state`).Scan(&waiting, &terminal); err != nil || waiting != 4 || terminal != 3 {
+		t.Fatalf("expired=%d terminal=%d: %v", waiting, terminal, err)
 	}
 }

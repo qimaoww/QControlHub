@@ -793,3 +793,20 @@ func TestFailureWithoutConfigVersionAdvancesNotificationScan(t *testing.T) {
 		t.Fatalf("published events = %d, %v", events, err)
 	}
 }
+
+func TestNotificationUpdateKeepsNewLeaseResult(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	got, err := db.RefreshNotificationUpdate(ctx, true, func(ctx context.Context) (string, time.Time, error) {
+		if _, err := db.pool.Exec(ctx, "UPDATE notification_update_cache SET lease_until=now()-interval '1 second' WHERE id=1"); err != nil {
+			t.Fatal(err)
+		}
+		newer, err := db.RefreshNotificationUpdate(ctx, true, func(context.Context) (string, time.Time, error) { return "new", time.Now(), nil })
+		if err != nil || newer.Version != "new" {
+			t.Fatalf("new lease: %+v %v", newer, err)
+		}
+		return "old", time.Now(), nil
+	})
+	if err != nil || got.Version != "new" {
+		t.Fatalf("late response changed cache: %+v %v", got, err)
+	}
+}

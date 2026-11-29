@@ -350,10 +350,7 @@ func (s *Store) GetDiagnostic(ctx context.Context, id string) (core.DiagnosticSe
 	}
 	if time.Now().After(d.Deadline) && slices.Contains([]string{"preparing", "running", "stopping"}, d.State) {
 		d.State = "cleanup_pending"
-		_, err = s.pool.Exec(ctx, `UPDATE network_diagnostic_sessions SET state='cleanup_pending',document=jsonb_set(document,'{state}','"cleanup_pending"') WHERE id=$1 AND state IN ('preparing','running','stopping')`, id)
-		if err != nil {
-			return d, err
-		}
+
 	}
 	if err = requireTaskPermission(ctx, s.pool, core.ActionStatus, false); err != nil {
 		return d, err
@@ -365,6 +362,17 @@ func (s *Store) GetDiagnostic(ctx context.Context, id string) (core.DiagnosticSe
 	}
 	return d, nil
 }
+
+// Expiry requests cleanup. The Agent receipts still determine the terminal outcome.
+func (s *Store) ExpireDiagnosticSessions(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `WITH due AS (
+		SELECT id FROM network_diagnostic_sessions WHERE deadline<=now() AND state IN ('preparing','running','stopping')
+		ORDER BY deadline,id LIMIT 100 FOR UPDATE SKIP LOCKED)
+		UPDATE network_diagnostic_sessions d SET state='cleanup_pending',document=jsonb_set(document,'{state}','"cleanup_pending"')
+		FROM due WHERE d.id=due.id`)
+	return err
+}
+
 func (s *Store) ListDiagnostics(ctx context.Context) ([]core.DiagnosticSession, error) {
 	return s.ListDiagnosticsForTool(ctx, "")
 }
@@ -405,7 +413,7 @@ func (s *Store) StopDiagnostic(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE network_diagnostic_sessions SET state='stopping',document=jsonb_set(document,'{state}','"stopping"') WHERE id=$1 AND owner_id=$2 AND state IN ('preparing','running')`, id, scopeForConfig(ctx).OwnerID)
+	tag, err := s.pool.Exec(ctx, `UPDATE network_diagnostic_sessions SET state='stopping',document=jsonb_set(document,'{state}','"stopping"') WHERE id=$1 AND owner_id=$2 AND deadline>now() AND state IN ('preparing','running')`, id, scopeForConfig(ctx).OwnerID)
 	if err != nil {
 		return err
 	}
