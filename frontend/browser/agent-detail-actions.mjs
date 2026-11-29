@@ -376,6 +376,9 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
   refreshHistory.click();
   await waitFor(() => history.querySelector('svg.a-chart') && !refreshHistory.disabled, 'metric history did not recover from empty data');
   assert.ok(history.querySelector('svg.a-chart').getAttribute('aria-label').includes('最近 24 小时网络速率'), 'history chart lacks scoped accessible description');
+  const historyPanels = history.querySelectorAll('details');
+  assert.equal(historyPanels.length, 2, '趋势与采样明细应能分别展开');
+  historyPanels[0].querySelector('summary').click(); historyPanels[1].querySelector('summary').click();
   assert.equal(history.querySelectorAll('tbody tr').length, 24, 'metric history lost bounded pagination');
   button('下一页', history).click();
   assert.equal(history.querySelectorAll('tbody tr').length, 12, 'metric history cannot read older samples');

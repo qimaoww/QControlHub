@@ -1,8 +1,33 @@
 import { loadingTable, readRegion, dialogContext } from "./loading.js";
 import { node, button, actions, stack, table, muted, list, pathID } from './ui.js';
 import { bytes, date } from './operations.js';
+import { metricTrack } from './metric-track.js';
 
-function metricChart(samples, width, name) {
+function chartSeries(samples) {
+  const interval = 15 * 60 * 1000;
+  if (samples.length <= 96) return {points:samples, label:'逐次采样'};
+  const buckets = new Map();
+  for (const sample of samples) {
+    const start = Math.floor(Date.parse(sample.sampled_at) / interval) * interval;
+    let bin = buckets.get(start);
+    if (!bin) { bin = {sampled_at:new Date(start).toISOString(), rx_rate_bps:0, tx_rate_bps:0, count:0}; buckets.set(start,bin); }
+    bin.rx_rate_bps += sample.rx_rate_bps; bin.tx_rate_bps += sample.tx_rate_bps; bin.count++;
+  }
+  const points = [...buckets.values()].map(bin => ({sampled_at:bin.sampled_at, rx_rate_bps:bin.rx_rate_bps/bin.count, tx_rate_bps:bin.tx_rate_bps/bin.count}));
+  return {points, label:'15 分钟均值', interval};
+}
+
+function recentResources(agent) {
+  const m = agent.metrics || {};
+  const part = (label, percent, available) => node('div',{className:'a-history-resource'},
+    muted(label), metricTrack(percent,available), node('strong',{},available ? percent.toFixed(1)+'%' : '—'));
+  return node('div',{className:'a-history-resources'},muted('最近上报'),
+    part('CPU',m.cpu_percent, m.cpu_available && Number.isFinite(m.cpu_percent)),
+    part('内存',100*m.memory_used_bytes/m.memory_total_bytes, m.memory_available && m.memory_total_bytes>0),
+    part('磁盘',100*m.disk_used_bytes/m.disk_total_bytes, m.disk_available && m.disk_total_bytes>0));
+}
+
+function metricChart(samples, width, name, interval) {
   const chart=document.createElementNS('http://www.w3.org/2000/svg','svg');
   const right=width-20;
   chart.setAttribute('viewBox',`0 0 ${width} 240`);
@@ -21,7 +46,7 @@ function metricChart(samples, width, name) {
     add('text',{x:68,y:y+4,'text-anchor':'end'},`${bytes(max*(1-i/3))}/s`);
   }
   for(const [key,color,dash]of [['rx_rate_bps','#27272a',''],['tx_rate_bps','#71717a','5 4']]){
-    const d=samples.map((sample,index)=>`${index?'L':'M'}${76+(Date.parse(sample.sampled_at)-start)/Math.max(1,end-start)*(right-76)} ${208-Number(sample[key])/max*192}`).join(' ');
+    const d=samples.map((sample,index)=>`${index && (!interval || Date.parse(sample.sampled_at)-Date.parse(samples[index-1].sampled_at)<=interval) ? 'L' : 'M'}${76+(Date.parse(sample.sampled_at)-start)/Math.max(1,end-start)*(right-76)} ${208-Number(sample[key])/max*192}`).join(' ');
     add('path',{d,stroke:color,'stroke-width':2,'stroke-dasharray':dash,fill:'none'});
   }
   const time=value=>new Date(value).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
@@ -42,14 +67,21 @@ export function nodeMetrics(ctx, agent) {
     stop();
     const summary=muted('最近 24 小时 · 接收与发送速率');
     if(!samples.length){content.replaceChildren(summary,muted('暂无指标记录'));return;}
-    const graph=node('div',{className:'a-chart-container'});
-    const draw=width=>graph.replaceChildren(metricChart(samples,Math.max(320,width),agent.name));
-    content.replaceChildren(summary,graph,muted('实线：接收 · 虚线：发送'),table(['采样时间','CPU','内存','接收速率','发送速率'],[...samples].reverse().map(sample=>[date(sample.sampled_at),`${sample.cpu_percent.toFixed(1)}%`,`${sample.memory_percent.toFixed(1)}%`,`${bytes(sample.rx_rate_bps)}/s`,`${bytes(sample.tx_rate_bps)}/s`]),{label:'节点历史指标',paginate:24}));
+    const series = chartSeries(samples);
+    const graph = node('div',{className:'a-chart-container'});
+    const draw = width => graph.replaceChildren(metricChart(series.points,Math.max(280,width),agent.name,series.interval));
+    const trend = node('details',{className:'a-node-fold'},node('summary',{},'网络速率趋势'),
+      muted(series.label + ' · 实线接收 / 虚线发送'),graph);
+    const records = node('details',{className:'a-node-fold'},node('summary',{},'采样明细 · '+samples.length+' 条'),
+      table(['采样时间','CPU','内存','接收速率','发送速率'],[...samples].reverse().map(sample=>[date(sample.sampled_at),`${sample.cpu_percent.toFixed(1)}%`,`${sample.memory_percent.toFixed(1)}%`,`${bytes(sample.rx_rate_bps)}/s`,`${bytes(sample.tx_rate_bps)}/s`]),{label:'节点历史指标',paginate:24}));
+    const folds = content.querySelectorAll('details');
+    trend.open = folds[0]?.open || false; records.open = folds[1]?.open || false;
+    content.replaceChildren(summary,recentResources(agent),trend,records);
     draw(graph.getBoundingClientRect().width);
     observer=new ResizeObserver(entries=>{if(ctx.current()&&box.open)draw(entries[0].contentRect.width);});
     observer.observe(graph);
   }
-  box=ctx.dialog(`${agent.name} · 指标历史`,stack(content),{wide:true});
+  box=ctx.dialog(`${agent.name} · 指标历史`,stack(content),{surface:'a-node-sheet a-history-sheet',glyph:'cpu'});
   box.addEventListener('close',stop,{once:true});
   const local = dialogContext(ctx, box);
   const region = readRegion(local, '历史指标', read, () => {});
