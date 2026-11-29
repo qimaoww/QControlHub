@@ -367,11 +367,13 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
   assert.equal(document.querySelector('[data-agent-id=runtime-parity]'), stableCard, 'API response ordering rebuilt an existing node');
   assert.equal(core('mihomo'), stable, 'API response ordering rebuilt an existing engine');
   assert.ok(box.open && draft.value === '未保存的名称' && document.activeElement === draft, 'API response ordering lost settings, draft or focus');
+  const targetReads = () => testAPI.calls.filter(call => call.path === '/metrics/runtime-parity').length;
+  const readsBeforeOpening = targetReads();
   button('查看指标历史', box).click();
   const history = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(dialog => dialog.querySelector('h2')?.textContent.includes('指标历史')), 'native metric history did not open');
   await waitFor(() => history.textContent.includes('暂无指标记录'), 'empty metric history missing');
-  assert.equal(testAPI.calls.filter(call => call.path.startsWith('/metrics/')).at(-1)?.path, '/metrics/runtime-parity', 'metric history read targets another node');
-  testAPI.metricSamples = Array.from({ length: 36 }, (_, index) => ({ sampled_at: new Date(Date.UTC(2026, 10, 7, 0, index)).toISOString(), cpu_percent: index, memory_percent: 50, rx_rate_bps: 1024 * (index + 1), tx_rate_bps: 512 * (index + 1) }));
+  assert.ok(targetReads() > readsBeforeOpening, 'metric history did not request the selected node');
+  testAPI.metricSamples.set('runtime-parity', Array.from({ length: 36 }, (_, index) => ({ sampled_at: new Date(Date.UTC(2026, 10, 7, 0, index)).toISOString(), cpu_percent: index, memory_percent: 50, rx_rate_bps: 1024 * (index + 1), tx_rate_bps: 512 * (index + 1) })));
   const refreshHistory = button('刷新指标', history);
   refreshHistory.click();
   await waitFor(() => history.querySelector('svg.a-chart') && !refreshHistory.disabled, 'metric history did not recover from empty data');
@@ -388,7 +390,7 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
   await waitFor(() => !refreshHistory.disabled, 'failed metric history read left retry locked');
   assert.equal(history.querySelector('svg.a-chart'), chart, 'failed metric history read discarded valid chart');
   assert.equal(history.querySelectorAll('tbody tr').length, 12, 'failed metric history read changed historical page');
-  testAPI.metricFailure = false; testAPI.metricSamples = [];
+  testAPI.metricFailure = false; testAPI.metricSamples.delete('runtime-parity');
   refreshHistory.click();
   await waitFor(() => !history.querySelector('svg.a-chart') && history.textContent.includes('暂无指标记录') && !refreshHistory.disabled, 'metric history retry retained obsolete samples');
   history.querySelector('[aria-label=关闭]').click();
