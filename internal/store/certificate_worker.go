@@ -42,27 +42,22 @@ func (s *Store) RunCertificateMaintenance(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	due := []core.Certificate{}
-	for rows.Next() {
-		var raw []byte
-		var c core.Certificate
-		var id, owner string
-		if err = rows.Scan(&id, &owner, &raw); err != nil {
-			rows.Close()
-			return err
-		}
-		if err = json.Unmarshal(raw, &c); err != nil {
-			rows.Close()
-			return err
-		}
-		c.ID, c.OwnerID = id, owner
-		due = append(due, c)
+	type renewalCandidate struct {
+		ID, Owner string
+		Metadata  []byte
 	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
+	due, err := pgx.CollectRows(rows, pgx.RowToStructByPos[renewalCandidate])
+	if err != nil {
 		return err
 	}
-	for _, c := range due {
+	for _, candidate := range due {
+		var c core.Certificate
+		if decodeErr := json.Unmarshal(candidate.Metadata, &c); decodeErr != nil {
+			_, retryErr := s.pool.Exec(ctx, `UPDATE panel_certificates SET next_attempt=now()+interval '1 day' WHERE id=$1`, candidate.ID)
+			retentionErr = errors.Join(retentionErr, retryErr, s.retainBackgroundFailure(ctx, candidate.Owner, "证书续签读取", candidate.ID, "certificate_decoding", decodeErr))
+			continue
+		}
+		c.ID, c.OwnerID = candidate.ID, candidate.Owner
 		ownerCtx := certificateOwnerContext(ctx, c.OwnerID)
 		if delegated, keyErr := apiKeyWorkContext(ownerCtx, s.pool, "certificate-auto-renew", c.ID); keyErr != nil {
 			if _, err = s.pool.Exec(ctx, `UPDATE panel_certificates SET next_attempt=now()+interval '1 day' WHERE id=$1`, c.ID); err != nil {

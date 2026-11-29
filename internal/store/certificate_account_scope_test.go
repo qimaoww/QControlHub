@@ -55,6 +55,10 @@ func TestCertificateWorkerUsesDatabaseOwner(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer restarted.Close()
+			if _, err = db.pool.Exec(ctx, `INSERT INTO panel_certificates(id,owner_id,metadata,auto_renew)
+				VALUES('crt_unreadable','token_other','{"version":"historical format"}',true)`); err != nil {
+				t.Fatal(err)
+			}
 			for attempt := 1; attempt <= 2; attempt++ {
 				if err = restarted.RunCertificateMaintenance(ctx); err != nil {
 					t.Fatal(err)
@@ -67,6 +71,10 @@ func TestCertificateWorkerUsesDatabaseOwner(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+			}
+			var deferred bool
+			if err = db.pool.QueryRow(ctx, `SELECT next_attempt>now() FROM panel_certificates WHERE id='crt_unreadable'`).Scan(&deferred); err != nil || !deferred {
+				t.Fatalf("unreadable renewal was not deferred: %v", err)
 			}
 			if err = db.RenewCertificate(foreign, item.ID); err == nil {
 				t.Fatal("foreign renewal allowed")
