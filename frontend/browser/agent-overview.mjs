@@ -166,7 +166,20 @@ async function testNetworkLayout(testAPI) {
 async function testNodePageSizes(testAPI) {
   const original = testAPI.agents;
   const button = text => [...document.querySelectorAll('button')].find(control => control.textContent === text && control.checkVisibility());
-  const picker = () => document.querySelector('.a-main [name=page_size]');
+  const picker = () => document.querySelector('.a-node-menu[open] [name=page_size], .a-main [name=page_size]');
+  async function withPicker(check) {
+    const compact = document.querySelector('.a-phone-node-list');
+    if (compact) {
+      button('更多操作').click();
+      await waitFor(() => document.querySelector('.a-node-menu[open] [name=page_size]'), '手机更多操作缺少每页数量');
+    }
+    assert.ok(picker().checkVisibility(), 'node page size is not reachable');
+    await check(picker());
+    if (compact) {
+      document.querySelector('.a-node-menu[open] [aria-label=关闭]').click();
+      await waitFor(() => !document.querySelector('.a-node-menu[open]') && picker(), '每页数量未返回列表');
+    }
+  }
   const rows = () => [...document.querySelectorAll('.a-probe-list tbody tr')];
   const refresh = async count => {
     button('刷新').click();
@@ -177,7 +190,7 @@ async function testNodePageSizes(testAPI) {
   for (const count of [0,1,29,30,31,61]) {
     testAPI.agents = Array.from({length:count}, (_,index) => ({...structuredClone(original[0]), id:`page-node-${index}`, name:`分页节点 ${index}`}));
     await refresh(Math.min(30,count));
-    assert.ok(picker().checkVisibility(), 'single or empty node page hides page size');
+    await withPicker(control => assert.equal(control.value,'30'));
     if (count > 30) {
       const first = rows().map(row => row.dataset.refreshKey);
       button('下一页').click();
@@ -189,10 +202,10 @@ async function testNodePageSizes(testAPI) {
   button('下一页').click(); button('下一页').click();
   assert.equal(rows().length, 1, 'node final page wrong');
   testAPI.agents = testAPI.agents.slice(0,29); await refresh(29);
-  const choose = async size => {
-    picker().value=String(size); picker().dispatchEvent(new Event('change',{bubbles:true}));
+  const choose = size => withPicker(async control => {
+    control.value=String(size); control.dispatchEvent(new Event('change',{bubbles:true}));
     await waitFor(() => !picker().disabled, 'node preference save did not settle');
-  };
+  });
   await choose(50); assert.equal(testAPI.pageSizes.nodes.page_size,50);
   testAPI.pageSizeFailure=true; await choose(100); assert.equal(picker().value,'50');
   testAPI.pageSizeFailure=false; testAPI.pageSizes.nodes.revision++;
