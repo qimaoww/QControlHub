@@ -59,8 +59,8 @@ export async function testAgentBatchLayout(fixture) {
   const next = () => nativeBatchButton('下一页', form);
   const previous = () => nativeBatchButton('上一页', form);
   next().click();
-  assert.ok([...form.querySelectorAll('[name^="batch:"]')].every(input => input.checked), '第二页没有保留全选');
-  const choice = form.querySelector('[name^="batch:"]'), choiceID = choice.name;
+  assert.ok([...form.querySelectorAll('[name^="batch:"]')].every(input => input.checked === !input.disabled), '第二页应保留全部可执行目标的选择');
+  const choice = form.querySelector('[name^="batch:"]:enabled'), choiceID = choice.name;
   choice.click(); assert.ok(count().includes('已选 35 / 可选 36'), '第二页取消未更新总计');
   previous().click(); next().click();
   assert.ok(!form.elements[choiceID].checked, '翻页丢失单项取消状态');
@@ -91,6 +91,7 @@ export async function testAgentBatchLayout(fixture) {
   } finally { window.fetch = originalFetch; }
   testAPI.agents = testAPI.agents.filter(agent => agent.id !== 'alpha');
   await delay(2200);
+  if (!form.elements['batch:alpha']) next().click();
   assert.ok(form.elements['batch:alpha'].disabled && !form.elements['batch:alpha'].checked, '撤权目标仍可选择');
   assert.ok(!form.textContent.includes('ALPHA'), '撤权仍显示旧节点名称');
   batchBox.querySelector('[aria-label=关闭]').click();
