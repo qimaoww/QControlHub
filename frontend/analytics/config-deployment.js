@@ -3,7 +3,7 @@ import { taskDetail } from "./operations.js";
 import { node, actions, badge, muted, notice } from "./ui.js";
 
 const labels = {pending:"待部署", deploying:"部署中", failed:"部署失败", canceled:"部署已取消", applied:"已部署", unknown:"部署结果待确认"};
-const sameRevision = (left, right) => left?.id === right?.id && left?.version === right?.version;
+const sameRevision = (left, right) => (left?.id || "") === (right?.id || "") && (left?.version || 0) === (right?.version || 0);
 
 // The rows and receipt must describe the same projection, even while another
 // source revision is being saved or the operator is inspecting a node snapshot.
@@ -59,7 +59,7 @@ export function deploymentStatus(ctx, { base, getConfig, isPreview, agent, engin
       if (document.hidden) return;
       const config = getConfig();
       try {
-        const fresh = await ctx.api(`${base}/workspace`);
+        const fresh = await ctx.api(`${base}/workspace?view=deployment`);
         if (!ctx.current() || config !== getConfig()) return;
         if (!matchesInstance(fresh.agent)) {
           paint({state:"unknown"});

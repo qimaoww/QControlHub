@@ -118,6 +118,10 @@ func TestConfigManagementAppliedStatusAndAllDisabledOwnership(t *testing.T) {
 	if err != nil || claim == nil {
 		t.Fatalf("claim: %v", err)
 	}
+	status, err = db.ConfigManagementDeployment(ctx, saved.ID, saved.Version)
+	if err != nil || status.State != "deploying" || status.TaskStatus != "running" || status.TaskID != claim.ID {
+		t.Fatalf("running deploy: %+v %v", status, err)
+	}
 	if err = db.CompleteTask(ctx, agent.ID, claim.ID, core.TaskResultRequest{LeaseID: claim.LeaseID, Success: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -145,4 +149,40 @@ func TestConfigManagementAppliedStatusAndAllDisabledOwnership(t *testing.T) {
 	if err != nil || status.State != "pending" {
 		t.Fatalf("validation claimed runtime application: %+v %v", status, err)
 	}
+	if _, err := db.pool.Exec(ctx, "UPDATE agent_engine_ownership SET config_uncertain=true WHERE agent_id=$1 AND engine=$2", agent.ID, saved.Engine); err != nil {
+		t.Fatal(err)
+	}
+	readState := func(want string, taskID string) {
+		t.Helper()
+		_, projected, receipt, err := db.ReadAgentConfigWorkspace(ctx, agent.ID, saved.Engine, false)
+		if err != nil || projected.ID != saved.ID || projected.Version != saved.Version || projected.Content != "" || receipt.State != want || receipt.TaskID != taskID {
+			t.Fatalf("deployment view for %s: %+v %v", want, receipt, err)
+		}
+	}
+	readState("unknown", "")
+	if _, err := db.pool.Exec(ctx, "UPDATE agent_engine_ownership SET config_uncertain=false WHERE agent_id=$1 AND engine=$2", agent.ID, saved.Engine); err != nil {
+		t.Fatal(err)
+	}
+	request := core.TaskRequest{AgentID: agent.ID, Engine: saved.Engine, ConfigID: saved.ID, Action: core.ActionDeploy}
+	task, err := db.CreateTask(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CancelTask(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	readState("canceled", task.ID)
+	task, err = db.CreateTask(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err = db.ClaimTask(ctx, agent.ID)
+	if err != nil || claim == nil || claim.ID != task.ID {
+		t.Fatalf("claim failed deploy: %v", err)
+	}
+	if err := db.CompleteTask(ctx, agent.ID, task.ID, core.TaskResultRequest{LeaseID: claim.LeaseID, Error: "test deploy failed"}); err != nil {
+		t.Fatal(err)
+	}
+	readState("failed", task.ID)
+
 }

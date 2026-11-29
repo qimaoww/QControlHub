@@ -173,12 +173,17 @@ export async function createConfigFixture(engine, options = {}) {
       const entry=(doc.inbounds || doc.listeners || doc.servers || []).find(item=>(item.tag || item.name || item.id || item.remarks)===tag);
       return {version:saved.version,fragment:JSON.stringify(entry,null,2)};
     }
-    if (path.endsWith("/workspace")) {
+    if (path.endsWith("/workspace") || path.endsWith("/workspace?view=deployment")) {
       if (test.workspaceResponses?.length) return test.workspaceResponses.shift();
       if (test.workspaceGate) await test.workspaceGate;
       if (test.failSwitch && path.includes("/mihomo/")) throw new Error("fixture switch failed");
       if (test.failRefresh && test.writes.length >= (typeof test.failRefresh === "number" ? test.failRefresh : 1)) throw Object.assign(new Error("fixture refresh unavailable"), {status:503});
-      return workspace();
+      const fresh = workspace();
+      if (path.endsWith("?view=deployment")) {
+        const {agent, config, deployment} = fresh;
+        return {agent, config:config && {id:config.id, version:config.version}, deployment};
+      }
+      return fresh;
     }
     if (path === `/agents/node/configs/${engine}` && (!request.method || request.method === 'GET')) return saved;
     if(path.includes('/outbounds/') && (!request.method||request.method==='GET')) {

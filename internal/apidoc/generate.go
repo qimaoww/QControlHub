@@ -250,6 +250,9 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 	}
 	response := op["responses"].(object)
 	addQuery := func(key string) {
+		if handler == "agentConfigWorkspace" && key == "view" && strings.HasSuffix(path, "/snapshots/{snapshot}") {
+			return
+		}
 		for _, parameter := range params {
 			p := parameter.(object)
 			if p["in"] == "query" && p["name"] == key {
@@ -456,6 +459,9 @@ func querySchema(path, key string) object {
 	s := object{"type": "string"}
 	switch key {
 	case "view":
+		if strings.HasSuffix(path, "/workspace") {
+			s["enum"] = []string{"deployment"}
+		}
 		if strings.HasSuffix(path, "/revisions") {
 			s["enum"] = []string{"summary"}
 		}
@@ -518,6 +524,9 @@ func querySchema(path, key string) object {
 	return s
 }
 func queryDescription(path, key string) string {
+	if key == "view" && strings.HasSuffix(path, "/workspace") {
+		return "deployment 只返回授权节点、当前配置标识和版本以及部署回执。省略时返回完整工作区。"
+	}
 	if key == "view" && strings.HasSuffix(path, "/revisions") {
 		return "summary 返回档案元数据，content 为空字符串。省略时返回完整正文。"
 	}

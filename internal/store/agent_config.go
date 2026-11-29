@@ -11,12 +11,20 @@ import (
 // AgentConfig returns this user's workspace for an agent/core pair.
 // Node-owned configurations cannot accidentally be deployed elsewhere.
 func (s *Store) AgentConfig(ctx context.Context, agentID string, engine core.Engine) (core.Config, error) {
+	return s.agentConfig(ctx, agentID, engine, true)
+}
+
+func (s *Store) agentConfig(ctx context.Context, agentID string, engine core.Engine, includeContent bool) (core.Config, error) {
 	if err := requireAgentEngineAccess(ctx, s.pool, agentID, engine); err != nil {
 		return core.Config{}, err
 	}
+	contentColumn := "''"
+	if includeContent {
+		contentColumn = "content"
+	}
 	var config core.Config
 	err := s.pool.QueryRow(ctx, `
-		SELECT id,COALESCE(agent_id,''),name,description,engine,content,version,created_at,updated_at,owner_id
+		SELECT id,COALESCE(agent_id,''),name,description,engine,`+contentColumn+`,version,created_at,updated_at,owner_id
 		FROM configs WHERE agent_id=$1 AND engine=$2 AND owner_id=$3 AND deleted_at IS NULL
 		  AND EXISTS(SELECT 1 FROM agents a WHERE a.id=configs.agent_id AND a.revoked_at IS NULL)`, agentID, engine, scopeForConfig(ctx).OwnerID).Scan(
 		&config.ID, &config.AgentID, &config.Name, &config.Description, &config.Engine, &config.Content,
@@ -27,9 +35,11 @@ func (s *Store) AgentConfig(ctx context.Context, agentID string, engine core.Eng
 	if err != nil {
 		return core.Config{}, err
 	}
-	config.Content, err = s.decryptContent(config.Content)
-	if err != nil {
-		return core.Config{}, err
+	if includeContent {
+		config.Content, err = s.decryptContent(config.Content)
+		if err != nil {
+			return core.Config{}, err
+		}
 	}
 	return config, nil
 }

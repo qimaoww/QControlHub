@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/serverconfig"
+	"golang.org/x/sync/errgroup"
 )
 
 // Missing state means all source objects are enabled, including pre-migration revisions.
@@ -115,6 +116,33 @@ type ConfigManagementDeployment struct {
 	TaskStatus    string `json:"task_status,omitempty"`
 }
 
+// Read the same scoped agent, saved revision and receipt for the editor and
+// its status poll. A status read never selects or decrypts the configuration body.
+func (s *Store) ReadAgentConfigWorkspace(ctx context.Context, agentID string, engine core.Engine, includeContent bool) (core.Agent, core.Config, ConfigManagementDeployment, error) {
+	var agent core.Agent
+	var config core.Config
+	var deployment ConfigManagementDeployment
+	group, readCtx := errgroup.WithContext(ctx)
+	group.Go(func() error {
+		var err error
+		agent, err = s.GetAgent(readCtx, agentID)
+		return err
+	})
+	group.Go(func() error {
+		var err error
+		config, err = s.agentConfig(readCtx, agentID, engine, includeContent)
+		if errors.Is(err, ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	err := group.Wait()
+	if err == nil && config.ID != "" {
+		deployment, err = s.configDeploymentForRevision(ctx, config, agent)
+	}
+	return agent, config, deployment, err
+}
+
 func (s *Store) ConfigManagementDeployment(ctx context.Context, id string, version int) (ConfigManagementDeployment, error) {
 	result := ConfigManagementDeployment{State: "pending", ServiceStatus: "unknown"}
 	config, err := s.ConfigRevision(ctx, id, version)
@@ -125,40 +153,52 @@ func (s *Store) ConfigManagementDeployment(ctx context.Context, id string, versi
 	if err != nil {
 		return result, err
 	}
+	return s.configDeploymentForRevision(ctx, config, agent)
+}
+
+func (s *Store) configDeploymentForRevision(ctx context.Context, config core.Config, agent core.Agent) (ConfigManagementDeployment, error) {
+	result := ConfigManagementDeployment{State: "pending", ServiceStatus: "unknown"}
 	if agent.Status == "online" {
 		result.ServiceStatus = agent.Runtime[config.Engine].ServiceStatus
 		if result.ServiceStatus == "" {
 			result.ServiceStatus = "unknown"
 		}
 	}
-	query := `SELECT config_id,config_version,(config_uncertain OR uncertain) FROM agent_engine_ownership WHERE agent_id=$1 AND engine=$2 AND owner_id=$3`
-	args := []any{config.AgentID, config.Engine, config.OwnerID}
+	ownership := `SELECT config_id, config_version, config_uncertain OR uncertain AS uncertain
+		FROM agent_engine_ownership WHERE agent_id=$1 AND engine=$2 AND owner_id=$3`
 	sharedID := ""
 	if !agent.CanManage {
 		if agent.SharedAllocation == nil {
 			return result, ErrNotFound
 		}
 		sharedID = agent.SharedAllocation.ID
-		query = `SELECT config_id,config_version,(config_uncertain OR uncertain) FROM agent_shared_instance_ownership WHERE agent_id=$1 AND engine=$2 AND owner_id=$3 AND share_id=$4`
-		args = append(args, sharedID)
+		ownership = `SELECT config_id, config_version, config_uncertain OR uncertain AS uncertain
+			FROM agent_shared_instance_ownership WHERE agent_id=$1 AND engine=$2 AND owner_id=$3 AND share_id=$7`
 	}
+	// The recorded applied version and latest task change together on task
+	// completion. Read both in one PostgreSQL statement snapshot, including
+	// the case where neither an ownership row nor a deployment task exists.
 	var appliedID string
 	var appliedVersion int
 	var uncertain bool
-	err = s.pool.QueryRow(ctx, query, args...).Scan(&appliedID, &appliedVersion, &uncertain)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	err := s.pool.QueryRow(ctx, `
+		WITH owned AS (`+ownership+`), latest AS (
+			SELECT id,status FROM tasks WHERE agent_id=$1 AND engine=$2 AND owner_id=$3
+			AND config_id=$4 AND config_version=$5 AND action='deploy' AND shared_instance=$6 AND shared_traffic_id=$7
+			ORDER BY created_at DESC,id DESC LIMIT 1
+		)
+		SELECT COALESCE(owned.config_id,''),COALESCE(owned.config_version,0),COALESCE(owned.uncertain,false),
+			COALESCE(latest.id,''),COALESCE(latest.status,'')
+		FROM (VALUES (1)) AS base(n) LEFT JOIN owned ON true LEFT JOIN latest ON true`,
+		config.AgentID, config.Engine, config.OwnerID, config.ID, config.Version, !agent.CanManage, sharedID,
+	).Scan(&appliedID, &appliedVersion, &uncertain, &result.TaskID, &result.TaskStatus)
+	if err != nil {
 		return result, err
 	}
 	if uncertain {
 		result.State = "unknown"
-	} else if appliedID == id && appliedVersion == version {
+	} else if appliedID == config.ID && appliedVersion == config.Version {
 		result.State = "applied"
-	}
-	err = s.pool.QueryRow(ctx, `SELECT id,status FROM tasks WHERE agent_id=$1 AND engine=$2 AND owner_id=$3
-		AND config_id=$4 AND config_version=$5 AND action='deploy' AND shared_instance=$6 AND shared_traffic_id=$7
-		ORDER BY created_at DESC,id DESC LIMIT 1`, config.AgentID, config.Engine, config.OwnerID, id, version, !agent.CanManage, sharedID).Scan(&result.TaskID, &result.TaskStatus)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return result, err
 	}
 	switch result.TaskStatus {
 	case "pending", "running":

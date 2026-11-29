@@ -63,11 +63,12 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     current = {...fresh,snapshot_task_id:id,saved_content:savedContent}; draw();
   };
   surface.acceptConfig = config => { current = { ...current, config, source_content:config.content, snapshot_task_id:undefined }; deployment.configChanged(); };
-  surface.reload = async expectedConfig => {
+  surface.reload = async (expectedConfig, draftIsCurrent) => {
     const selection = current;
     const fresh = await ctx.api(`${base}/workspace`);
     if (!ctx.current() || !sameSelection(current, selection)) return;
-    if (!sameInstance(fresh.agent, selection.agent, engine) || fresh.config?.id !== expectedConfig?.id || fresh.config?.version !== expectedConfig?.version)
+    if (draftIsCurrent && !draftIsCurrent()) throw new Error("核对期间源码已修改，已保留当前草稿，请再次核对。");
+    if (!fresh.config || !sameInstance(fresh.agent, selection.agent, engine) || (expectedConfig && (fresh.config.id !== expectedConfig.id || fresh.config.version !== expectedConfig.version)))
       throw new Error('配置已变化，请重新读取后核对部署状态。');
     current = fresh; draw();
     return fresh;

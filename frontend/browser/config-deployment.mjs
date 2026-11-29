@@ -10,6 +10,7 @@ export async function testInboundDeploymentRuntime() {
     test.row("second").cells[3].scrollIntoView({block:"center"});
     await new Promise(() => {});
   }
+  await testRefreshOwnership();
   await testSupersededSaveReadback();
   await testPaginatedDeployment();
   await testWorkspaceReceiptBoundaries();
@@ -174,8 +175,33 @@ async function testSupersededSaveReadback() {
     const recovery = [...test.root.querySelectorAll("button")].find(control => control.textContent === "重新读取配置");
     assert(recovery && form.querySelector("[type=submit]").disabled, "a superseded post-save workspace was silently adopted");
     assert(test.row("first").cells[3].innerText === "部署结果待确认", "unsynchronized rows presented a newer receipt as their own");
+    const fullReads = () => test.calls.filter(call => call.path.endsWith("/workspace")).length;
+    const before = fullReads();
     recovery.click();
     await waitFor(() => !recovery.isConnected && !form.querySelector("[type=submit]").disabled, "explicit readback did not recover the current saved revision");
+    assert(fullReads() === before + 1, "manual readback downloaded the full workspace twice");
     assert(test.row("first").cells[3].innerText === "启用 · 待部署" && test.writes.length === 1, "readback recovery changed deployment or repeated the save");
+  } finally { test.dispose(); }
+}
+
+async function testRefreshOwnership() {
+  const test = await createConfigFixture("xray");
+  try {
+    const field = () => test.root.querySelector("form [name=content]");
+    const original = field();
+    original.value += "\n ";
+    original.dispatchEvent(new Event("input", {bubbles:true}));
+    test.clickButton("刷新");
+    await waitFor(() => test.confirmations.length > 0 && !test.topDialog(), "refresh did not confirm the unsaved source");
+    assert(field() === original && original.value.endsWith("\n "), "canceling refresh lost the source draft");
+    test.confirm = true;
+    await test.reenter();
+    await test.reenter();
+    await test.reenter();
+    const before = test.calls.length;
+    await waitFor(() => test.calls.slice(before).some(call => call.path.endsWith("/workspace?view=deployment")), "deployment polling did not resume");
+    await pause();
+    const workspaceReads = test.calls.slice(before).filter(call => call.path.includes("/workspace"));
+    assert(workspaceReads.length === 1 && workspaceReads[0].path.endsWith("?view=deployment"), "refresh left duplicate polls or downloaded the editor during idle polling");
   } finally { test.dispose(); }
 }

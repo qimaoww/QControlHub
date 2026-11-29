@@ -289,6 +289,12 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}}}
 	}
 	switch handler {
+	case "agentConfigWorkspace":
+		schema := g.named("api.agentConfigWorkspaceResource")
+		if strings.HasSuffix(path, "/workspace") {
+			schema = object{"anyOf": []any{schema, g.named("api.workspaceDeploymentView")}}
+		}
+		response["200"] = object{"description": "所选配置工作区视图。", "content": object{"application/json": object{"schema": schema}}}
 	case "getAPIKeyAuthorization":
 		response["200"] = object{
 			"description": "当前 Key 的有效授权与可调用路由模板。具体资源仍需单独授权。",
