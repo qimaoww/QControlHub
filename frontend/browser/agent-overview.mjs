@@ -150,7 +150,8 @@ async function testNetworkLayout(testAPI) {
   assert.equal(fact('累计发送'), '0\u00a0B', '真实零值被当作缺失');
   testAPI.agents[0].status = 'offline';
   refresh();
-  await waitFor(() => rates().every(cell => cell.textContent === '—'), '离线节点仍显示实时速率');
+  await waitFor(() => row().querySelector('td[colspan="2"]')?.textContent === '暂无实时速率', '离线节点仍显示实时速率');
+  assert.equal(row().querySelectorAll('.a-probe-track').length, 0, '离线行仍显示实时资源轨道');
   assert.equal(fact('累计发送'), '0\u00a0B', '离线清空已上报累计值');
   testAPI.agents[0].metrics.network_available = false;
   refresh();
@@ -158,7 +159,8 @@ async function testNetworkLayout(testAPI) {
   testAPI.agents[0] = original;
   refresh();
   await waitFor(() => fact('累计接收') !== '—', '收发测试未恢复数据');
-  details().querySelector('.a-node-collapse').click();
+  row().querySelector('[aria-label=收起详情]').click();
+  await waitFor(() => !details(), '原行未收起详情');
 }
 
 async function testNodePageSizes(testAPI) {
