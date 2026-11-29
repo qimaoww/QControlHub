@@ -1,4 +1,5 @@
 /* Public entry presentation; removed when the selected theme takes over. */
+:root:has(> body > #app > .qch-startup) { scrollbar-gutter: auto; }
 body:has(> #app > .qch-startup) { margin: 0; }
 .qch-startup {
   position: fixed; inset: 0; display: grid; place-items: center;
