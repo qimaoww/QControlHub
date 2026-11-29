@@ -1115,5 +1115,8 @@ strong, b { font-weight: 600; }
 details.a-batch-receipt > summary { color:#a41a2b; cursor:pointer; padding:.35rem 0; }
 details.a-batch-receipt > p { margin:.25rem 0; padding:.625rem .75rem; border-inline-start:2px solid var(--border); background:var(--tint); overflow-wrap:anywhere; }
 @media (max-width:40rem) {
- .a-batch-sheet[data-batch-phase=select] .a-batch-targets td:first-child { width:64%; padding-inline-end:.4rem; }
+ .a-batch-sheet[data-batch-phase=select] .a-batch-targets :is(table,tbody) { display:block; }
+ .a-batch-sheet[data-batch-phase=select] .a-batch-targets tr { display:grid; grid-template-columns:minmax(0,1fr) minmax(5.5rem,36%); align-items:center; height:auto; min-height:44px; border-top:1px solid var(--border); }
+ .a-batch-sheet[data-batch-phase=select] .a-batch-targets td { width:auto; border:0; padding:.125rem .25rem; }
+ .a-batch-sheet[data-batch-phase=select] .a-batch-targets td:first-child { padding-inline-start:0; }
 }
