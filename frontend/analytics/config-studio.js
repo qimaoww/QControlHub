@@ -33,8 +33,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   const receipt = notice(''); receipt.hidden = true;
   const trackedForms = new Map();
   const isChangedSnapshot = () => current.snapshot_task_id && current.config?.content !== current.saved_content;
-  const deployment = deploymentStatus(ctx, { base, workspace, getConfig: () => current.config, isPreview:isChangedSnapshot, agent, engine, onWorkspace(fresh) {
-    if (!fresh.agent || fresh.agent.id !== agent.id || (fresh.agent.shared_allocation?.id || "") !== (agent.shared_allocation?.id || "")) return;
+  const deployment = deploymentStatus(ctx, { base, getConfig: () => current.config, isPreview:isChangedSnapshot, agent, engine,
+    matchesInstance: other => sameInstance(current.agent, other, engine), onWorkspace(fresh) {
     Object.assign(agent, fresh.agent);
     execute = !configDeployBlockReason(agent, engine, ctx.can);
     onAgent?.(agent);
@@ -58,16 +58,19 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const previous = current, sequence = ++snapshotRead;
     const fresh = await ctx.api(`${base}/workspace/snapshots/${pathID(id)}`);
     if (!ctx.current() || !isCurrent() || sequence !== snapshotRead) throw new DOMException('配置目标已变化', 'AbortError');
-    if (!sameSelection(current, previous) || !sameInstance(fresh.agent, previous.agent, engine) || (fresh.config?.version || 0) !== (previous.config?.version || 0)) throw new Error('配置已变化，请重新读取后编辑');
+    if (!sameSelection(current, previous) || !sameInstance(fresh.agent, previous.agent, engine) || (fresh.config?.id || '') !== (previous.config?.id || '') || (fresh.config?.version || 0) !== (previous.config?.version || 0)) throw new Error('配置已变化，请重新读取后编辑');
     const savedContent = previous.snapshot_task_id ? previous.saved_content : previous.config?.content;
     current = {...fresh,snapshot_task_id:id,saved_content:savedContent}; draw();
   };
-  surface.acceptConfig = config => { current = { ...current, config, source_content:config.content, snapshot_task_id:undefined }; void deployment.refresh(); };
-  surface.reload = async () => {
+  surface.acceptConfig = config => { current = { ...current, config, source_content:config.content, snapshot_task_id:undefined }; deployment.configChanged(); };
+  surface.reload = async (expectedConfig, draftIsCurrent) => {
     const selection = current;
-    const fresh = await ctx.api(workspacePath());
-    if (!ctx.current() || !sameSelection(current, selection) || !sameInstance(fresh.agent, selection.agent, engine)) return;
-    current = {...fresh,snapshot_task_id:selection.snapshot_task_id,saved_content:selection.saved_content}; draw(); void deployment.refresh();
+    const fresh = await ctx.api(`${base}/workspace`);
+    if (!ctx.current() || !sameSelection(current, selection)) return;
+    if (draftIsCurrent && !draftIsCurrent()) throw new Error("核对期间源码已修改，已保留当前草稿，请再次核对。");
+    if (!fresh.config || !sameInstance(fresh.agent, selection.agent, engine) || (expectedConfig && (fresh.config.id !== expectedConfig.id || fresh.config.version !== expectedConfig.version)))
+      throw new Error('配置已变化，请重新读取后核对部署状态。');
+    current = fresh; draw();
     return fresh;
   };
   const editable = !readOnly && ctx.can('agent-config.write');
@@ -115,7 +118,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   }
   async function reloadSaved() {
     if (!await latest(ctx)) return;
-    receipt.hidden = true; draw(); void deployment.refresh();
+    receipt.hidden = true; draw();
   }
   async function write(path, body, box, method = 'POST') {
     const candidate = {...body, ...(!agent.runtime?.[engine]?.installed ? {install_if_missing:true} : {})};
@@ -187,13 +190,16 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   async function committed(result, box) {
     if (!ctx.current()) return;
     const saved = { ...current, config: result.config, source_content:result.config.content, snapshot_task_id:undefined };
-    current = saved;
+    current = saved; deployment.configChanged();
     accept(result.config); ctx.setDirty(false); box?.close();
     ctx.announce(result.task?.id ? '配置已保存，任务已提交' : '配置已保存');
     if (result.task?.id && ctx.can('tasks.read')) await taskDetail(ctx,result.task.id);
     try {
       const fresh = await ctx.api(`${base}/workspace`);
-      if (ctx.current() && sameSelection(current, saved)) { current = fresh; receipt.hidden = true; draw(); void deployment.refresh(); }
+      if (ctx.current() && sameSelection(current, saved)) {
+        if (!sameSelection(fresh, saved)) throw new Error('配置已变化，请重新读取后核对部署状态。');
+        current = fresh; receipt.hidden = true; draw();
+      }
     } catch (error) {
       if (!ctx.current() || !sameSelection(current, saved) || error.name === 'AbortError') return;
       receipt.replaceChildren('配置已保存且任务已提交，状态读取失败。', actions(button('重新读取状态', event => void ctx.mutate(event.currentTarget, reloadSaved))));
@@ -681,13 +687,18 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     return field('替代出站','replacement_tag','',{options:[['','保留现有引用；被引用时提示调整'],...choices.map(item=>[item.tag,item.tag])]});
   }
   function draw() {
-    deployment.resetPorts();
+    deployment.resetPorts(current);
     const selection=current, inbounds=list(current.inbounds), targets=list(current.inbound_targets);
     const managed=list(current.managed_objects);
-    const managedCounts=new Map();
+    const targetsByTagPort = new Map();
+    for (const item of targets) {
+      const key = `${item.tag}\0${item.port}`;
+      if (!targetsByTagPort.has(key)) targetsByTagPort.set(key, item);
+    }
+    const uniqueInbounds = new Map();
     for (const item of managed) if (item.inbound) {
       const key=`${item.section}\0${item.tag}`;
-      managedCounts.set(key,(managedCounts.get(key)||0)+1);
+      uniqueInbounds.set(key, uniqueInbounds.has(key) ? null : item);
     }
     const toggle=object=>button(object.enabled?'停用':'启用',()=>preparedDialog(ctx, object.enabled?'停用配置对象':'启用配置对象', ['配置对象', '替代出站'], async local=>{
       if(!await latest(local,selection))return;
@@ -707,12 +718,12 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const status=deployment.element;
     const rows=list(current.inbound_rows).map(row=>{
       const input=inbounds[row.projection_index];
-      const target=row.target_tag&&targets.find(item=>item.tag===row.target_tag&&item.port===row.port);
-      const object=row.target_tag&&managed.find(item=>item.inbound&&item.section===row.section&&item.tag===row.target_tag&&managedCounts.get(`${item.section}\0${item.tag}`)===1);
+      const target=row.target_tag&&targetsByTagPort.get(`${row.target_tag}\0${row.port}`);
+      const object=row.target_tag&&uniqueInbounds.get(`${row.section}\0${row.target_tag}`);
       const protocol=input&&!input.source_only&&current.protocols.find(item=>item.key===input.protocol);
       const saved=!current.snapshot_task_id;
       return [row.port||row.port_spec||'无固定端口',stack(row.tag||'—',muted([row.listen,row.network].filter(Boolean).join(' · '))),protocol?.name||row.protocol_label||'自定义',
-        deployment.inboundState(row.port,isChangedSnapshot()?undefined:object?.enabled),actions(
+        deployment.inboundState(row.port || row.port_spec,isChangedSnapshot()?undefined:object?.enabled),actions(
         saved&&target&&ctx.can('agent-config.read')&&button('访问限制',()=>restrictions(target,selection)),
         writable&&saved&&target&&object&&toggle(object),
         writable&&button('修改',()=>row.preset_editable&&protocol?inboundEdit(row,'modify',selection):files(selection)),
@@ -727,13 +738,10 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     });
     const outboundObjects=managed.filter(item=>!item.inbound);
     const headers=['端口','监听','协议','状态','操作'];
-    const portTable=table(headers,rows,{label:'入站配置',columnWidths:['11%','25%','16%','16%','32%']});
-    portTable.classList.add('a-port-list');
-    for(const element of portTable.querySelectorAll('table,thead,tbody,tr,th,td')) {
-      const roles={TABLE:'table',THEAD:'rowgroup',TBODY:'rowgroup',TR:'row',TH:'columnheader',TD:'cell'};
-      element.setAttribute('role',roles[element.tagName]);
-    }
-    for(const row of portTable.querySelectorAll('tbody tr')) [...row.cells].forEach((cell,index)=>cell.dataset.label=headers[index]);
+    // Port controls are bound to one projection row. Distinct keys keep their
+    // live nodes intact when switching pages, including rows without a tag.
+    const portTable=table(headers, rows, {label:'入站配置', portList:true, rowKey:(_, index) => String(index),
+      columnWidths:['11%','25%','16%','16%','32%']});
     const inboundSection=section('入站配置',stack(deployment.feedback,portTable),actions(status,controls),current.snapshot_task_id?'读取的节点配置':'面板保存的配置');
     surface.replaceChildren(...[receipt,inboundSection,
       ['xray','sing-box','mihomo'].includes(engine)&&section('出站配置',table(['名称','类型','目标状态','操作'],outboundObjects.map(object=>[object.tag,object.kind||object.section,badge(object.enabled?'启用':'停用'),writable&&actions(toggle(object),button('修改',()=>outboundObject(object)),button('删除',()=>outboundObject(object,'delete'),{tone:'danger'}))]),{label:'出站配置'}),writable&&button('添加出站',()=>outboundObject(null,'add'))),

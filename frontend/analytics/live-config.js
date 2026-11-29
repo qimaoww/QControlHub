@@ -78,7 +78,7 @@ export async function liveConfigPage(ctx) {
   };
   const initialRead = readRegion(ctx, '节点配置', initialize, () => ctx.restoreTargetFocus?.(), {view:studioHost});
   page.prepend(initialRead.element);
-  ctx.onRefresh(initialRead.load);
+  // The shell confirms unsaved edits and disposes the old route before rebuilding it.
   void initialRead.load();
   return page;
   async function initialize() {
@@ -259,7 +259,7 @@ export async function liveConfigPage(ctx) {
       return;
     }
     ctx.setDirty(false);
-    try { await inbounds.reload(); }
+    try { await inbounds.reload(saved); }
     catch (error) {
       if (error.name !== "AbortError" && ctx.current()) {
         blockSource(error, saved, Boolean(pendingTask));
@@ -283,14 +283,11 @@ export async function liveConfigPage(ctx) {
         await ctx.mutate(control, async()=>{
           const draft=()=>JSON.stringify([form.elements.name.value,form.elements.description.value,form.elements.content.value]);
           const original=draft();
-          const result = error.recoverConfigSubmission ? await error.recoverConfigSubmission() : {config:(await ctx.api(`${base}/workspace`)).config};
-          if (!ctx.current() || !result.config) return;
-          const fresh=await inbounds.reload();
-          if (!ctx.current()) return;
-          if (draft()!==original) throw new Error("核对期间源码已修改，已保留当前草稿，请再次核对。");
-          if (!fresh || fresh.config?.id!==result.config.id || fresh.config?.version!==result.config.version)
-            throw new Error("配置又有更新，请重新核对保存结果。");
-          saved=result.config;inbounds.acceptConfig(saved);
+          const result = await error.recoverConfigSubmission?.();
+          if (!ctx.current() || (error.recoverConfigSubmission && !result?.config)) return;
+          const fresh=await inbounds.reload(result?.config, () => draft() === original);
+          if (!ctx.current() || !fresh) return;
+          saved=fresh.config;
           if (!error.configSubmissionRejected) {
             form.elements.name.value=saved.name;
             form.elements.description.value=saved.description||"";
@@ -416,7 +413,7 @@ export async function liveConfigPage(ctx) {
             acceptSavedSource(restored);
             inbounds.acceptConfig(restored);
             try {
-              const fresh = await inbounds.reload();
+              const fresh = await inbounds.reload(restored);
               if (fresh?.config?.id === restored.id && fresh.config.version === restored.version)
                 acceptSavedSource(fresh.config, fresh.source_content);
             }
