@@ -87,7 +87,10 @@ export function createUIPreferences({ request, isCurrent = () => true, report = 
   }
   return {
     get: snapshot, patch, flush,
-    ready: () => load().catch(error => failed(error, true)),
+    ready: async () => {
+      try { await load(); return loaded; }
+      catch (error) { failed(error, true); return false; }
+    },
     refresh: () => load(true).catch(error => failed(error, true)),
     subscribe(callback) { listeners.add(callback); return () => listeners.delete(callback); },
     dispose() { disposed = true; clearTimeout(timer); lifetime.abort(); dirty.clear(); listeners.clear(); values = {}; },

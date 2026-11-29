@@ -221,6 +221,25 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 			t.Fatal("incorrect preview/download disposition")
 		}
 	}
+	original := call("GET", archivePath, "quality-admin", nil, 200).Body.String()
+	for _, suffix := range []string{"?mask_ip=true", "?layout=aligned&mask_ip=true", "?download=1&mask_ip=true"} {
+		response := call("GET", archivePath+suffix, "quality-admin", nil, 200)
+		want := strings.ReplaceAll(strings.TrimSpace(report.ReportsText[0]), "203.0.113.1", "203.0.*.*")
+		if got := strings.Join(ipQualityRenderedLines(response.Body.String()), "\n"); got != want {
+			t.Fatalf("masked SVG text = %q, want %q", got, want)
+		}
+		if strings.HasPrefix(response.Header().Get("Content-Disposition"), "attachment") != strings.Contains(suffix, "download=1") {
+			t.Fatal("wrong masked SVG disposition")
+		}
+	}
+	if got := call("GET", archivePath+"?mask_ip=false", "quality-admin", nil, 200).Body.String(); got != original {
+		t.Fatal("masking modified the original archive")
+	}
+	for _, suffix := range []string{"?mask_ip=", "?mask_ip=typo", "?mask_ip=false&mask_ip=true"} {
+		call("GET", archivePath+suffix, "quality-admin", nil, 400)
+	}
+	call("GET", archivePath+"?mask_ip=true", "", nil, 401)
+	call("GET", archivePath+"?mask_ip=true", "quality-reader", nil, 404)
 	call("GET", archivePath, "", nil, 401)
 	call("GET", archivePath, "quality-reader", nil, 404)
 	call("GET", archivePath+"?layout=aligned", "quality-reader", nil, 404)
@@ -287,4 +306,42 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 			t.Fatalf("successful task served invalid SVG: %v", err)
 		}
 	}
+
+	t.Run("masked archive uses the original resource scope", func(t *testing.T) {
+		admin := configScopeAPIClient{t: t, handler: handler, token: "quality-admin"}
+		var key struct{ Secret string }
+		admin.call("POST", "/settings/api-keys", core.APIKeyInput{Name: "report viewer", Mode: core.APIKeyReadOnly,
+			Permissions: []core.Permission{core.PermissionAgentsRead}}, 201, &key)
+		viewer := configScopeAPIClient{t: t, handler: handler, token: key.Secret}
+		masked := viewer.call("GET", archivePath+"?mask_ip=true", nil, 200, nil)
+		if !strings.Contains(strings.Join(ipQualityRenderedLines(string(masked)), "\n"), "203.0.*.*") {
+			t.Fatal("read-only key did not receive the masked report")
+		}
+
+		var user core.User
+		admin.call("POST", "/users", core.UserRequest{Username: "report-reader", Password: configScopeFixturePassword,
+			Role: core.RoleUser, Permissions: []core.Permission{core.PermissionAgentsRead}}, 201, &user)
+		reader, _ := managementLogin(t, handler, user.Username, configScopeFixturePassword, 200)
+		reader.userID = user.ID
+		reader.call("GET", archivePath+"?mask_ip=true", nil, 404, nil)
+		beat.Features = append(beat.Features, core.AgentFeatureSharedTraffic, core.AgentFeatureSharedEngines, core.AgentFeatureIndependentEgress)
+		if err := db.Heartbeat(ctx, agent.ID, beat); err != nil {
+			t.Fatal(err)
+		}
+		grantConfigScopeAPIAgent(t, ctx, db, agent, reader, 21801)
+		reader.call("GET", archivePath+"?mask_ip=true", nil, 404, nil)
+	})
+
+	// Historical SVGs may outlive their printed source. A masked download
+	// must fail without sending any part of the original attachment.
+	if _, err := connectionDB.Exec(ctx, `UPDATE ip_quality_reports SET result = result - 'reports_text' WHERE task_id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	legacyArchive := "/ip-quality/" + task.ID + "/archives/4"
+	failedMask := call("GET", legacyArchive+"?download=1&mask_ip=true", "quality-admin", nil, 409)
+	if failedMask.Header().Get("Content-Disposition") != "" || strings.Contains(failedMask.Body.String(), "<svg") {
+		t.Fatal("masked download fell back to original archive")
+	}
+	call("GET", legacyArchive+"?download=1", "quality-admin", nil, 200)
+
 }

@@ -23,7 +23,7 @@ func renderIPQualityArchives(result *core.IPQualityResult) ([]core.IPQualityArch
 		if index >= len(result.ReportsText) || strings.TrimSpace(result.ReportsText[index]) == "" {
 			return nil, errors.New("Agent 未返回报告原文，请升级 Agent 后重新检测")
 		}
-		content, err := renderIPQualitySVG(result.ReportsText[index])
+		content, err := renderIPQualitySVG(result.ReportsText[index], false)
 		if err != nil {
 			return nil, err
 		}
@@ -73,16 +73,28 @@ func (s *Server) getIPQualityArchive(w http.ResponseWriter, request *http.Reques
 		writeStoreError(w, err)
 		return
 	}
-	// The aligned preview can update presentation of historical reports while
-	// the original download and its stored digest remain immutable.
-	if request.URL.Query().Get("layout") == "aligned" && archive.SourceText != "" {
-		if content, err := renderIPQualitySVG(archive.SourceText); err == nil {
+	query := request.URL.Query()
+	maskIP := false
+	if values, present := query["mask_ip"]; present {
+		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
+			writeError(w, http.StatusBadRequest, "mask_ip must be true or false")
+			return
+		}
+		maskIP = values[0] == "true"
+	}
+	// Masked responses must never fall back to the stored original.
+	if maskIP || (query.Get("layout") == "aligned" && archive.SourceText != "") {
+		content, err := renderIPQualitySVG(archive.SourceText, maskIP)
+		if err == nil {
 			archive.Content = content
+		} else if maskIP {
+			writeError(w, http.StatusConflict, "无法生成脱敏报告，请重新检测")
+			return
 		}
 	}
 	w.Header().Set("Content-Type", "image/svg+xml")
 	disposition := "inline"
-	if request.URL.Query().Get("download") == "1" {
+	if query.Get("download") == "1" {
 		disposition = "attachment"
 	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="ip-quality-ipv%d.svg"`, disposition, family))

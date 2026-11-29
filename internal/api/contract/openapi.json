@@ -20976,6 +20976,16 @@
             }
           },
           {
+            "description": "传 true 在报告图片中隐藏 IPv4 或 IPv6 地址的最后两段，预览和下载均生效。省略或 false 返回完整地址。无法生成脱敏图时返回 409。",
+            "in": "query",
+            "name": "mask_ip",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
             "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
             "in": "query",
             "name": "layout",
@@ -23049,7 +23059,8 @@
                   },
                   "ip-quality": {
                     "agent": "example",
-                    "date": "example"
+                    "date": "example",
+                    "mask_ip": false
                   },
                   "live-config": {
                     "agent": "example"
@@ -23258,7 +23269,7 @@
                       },
                       "ip-quality": {
                         "additionalProperties": false,
-                        "maxProperties": 2,
+                        "maxProperties": 3,
                         "minProperties": 1,
                         "properties": {
                           "agent": {
@@ -23270,6 +23281,9 @@
                             "maxLength": 10,
                             "pattern": "^(?:\\d{4}-\\d{2}-\\d{2}|)$",
                             "type": "string"
+                          },
+                          "mask_ip": {
+                            "type": "boolean"
                           }
                         },
                         "type": "object"

@@ -79,7 +79,7 @@ func TestIPQualityRenderDrawsPrintedReport(t *testing.T) {
 
 func TestIPQualityRenderEscapesAndRejectsBadText(t *testing.T) {
 	hostile := "报告：<script>alert(1)</script> & <b>\x07\x1b[31m红色\x1b[0m"
-	svg, err := renderIPQualitySVG(hostile)
+	svg, err := renderIPQualitySVG(hostile, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestIPQualityRenderEscapesAndRejectsBadText(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"", "   \n  ", strings.Repeat("x", ipQualityRenderMaxText+1), string([]byte{0xff, 0xfe})} {
-		if _, err := renderIPQualitySVG(bad); err == nil {
+		if _, err := renderIPQualitySVG(bad, false); err == nil {
 			t.Fatalf("accepted invalid report text %q", bad)
 		}
 	}
@@ -176,7 +176,7 @@ func ipQualityRenderedLines(svg string) []string {
 
 func mustRenderIPQualitySVG(t *testing.T, text string) string {
 	t.Helper()
-	svg, err := renderIPQualitySVG(text)
+	svg, err := renderIPQualitySVG(text, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func BenchmarkIPQualityRenderLongLine(b *testing.B) {
 			b.ReportAllocs()
 			b.SetBytes(int64(size))
 			for b.Loop() {
-				if _, err := renderIPQualitySVG(text); err != nil {
+				if _, err := renderIPQualitySVG(text, false); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -327,7 +327,7 @@ func TestIPQualityRenderRejectsInvalidXMLCharacters(t *testing.T) {
 	// Keep valid boundary characters, astral text, escaped markup and ANSI
 	// styling renderable while rejecting only invalid documents.
 	text := "\x1b[32m报告 & < > \" '\t\ud7ff\ue000\ufffd\U00010000\U0010ffff\x1b[0m"
-	svg, err := renderIPQualitySVG(text)
+	svg, err := renderIPQualitySVG(text, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,5 +401,30 @@ func TestIPQualityRenderSkipsUnknownControlSequences(t *testing.T) {
 	}
 	if rebuilt := strings.Join(ipQualityRenderedLines(svg), "\n"); rebuilt != "IPinfo 数据库" {
 		t.Fatalf("rebuilt %q, want %q", rebuilt, "IPinfo 数据库")
+	}
+}
+
+func TestIPQualityMaskedReport(t *testing.T) {
+	for _, test := range []struct{ title, copy, want string }{
+		{"203.0.\x1b[31m113.42", "203.0.113.42", "203.0.*.*"},
+		{"::ffff:203.0.113.42", "203.0.113.42", "203.0.*.*"},
+		{"2001:0DB8:ABCD:1234:5678:90ab:1234:5678", "2001:db8:abcd:1234:5678:90ab:1234:5678", "2001:db8:abcd:1234:5678:90ab:*:*"},
+		{"2001:db8::1", "2001:0DB8:0:0:0:0:0:1", "2001:db8::*:*"},
+		{"2001:db8:1:2:3:4::", "2001:db8:1:2:3:4:0:0", "2001:db8:1:2:3:4:*:*"},
+	} {
+		text := "IP质量体检报告：" + test.title + "\n出口 " + test.copy + " [" + test.copy + "]\n时间 12:34:56"
+		svg, err := renderIPQualitySVG(text, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "IP质量体检报告：" + test.want + "\n出口 " + test.want + " [" + test.want + "]\n时间 12:34:56"
+		if got := strings.Join(ipQualityRenderedLines(string(svg)), "\n"); got != want {
+			t.Fatalf("masked report = %q, want %q", got, want)
+		}
+	}
+	for _, text := range []string{"", "unknown report 203.0.113.42", "IP质量体检报告：unknown", "IP质量体检报告：fe80::1%eth0"} {
+		if content, err := renderIPQualitySVG(text, true); err == nil || content != nil {
+			t.Fatalf("masked renderer returned content for unusable source %q", text)
+		}
 	}
 }
