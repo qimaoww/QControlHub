@@ -53,12 +53,21 @@ async function checkSnapshotReader() {
   }
 }
 
+function openSourceEditor(test, imported = false) {
+  test.clickButton("配置源码");
+  if (imported) test.clickButton("查看快照");
+  else if (!test.clickButton("编辑源码")) test.clickButton("查看源码");
+  const dialog = test.topDialog();
+  assert(dialog?.matches(".a-source-dialog[open]"), "configuration source editor did not open");
+  return dialog;
+}
+
 export async function testNativeConfigReadCacheRuntime() {
   await checkSnapshotReader();
   for (const engine of ["xray","sing-box","mihomo","ss-rust"]) for (const shared of [false,true]) {
     const test=await createConfigFixture(engine,{shared,deploymentState:"applied"});
     try {
-      test.clickButton("读取托管配置");
+      test.clickButton("读取托管配置",openSourceEditor(test));
       await waitFor(()=>test.snapshotReads===1&&!test.root.hasAttribute("aria-busy"),"unchanged reverse read did not finish");
       const row=test.row("first");
       assert(row.textContent.includes("启用")&&!row.textContent.includes("待部署"),"unchanged reverse read reset a deployed inbound");
@@ -70,10 +79,11 @@ export async function testNativeConfigReadCacheRuntime() {
       const test = await createConfigFixture(engine, {import:imported});
       try {
         test.missingSnapshots = missing;
-        const form = test.root.querySelector('form:has([name=content])'), input = form.elements.content;
+        const editor = openSourceEditor(test, imported);
+        const form = editor.querySelector('form:has([name=content])'), input = form.elements.content;
         const original = input.value, content = test.saved().content.replaceAll("21001", "23101");
         test.setAgentContent(content);
-        const read = test.clickButton(imported ? "读取系统配置" : "读取托管配置");
+        const read = test.clickButton(imported ? "读取系统配置" : "读取托管配置",editor);
         assert(read, "native configuration snapshot read control is missing");
         await waitFor(()=>test.snapshotReads === (missing ? 2 : 1) && !test.root.hasAttribute("aria-busy"), "native snapshot read did not finish");
         assert(test.readRequests.length === (missing ? 2 : 1) && test.readRequests.every(body=>body.prefer_cached === undefined && body.agent_id === "node" && body.engine === engine && body.action === (imported ? "read-config" : "read-managed-config")), "explicit read reused cache or targeted another source/engine");
@@ -94,10 +104,11 @@ export async function testNativeConfigReadCacheRuntime() {
     const test = await createConfigFixture(engine);
     const gate = deferred(); test.snapshotGate = gate.promise;
     try {
-      const form = test.root.querySelector('form:has([name=content])'), input = form.elements[changed];
+      const editor = openSourceEditor(test);
+      const form = editor.querySelector('form:has([name=content])'), input = form.elements[changed];
       const source = form.elements.content.value;
       test.setAgentContent(source.replaceAll("21001", "23101"));
-      test.clickButton("读取托管配置");
+      test.clickButton("读取托管配置",editor);
       await waitFor(()=>test.snapshotReads === 1, "native delayed snapshot did not start");
       input.value += changed === "content" ? "\n " : "（未保存）";
       input.dispatchEvent(new Event("input", {bubbles:true})); input.focus(); input.setSelectionRange(2, 7);
@@ -107,25 +118,26 @@ export async function testNativeConfigReadCacheRuntime() {
       await waitFor(()=>!test.root.hasAttribute("aria-busy"), "draft-protected snapshot did not release read control");
       assert(input.value === draft && document.activeElement === input && input.selectionStart === 2 && input.selectionEnd === selectionEnd, `${changed}: snapshot response overwrote or interrupted a newer draft`);
       assert(form.elements.content.value === (changed === "content" ? draft : source) && document.body.textContent.includes("读取期间配置已修改"), "draft conflict was not explained or source was replaced");
-      const reset = [...test.root.querySelectorAll("button")].find(button=>button.textContent === "重置修改");
+      const reset = [...editor.querySelectorAll("button")].find(button=>button.textContent === "重置修改");
       assert(reset?.disabled === false && !test.writes.length, "snapshot read lost dirty state or wrote configuration");
     } finally { gate.resolve(); test.dispose(); }
   }
   for (const options of [{readonly:true}, {noTasks:true}, {offline:true}]) {
     const test = await createConfigFixture("xray", options);
-    try { assert(!test.clickButton("读取托管配置") && !test.readRequests.length, "unauthorized or offline account can read host configuration"); }
+    try { assert(!test.clickButton("读取托管配置",openSourceEditor(test)) && !test.readRequests.length, "unauthorized or offline account can read host configuration"); }
     finally { test.dispose(); }
   }
   {
     const test = await createConfigFixture("xray");
     try {
-      const form = test.root.querySelector('form:has([name=content])');
+      const editor = openSourceEditor(test);
+      const form = editor.querySelector('form:has([name=content])');
       form.elements.name.value += "（未保存）";
       form.elements.name.dispatchEvent(new Event("input", {bubbles:true}));
       const name = form.elements.name.value;
-      test.clickButton("读取托管配置");
+      test.clickButton("读取托管配置",editor);
       await waitFor(()=>test.snapshotReads === 1 && !test.root.hasAttribute("aria-busy"), "read with an existing name draft did not finish");
-      const reset = [...test.root.querySelectorAll("button")].find(button=>button.textContent === "重置修改");
+      const reset = [...editor.querySelectorAll("button")].find(button=>button.textContent === "重置修改");
       assert(form.elements.name.value === name && reset?.disabled === false, "successful source read cleared a separate name draft's dirty state");
       const confirmations = test.confirmations.length;
       location.hash = "#tasks";
@@ -137,7 +149,7 @@ export async function testNativeConfigReadCacheRuntime() {
   const test = await createConfigFixture("xray"), gate = deferred();
   try {
     test.snapshotGate = gate.promise; test.missingSnapshots = 1;
-    test.clickButton("读取托管配置");
+    test.clickButton("读取托管配置",openSourceEditor(test));
     await waitFor(()=>test.snapshotReads === 1, "abandoned native snapshot did not start");
     window.dispatchEvent(new Event("pagehide")); gate.resolve(); await pause();
     assert(test.readRequests.length === 1 && !test.writes.length, "disposed native page created a fallback task");
