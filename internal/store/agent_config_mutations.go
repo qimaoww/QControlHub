@@ -25,10 +25,11 @@ func (s *Store) SaveAgentConfig(ctx context.Context, input core.Config, expected
 // as configuration payloads. Client keys stay in the panel; managed frontend
 // certificates and leaf keys are delivered only in execution snapshots.
 type ConfigClientMetadataMutation struct {
-	OriginalTag string
-	Tag         string
-	Content     string
-	Delete      bool
+	FormMetadata serverconfig.PublicPresetMetadata
+	OriginalTag  string
+	Tag          string
+	Content      string
+	Delete       bool
 	// ReplaceAll starts a revision from a different authorized source.
 	ReplaceAll bool
 }
@@ -109,11 +110,15 @@ func (s *Store) saveAgentConfigTx(ctx context.Context, tx pgx.Tx, input core.Con
 		if utf8.RuneCountInString(metadataMutation.OriginalTag) > 64 || utf8.RuneCountInString(metadataMutation.Tag) > 64 {
 			return core.Config{}, fmt.Errorf("%w: client metadata tag is too long", ErrInvalid)
 		}
-		if !metadataMutation.Delete && metadataMutation.Content != "" {
-			if len(metadataMutation.Content) > 65536 {
+		content := metadataMutation.Content
+		if content == "" {
+			content = metadataMutation.FormMetadata.String()
+		}
+		if !metadataMutation.Delete && content != "" {
+			if len(content) > 65536 {
 				return core.Config{}, fmt.Errorf("%w: client metadata is too large", ErrInvalid)
 			}
-			storedMetadata, err = s.encryptContent(metadataMutation.Content)
+			storedMetadata, err = s.encryptContent(content)
 			if err != nil {
 				return core.Config{}, err
 			}

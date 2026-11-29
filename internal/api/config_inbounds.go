@@ -391,6 +391,7 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 		name = agent.Name + " · " + string(engine)
 	}
 	var clientMetadata string
+	var formMetadata serverconfig.PublicPresetMetadata
 	if input.Operation != "delete" {
 		var previous string
 		if current.ID != "" && input.SnapshotTaskID == "" {
@@ -401,14 +402,14 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 			}
 			previous = serverconfig.PreviousManagedTLSMetadata(*input.Input, values, input.OriginalTag)
 		}
-		clientMetadata, err = serverconfig.MarshalClientMetadataWithPrevious(*input.Input, previous)
+		clientMetadata, formMetadata, err = serverconfig.MarshalPresetMetadata(engine, *input.Input, previous)
 		if err != nil {
 			mutationError(err.Error())
 			return
 		}
 	}
 	metadata := store.ConfigClientMetadataMutation{
-		OriginalTag: input.OriginalTag, Tag: input.Input.Tag, Content: clientMetadata,
+		OriginalTag: input.OriginalTag, Tag: input.Input.Tag, Content: clientMetadata, FormMetadata: formMetadata,
 		Delete: input.Operation == "delete", ReplaceAll: input.SnapshotTaskID != "",
 	}
 	if metadata.Delete {
