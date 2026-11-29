@@ -127,7 +127,7 @@ async function testNativeAddressRefresh(testAPI) {
 async function testNetworkLayout(testAPI) {
   const original = structuredClone(testAPI.agents[0]);
   const row = () => document.querySelector('.a-probe-list tr[data-refresh-key=alpha]');
-  const rates = () => [row().cells[5],row().cells[6]];
+  const rates = () => ['接收 MiB/s','发送 MiB/s'].map(label => row().querySelector(`[data-column="${label}"]`));
   const stable = rates()[0];
   const widths = () => [...row().cells].map(cell => cell.getBoundingClientRect().width);
   await document.fonts.ready;

@@ -21,6 +21,9 @@ export function bindSelectionSurface(root, { selector, active = () => true, pres
   root.addEventListener('keydown', toggle, { capture: true, signal });
 }
 const icons = {
+  'circle-check': '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+  'circle-minus': '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+  'circle-help': '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2.5M12 17h.01"/>',
   "config-live": '<path d="M4 4h16v16H4zM8 8h8M8 12h3m3 0h2M8 16h8"/><circle cx="13" cy="12" r="2"/>',
   "config-archive": '<path d="M3 4h18v5H3zM5 9v12h14V9M9 13h6M9 17h6"/>',
   "plug": '<path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>',

@@ -13,6 +13,11 @@ export async function testNodeListLayout({ testAPI }) {
   const row = await waitFor(() => rowFor(online.id), '节点列表未显示');
   await document.fonts.ready;
   const compact = !!document.querySelector('.a-phone-node-list');
+  assert.ok(!row.textContent.includes('主实例'), '节点列表重复展示默认实例身份');
+  if (matchMedia('(min-width:56.01rem)').matches) {
+    assert.equal(row.querySelector('[data-column=状态]').textContent, '在线', '在线状态列未对齐节点');
+    assert.equal(rowFor(offline.id).querySelector('[data-column=状态]').textContent, '离线', '离线节点未区分');
+  }
   if (compact) {
     assert.equal(row.querySelector('[data-column="公网地址"]').checkVisibility(), false, '手机列表默认显示了完整地址');
     assert.match(row.querySelector('.a-phone-network').textContent, /双栈/);

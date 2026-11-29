@@ -51,6 +51,7 @@ export async function nodesPage(context) {
   const history = cardHistory(ctx);
   const copyStatus = node('span', {className:'a-phone-copy-status', role:'status', 'aria-live':'polite'});
   const phone = matchMedia('(max-width:40rem), (max-width:56rem) and (max-height:32rem) and (orientation:landscape)');
+  const wideList = matchMedia('(min-width:56.01rem)');
   const shortLandscape = matchMedia('(max-width:56rem) and (max-height:32rem) and (orientation:landscape)');
   let expandedID = '', gridColumns=2;
   let returnScroll = 0, controlsReady = false;
@@ -110,7 +111,7 @@ export async function nodesPage(context) {
     if (inline) return node('section', {className:'a-card a-node-detail a-list-detail','aria-label':agent.name+' 运行概况'},
       node('header', {}, node('strong', {}, '运行概况'), tools), facts);
     return node('section', {className:'a-card a-node-detail', 'data-refresh-key':'detail-'+agent.id},
-      node('header', {}, nodeName(ctx,agent), muted(agent.can_manage===false?'本人共享实例':'主实例'),
+      node('header', {}, nodeName(ctx,agent), agent.can_manage === false && muted('本人共享实例'),
         button('',()=>toggleDetails(agent),{glyph:'chevron',className:'a-node-collapse','aria-label':'收起详情',title:'收起详情'})),
       facts, tools);
 
@@ -317,7 +318,7 @@ export async function nodesPage(context) {
     // Only retain the current projection, within this page/account lifetime.
     // Include permissions and formatted time (including relative
     // age), so unchanged payloads never suppress a visible state transition.
-    const signature = JSON.stringify([view, controlsLayout, paging.page, paging.size, Boolean(agents.length), shown,
+    const signature = JSON.stringify([view, controlsLayout, wideList.matches, paging.page, paging.size, Boolean(agents.length), shown,
       ctx.can('agents.read'), ctx.can('agent-config.read'), shown.map(agent => [canManage(agent), date(agent.last_seen)])]);
     // Legacy responses without a resolved region still need their lookup's
     // normal retry/update path. Current API lists always include region_code.
@@ -342,29 +343,39 @@ export async function nodesPage(context) {
           available && metricTrack(percent, true),
           detail&&muted(available?detail:'暂无数据'));
       };
-      const columns=['节点 / 实例','公网地址','CPU','内存','磁盘','接收 MiB/s','发送 MiB/s','操作'];
+      const separateStatus = wideList.matches;
+      const columns=['节点',...(separateStatus ? ['状态'] : []),'公网地址','CPU','内存','磁盘','接收 MiB/s','发送 MiB/s','操作'];
       const rows=shown.map(agent=>{
         const m=agent.metrics||{},online=agent.status==='online';
         const publicAddresses = addresses(agent);
         const network = {dual:'双栈',v4:'仅 IPv4',v6:'仅 IPv6',none:'无公网地址'}[publicAddresses.dataset.ipStack];
+        const state = status(agent.status);
+        const shared = agent.can_manage === false && node('span',{className:'a-muted','data-owned':'false'},'共享实例');
+        const metadata = actions(!separateStatus && state, phone.matches && node('span',{className:'a-muted a-phone-network'},network), shared,
+          phone.matches && agent.status==='offline' && node('time',{className:'a-muted a-phone-seen',title:date(agent.last_seen)},date(agent.last_seen).split(' · ').at(-1)));
         const identity=node('div',{className:'a-probe-identity','data-agent-id':agent.id},
-          node('div',{className:'a-probe-name'},regionFlag(agent),expand(agent)),
-          actions(status(agent.status),phone.matches && node('span',{className:'a-muted a-phone-network'},network),node('span',{className:'a-muted','data-owned':String(agent.can_manage!==false)},agent.can_manage===false?'本人共享实例':'主实例'), phone.matches && agent.status==='offline' && node('time',{className:'a-muted a-phone-seen',title:date(agent.last_seen)},date(agent.last_seen).split(' · ').at(-1))));
+          node('div',{className:'a-probe-name'},regionFlag(agent),expand(agent)), metadata.childElementCount > 0 && metadata);
+        const identityCells = [identity];
+        if (separateStatus) {
+          state.classList.add('a-list-state');
+          state.prepend(icon(online ? 'circle-check' : agent.status === 'offline' ? 'circle-minus' : 'circle-help'));
+          identityCells.push(state);
+        }
         const rowActions = actions(button('',()=>toggleDetails(agent),{glyph:'chevron','aria-label':expandedID===agent.id?'收起详情':'展开详情','aria-expanded':String(expandedID===agent.id)}),dragControl(agent));
         if (agent.status === 'offline') {
-          return [identity, publicAddresses,
+          return [...identityCells, publicAddresses,
             node('td',{colspan:3},muted('最近在线 · '+date(agent.last_seen))),
             node('td',{colspan:2},muted('暂无实时速率')),rowActions];
         }
-        return [identity,publicAddresses,compactMeter(m.cpu_percent,online&&m.cpu_available),
+        return [...identityCells,publicAddresses,compactMeter(m.cpu_percent,online&&m.cpu_available),
           compactMeter(percentage(m.memory_used_bytes,m.memory_total_bytes),online&&m.memory_available),
           compactMeter(percentage(m.disk_used_bytes,m.disk_total_bytes),online&&m.disk_available),
           listRate(m,'network_rx_bps',online),listRate(m,'network_tx_bps',online),rowActions];
       });
-      if(liveTable && results.contains(liveTable)){
+      if(liveTable && results.contains(liveTable) && liveTable.dataset.statusColumn === String(separateStatus)){
         liveTable.updateRows(rows);
       }else{
-        liveTable=table(columns,rows,{paginate:false,label:'节点监控',columnWidths:['20.7%','34%','7.4%','7.4%','8.7%','8.55%','8.55%','4.7%'],rowKey:row=>row[0].dataset.agentId,
+        liveTable=table(columns,rows,{paginate:false,label:'节点监控',columnWidths:[...(separateStatus ? ['18.8%','7%','29%'] : ['20.7%','34.1%']),'7.4%','7.4%','8.7%','8.55%','8.55%','4.7%'],rowKey:row=>row[0].dataset.agentId,
           afterRow(row) {
             if (row[0].dataset.agentId !== expandedID) return;
             const selected = agents.find(agent => agent.id === expandedID);
@@ -372,6 +383,7 @@ export async function nodesPage(context) {
               node('td',{colspan:columns.length},detail(selected,true)));
           },
         });
+        liveTable.dataset.statusColumn = String(separateStatus);
         results.replaceChildren(node('div',{className:'a-card a-probe-list'},liveTable));
       }
 
@@ -878,7 +890,7 @@ export async function nodesPage(context) {
       toolbar.prepend(search);tools.append(views,more);
     }
   }
-  for (const query of [phone,shortLandscape]) query.addEventListener('change',()=>draw(true),{signal:ctx.signal});
+  for (const query of [phone,shortLandscape,wideList]) query.addEventListener('change',()=>draw(true),{signal:ctx.signal});
   results.addEventListener('click',event=>{
     if (!phone.matches || view !== 'list') return;
     if (expandedID && event.target.closest('.a-phone-detail a[href^="#"]') && ctx.session?.username) {
