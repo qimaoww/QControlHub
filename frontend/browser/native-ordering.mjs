@@ -68,6 +68,12 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
     const row=grip=>grip.closest('article[data-agent-id],article[data-traffic-key],tr');
     const original=ids();assert.ok(original.length>=4,'排序夹具缺少多节点或端口');
     const grip=grips()[0], first=row(grip);
+    const phoneList = mobile && type === 'nodes-list';
+    if (phoneList) {
+      assert.ok(!grip.checkVisibility(), '收起的手机行仍显示排序手柄');
+      first.querySelector('.a-node-expand').click();
+      await waitFor(() => grip.checkVisibility() && first.nextElementSibling?.querySelector('.a-phone-detail'), '展开行未提供排序操作');
+    }
     assert.ok(grip.querySelector('svg') && !grip.textContent.trim(), '拖拽手柄必须只有图标');
     assert.ok(grip.parentElement.lastElementChild === grip, '手柄必须放在操作组最后');
     if(type.endsWith('list') || type === 'traffic') assert.equal(grip.closest('td'), first.lastElementChild, '列表手柄必须放在最后一列');
@@ -98,18 +104,20 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
       const start={x:source.left+source.width/2,y:source.top+source.height/2};
       const end={x:Math.min(innerWidth-20,Math.max(20,destination.left+destination.width/2)),y:Math.max(destination.top+24,Math.min(destination.bottom-24,start.y))};
       assert.ok(start.y>0&&start.y<innerHeight&&end.y>0&&end.y<innerHeight,`手柄/目标不在视口 ${type} ${JSON.stringify({start,end})}`);
-      return {start,end};
+      const back = phoneList ? { x: end.x, y: first.getBoundingClientRect().top + first.offsetHeight / 2 } : start;
+      return {start,end,back};
     };
     for(const release of coordinates?['drop','escape','drop','escape']:['drop','escape']){
       // Restore the first two slots before each independent native gesture.
       if(ids()[0]!==original[0]){key(grip,'ArrowUp');await waitFor(()=>ids()[0]===original[0],'手势前恢复失败');await delay(25);}
-      const {start,end}=await position(), before=ids(), stored=accountStorage.getItem(storageKey);
+      const {start,end,back}=await position(), before=ids(), stored=accountStorage.getItem(storageKey);
       let polls=0;
       const path=isNode?'/agents':'/traffic-policies';
-      await gesture(start,[{x:start.x+2,y:start.y},end,start,end],release,async(index,point)=>{
+      await gesture(start,[{x:start.x+2,y:start.y},end,back,end],release,async(index,point)=>{
         assert.equal(row(grip),first,'拖动重建正在阅读的记录');
         const previewOrder = index === 1 || index === 3 ? [before[1], before[0], ...before.slice(2)] : before;
         equal(ids(),previewOrder,`拖动没有实时让位或返回原位置 ${JSON.stringify({index,point,start,end,scroll:scrollY,viewport:[innerWidth,innerHeight]})}`);
+        if (phoneList) assert.ok(first.nextElementSibling?.querySelector('.a-phone-detail'), '排序分离了节点和已展开的 IP');
         if (index > 0) {
           const floating = document.querySelector('[data-drag-preview] > *');
           assert.ok(floating, '拖动时没有显示跟随的卡片或列表行');

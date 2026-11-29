@@ -68,6 +68,7 @@ async function testNativeAddressRefresh(testAPI) {
   const address = (root, family) => row(root, family)?.querySelector('[dir=ltr]').textContent;
   const update = async (labels, metrics, ready) => {
     testAPI.agents[0] = { ...original, labels, metrics: { ...original.metrics, ...metrics }, features: [...original.features, 'public-ip-probe-v1'] };
+    document.dispatchEvent(new Event('visibilitychange'));
     await waitFor(ready, 'native public address refresh did not converge');
   };
   let settings;
@@ -129,6 +130,8 @@ async function testNetworkLayout(testAPI) {
   const rates = () => [row().cells[5],row().cells[6]];
   const stable = rates()[0];
   const widths = () => [...row().cells].map(cell => cell.getBoundingClientRect().width);
+  await document.fonts.ready;
+  await Promise.allSettled(document.getAnimations().filter(animation => animation.id.startsWith('analytics-')).map(animation => animation.finished));
   const initial = widths();
   row().querySelector('[aria-label=展开详情]').click();
   const details = () => document.querySelector('.a-node-detail-row');
