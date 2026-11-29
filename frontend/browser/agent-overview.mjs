@@ -30,7 +30,7 @@ export async function testAgentOverview({ testAPI }) {
   const toggle = card('alpha').querySelector('.a-node-expand');
   if (toggle.getAttribute('aria-expanded') !== 'true') toggle.click();
   const detail = document.querySelector('.a-probe-grid > .a-node-detail');
-  [...detail.querySelectorAll('button')].find(b => b.textContent === '运行概况').click();
+  assert.ok(detail.querySelector('.a-node-facts').checkVisibility(), '展开后未直接显示运行概况');
   assert.ok(detail.innerText.includes('累计接收') && detail.innerText.includes('1\u00a0GB'), '累计收发量未刷新');
   toggle.click();
   assert.ok(stableCard.isConnected, '搜索重建已存在卡片');

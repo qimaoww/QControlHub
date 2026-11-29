@@ -25,6 +25,7 @@ export async function checkAnalyticsNodeBatch({ page, mode, fixture, evaluate, w
     assert.deepEqual(bodies[1], bodies[0], 'retry submits the original captured payload through the actual API');
     assert.equal(bodies[0].agent_id, fixture.analyticsAgent);
     assert.equal(bodies[0].action, 'upgrade-agent');
+    await click('返回选择','dialog[open]');
     assert.ok(!('engine' in bodies[0]), 'Agent update does not target a core');
     await evaluate(page, `(() => {const form=document.querySelector('dialog[open] form');form.elements.action.value='install';form.elements.action.dispatchEvent(new Event('change',{bubbles:true}));form.elements.release_channel.value='development';form.elements.release_channel.dispatchEvent(new Event('change',{bubbles:true}));form.elements.core_source.value='mirror';window.__batchFailures=2;form.requestSubmit()})()`);
     await wait(page, "document.querySelectorAll('dialog[open]').length===2");

@@ -177,7 +177,6 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await close();await api(page,identity,'DELETE',`/enrollment-tokens/${token.id}`,undefined,204);
   await evaluate(page,`document.querySelector(${JSON.stringify('[data-agent-id="'+agentID+'"]')}).querySelector('.a-node-expand').click()`);
   await click('节点设置','.a-probe-grid > .a-node-detail');
-  await click('查看设置','.a-probe-grid > .a-node-detail');
   await wait(page,"!!document.querySelector('dialog[open] [name=name]')");
   await evaluate(page,"(()=>{const form=document.querySelector('dialog[open] [name=name]').form;form.elements.name.value='主题工作流节点';form.requestSubmit()})()");
   await wait(page,"!document.querySelector('[aria-busy=true]') && document.querySelector('.a-main').textContent.includes('主题工作流节点')");

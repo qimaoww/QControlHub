@@ -13,6 +13,7 @@ export async function testBatchCoreUpdates({ testAPI, form }) {
   assert.ok(form.elements.custom_version.closest('.a-field').hidden, '稳定版不应显示指定版本');
   assert.ok(form.elements['batch:charlie'].disabled, '离线节点仍允许更新内核');
   const confirm = async label => {
+    if (box.dataset.batchPhase === 'result') nativeBatchButton('返回选择', box).click();
     form.requestSubmit();
     const dialog = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(item => item !== box), '内核更新没有确认');
     assert.ok(dialog.textContent.includes(label), '确认没有目标版本');

@@ -33,7 +33,6 @@ export async function testSharedNodeRuntime({ mode, testAPI, populatedAgents }) 
   fits(shared);
   shared.querySelector('.a-node-expand').click();
   const detail = document.querySelector('.a-probe-grid > .a-node-detail');
-  button('节点设置',detail).click();
   detail.querySelector('a[href*="?instance="]').click();
   const page = await waitFor(() => document.querySelector('.a-instance-layout'), '本人共享实例未打开');
   assert.ok(page.innerText.includes('正在运行') && page.innerText.includes('有修改待部署'), '运行状态遮住待部署的配置');

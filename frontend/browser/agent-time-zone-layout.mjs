@@ -8,6 +8,7 @@ export async function testAgentTimeZoneLayout({ testAPI, mode }) {
   (await import('../analytics/app.js')).startAnalytics({ app: document.querySelector('#app'), session });
   const form = await waitFor(() => document.querySelector('[data-agent-timezone-form="alpha"]'), 'Agent 时区设置未加载');
   const section = form.querySelector('[data-agent-timezone]'), dialog = form.closest('dialog');
+  section.closest('details').querySelector('summary').click();
   const input = form.elements.time_zone, modeInput = form.elements.mode, submit = form.querySelector('[data-timezone-submit]');
   const status = () => section.querySelector('[data-timezone-status]').textContent;
   const error = () => form.querySelector(':scope > .a-notice').textContent;

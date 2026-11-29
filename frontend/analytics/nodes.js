@@ -28,10 +28,11 @@ import { date, bytes, status, actionName, taskDetail } from './operations.js';
 const engineIDs = ['mihomo', 'xray', 'sing-box', 'ss-rust'];
 const taskTerminal = task => ['succeeded', 'failed', 'canceled'].includes(task.status);
 const addressRows = agent => publicAddressRows(agent.metrics || {}, agent.labels || {}, agent.features || []);
-export async function nodesPage(ctx) {
-  const pageContext=ctx;
+export async function nodesPage(context) {
   const instance = new URLSearchParams(location.hash.split('?')[1]).get('instance');
-  if (instance) return (await import('./shared-instance.js')).sharedInstancePage(ctx,instance);
+  if (instance) return (await import('./shared-instance.js')).sharedInstancePage(context,instance);
+  const ctx = {...context, confirm:(message,label,options) => context.confirm(message,label,{surface:'a-node-sheet a-confirm-sheet',glyph:'server',...options})};
+  const pageContext = ctx;
   const ordering = createNodeOrderSync((path, options = {}) => ctx.api(path, { ...options, body: options.body ? JSON.parse(options.body) : undefined }), accountStorage, ctx.current);
   let agents = [], preference = null, loaded = false;
   let liveTable, loadSequence = 0, renderSignature;
@@ -48,10 +49,9 @@ export async function nodesPage(ctx) {
   search.prepend(icon('search'));
   const results = node('div');
   const history = cardHistory(ctx);
-  let expandedID = '', detailTab='overview', gridColumns=2;
+  let expandedID = '', gridColumns=2;
   function toggleDetails(agent) {
     expandedID = expandedID === agent.id ? '' : agent.id;
-    detailTab='overview';
     renderSignature = undefined; draw(true);
   }
   const counts = ['节点总数','在线','离线'].map(label => node('div',{},muted(label),node('strong',{},'—')));
@@ -59,22 +59,23 @@ export async function nodesPage(ctx) {
   const expand = agent => button(agent.name,()=>toggleDetails(agent),{className:'a-node-expand','aria-expanded':String(expandedID===agent.id)});
   function detail(agent) {
 
-    const names={overview:'运行概况',node:'节点设置',core:'内核设置'};
-    const tabs=actions(Object.entries(names).map(([key,label])=>button(label,()=>{
-      detailTab=key;renderSignature=undefined;draw(true);
-    },{'aria-pressed':String(key===detailTab)})));
     const values=agent.metrics || {};
     const online=agent.status==='online';
     const memory=values.memory_available ? bytes(values.memory_used_bytes)+' / '+bytes(values.memory_total_bytes) : '—';
     const disk=values.disk_available ? bytes(values.disk_used_bytes)+' / '+bytes(values.disk_total_bytes) : '—';
-    const facts=node('div',{className:'a-node-facts',hidden:detailTab!=='overview'},
+    const facts=node('div',{className:'a-node-facts'},
       [['CPU',online && values.cpu_available ? values.cpu_percent.toFixed(1)+'%' : '—'],['接收速率',traffic(agent,'network_rx_bps',true)],['发送速率',traffic(agent,'network_tx_bps',true)],['内存用量',memory],['磁盘用量',disk],['累计接收',traffic(agent,'network_rx_bytes')],['累计发送',traffic(agent,'network_tx_bytes')],['最近在线',date(agent.last_seen)]].map(([label,value])=>stack(muted(label),node('strong',{},value))));
-    const nodePanel=node('div',{className:'a-node-detail-actions',hidden:detailTab!=='node'},nodeName(ctx,agent),controls(agent));
-    const corePanel=node('div',{className:'a-node-detail-actions',hidden:detailTab!=='core'},
-      stack(muted('当前内核'),node('strong',{},(agent.capabilities||[]).join(' · ')||'未分配')),
-      agent.can_manage===false?link('本人共享实例',`#node-settings?instance=${pathID(agent.id)}`):button('内核设置',()=>settings(agent,undefined,'core')));
-    return node('section',{className:'a-card a-node-detail','data-refresh-key':'detail-'+agent.id},
-      node('header',{},nodeName(ctx,agent),muted(agent.can_manage===false?'本人共享实例':'主实例'),button('收起详情',()=>toggleDetails(agent),{className:'a-node-collapse'})),tabs,facts,nodePanel,corePanel);
+    const tools = actions(
+      button('节点设置', () => settings(agent), {glyph:'settings'}),
+      agent.can_manage !== false && button('内核设置', () => settings(agent, undefined, 'core'), {glyph:'cpu'}),
+      ctx.can('agent-config.read') && link('实时配置', `#live-config?agent=${pathID(agent.id)}`),
+      agent.can_manage === false && link('本人共享实例', `#node-settings?instance=${pathID(agent.id)}`),
+    );
+    return node('section', {className:'a-card a-node-detail', 'data-refresh-key':'detail-'+agent.id},
+      node('header', {}, nodeName(ctx,agent), muted(agent.can_manage===false?'本人共享实例':'主实例'),
+        button('',()=>toggleDetails(agent),{glyph:'chevron',className:'a-node-collapse','aria-label':'收起详情',title:'收起详情'})),
+      facts, tools);
+
   }
   const sizeObserver = new ResizeObserver(()=>{
     const grid=results.querySelector('.a-probe-grid');
@@ -95,7 +96,7 @@ export async function nodesPage(ctx) {
   const previousPage = button('上一页', () => paging.setPage(paging.page - 1));
   const nextPage = button('下一页', () => paging.setPage(paging.page + 1));
   const sizeFooter = node('div',{className:'a-node-size-footer'});
-  const desktopSize = node('div');
+  const desktopSize = node('div', {className:'a-node-toolbar-size'});
   const compactList = matchMedia('(max-width:40rem)');
   function placeSize() { (compactList.matches ? sizeFooter : desktopSize).append(pageSize.element); }
   compactList.addEventListener('change',placeSize,{signal:ctx.signal});placeSize();
@@ -103,7 +104,7 @@ export async function nodesPage(ctx) {
   let batchBox;
   const cardToggle = button('卡片',event=>void ctx.mutate(event.currentTarget,()=>setView('cards')),{glyph:'grid'});
   const listToggle = button('列表',event=>void ctx.mutate(event.currentTarget,()=>setView('list')),{glyph:'list'});
-  const batchToggle = ctx.can('tasks.execute') && button('批量操作', batch);
+  const batchToggle = ctx.can('tasks.execute') && button('批量操作', batch, {glyph:'list'});
   async function setView(value) {
     if (!preference) return;
     if (value === view) return;
@@ -140,19 +141,16 @@ export async function nodesPage(ctx) {
     meter('内存',percentage(m.memory_used_bytes,m.memory_total_bytes),online&&m.memory_available,`${bytes(m.memory_used_bytes)} / ${bytes(m.memory_total_bytes)}`),
     meter('磁盘',percentage(m.disk_used_bytes,m.disk_total_bytes),online&&m.disk_available,`${bytes(m.disk_used_bytes)} / ${bytes(m.disk_total_bytes)}`));}
   function dragControl(agent) { return dragHandle(agent.id, agent.name); }
-  function controls(agent,compact=false){return actions(ctx.can('agent-config.read')&&link(compact?'配置':'实时配置',`#live-config?agent=${pathID(agent.id)}`),
-    agent.can_manage===false&&link('本人共享实例',`#node-settings?instance=${pathID(agent.id)}`),
-    button(compact?'设置':'查看设置',()=>settings(agent),{title:'查看设置'}));}
   function traffic(agent, key, rate = false) {
     const metrics = agent.metrics || {}, value = metrics[key];
     return metrics.network_available && (!rate || agent.status === 'online' && metrics.network_rate_available !== false) && value != null && Number.isFinite(Number(value))
       ? `${bytes(value)}${rate ? '/s' : ''}` : '—';
   }
   function network(agent){const online=agent.status==='online';
-    if(!online)return node('div',{className:'a-probe-network is-offline'},stack(muted('最近在线'),node('strong',{},date(agent.last_seen))),stack(muted('累计接收 / 发送'),muted([traffic(agent,'network_rx_bytes'),traffic(agent,'network_tx_bytes')].join(' / '))));
+    if(!online)return node('div',{className:'a-probe-network is-offline'},stack(muted('最近在线'),node('strong',{},date(agent.last_seen))),node('div',{className:'a-node-last-traffic'},stack(muted('累计接收'),node('span',{},traffic(agent,'network_rx_bytes'))),stack(muted('累计发送'),node('span',{},traffic(agent,'network_tx_bytes')))));
     const speed=key=>{const value=agent.metrics?.[key];return agent.metrics?.network_available && agent.metrics.network_rate_available!==false && Number.isFinite(value)?(value/1048576).toFixed(2):'—';};
     return node('div',{className:'a-probe-network'},
-      stack(muted('接收 MiB/s'),node('strong',{},speed('network_rx_bps'))),stack(muted('发送 MiB/s'),node('strong',{},speed('network_tx_bps'))),
+      stack(node('span',{className:'a-muted a-node-rate-label'},'接收 MiB/s'),node('strong',{},speed('network_rx_bps'))),stack(node('span',{className:'a-muted a-node-rate-label'},'发送 MiB/s'),node('strong',{},speed('network_tx_bps'))),
       ctx.can('metrics.read')&&history.chart(agent.id),ctx.can('metrics.read')&&muted('最近 24 小时'));}
   function regionFlag(agent) {
     const region = geoRegionDetails(agent.labels?.region_code) || geoRegionDetails(agent.region_code);
@@ -314,21 +312,20 @@ export async function nodesPage(ctx) {
 
   function command(created) {
     const value = enrollmentInstallCommand(created);
-    ctx.dialog('QAgent 安装命令', stack(code(value), button('复制命令', event => void ctx.mutate(event.currentTarget, async () => {
+    ctx.dialog('QAgent 安装命令', stack(code(value), actions(button('复制命令', event => void ctx.mutate(event.currentTarget, async () => {
       await copyText(value); ctx.announce('安装命令已复制');
-    }))));
+    }), {tone:'primary',glyph:'copy'}))),{surface:'a-node-sheet a-command-sheet',glyph:'terminal'});
   }
   async function enrollment() {
     const records = node('div', { className: 'a-traffic-list' }, muted('正在读取添加记录…'));
     const historyTitle = node('summary', {}, '添加记录');
     const history = node('details', { className: 'a-disclosure' }, historyTitle, node('div', { className: 'a-disclosure-body' }, records));
-    let loaded = false, changed = false;
+    let changed = false;
     async function reload() {
       const tokens = list(await ctx.api('/enrollment-tokens'));
       if (!ctx.current() || !box.isConnected) return;
       historyTitle.textContent = `添加记录 · ${tokens.length}`;
-      if (!loaded) { history.open = tokens.length > 0; loaded = true; }
-      records.replaceChildren(table(['节点', '添加时间', '状态', '操作'], tokens.map(token => [token.name, date(token.created_at), badge(token.revoked_at ? '已撤销' : token.used_count ? '已接入' : '等待接入', token.revoked_at ? '' : token.used_count ? 'ok' : 'warn'), actions(
+      records.replaceChildren(table(['节点', '添加时间', '状态', '操作'], tokens.map(token => [nodeName(ctx, {...(agents.find(item => item.id === token.agent_id) || {region_code:''}),name:token.name}), date(token.created_at), badge(token.revoked_at ? '已撤销' : token.used_count ? '已接入' : '等待接入', token.revoked_at ? '' : token.used_count ? 'ok' : 'warn'), actions(
         token.command_available && button('安装命令', event => void ctx.mutate(event.currentTarget, async () => {
           const created = await ctx.api(`/enrollment-tokens/${pathID(token.id)}/command`, { method: 'POST' });
           if (!ctx.current() || !box.open) return;
@@ -342,17 +339,18 @@ export async function nodesPage(ctx) {
       )]), { label: '节点添加记录' }));
     }
     const form = ctx.form([
-      field('节点名称', 'name', '', { required: true, maxlength: 100, autofocus: true }),
-      field('对管理员隐藏此节点', 'admin_hidden', false, { type: 'checkbox' }),
+      field('节点名称', 'name', '', { required: true, maxlength: 100, autofocus: true, placeholder:'请输入节点名称' }),
+      field('对管理员隐藏此节点', 'admin_hidden', false, { type: 'checkbox' }), history,
     ], '生成安装命令', async (values, form) => {
       const created = await ctx.api('/enrollment-tokens', { method: 'POST', body: { name: values.name.trim(), admin_hidden: form.elements.admin_hidden.checked } });
       if (!ctx.current()) return;
       changed = false; ctx.setDirty(false); box.close(); command(created);
     });
     for (const type of ['input', 'change']) form.addEventListener(type, () => { changed = Boolean(form.elements.name.value || form.elements.admin_hidden.checked); ctx.setDirty(changed); });
-    const box = ctx.dialog('添加节点', stack(form, history));
+    const box = ctx.dialog('添加节点', form, {surface:'a-node-sheet a-enroll-sheet',glyph:'plus'});
+    form.lastElementChild.prepend(button('取消', () => box.onRequestClose()));
     box.onRequestClose = async () => {
-      if (changed && !await ctx.confirm('放弃未保存的节点添加信息？', '放弃更改')) return;
+      if (changed && !await ctx.confirm('放弃未保存的节点添加信息？', '放弃更改', {surface:'a-node-sheet a-confirm-sheet',glyph:'plus'})) return;
       ctx.setDirty(false); box.close();
     };
     box.addEventListener('close', () => ctx.setDirty(false), { once: true });
@@ -364,7 +362,7 @@ export async function nodesPage(ctx) {
     let entries = [];
     const content = node('div', {}, loadingTable(['节点', '所有者', '状态', '内核', '操作'], '节点目录'));
     const body = stack(content);
-    const box = ctx.dialog('节点目录', body, { wide: true });
+    const box = ctx.dialog('节点目录', body, {surface:'a-node-sheet a-directory-sheet', glyph:'server'});
     const local = dialogContext(ctx, box);
     function drawDirectory() {
       content.replaceChildren(table(['节点', '所有者', '状态', '内核', '操作'], entries.map(entry => [
@@ -475,9 +473,15 @@ export async function nodesPage(ctx) {
     }
     if (agent.can_manage !== false) {
       zone = nodeTimeZone(ctx, agent, () => canManage(agent), nodeForm);
-      sections.push(zone.view); settingsUpdates.push(zone.update);
+      sections.push(node('details',{className:'a-node-fold'},node('summary',{},'时区'),zone.view)); settingsUpdates.push(zone.update);
     }
-    const runtimes = node('div', { className: 'a-grid' });
+    const runtimes = stack();
+    const picker = field('内核','settings_engine','',{options:[]});
+    const engineSelect = picker.querySelector('select');
+    function showEngine() {
+      for (const [engine,view] of coreViews) view.card.hidden = engine !== engineSelect.value;
+    }
+    engineSelect.addEventListener('change',showEngine);
     const coreViews = new Map();
     const renderRuntimes = () => {
       const engines = [...new Set([...capabilities.keys(), ...(agent.capabilities || []), ...(agent.can_manage !== false ? Object.keys(agent.runtime || {}).filter(engine => agent.runtime[engine]?.installed) : [])])];
@@ -492,7 +496,7 @@ export async function nodesPage(ctx) {
             !agent.features?.includes('core-uninstall-v1') || agent.status !== 'online' || !agent.runtime?.[engine]?.installed ||
             Boolean(managedCoreBlockReason(agent, engine)) || Boolean(uninstallTasks[coreKey(agent, engine)]);
           const reason = coreInstallBlockReason(agent, engine, ctx.can);
-          const controls = actions(['status', 'start', 'stop', 'restart'].map(action => button(actionName(action), async event => {
+          const serviceButton = action => button(actionName(action), async event => {
             const control = event.currentTarget;
             const key = coreKey(agent, engine);
             if (actionBusy.has(key)) return;
@@ -506,7 +510,7 @@ export async function nodesPage(ctx) {
                 await submit(agent, engine, action);
               });
             } finally { actionBusy.delete(key); if (ctx.current()) dialogUpdates.forEach(update => update()); }
-          }, { disabled: !enabled || busy || guard(action, agent.status === 'online', runtime.installed, runtime.service_status, agent, engine) })));
+          }, { disabled: !enabled || busy || guard(action, agent.status === 'online', runtime.installed, runtime.service_status, agent, engine) });
           const install = button(runtime.installed ? '切换版本' : agent.can_manage === false ? '准备内核' : '安装内核', () => installCore(agent, engine), { disabled: Boolean(reason), title: reason || '安装或切换内核版本' });
           const uninstall = runtime.installed && button('卸载内核', async event => {
             const control = event.currentTarget;
@@ -518,15 +522,21 @@ export async function nodesPage(ctx) {
               await ctx.mutate(null, async () => { await load(); if (ctx.current() && !uninstallReason()) await submit(agent, engine, 'uninstall'); });
             } finally { actionBusy.delete(key); if (ctx.current()) dialogUpdates.forEach(update => update()); }
           }, { tone: 'danger', disabled: busy || uninstallReason() });
+          const serviceRow = (label, ...items) => node('div',{className:'a-core-action-row'},muted(label),actions(items));
           return stack(
             actions(instance ? badge(instance.label, instance.tone) : status(runtime.service_status === 'running' ? 'active' : runtime.service_status), !enabled && badge('能力已关闭', 'warn')),
-            node('p', {}, muted(runtime.version || (runtime.installed === true ? '版本未上报' : runtime.installed === false ? '尚未安装' : '安装状态未知'))),
-            instance && stack(muted(instance.version), instance.reason && notice(instance.reason)),
+            node('details',{className:'a-node-fold'},node('summary',{},'安装信息'),
+              muted(runtime.version || (runtime.installed === true ? '版本未上报' : runtime.installed === false ? '尚未安装' : '安装状态未知')),
+              instance?.version && muted(instance.version)),
+            instance?.reason && notice(instance.reason),
             runtime.existing_config_unsupported_reason && notice(runtime.existing_config_unsupported_reason),
             runtime.imported_resource_update_error && notice(runtime.imported_resource_update_error),
-            controls, actions(install, enabled && ctx.can('agent-config.read') && link('编辑配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}`),
+            serviceRow('服务状态', serviceButton('status')),
+            serviceRow('服务启停', ...['start','stop','restart'].map(serviceButton)),
+            serviceRow('安装管理',install),
+            (enabled && ctx.can('agent-config.read') || runtime.existing_config_available && ctx.can('host.manage',agent)) && serviceRow('配置', enabled && ctx.can('agent-config.read') && link('编辑配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}`),
               runtime.existing_config_available && ctx.can('host.manage', agent) && link('导入系统配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}&source=import`)),
-            agent.can_manage !== false && uninstall && actions(uninstall),
+            agent.can_manage !== false && uninstall && serviceRow('移除内核',uninstall),
           );
         };
         let view = coreViews.get(engine);
@@ -541,7 +551,15 @@ export async function nodesPage(ctx) {
       }
       if (!engines.length && !runtimes.firstChild) runtimes.append(muted('暂无可用内核'));
       else if (engines.length && runtimes.firstChild?.nodeName === 'SPAN') runtimes.firstChild.remove();
-      runtimes.className = engines.length > 1 ? 'a-grid' : 'a-stack';
+      const selected = engineSelect.value;
+      if (engines.join() !== [...engineSelect.options].map(option => option.value).join()) {
+        for (const option of [...engineSelect.options]) option.remove();
+        engineSelect.append(...engines.map(engine => new Option(engine,engine)));
+        engineSelect.value = engines.includes(selected) ? selected : engines[0] || '';
+      }
+      picker.hidden = engines.length < 2;
+      runtimes.classList.toggle('a-selected-runtime', !picker.hidden);
+      showEngine();
     };
     const changedCapabilities = () => [...capabilities].filter(([, capability]) => !capability.input.disabled && capability.input.checked !== agent.capabilities.includes(capability.input.dataset.engineCapability));
     const capabilityForm = manage && ctx.form([runtimes], '保存内核能力', async () => {
@@ -577,7 +595,7 @@ export async function nodesPage(ctx) {
       capabilityForm.querySelector('[type=submit]').addEventListener('mutationend', updateCapabilitySave);
       settingsUpdates.push(updateCapabilitySave); updateCapabilitySave();
     }
-    const corePanel = stack(capabilityForm || runtimes);
+    const corePanel = stack(picker, capabilityForm || runtimes);
     corePanel.dataset.settingsPanel = 'core'; corePanel.setAttribute('role', 'region'); corePanel.setAttribute('aria-label', '内核设置'); corePanel.hidden = true;
     renderRuntimes();
     const renderNodeOperations = () => actions(
@@ -625,7 +643,10 @@ export async function nodesPage(ctx) {
       });
       occupancy = section('TLS 端口占用', node('div', { className: 'a-card-body a-stack' }, portField, actions(query), result));
     }
-    const nodePanel = stack(nodeForm || details, allocation, proxies?.element, occupancy, operations);
+    const secondary = [allocation, proxies && node('details',{className:'a-node-fold a-proxy-fold'},node('summary',{},'代理组件'),proxies.element),
+      occupancy && node('details',{className:'a-node-fold'},node('summary',{},'端口占用'),occupancy),operations];
+    if (nodeForm) nodeForm.querySelector('fieldset').append(...secondary.filter(Boolean));
+    const nodePanel = nodeForm ? stack(nodeForm) : stack(details,secondary);
     nodePanel.dataset.settingsPanel = 'node'; nodePanel.setAttribute('role', 'region'); nodePanel.setAttribute('aria-label', '节点设置');
     let activePanel = 'node';
     const scrollPositions = { node: 0, core: 0 };
@@ -640,12 +661,15 @@ export async function nodesPage(ctx) {
     const coreTab = button('内核设置', () => selectPanel('core'), { 'aria-pressed': 'false' });
     const navigation = actions(nodeTab, coreTab);
     navigation.dataset.settingsNavigation = ''; navigation.setAttribute('role', 'group'); navigation.setAttribute('aria-label', '设置分区');
-    const box = ctx.dialog(`${agent.name} · 节点设置`, stack(navigation, nodePanel, corePanel), { wide: true });
+    const box = ctx.dialog(`${agent.name} · 节点设置`, stack(navigation, nodePanel, corePanel), {surface:'a-node-sheet a-settings-sheet', glyph:'settings'});
+    for (const form of [nodeForm,capabilityForm].filter(Boolean)) {
+      form.lastElementChild.prepend(button('取消', () => box.onRequestClose()));
+    }
     if(initialPanel==='core')selectPanel('core');
     if (proxies) box.addEventListener('close', proxies.dispose, { once: true });
     const nodeDirty = () => address?.dirty() || zone?.dirty() || nodeForm?.elements.name && nodeForm.elements.name.value !== savedName || nodeForm?.elements.admin_hidden && nodeForm.elements.admin_hidden.checked !== savedVisibility;
     box.onRequestClose = async () => {
-      if (nodeDirty() && !await ctx.confirm('存在未保存的设置更改，确定关闭？', '放弃更改')) return;
+      if ((nodeDirty() || changedCapabilities().length) && !await ctx.confirm('存在未保存的设置更改，确定关闭？', '放弃更改', {surface:'a-node-sheet a-confirm-sheet',glyph:'settings'})) return;
       if (ctx.current()) box.close();
     };
     const update = () => {
@@ -702,7 +726,8 @@ export async function nodesPage(ctx) {
       ctx.visible(source.querySelector('.a-field-hint'), !canMirror);
     };
     form.elements.release_channel.addEventListener('change', sync); sync();
-    const box = ctx.dialog(`${agent.name} · ${engine}`, form);
+    const box = ctx.dialog(`${agent.name} · ${engine}`, form, {surface:'a-node-sheet',glyph:'cpu'});
+    form.querySelector(':scope > .a-actions:last-child').prepend(button('取消', () => box.querySelector('[aria-label=关闭]').click()));
     const update = () => {
       if (!ctx.current() || !agents.includes(agent) || scope(agent) !== openedScope) box.close();
       else sync();
@@ -740,14 +765,21 @@ export async function nodesPage(ctx) {
   void nodeRead.load(); void preferenceRead.load(); void orderRead.load();
   ctx.onRefresh(() => Promise.all([nodeRead.load(), !preference && preferenceRead.load(), orderRead.load()]));
   const add=ctx.can('enrollment.manage')&&button('添加节点',enrollment,{tone:'primary',glyph:'plus'});
-  const directoryButton=ctx.can('users.manage')&&button('节点目录',directory);
+  const directoryButton=ctx.can('users.manage')&&button('节点目录',directory,{glyph:'server'});
   const more=(directoryButton || batchToggle) && button('更多操作',()=>{
-    const menu=stack(), box=ctx.dialog('更多操作',menu);
-    if(directoryButton)menu.append(button('节点目录',()=>{box.close();directory();}));
-    if(batchToggle)menu.append(button('批量操作',()=>{box.close();batch();}));
+    const menu=stack(), box=ctx.dialog('节点操作',menu,{surface:'a-node-sheet a-node-menu',glyph:'more'});
+    const item = (label, hint, glyph, run) => button([stack(node('strong',{},label),muted(hint)),icon('chevron')],
+      () => {box.addEventListener('close',run,{once:true});box.close();}, {glyph,'aria-label':label});
+    if(directoryButton) menu.append(item('节点目录','查看节点及所有者','server',directory));
+    if(batchToggle) menu.append(item('批量操作','选择可执行操作的节点','list',batch));
+    if(view==='list') {
+      const slot=pageSize.element.parentNode;
+      menu.append(pageSize.element);
+      box.addEventListener('close',()=>{if(ctx.current() && slot)placeSize();},{once:true});
+    }
   },{glyph:'more',className:'a-node-more'});
   const page=stack(node('div',{className:'a-node-summary'},summary,add),
-    node('div',{className:'a-probe-toolbar'},search,actions(desktopSize,directoryButton,batchToggle,
+    node('div',{className:'a-probe-toolbar'},search,desktopSize,actions(directoryButton,batchToggle,
       node('div',{className:'a-view-control'},cardToggle,listToggle),more)),
     nodeRead.element,preferenceRead.element,pageSize.status,orderRead.element,refreshState,results,sizeFooter,pages);
   page.classList.add('a-nodes-page');

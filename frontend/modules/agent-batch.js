@@ -10,7 +10,7 @@ export function batchAgentEligibility(agent, action, engine) {
     if (!(agent.features || []).includes("agent-self-upgrade-v1"))
       return {
         eligible: false,
-        reason: "旧版 Agent 缺少远程升级能力，请先重新安装或单独升级",
+        reason: "旧版 Agent 缺少远程升级能力",
       };
     return { eligible: true, reason: "在线 · 支持远程升级" };
   }

@@ -83,24 +83,33 @@ export function cardHistory(ctx) {
     }
     const peak = Math.max(1,...collected.flat().filter(Number.isFinite));
     return [0,1].map(i => {
-      let drawing = false;
-      return collected.map((v,x) => {
-        if (v[i] == null) { drawing=false; return ''; }
-        const cmd = drawing ? 'L' : 'M'; drawing=true;
-        return cmd+x+','+(28-26*v[i]/peak).toFixed(1);
-      }).join(' ');
+      const segments = [];
+      let segment;
+      collected.forEach((rates, x) => {
+        if (rates[i] == null) { segment = null; return; }
+        if (!segment) { segment = []; segments.push(segment); }
+        segment.push({x, y:(28-26*rates[i]/peak).toFixed(1)});
+      });
+      return segments.filter(points => points.length > 1).map(points => {
+        const line = points.map(({x,y}, index) => (index ? 'L' : 'M') + x + ',' + y).join(' ');
+        return {line, area:line + 'V29H' + points[0].x + 'Z'};
+      });
     });
   }
   function paint(slot) {
     const item = cache.get(slot.dataset.nodeHistory);
     slot.replaceChildren();
-    if (!item?.paths?.some(d => d.includes('L'))) return;
+    if (!item?.paths?.some(segments => segments.length)) return;
     const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
     svg.setAttribute('viewBox','0 0 63 30'); svg.setAttribute('preserveAspectRatio','none'); svg.setAttribute('aria-hidden','true');
-    for (const d of item.paths) {
+    function path(d, style) {
+      if (!d) return;
       const line = document.createElementNS(svg.namespaceURI,'path');
-      line.setAttribute('d',d); line.setAttribute('vector-effect','non-scaling-stroke'); svg.append(line);
+      line.setAttribute('class',style); line.setAttribute('d',d);
+      line.setAttribute('vector-effect','non-scaling-stroke'); svg.append(line);
     }
+    path(item.paths[0].map(part => part.area).join(' '),'a-spark-area');
+    item.paths.forEach((segments, index) => path(segments.map(part => part.line).join(' '), index ? 'a-spark-tx' : 'a-spark-rx'));
     slot.append(svg);
   }
   function pump() {

@@ -184,7 +184,7 @@ export function startAnalytics({ app, session }) {
     const error=new Error(message);
     showFailure(error);
   };
-  function dialog(title, content, { wide = false, closeWhilePending = false, subject, subjectName } = {}) {
+  function dialog(title, content, { wide = false, closeWhilePending = false, subject, subjectName, glyph, surface = "" } = {}) {
     const active = document.activeElement;
     const closeButton = button("", () => {
       if (pending && !box.closeWhilePending) { announce("操作正在提交，请等待结果。", "warn"); return; }
@@ -198,8 +198,8 @@ export function startAnalytics({ app, session }) {
       heading.replaceChildren(typeof value==="string" && prefix && value.startsWith(prefix) ? value.slice(prefix.length) : value);
     };
     setHeading(title);
-    const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""}`, "aria-labelledby": heading.id },
-      node("div", { className: "a-dialog-head" }, subject ? stack(heading,subject) : heading, closeButton),
+    const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""} ${surface}`.trim(), "aria-labelledby": heading.id },
+      node("div", { className: "a-dialog-head" }, glyph && icon(glyph), subject ? stack(heading,subject) : heading, closeButton),
       node("div", { className: "a-dialog-body" }, content));
     box.closeWhilePending = closeWhilePending;
     box.setHeading = setHeading;
@@ -219,9 +219,9 @@ export function startAnalytics({ app, session }) {
   }
   async function confirm(message, label = "确认", options) {
     return new Promise(resolve => {
-      const box = dialog(label, stack(message instanceof Node ? message : node("p", {}, message), actions(
+      const box = dialog(options?.title || label, stack(message instanceof Node ? message : node("p", {}, message), actions(
         button("取消", () => box.close(), { autofocus: true }),
-        button(label, () => { resolve(true); box.close(); }, { tone: "primary" }),
+        button(label, () => { resolve(true); box.close(); }, { tone: options?.tone || "primary" }),
       )), options);
       box.addEventListener("close", () => resolve(false), { once: true });
     });

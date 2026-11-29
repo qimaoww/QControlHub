@@ -84,7 +84,7 @@ export function openNodeSettings(id) {
   const detail = document.querySelector('.a-probe-grid > .a-node-detail');
   const choose = label => [...detail.querySelectorAll('button')].find(control => control.textContent === label && control.checkVisibility());
   choose('节点设置').click();
-  choose('查看设置').click();
+  assert.ok(document.querySelector('dialog[open] [data-settings-panel]'), '设置没有从详情直接打开');
 }
 
 export function openCoreSettings(box) {

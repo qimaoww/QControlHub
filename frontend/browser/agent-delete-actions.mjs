@@ -15,7 +15,7 @@ export async function testAgentDeleteActions({ testAPI, onlineAgent }) {
   const confirm = async () => {
     remove().click();
     await waitFor(() => modal()?.querySelector('h2')?.textContent === '删除节点', '删除缺少确认');
-    assert.ok(modal().textContent.includes('QAgent 不会被远程卸载'), '删除确认误导远程卸载');
+    assert.ok(modal().textContent.includes('主机上的 QAgent 会保留') && modal().querySelector('.a-confirm-facts .a-probe-name'), '删除确认误导远程卸载');
     return modal();
   };
   const before = writes();

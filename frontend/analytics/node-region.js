@@ -83,7 +83,8 @@ export function nodeRegion(ctx, agent, onSaved) {
     changed = false; ctx.setDirty(false); box.close(); ctx.announce(saved.country_code ? '国家／地区已保存' : '已恢复自动识别');
   });
   const submit = form.querySelector('button[type=submit]');
-  const box = ctx.dialog(`${agent.name} · 国家／地区`, form);
+  const box = ctx.dialog(`${agent.name} · 国家／地区`, form, {surface:'a-node-sheet',glyph:'server'});
+  form.lastElementChild.prepend(button('取消', () => box.querySelector('[aria-label=关闭]').click()));
   bindPreferenceFields(ctx, 'node-region', [search], { restore: () => { if (box.open && !loading) draw(); } });
   function select(code) {
     selected = code; changed = selected !== initial; ctx.setDirty(changed);
@@ -133,6 +134,6 @@ export function nodeDialogContext(ctx, agent) {
   const subject = () => ({subject:nodeName(ctx,agent), subjectName:agent.name});
   return {...ctx,
     dialog:(title,body,options)=>ctx.dialog(title,body,{...options,...subject()}),
-    confirm:(message,label)=>ctx.confirm(message,label,subject()),
+    confirm:(message,label,options)=>ctx.confirm(message,label,{...subject(),...options}),
   };
 }

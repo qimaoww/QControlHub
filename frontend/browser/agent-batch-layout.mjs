@@ -23,7 +23,7 @@ export async function testAgentBatchLayout(fixture) {
     check(form.closest('dialog'));
     for (const control of form.querySelectorAll('.a-field:not([hidden]) input:not([type=checkbox]),.a-field:not([hidden]) select'))
       assert.ok(control.getBoundingClientRect().width >= 100, '批量控件被挤压');
-    const submit = form.querySelector('[type=submit]'); submit.scrollIntoView({ block: 'nearest' });
+    const submit = form.querySelector('[type=submit]');
     const bounds = submit.getBoundingClientRect();
     assert.ok(bounds.top >= 0 && bounds.bottom <= innerHeight, '执行按钮不可达');
     form.requestSubmit();
@@ -38,31 +38,35 @@ export async function testAgentBatchLayout(fixture) {
   assert.equal(testAPI.submittedTasks.length, submittedBefore, '取消仍提交任务');
   form.closest('dialog').querySelector('[aria-label=关闭]').click();
   const longName = '节点名称'.repeat(24) + '<img src=x onerror=alert(1)>';
-  testAPI.agents.push(...Array.from({ length: 24 }, (_, index) => ({ ...onlineAgent(`extra-${index}`), name: `${longName}-${index}` })));
+  testAPI.agents.push(...Array.from({ length: 34 }, (_, index) => ({ ...onlineAgent(`extra-${index}`), name: `${longName}-${index}` })));
   form = await openNativeBatch(fixture); change('action', 'upgrade-agent');
-  check(form.closest('dialog')); assert.equal(form.querySelector('td img'), null, '长节点名称未转义');
+  check(form.closest('dialog')); assert.equal(form.querySelector('td img:not(.a-probe-flag > img),td [onerror]'), null, '长节点名称未转义');
   form.requestSubmit();
   const confirm = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(box => box !== form.closest('dialog')), '大量节点缺少确认');
-  check(confirm); assert.ok(confirm.textContent.includes('26 个节点'), '大量节点确认数量错误');
-  assert.ok(!confirm.textContent.includes(longName), '大量确认重复列出所有节点名称');
+  check(confirm); assert.ok(confirm.textContent.includes('36 个节点'), '大量节点确认数量错误');
+  const targets = confirm.querySelector('.a-confirm-targets');
+  assert.equal(targets.querySelectorAll(':scope > .a-probe-name').length, 3, '确认应预览三个目标');
+  const remaining = targets.querySelector('details');
+  assert.ok(!remaining.open && remaining.querySelectorAll('.a-probe-name').length === 33, '其余目标应可按需展开');
+  assert.ok(!targets.querySelector('img:not(.a-probe-flag > img)'), '节点名称被解释为 HTML');
   const accept = nativeBatchButton('执行批量操作', confirm).getBoundingClientRect();
   assert.ok(accept.top >= 0 && accept.bottom <= innerHeight, '大量节点遮挡确认按钮');
   nativeBatchButton('取消', confirm).click(); await idle(); await delay(20);
   const batchBox = form.closest('dialog');
   const all = () => nativeBatchButton('全选', form) || nativeBatchButton('取消全选', form);
   const count = () => form.querySelector('[role=status]').textContent;
-  assert.ok(count().includes('已选 26 / 可选 26'), '跨分页计数未包含全部节点');
+  assert.ok(count().includes('已选 36 / 可选 36'), '跨分页计数未包含全部节点');
   const next = () => nativeBatchButton('下一页', form);
   const previous = () => nativeBatchButton('上一页', form);
   next().click();
   assert.ok([...form.querySelectorAll('[name^="batch:"]')].every(input => input.checked), '第二页没有保留全选');
   const choice = form.querySelector('[name^="batch:"]'), choiceID = choice.name;
-  choice.click(); assert.ok(count().includes('已选 25 / 可选 26'), '第二页取消未更新总计');
+  choice.click(); assert.ok(count().includes('已选 35 / 可选 36'), '第二页取消未更新总计');
   previous().click(); next().click();
   assert.ok(!form.elements[choiceID].checked, '翻页丢失单项取消状态');
-  all().click(); assert.ok(count().includes('已选 26 / 可选 26'), '第二页全选未覆盖其他分页');
+  all().click(); assert.ok(count().includes('已选 36 / 可选 36'), '第二页全选未覆盖其他分页');
   all().click(); previous().click();
-  assert.ok(count().includes('已选 0 / 可选 26') && [...form.querySelectorAll('[name^="batch:"]')].every(input => !input.checked), '跨分页取消全选失败');
+  assert.ok(count().includes('已选 0 / 可选 36') && [...form.querySelectorAll('[name^="batch:"]')].every(input => !input.checked), '跨分页取消全选失败');
   all().click();
   change('action', 'install'); change('release_channel', 'custom'); change('custom_version', 'draft-version');
   const draft = form.elements.custom_version; draft.focus(); draft.setSelectionRange(1, 4);
@@ -95,10 +99,12 @@ export async function testAgentBatchLayout(fixture) {
     nativeBatchButton(view).click(); await idle();
     const search = document.querySelector('.a-main [name=search]');
     search.value = '不存在的节点'; search.dispatchEvent(new Event('input', {bubbles:true})); search.dispatchEvent(new Event('change', {bubbles:true}));
-    const launcher = nativeBatchButton('批量操作'); launcher.focus(); launcher.click();
+    const mobileMenu = matchMedia('(max-width:40rem)').matches;
+    const launcher = nativeBatchButton(mobileMenu ? '更多操作' : '批量操作'); launcher.focus(); launcher.click();
+    if (mobileMenu) document.querySelector('dialog[open] [aria-label="批量操作"]').click();
     const reopened = await waitFor(() => document.querySelector('dialog[open] form'), '两种视图未直接打开弹窗');
     assert.ok(!document.querySelector('.a-main input[type=checkbox],.a-probe-batch'), '父视图残留旧选择');
-    assert.ok(reopened.textContent.includes('全部授权节点') && reopened.querySelector('[name^="batch:"]'), '父页面搜索隐藏了执行范围');
+    assert.ok(reopened.querySelector('button[title*="全部授权节点"]') && reopened.querySelector('[name^="batch:"]'), '父页面搜索隐藏了执行范围');
     assert.ok(reopened.querySelector('[type=submit]').disabled, '重开残留旧选择');
     reopened.closest('dialog').querySelector('[aria-label=关闭]').click();
     assert.equal(document.activeElement, launcher, '关闭批量弹窗未恢复入口焦点');
@@ -113,6 +119,10 @@ export async function testAgentBatchLayout(fixture) {
   testAPI.agents = [{...onlineAgent('offline-only'), status:'offline'}];
   await delay(2200); nativeBatchButton('批量操作').click();
   const unavailable = document.querySelector('dialog[open] form');
+  const restrictions = unavailable.querySelector('.a-batch-restriction');
+  assert.ok(!restrictions.hidden && unavailable.querySelector('.a-batch-targets').hidden, '相同限制应先汇总');
+  restrictions.querySelector('button').click();
+  assert.ok(!unavailable.querySelector('.a-batch-targets').hidden && unavailable.elements['batch:offline-only'].disabled, '展开后应能核对不可选的目标');
   assert.ok(unavailable.textContent.includes('已选 0 / 可选 0') && nativeBatchButton('全选', unavailable).disabled, '全部不可选时全选未禁用');
 
 }
