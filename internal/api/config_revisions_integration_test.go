@@ -125,6 +125,13 @@ func TestEncryptedConfigRevisionAPIFailsClosedWithoutKey(t *testing.T) {
 	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "rf2:") || strings.Contains(response.Body.String(), "loglevel") {
 		t.Fatalf("missing-key revision response status=%d body=%s", response.Code, response.Body.String())
 	}
+	summary := revisionAPIRequest(t, New(plainStore, Config{AdminToken: adminToken}).Handler(), adminToken,
+		http.MethodGet, "/api/v1/configs/"+config.ID+"/revisions?view=summary", nil)
+	var revisions []core.Config
+	if err := json.Unmarshal(summary.Body.Bytes(), &revisions); summary.Code != http.StatusOK || err != nil || len(revisions) != 1 || revisions[0].Content != "" || revisions[0].Version != config.Version || revisions[0].Name != config.Name {
+		t.Fatalf("encrypted revision summary: %d %s", summary.Code, summary.Body)
+	}
+
 }
 
 func revisionAPIRequest(t *testing.T, handler http.Handler, token, method, target string, body []byte) *httptest.ResponseRecorder {

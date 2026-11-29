@@ -206,6 +206,23 @@ func (s *Store) CreateDiagnostic(ctx context.Context, in core.DiagnosticRequest)
 		if err = diagnosticEndpointAccess(ctx, tx, *ep); err != nil {
 			return fail(err)
 		}
+	}
+	var existing []byte
+	if err = tx.QueryRow(ctx, `SELECT document FROM network_diagnostic_sessions WHERE owner_id=$1 AND request_id=$2`, scopeForConfig(ctx).OwnerID, in.RequestID).Scan(&existing); err == nil {
+		var old core.DiagnosticSession
+		if err = json.Unmarshal(existing, &old); err != nil {
+			return fail(err)
+		}
+		original := old.Request
+		original.Node1.Name, original.Node2.Name = in.Node1.Name, in.Node2.Name
+		if original != in {
+			return fail(fmt.Errorf("%w: 请求标识已用于其他参数", ErrConflict))
+		}
+		return old, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return fail(err)
+	}
+	for _, ep := range endpoints {
 		var caps []byte
 		var fresh bool
 		var features []byte
@@ -266,21 +283,6 @@ func (s *Store) CreateDiagnostic(ctx context.Context, in core.DiagnosticRequest)
 	}
 	if in.Bidirectional && in.Parameters.Tool != "mtr" && in.Parameters.Tool != "traceroute" {
 		return fail(ErrInvalid)
-	}
-	var existing []byte
-	if err = tx.QueryRow(ctx, `SELECT document FROM network_diagnostic_sessions WHERE owner_id=$1 AND request_id=$2`, scopeForConfig(ctx).OwnerID, in.RequestID).Scan(&existing); err == nil {
-		var old core.DiagnosticSession
-		if err = json.Unmarshal(existing, &old); err != nil {
-			return fail(err)
-		}
-		x, _ := json.Marshal(old.Request)
-		y, _ := json.Marshal(in)
-		if string(x) != string(y) {
-			return fail(fmt.Errorf("%w: 请求标识已用于其他参数", ErrConflict))
-		}
-		return old, nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return fail(err)
 	}
 	var busy bool
 	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM network_diagnostic_sessions WHERE state IN ('preparing','running','stopping','cleanup_pending') AND (node1=ANY($1) OR node2=ANY($1)))`, ids).Scan(&busy); err != nil {
@@ -430,7 +432,7 @@ func diagnosticCommands(d core.DiagnosticSession) []core.DiagnosticCommand {
 		return []core.DiagnosticCommand{makeCommand("-client", "client", a, b)}
 	}
 	commands := []core.DiagnosticCommand{makeCommand("-server", "server", b, a)}
-	if r, ok := d.Results[d.ID+"-server"]; ok && r.State == "ready" {
+	if r := d.Results[d.ID+"-server"]; r.State == "ready" || d.ClientDispatched || d.State == "stopping" || d.State == "cleanup_pending" {
 		commands = append(commands, makeCommand("-client", "client", a, b))
 	} else if _, ok := d.Results[d.ID+"-client"]; ok {
 		commands = append(commands, makeCommand("-client", "client", a, b))
@@ -441,6 +443,9 @@ func diagnosticComplete(d *core.DiagnosticSession) {
 	commands := diagnosticCommands(*d)
 	all, failed, canceled := true, false, false
 	for _, c := range commands {
+		if slices.Contains(d.RevokedAgents, c.Source.AgentID) {
+			continue
+		}
 		r, ok := d.Results[c.ID]
 		if !ok || !r.Terminal() || !r.Cleaned {
 			all = false
@@ -448,7 +453,7 @@ func diagnosticComplete(d *core.DiagnosticSession) {
 		failed = failed || r.State == "failed"
 		canceled = canceled || r.State == "canceled" && !(c.Role == "server" && d.Results[d.ID+"-client"].State == "succeeded")
 	}
-	if d.Request.Parameters.Tool == "iperf3" && d.Request.TargetMode != "ip" {
+	if len(d.RevokedAgents) == 0 && d.Request.Parameters.Tool == "iperf3" && d.Request.TargetMode != "ip" {
 		_, client := d.Results[d.ID+"-client"]
 		if !client {
 			server := d.Results[d.ID+"-server"]
@@ -459,7 +464,9 @@ func diagnosticComplete(d *core.DiagnosticSession) {
 		}
 	}
 	if all {
-		if d.State == "stopping" || canceled {
+		if len(d.RevokedAgents) > 0 {
+			d.State = "failed"
+		} else if d.State == "stopping" || canceled {
 			d.State = "canceled"
 		} else if failed {
 			d.State = "failed"
@@ -573,6 +580,9 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 			if d.State == "stopping" || d.State == "cleanup_pending" || c.Role == "server" && clientDone || c.Role == "client" && d.Request.TargetMode != "ip" && serverFailed {
 				c.Role = "stop"
 			}
+			if c.Role == "client" {
+				d.ClientDispatched = true
+			}
 			result = append(result, c)
 		}
 		if d.State == "preparing" {
@@ -614,6 +624,9 @@ func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r
 	if err = json.Unmarshal(b, &d); err != nil {
 		return err
 	}
+	if slices.Contains(d.RevokedAgents, agentID) {
+		return ErrForbidden
+	}
 	commands := diagnosticCommands(d)
 	valid := false
 	for _, c := range commands {
@@ -623,6 +636,9 @@ func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r
 	}
 	if !valid {
 		return ErrForbidden
+	}
+	if slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State) {
+		return nil
 	}
 	if old, ok := d.Results[r.ID]; ok {
 		if old.Sequence > r.Sequence {
@@ -661,6 +677,35 @@ func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r
 	return nil
 }
 
+// A revoked Agent cannot acknowledge cleanup again. Keep its actual receipts
+// and wait for every remaining executor before releasing the healthy nodes.
+func (s *Store) retireAgentDiagnostics(ctx context.Context, tx pgx.Tx, agentID string) error {
+	rows, err := tx.Query(ctx, `SELECT document FROM network_diagnostic_sessions
+		WHERE (node1=$1 OR node2=$1) AND state IN ('preparing','running','stopping','cleanup_pending')
+		ORDER BY id FOR UPDATE`, agentID)
+	if err != nil {
+		return err
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowTo[core.DiagnosticSession])
+	if err != nil {
+		return err
+	}
+	for _, d := range sessions {
+		if !slices.Contains(d.RevokedAgents, agentID) {
+			d.RevokedAgents = append(d.RevokedAgents, agentID)
+		}
+		d.State = "cleanup_pending"
+		diagnosticComplete(&d)
+		if err := syncDiagnosticTask(ctx, tx, d); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE network_diagnostic_sessions SET document=$2,state=$3 WHERE id=$1`, d.ID, d, d.State); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func syncDiagnosticTask(ctx context.Context, tx pgx.Tx, d core.DiagnosticSession) error {
 	if !slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State) {
 		return nil
@@ -675,6 +720,9 @@ func syncDiagnosticTask(ctx context.Context, tx pgx.Tx, d core.DiagnosticSession
 	}
 	b, _ := json.Marshal(summary)
 	failures := []string{}
+	if len(d.RevokedAgents) > 0 {
+		failures = append(failures, "参与节点已删除，保留已收到的执行与清理回执")
+	}
 	for _, r := range d.Results {
 		if r.Error != "" {
 			failures = append(failures, r.Error)

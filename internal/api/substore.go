@@ -114,12 +114,13 @@ func (s *Server) getSubStoreSync(w http.ResponseWriter, request *http.Request) {
 
 func (s *Server) subStoreMutation(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, request *http.Request) {
-		release, err := s.store.TryLockSubStoreOperation(request.Context())
+		lockedCtx, release, err := s.store.TryLockSubStoreOperation(request.Context())
 		if err != nil {
 			writeStoreError(w, err)
 			return
 		}
 		defer release()
+		request = request.WithContext(lockedCtx)
 		next(w, request)
 	}
 }

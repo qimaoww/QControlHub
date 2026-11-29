@@ -125,7 +125,7 @@ func TestTrafficUsageUpdatesStayHeapOnly(t *testing.T) {
 	}
 	// A slow remote sync may hold its ownership lock throughout these reports.
 	// The lock must not pin a database transaction or prevent page reuse.
-	release, err := s.TryLockSubStoreOperation(ctx)
+	_, release, err := s.TryLockSubStoreOperation(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

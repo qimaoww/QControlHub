@@ -533,11 +533,22 @@ func (s *Store) SetCertificateAutoRenew(ctx context.Context, id string, enabled 
 	if enabled && (item.Source != "acme" || item.Method == "dns-manual") {
 		return fmt.Errorf("%w: 此来源需人工续期或替换", ErrInvalid)
 	}
-	_, err = s.pool.Exec(ctx, `UPDATE panel_certificates SET auto_renew=$3,next_attempt=now() WHERE id=$1 AND owner_id=$2`, id, certificateActor(ctx), enabled)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	return recordAPIKeyWork(ctx, s.pool, "certificate-auto-renew", id)
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE panel_certificates SET auto_renew=$3,next_attempt=now() WHERE id=$1 AND owner_id=$2`, id, certificateActor(ctx), enabled)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrNotFound
+	}
+	if err := recordAPIKeyWork(ctx, tx, "certificate-auto-renew", id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) CertificateVersionHistory(ctx context.Context, id string) ([]core.Certificate, error) {

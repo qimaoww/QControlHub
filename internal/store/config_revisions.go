@@ -46,22 +46,26 @@ func (s *Store) insertConfigRevision(ctx context.Context, tx pgx.Tx, config core
 }
 
 func (s *Store) ListConfigRevisions(ctx context.Context, configID string, limit int) ([]core.Config, error) {
+	return s.ListConfigRevisionPage(ctx, configID, limit, true)
+}
+
+func (s *Store) ListConfigRevisionPage(ctx context.Context, configID string, limit int, includeContent bool) ([]core.Config, error) {
 	if limit < 1 {
 		limit = 20
 	}
 	if limit > 100 {
 		limit = 100
 	}
-	return s.listConfigRevisions(ctx, configID, limit)
+	return s.listConfigRevisions(ctx, configID, limit, includeContent)
 }
 
 // ConfigAccountingRevisions returns only the authorized configuration's
 // evidence, including revisions older than the UI history page limit.
 func (s *Store) ConfigAccountingRevisions(ctx context.Context, configID string) ([]core.Config, error) {
-	return s.listConfigRevisions(ctx, configID, nil)
+	return s.listConfigRevisions(ctx, configID, nil, true)
 }
 
-func (s *Store) listConfigRevisions(ctx context.Context, configID string, limit any) ([]core.Config, error) {
+func (s *Store) listConfigRevisions(ctx context.Context, configID string, limit any, includeContent bool) ([]core.Config, error) {
 	var exists bool
 	existsArgs := []any{configID}
 	existsWhere := ownerClause(ctx, "owner_id", &existsArgs)
@@ -77,8 +81,12 @@ func (s *Store) listConfigRevisions(ctx context.Context, configID string, limit 
 	args := []any{configID, limit}
 	ownerWhere := ownerClause(ctx, "c.owner_id", &args)
 	ownerWhere += configAgentAccessClause(ctx, "c.agent_id", "c.engine", &args)
+	content := "''::text"
+	if includeContent {
+		content = "r.content"
+	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT r.config_id,COALESCE(r.agent_id,''),r.name,r.description,r.engine,r.content,r.version,r.created_at,r.created_at,c.owner_id
+		SELECT r.config_id,COALESCE(r.agent_id,''),r.name,r.description,r.engine,`+content+`,r.version,r.created_at,r.created_at,c.owner_id
 		FROM config_revisions r JOIN configs c ON c.id=r.config_id
 		WHERE r.config_id=$1 AND c.deleted_at IS NULL`+ownerWhere+`
 		ORDER BY r.created_at DESC,r.version DESC LIMIT $2`, args...)
