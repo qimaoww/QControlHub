@@ -5,7 +5,7 @@ const labels={reset:'清零当前周期',quota:'设置配额','remove-quota':'�
 export function trafficBatch(ctx, policies, agentName, onSaved) {
   const selected=new Set(), results=node('div'), feedback=notice('');
   let uncertain=null,last=null;
-  const choices=policies.map(policy=>field(`${agentName(policy.agent_id)} · ${policy.engine} · ${policy.port}`,policy.id,false,{type:'checkbox',onchange:event=>{event.target.checked?selected.add(policy.id):selected.delete(policy.id);syncSelection();}}));
+  const choices=policies.map(policy=>field([agentName(policy.agent_id), ` · ${policy.engine} · ${policy.port}`],policy.id,false,{type:'checkbox',onchange:event=>{event.target.checked?selected.add(policy.id):selected.delete(policy.id);syncSelection();}}));
   const all = field('全选', 'select-all', false, { type: 'checkbox', disabled: !policies.length, onchange(event) {
     policies.forEach(policy => event.target.checked ? selected.add(policy.id) : selected.delete(policy.id));
     choices.forEach(choice => { choice.querySelector('input').checked = event.target.checked; });
@@ -60,7 +60,11 @@ export function trafficBatch(ctx, policies, agentName, onSaved) {
       if(!Object.keys(patch).length)throw new Error('请选择要修改的配额字段');
       if(patch.limit_bytes!==undefined&&(!Number.isSafeInteger(patch.limit_bytes)||patch.limit_bytes<0))throw new Error('请输入有效配额');
     }
-    if(!await ctx.confirm(`${labels[values.action]} · ${selected.size} 条记录${values.action==='delete'?'，同时删除每日历史':''}，确定继续？`,labels[values.action])||!ctx.current())return;
+    const targets = policies.filter(policy => selected.has(policy.id));
+    const facts = [["目标记录",node("div", {className:"a-confirm-targets"}, targets.map(policy =>
+      node("div",{},agentName(policy.agent_id), ` · ${policy.engine} · ${policy.port}`)))]];
+    if (!await ctx.confirm(values.action === 'delete' ? '删除所选记录及其每日历史。' : `将${labels[values.action]}应用到所选记录。`,
+      labels[values.action], {tone:['delete','reset'].includes(values.action) ? 'danger' : 'primary',facts}) || !ctx.current()) return;
     await execute({request_id:requestID(),action:values.action,ids:[...selected],...(values.action==='quota'?{quota:patch}:{})});
   });
   const sync=()=>{const enabled=form.elements.action.value==='quota';ctx.visible(quota,enabled);for(const key of ['limit_bytes','cycle','cycle_anchor','auto_block']){const toggle=form.elements.namedItem(`patch:${key}`),control=toggle.parentElement.parentElement.querySelector('.a-field input,.a-field select');control.disabled=!enabled||!toggle.checked;control.required=!control.disabled;}};

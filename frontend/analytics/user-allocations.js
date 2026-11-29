@@ -1,3 +1,6 @@
+import { nodeName } from './node-region.js';
+import { panelNavigation } from './panel-layout.js';
+import { userPermissions } from '../modules/user-model.js';
 import { proxyIngressEditor, proxyIngressLabel } from "./proxy-ingresses.js";
 import { preparedDialog, readRegion, loadingTable } from "./loading.js";
 import { bytes } from "./operations.js";
@@ -5,7 +8,7 @@ import { parseSharedPorts, sharedLimitBytes, sharedLimitGiB, formatSharedPorts, 
 import { node, button, actions, stack, grid, field, muted, notice, pathID, list, table, badge } from './ui.js';
 
 export function editUserAllocations(ctx, user) {
-  return preparedDialog(ctx, `${user.username} · 共享资源`, ['节点', '授权范围', '已用 / 总额度', '状态', '操作'], local => editUserAllocationsLoaded(local, user), { submit: '分配节点', closeWhilePending: true });
+  return preparedDialog(ctx, `${user.username} · 用户权限与共享额度`, ['节点', '授权范围', '已用 / 总额度', '状态', '操作'], local => editUserAllocationsLoaded(local, user), { submit: '分配节点', closeWhilePending: true });
 }
 async function editUserAllocationsLoaded(ctx, user) {
   const data = ctx.state.data;
@@ -23,11 +26,21 @@ async function editUserAllocationsLoaded(ctx, user) {
   let saved = await ctx.api(path);
   if (!current()) return;
   const savedView = stack();
+  let selectedTab = 'nodes';
+  const navigation = panelNavigation('用户权限与共享额度', [['profile','基础信息'], ['nodes','节点授权'], ['quota','共享额度']], tab => {
+    selectedTab = tab; draw();
+  });
   const feedback = notice('');
   let editor = null, busy = false, closed = false;
   const active = () => current() && !closed;
   const available = () => directory.filter(agent => !list(saved.owned_agent_ids).includes(agent.id) && !list(saved.shares).some(share => share.agent_id === agent.id));
-  const name = share => directory.find(agent => agent.id === share.agent_id)?.name || share.agent_name || share.agent_id;
+  const targetAgent = share => directory.find(agent => agent.id === share.agent_id) || { id: share.agent_id, name: share.agent_name || share.agent_id, region_code: share.region_code || '' };
+  const namedAgent = agent => {
+    const element = nodeName(ctx, agent);
+    element.dataset.status = agent.status || 'unknown';
+    return element;
+  };
+  const grantName = share => namedAgent(targetAgent(share));
   const remember = () => {
     if (!active() || !editor) return;
     const value = editor.values();
@@ -38,8 +51,9 @@ async function editUserAllocationsLoaded(ctx, user) {
   };
   function closeEditor(discard = false) {
     editor = null;
-    content.replaceChildren(directoryRead.element, savedView, feedback); box.classList.add('wide');
-    box.querySelector('.a-dialog-head h2').textContent = `${user.username} · 共享资源`;
+    content.classList.add("a-panel-split");
+    content.replaceChildren(navigation.element, stack(directoryRead.element, savedView, feedback)); box.classList.add('wide');
+    box.querySelector('.a-dialog-head h2').textContent = `${user.username} · 用户权限与共享额度`;
     if (discard) drafts.delete(user.id);
     ctx.setDirty(false);
   }
@@ -74,7 +88,7 @@ async function editUserAllocationsLoaded(ctx, user) {
       enabled: mode === 'invite' ? true : share?.enabled !== false,
       reinvite: mode === 'invite' && share?.status === 'rejected',
     };
-    const target = field('节点', 'agent_id', value.agent_id, { options: share ? [[share.agent_id, name(share)]] : [['', '选择节点'], ...available().map(agent => [agent.id, agent.name])], disabled: Boolean(share), required: true });
+    const target = field('节点', 'agent_id', value.agent_id, { options: share ? [[share.agent_id, grantName(share)]] : [['', '选择节点'], ...available().map(agent => [agent.id, namedAgent(agent)])], disabled: Boolean(share), required: true });
     const engines = node('div', { className: 'a-actions' });
     const ports = field('内核端口', 'ports', value.ports, { placeholder: '21000-21100, 22000', hint: '留空未分配，0 表示不限端口' });
     const limit = field('总额度 · GiB', 'limit', value.limit, { type: 'number', min: 0, max: 8388607, step: 'any', required: true, hint: `已用 ${bytes(original?.used_bytes)}，0 表示不限量` });
@@ -121,8 +135,9 @@ async function editUserAllocationsLoaded(ctx, user) {
     const cancel = button('取消', () => { if (!busy && form.getAttribute('aria-busy') !== 'true') closeEditor(true); });
     const reload = button('重新读取', () => void reloadSaved(instance));
     form.lastElementChild.prepend(reload, cancel);
+    content.classList.remove("a-panel-split");
     content.replaceChildren(muted(`接收用户 · ${user.display_name || user.username}`), form, feedback); box.classList.remove('wide');
-    box.querySelector('.a-dialog-head h2').textContent = `${mode === 'invite' ? '重新邀请' : share ? '编辑分配' : '分配节点'}${share ? ` · ${name(share)}` : ''}`;
+    box.querySelector('.a-dialog-head h2').replaceChildren(mode === 'invite' ? '重新邀请' : share ? '编辑分配' : '分配节点', ...(share ? [' · ', grantName(share)] : []));
     box.scrollTop = 0;
     updateConsent(); remember();
   }
@@ -140,16 +155,32 @@ async function editUserAllocationsLoaded(ctx, user) {
   function draw() {
     const shares = list(saved.shares);
     const owned = directory.filter(agent => list(saved.owned_agent_ids).includes(agent.id));
+    navigation.select(selectedTab);
+    if (selectedTab === 'profile') {
+      const names = new Map(userPermissions);
+      savedView.replaceChildren(node('dl', { className: 'a-panel-facts' }, [
+        ['用户名', user.username], ['显示名称', user.display_name || '—'], ['角色', user.role === 'admin' ? '管理员' : '普通用户'],
+        ['状态', user.disabled ? '已停用' : '正常'], ['账号权限', list(user.permissions).map(id => names.get(id) || id).join('、') || '未分配'],
+      ].map(([label, value]) => node('div', {}, node('dt', {}, label), node('dd', {}, value)))));
+      return;
+    }
+    if (selectedTab === 'quota') {
+      savedView.replaceChildren(table(['节点', '已用流量', '总额度', '状态', '操作'], shares.map(share => [
+        grantName(share), bytes(share.used_bytes), share.limit_bytes ? bytes(share.limit_bytes) : '不限量', badge(agentShareStatus(share)),
+        button('编辑分配', () => open(share), { disabled: !directoryReady }),
+      ]), { label: '共享额度' }));
+      return;
+    }
     const tools = actions(button('分配节点', () => open(null, 'add'), { disabled: !directoryReady || !available().length }), button('重新读取', () => void reloadSaved()));
     const allocations = table(['节点', '授权范围', '已用 / 总额度', '状态', '操作'], shares.map(share => [
-      name(share), stack(muted(list(share.engines).join(' / ') || '未分配内核'), node('span', {}, `端口 · ${sharedPortsLabel(share.ports)}`), muted(`共享反代 · ${proxyIngressLabel(share)}`)),
+      grantName(share), stack(muted(list(share.engines).join(' / ') || '未分配内核'), node('span', {}, `端口 · ${sharedPortsLabel(share.ports)}`), muted(`共享反代 · ${proxyIngressLabel(share)}`)),
       `${bytes(share.used_bytes)} / ${share.limit_bytes ? bytes(share.limit_bytes) : '不限量'}`, badge(agentShareStatus(share)),
       actions(button('编辑分配', () => open(share), { disabled: !directoryReady }),
         (!share.enabled || share.status === 'rejected') && button('重新邀请', () => open(share, 'invite'), { disabled: !directoryReady }),
         share.enabled && button('撤销共享', () => void lock(async () => {
           try {
             if (editor?.changed) { feedback.textContent = '请先保存或取消当前分配。'; return; }
-            if (!await ctx.confirm(`撤销 ${name(share)} 的共享？端口预留与用量将保留。`, '撤销共享') || !active()) return;
+            if (!await ctx.confirm('端口预留与用量将保留。', '撤销共享', { tone: 'danger', facts: [['目标节点', grantName(share)], ['接收用户', user.username]] }) || !active()) return;
             await ctx.mutate(null, async () => {
               try { await save(saved, { agent_id: share.agent_id, enabled: false }); }
               catch (error) { if (active() && error.name !== 'AbortError') feedback.textContent = error.message; }
@@ -162,11 +193,11 @@ async function editUserAllocationsLoaded(ctx, user) {
     labelCells();
     allocations.addEventListener('click', labelCells);
     savedView.replaceChildren(tools, allocations);
-    if (owned.length) savedView.append(node('details', { className: 'a-disclosure' }, node('summary', {}, `自有节点 · ${owned.length}`), node('div', { className: 'a-disclosure-body' }, owned.map(agent => node('p', {}, agent.name)))));
+    if (owned.length) savedView.append(node('details', { className: 'a-disclosure' }, node('summary', {}, `自有节点 · ${owned.length}`), node('div', { className: 'a-disclosure-body' }, owned.map(agent => node('p', {}, nodeName(ctx, agent))))));
   }
-  const content = stack(directoryRead.element, savedView, feedback);
+  const content = node("div", { className: "a-panel-split" }, navigation.element, stack(directoryRead.element, savedView, feedback));
   initialized = true; draw();
-  const box = ctx.dialog(`${user.username} · 共享资源`, content, { wide: true });
+  const box = ctx.dialog(`${user.username} · 用户权限与共享额度`, content, { wide: true });
   box.dataset.userAllocation = user.id;
   box.onRequestClose = () => {
     remember(); ctx.setDirty(false); box.close();

@@ -92,18 +92,18 @@ export async function testAgentBatchActions(fixture) {
   assert.equal(testAPI.pendingTasks[next].payload.agent_id, 'bravo');
   testAPI.pendingTasks[next++].fail('bravo temporary failure'); await idle();
   assert.ok(form.textContent.includes('已提交 1，提交失败 1') && box.dataset.batchPhase === 'result' && form.querySelector('.a-notice.error:not(:empty)'), '部分失败汇总错误');
-  assert.ok(nativeBatchButton('重试提交', row('bravo')) && !nativeBatchButton('重试提交', row('bravo')).hidden, '失败节点不能重试');
-  nativeBatchButton('重试提交', row('bravo')).click();
+  assert.ok(nativeBatchButton('重试此项', row('bravo')) && !nativeBatchButton('重试此项', row('bravo')).hidden, '失败节点不能重试');
+  nativeBatchButton('重试此项', row('bravo')).click();
   await waitFor(() => writes() === next + 1, '部分失败重试未提交');
   testAPI.pendingTasks[next++].ok({ id: 'task-bravo-retry' }); await idle();
-  assert.ok(nativeBatchButton('重试提交', row('bravo')).hidden && form.textContent.includes('已提交 2，提交失败 0'), '重试结果未更新');
+  assert.ok(nativeBatchButton('重试此项', row('bravo')).hidden && form.textContent.includes('已提交 2，提交失败 0'), '重试结果未更新');
   confirmation = await confirm(); nativeBatchButton('执行批量操作', confirmation).click();
   for (const id of ['alpha', 'bravo']) {
     await waitFor(() => writes() === next + 1, '全部失败未依次提交');
     testAPI.pendingTasks[next++].fail(`${id} temporary failure`);
   }
   await idle();
-  assert.equal([...form.querySelectorAll('button')].filter(button => button.textContent === '重试提交' && !button.hidden).length, 2, '全部失败未保留两个重试入口');
+  assert.equal([...form.querySelectorAll('button')].filter(button => button.textContent === '重试此项' && !button.hidden).length, 2, '全部失败未保留两个重试入口');
   if (new URLSearchParams(location.search).has('preview')) {
     document.documentElement.dataset.batchPreview = 'ready';
     await new Promise(() => {});
@@ -126,18 +126,18 @@ export async function testAgentBatchActions(fixture) {
   assert.ok(form.isConnected && choose('alpha').checked && choose('bravo').checked, '刷新丢失结果或选择');
   assert.equal(location.hash, route); assert.equal(body.scrollTop, scroll, '刷新改变滚动位置');
   for (const [index, id] of ['alpha', 'bravo'].entries()) assert.equal(row(id).lastElementChild.textContent, failedResults[index], '刷新丢失失败详情');
-  nativeBatchButton('重试提交', row('alpha')).click(); nativeBatchButton('重试提交', row('bravo')).click(); form.requestSubmit();
+  nativeBatchButton('重试此项', row('alpha')).click(); nativeBatchButton('重试此项', row('bravo')).click(); form.requestSubmit();
   await waitFor(() => writes() === next + 1, '失败重试未提交'); await delay(30);
   assert.equal(writes(), next + 1, '重试未阻止并行提交');
   assert.ok(form.elements.action.matches(':disabled') && choose('bravo').matches(':disabled') && submit.matches(':disabled'), '重试未锁定所有操作');
   testAPI.pendingTasks[next++].fail('alpha retry still failing · ' + '连接错误详情'.repeat(50)); await idle();
-  nativeBatchButton('重试提交', row('alpha')).click();
+  nativeBatchButton('重试此项', row('alpha')).click();
   await waitFor(() => writes() === next + 1, '重试失败后不能再次重试');
   testAPI.pendingTasks[next++].ok({ id: 'task-alpha-retry' }); await idle();
   testAPI.taskStates.set('task-alpha-retry', { id: 'task-alpha-retry', status: 'succeeded' }); await refresh();
   assert.ok(row('alpha').textContent.includes('执行成功'), '任务状态刷新未区分提交与执行结果');
   testAPI.agents[1].status = 'offline'; await refresh();
-  const retry = nativeBatchButton('重试提交', row('bravo'));
+  const retry = nativeBatchButton('重试此项', row('bravo'));
   assert.ok(retry.disabled, '离线节点重试未禁用');
   retry.dispatchEvent(new MouseEvent('click')); await idle(); assert.equal(writes(), next, '失效重试仍实际提交');
   testAPI.agents[0].runtime['sing-box'].installed = false;

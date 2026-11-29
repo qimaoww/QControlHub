@@ -5,7 +5,7 @@ import { nodeRegionFlag } from '../analytics/node-region.js';
 export async function testRegionRuntime({ testAPI }) {
   await startNativeNodes();
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
-  const card = () => document.querySelector('.a-probe[data-agent-id=alpha]');
+  const card = () => document.querySelector('article.a-node-card[data-agent-id=alpha]');
   const trigger = () => card()?.querySelector('.a-region-trigger');
   const flag = (root, code) => root?.querySelector(`img[src="/api/v1/region-flags/${code}"]`);
   const modal = () => [...document.querySelectorAll('dialog[open]')].at(-1);
@@ -49,7 +49,7 @@ export async function testRegionRuntime({ testAPI }) {
   assert.equal(testAPI.calls.filter(call => call.method === 'PUT' && call.path.endsWith('/region')).length, before + 1, '重复提交旗帜');
   releaseSave(); await waitFor(() => !modal() && flag(trigger(), 'jp'), '保存旗帜未生效'); testAPI.regionSaveGate = null;
   await open(); assert.equal(choice('JP').getAttribute('aria-pressed'), 'true', '重开丢失已保存选项');
-  button('自动识别', modal()).click(); await close(true); assert.ok(flag(trigger(), 'jp'), '取消仍保存自动模式');
+  button('恢复自动识别', modal()).click(); await close(true); assert.ok(flag(trigger(), 'jp'), '取消仍保存自动模式');
   await navigate('#client-access');
   await waitFor(() => flag(document.querySelector('[data-client-agent]'), 'jp'), '客户端未使用手动旗帜');
   const header = document.querySelector('[data-client-agent] h2');
@@ -58,7 +58,7 @@ export async function testRegionRuntime({ testAPI }) {
   button('刷新', document.querySelector('.a-top')).click();
   await waitFor(() => testAPI.calls.filter(call => call.path === '/client-access').length > reads && flag(document.querySelector('[data-client-agent]'), 'jp'), '刷新丢失手动旗帜');
   await navigate('#node-settings'); await waitFor(() => trigger(), '未返回节点');
-  await open(); button('自动识别', modal()).click(); form().requestSubmit();
+  await open(); button('恢复自动识别', modal()).click(); form().requestSubmit();
   await waitFor(() => !modal() && flag(trigger(), 'cn'), '未恢复自动识别');
   assert.equal(testAPI.agents[0].labels.region_code, undefined, '恢复自动仍保留手动标签');
   await navigate('#client-access'); await waitFor(() => flag(document.querySelector('[data-client-agent]'), 'cn'), '客户端未恢复自动旗帜');

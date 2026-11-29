@@ -94,7 +94,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   document.head.append(stylesheet);await styled;
   (await import("./analytics/app.js")).startAnalytics({app:document.querySelector("#app"),session});
   const card = title => [...document.querySelectorAll(".a-main section.a-card")].find(card=>card.querySelector("h2")?.textContent===title);
-  const panel = ()=>card("面板运行资源"), traffic = ()=>card("流量概况"), nodes = ()=>card("节点运行状态"), activity=()=>card("最近任务");
+  const panel = ()=>card("面板运行资源"), traffic = ()=>card("月度流量趋势"), nodes = ()=>card("节点运行状态"), activity=()=>card("最近任务");
   const metric = label=>panel()?.querySelector(`[data-refresh-key="${label}"] strong`);
   const cpu = ()=>metric("CPU 使用率");
   const reads=path=>fixture.calls.filter(call=>call.path===path).length;
@@ -117,9 +117,9 @@ export async function testDashboardRuntime(mode, preview = false) {
   if(fixture.failed){assert(cpu().textContent==="—","failed first sample became zero");assert(nodes()&&traffic(),"optional host failure blocked dashboard");fixture.failed=false;await refresh();}
   assert(cpu().textContent==="23.6%","CPU usage differs from panel API");
   assert(metric("内存使用率").textContent==="43.5%"&&metric("根目录磁盘").textContent==="33.0%","capacity percentages differ from the panel API");
-  const summary = card('运行概况');
+  const summary = document.querySelector('[aria-label=运行概况]');
   await waitFor(() => summary?.querySelector('[data-refresh-key="运行内核"] strong')?.textContent === '3', 'offline runtime counted as live or scoped installed cores lost');
-  assert(summary?.querySelector('[data-refresh-key="节点速率合计"] strong')?.textContent !== '—', 'valid fleet rates missing');
+  assert(summary?.querySelector('[data-refresh-key="进行中任务"] strong')?.textContent === '2', 'pending task count differs from the overview');
   await waitFor(() => traffic()?.querySelectorAll('path[data-series]').length === 2, 'receive and send series are not independently plotted');
   const series = [...traffic().querySelectorAll('path[data-series]')];
   assert(series[0].getAttribute('stroke-dasharray') !== series[1].getAttribute('stroke-dasharray'), 'traffic directions rely only on color');
@@ -151,9 +151,8 @@ export async function testDashboardRuntime(mode, preview = false) {
     assert(document.documentElement.scrollWidth<=innerWidth+1,`viewport overflow ${innerWidth}`);
     for(const element of document.querySelectorAll(".a-stat,.a-card-body,.a-chart-container,.a-chart-meta,.a-stat-grid"))assert(element.scrollWidth<=element.clientWidth+1,`content overflow ${element.className}`);
     for(const element of document.querySelectorAll('[aria-label="节点运行状态"],[aria-label="最近任务"]'))assert(element.scrollWidth<=element.clientWidth+1,`dashboard summary needs horizontal scrolling ${element.getAttribute('aria-label')}`);
-    const summary = traffic().querySelector('[data-refresh-key="月累计流量"]');
-    assert(Math.abs(summary.querySelector('.a-stat-heading').getBoundingClientRect().left-summary.querySelector('.a-probe-network').getBoundingClientRect().left)<1,'monthly traffic and direction counters are not aligned');
-    assert(Math.abs(summary.querySelector('.a-stat-heading').getBoundingClientRect().left-traffic().querySelector('h2').getBoundingClientRect().left)<1,'traffic summary ignores the card content edge');
+    const counters = [...document.querySelectorAll('.a-dashboard-overview .a-stat strong')];
+    assert(counters.some(counter => /[KMGT]?B/.test(counter.textContent)), 'monthly traffic does not appear in the overview');
     assert(Math.abs(traffic().querySelector('[name=traffic_month]').getBoundingClientRect().bottom-[...traffic().querySelectorAll('button')].find(button=>button.textContent==='流量明细').getBoundingClientRect().bottom)<1,'month and detail controls are not aligned');
   };
   for(const scale of [90,100,110,135]){document.documentElement.style.fontSize=`${scale}%`;await delay(80);assertLayout();}
@@ -187,7 +186,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   fixture.metrics.network_rx_bps='<img src=x onerror=alert(1)>';await refresh();
   assert(metric("网络接收速率").textContent==="—"&&!panel().querySelector('img'),"untrusted metric became HTML or a real sample");
   fixture.metrics.network_rx_bps=2048;fixture.metrics.network_tx_bps=512;await refresh();
-  assert(metric("网络接收速率").textContent.replace(/\s/g,'')==='2KB/s'&&panel().textContent.includes('容器可见'),"network recovery or container scope lost");
+  assert(metric("网络接收速率").textContent.replace(/\s/g,'')==='2KB/s'&&panel().querySelector('h2').title.includes('容器可见'),"network recovery or container scope lost");
   fixture.metrics.collected_at="invalid";await refresh();
   assert(panel().textContent.includes("尚无有效采样"),"invalid timestamp presented a fresh sample");
   assert(!/NaN|undefined|Infinity/.test(panel().textContent),"invalid metric text leaked");
@@ -197,14 +196,18 @@ export async function testDashboardRuntime(mode, preview = false) {
   const chooseMonth=value=>{month().value=value;month().dispatchEvent(new Event("change",{bubbles:true}));};
   const period=()=>traffic().querySelector(".a-chart-meta").textContent;
   const oldMonth=month().value;
-  assert(traffic().textContent.includes("UTC 今日"),"current-month total lost UTC day semantics");
+  assert(period().includes(oldMonth) && period().includes('UTC'), 'current chart lost UTC month semantics');
   fixture.trafficFailed=true;const oldReads=reads("/traffic-usage");chooseMonth(`${new Date().getUTCFullYear()-1}-01`);
   await waitFor(()=>reads("/traffic-usage")>oldReads&&traffic().textContent.includes("刷新失败"),"failed month request not shown");
   assert(period().includes(oldMonth),"old chart attributed to failed month");
   fixture.metrics.cpu_percent=37;await waitFor(()=>cpu()?.textContent==="37.0%","failed month stopped host polling");fixture.trafficFailed=false;
   const february=`${new Date().getUTCFullYear()-1}-02`;chooseMonth(february);await waitFor(()=>period().includes(february),"February not loaded");
-  const days=new Date(Date.UTC(new Date().getUTCFullYear()-1,2,0)).getUTCDate();assert(traffic().textContent.includes(`· ${days} 天`),"historical average uses incorrect day count");
-  assert(!traffic().textContent.includes("UTC 今日"),"historical month claims current day");
+  const days=new Date(Date.UTC(new Date().getUTCFullYear()-1,2,0)).getUTCDate();
+  [...traffic().querySelectorAll('button')].find(button => button.textContent === '流量明细').click();
+  const historyDialog = document.querySelector('dialog[open]');
+  assert(historyDialog.textContent.includes(`· ${days} 天`), "historical average uses incorrect day count");
+  assert(!historyDialog.textContent.includes('UTC 今日'), 'historical month claims current day');
+  historyDialog.close();
   assert(traffic().querySelector('svg [d]')&&traffic().querySelector("svg").textContent.includes(`02-${days}`),"February axis lost final day");
   assertLayout();
   if(mode==="dashboard"){

@@ -408,7 +408,15 @@ window.fetch = async (input, options = {}) => {
   }
   if (method === "GET" && path === "/agent-access") return json({ isolated: false, revision: 1, shares: [] });
   if (mode.startsWith("traffic-layout") || mode.startsWith("motion")) {
-    if (path === "/traffic-usage") return json({days:testAPI.trafficDays || []});
+    if (path === "/traffic-usage") {
+      const month = url.searchParams.get('month') || new Date().toISOString().slice(0,7);
+      const policy = url.searchParams.get('policy_id'), agent = url.searchParams.get('agent_id');
+      const days = testAPI.trafficDays || (testAPI.trafficPolicies || []).map(item => ({
+        agent_id:item.agent_id, policy_id:item.id, day:month + '-01',
+        received_bytes:item.received_bytes || 0, sent_bytes:item.sent_bytes || 0, used_bytes:item.used_bytes || 0,
+      }));
+      return json({month, timezone:'UTC', days:days.filter(day => (!policy || !day.policy_id || day.policy_id === policy) && (!agent || !day.agent_id || day.agent_id === agent))});
+    }
     if (path === "/traffic-policies") {
       const policies = (testAPI.trafficPolicies || []).map(policy => ({ deployment_confirmed: true, is_current_user: true, ...policy }));
       return json(url.searchParams.get('view') === 'page' ? { policies, agents: testAPI.agents.map(agent => ({id:agent.id,name:agent.name,region_code:agent.labels?.region_code || agent.region_code || '',status:agent.status,can_manage:agent.can_manage,capabilities:agent.capabilities})) } : policies);

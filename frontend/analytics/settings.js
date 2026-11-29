@@ -1,6 +1,7 @@
 import { allEngines as engineIDs, panelSettingOptions } from "../modules/runtime-defaults.js";
 import { readRegion, loadingTable } from "./loading.js";
-import { userPermissions } from "../modules/user-model.js";
+import { panelNavigation } from "./panel-layout.js";
+import { settingsProxyPanel } from "./proxy-ingresses.js";
 import { node, button, actions, stack, grid, section, table, badge, field, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
 import { date } from "./operations.js";
 import { siteBrandingSettings } from "./site-branding.js";
@@ -160,7 +161,39 @@ export async function settingsPage(ctx) {
   } });
   const extra = stack(section("部署状态", node('div', { className: 'a-card-body' }, stack(deploymentRead.element, deploymentTable, updateResult, actions(check)))));
   if (writable) extra.append(section("API", node("div", { className: "a-card-body" }, link("管理 API Key", "#api"))));
-  ctx.onRefresh(() => Promise.all([settingsRead.load(), deploymentRead.load(), branding?.refresh()]));
+  const proxy = ctx.can("agents.read") ? settingsProxyPanel(ctx) : null;
+  const tabs = [["basics", "基础与品牌"], ["agents", "Agent 与心跳"], ["retention", "日志与保留策略"]];
+  if (proxy) tabs.push(["proxies", "代理入口"]);
+  const groups = {
+    basics: [content[0], content[6], branding?.element, extra].filter(Boolean),
+    agents: [content[1], content[2], content[3]],
+    retention: [content[4], content[5]],
+    proxies: proxy ? [proxy.element] : [],
+  };
+  let selected = "basics", touched = false;
+  const nav = panelNavigation("设置分区", tabs, id => {
+    touched = true; ctx.preferences?.patch("settings", { tab: id }); select(id);
+  });
+  function select(id) {
+    selected = id; nav.select(id);
+    for (const [group, parts] of Object.entries(groups))
+      for (const part of parts) part.hidden = group !== id;
+    if (id === "proxies") void proxy?.load();
+  }
+  const workspace = node("div", { className: "a-panel-split" }, nav.element,
+    stack(settingsRead.element, form, refreshState, branding?.element, extra, proxy?.element));
+  // Reveal invalid fields before the form's validator moves keyboard focus.
+  workspace.addEventListener("invalid", event => {
+    const target = Object.entries(groups).find(([,parts]) => parts.some(part => part.contains(event.target)));
+    if (target) select(target[0]);
+  }, true);
+  select(selected);
+  void ctx.preferences?.ready().then(() => {
+    if (!ctx.current() || touched) return;
+    const saved = ctx.preferences.get("settings").tab;
+    if (saved && tabs.some(([id]) => id === saved)) select(saved);
+  });
+  ctx.onRefresh(() => Promise.all([settingsRead.load(), deploymentRead.load(), branding?.refresh(), selected === "proxies" && proxy?.load()]));
   void settingsRead.load(); void deploymentRead.load();
-  return stack(branding?.element, settingsRead.element, form, refreshState, extra);
+  return workspace;
 }

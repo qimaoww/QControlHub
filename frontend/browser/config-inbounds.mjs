@@ -26,9 +26,9 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
     const hasMenu = await run(`[...${target}.querySelectorAll('button')].some(button => button.textContent === '更多')`);
     if (!hasMenu) return [];
     await click('更多', target);
-    const labels = await run(`[...${dialog}.querySelectorAll('.a-config-row-menu button')].map(button => button.textContent)`);
-    await dismiss();
-    await until("!document.querySelector('dialog[open]')");
+    const labels = await run(`[...document.querySelectorAll('.a-action-menu:popover-open button')].map(button => button.textContent)`);
+    await run("document.querySelector('.a-action-menu:popover-open').hidePopover()");
+    await until("!document.querySelector('.a-action-menu:popover-open')");
     return labels;
   }
   const names = `${rows}.map(row=>row.cells[2].textContent).join('/')`;
@@ -180,6 +180,38 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   record(`${mode}: real workspace rows, quoted port, source cancel/save/reclassify, isolated edit, empty/error recovery and draft-preserving conflict; Chromium DPR 1, CSS ${viewports.map(size=>size.join('x')).join(', ')}`);
 }
 
+async function testGroupedProtocolPicker() {
+  const cases = [
+    ['mihomo',12,{VLESS:6,Snell:6}], ['xray',8,{VLESS:9}],
+    ['sing-box',10,{VLESS:6,VMess:8,Trojan:4,Shadowsocks:2}], ['ss-rust',1,{Shadowsocks:2}],
+  ];
+  for (const [engine,count,groups] of cases) {
+    const test = await fixture(engine);
+    try {
+      test.click('add'); await ready();
+      const form = editor();
+      const families = [...form.querySelectorAll('[data-family]')];
+      assert(families.length===count, engine+' family count');
+      for (const family of families) {
+        family.click();
+        const name = family.dataset.family, panel = form.querySelector('.a-protocol-presets');
+        const size = groups[name] || 1;
+        assert(panel.children.length===size && panel.parentElement.hidden===(size===1),engine+'/'+name+' presets');
+        const first = panel.firstElementChild, last = panel.lastElementChild;
+        if (size>1) {
+          first.focus(); first.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));
+          assert(document.activeElement===last,engine+'/'+name+' keyboard focus'); last.click();
+        }
+        await waitFor(()=>form.dataset.configReady==='true',engine+'/'+name+' draft did not load');
+        assert(form.elements.protocol.value===last.dataset.preset,engine+'/'+name+' canonical form selection');
+        const docs = form.closest('dialog').querySelector('.a-core-docs');
+        assert(docs.href.startsWith('https://') && !docs.hidden,engine+'/'+name+' documentation link');
+      }
+      assert(test.writes.length===0,'choosing presets must not deploy');
+    } finally { test.dispose(); }
+  }
+}
+
 export async function testConfigInboundsRuntime(preview = false) {
   if (preview) {
     const params = new URLSearchParams(location.search);
@@ -196,6 +228,7 @@ export async function testConfigInboundsRuntime(preview = false) {
     if (params.has('modify')) { window.inboundFixture.select(sourceOnly?'manual':'second'); window.inboundFixture.click('modify'); }
     return;
   }
+  await testGroupedProtocolPicker();
   await testSourceOnlyProjection();
   await testUDP443Options();
   await testCopyInboundConnections();

@@ -44,8 +44,12 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('node1').value,key(nodes[0]),'排序重置节点选择');
     assert.equal(control('address1').value,address,'排序重置地址');
     assert.equal(document.activeElement,control('node1'),'排序丢失焦点');
+    const resultEndpoint = index => host.querySelector('[data-measurement-result="record-0"] .a-tools-endpoints')?.children[index];
+    await waitFor(() => resultEndpoint(1), '地区慢请求阻塞诊断回执');
+    assert.ok(!resultEndpoint(0).querySelector('[data-region-code]'), '地区清单到达前回执显示无依据的旗帜');
     releaseRegions();
     await waitFor(()=>code(1)==='HK' && code(2)==='TW','两端已选旗帜未更新');
+    await waitFor(()=>resultEndpoint(0)?.querySelector('[data-region-code="HK"]') && resultEndpoint(1)?.querySelector('[data-region-code="TW"]'), '地区清单到达后回执两端未更新');
     assert.equal([...control('grant_node').options].slice(1).map(option=>option.value).join(','),'host-b,host-a','授权节点未排序或包含无管理权限节点');
     assert.ok(control('node2').querySelector('selectedcontent img[src$="/cn"]'),'未复用台湾旗帜规则');
     assert.equal(control('address1').value,address,'地区更新重置地址');
@@ -75,6 +79,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('address1').value,address,'刷新重置参数');
     assert.equal(control('measurement').value,'record-1','刷新重置历史记录选择');
     assert.ok(control('measurement').querySelector('selectedcontent [data-region-code="US"]'),'地区刷新未更新已选记录旗帜');
+    assert.ok(host.querySelector('[data-measurement-result="record-1"] .a-tools-endpoints [data-region-code="US"]'),'地区刷新未更新已显示回执');
     order = ['host-a','host-b'];await refresh();
     assert.equal(control('node1').options[1].value,key(nodes[0]),'节点数据未变时未刷新保存顺序');
     assert.equal(control('grant_node').options[1].value,'host-a','授权节点未随保存顺序更新');

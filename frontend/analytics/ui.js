@@ -183,11 +183,12 @@ export function autoFilter(ctx, fields, load, resetValues = {}) {
 }
 export const notice = (message, tone = "error") => node("p", { className: `a-notice ${tone}`, role: tone === "error" ? "alert" : "status" }, message);
 
-export function table(columns, rows, { emptyText, paginate = 12, label = "记录", rowKey, afterRow, motion = true, columnWidths, loading = false } = {}) {
-  const body = node("tbody");
+export function table(columns, rows, { emptyText, paginate = 12, label = "记录", rowKey, afterRow, motion = true, columnWidths, loading = false, portList = false } = {}) {
+  const groupRole = portList ? "rowgroup" : undefined;
+  const body = node("tbody", {role:groupRole});
   const scroll = node("div", { className: "a-table-scroll", tabindex: "0", role: "region", "aria-label": label },
-    node("table", {}, columnWidths && node("colgroup", {}, columnWidths.map(width => node("col", { width }))),
-      node("thead", {}, node("tr", {}, columns.map(title => node("th", { scope: "col", "data-column": title }, title)))), body));
+    node("table", {role:portList && "table"}, columnWidths && node("colgroup", {}, columnWidths.map(width => node("col", { width }))),
+      node("thead", {role:groupRole}, node("tr", {role:portList && "row"}, columns.map(title => node("th", { scope: "col", "data-column": title, role:portList && "columnheader" }, title)))), body));
 
   if (columns.length === 2) scroll.classList.add("a-table-pairs");
   const previous = button("上一页", () => show(page - 1));
@@ -201,17 +202,18 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
     const start = (page - 1) * size;
     const rendered = rows.slice(start, page * size).flatMap((row, index) => {
       const cells = typeof row === "function" ? row() : row;
-      const attrs = rowKey ? { "data-refresh-key": rowKey(row, start + index) } : {};
+      const attrs = {role:portList && "row", "data-refresh-key":rowKey?.(row, start + index)};
       let column = 0;
       const record = node("tr", attrs, cells.map(cell => {
         const td = cell instanceof HTMLTableCellElement ? cell : node("td", {}, cell ?? "—");
         td.dataset.column = columns[column];
+        if (portList) { td.setAttribute("role","cell"); td.dataset.label = columns[column]; }
         column += td.colSpan;
         return td;
       }));
       return [record, afterRow?.(row)];
     });
-    patch(body, node("tbody", {}, rendered));
+    patch(body, node("tbody", {role:groupRole}, rendered));
     const summary = `共 ${rows.length} 条 · 第 ${page} / ${last} 页`;
     if (count.textContent !== summary) count.textContent = summary;
     previous.disabled = page === 1;
@@ -224,10 +226,10 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
   scroll.hidden = !rows.length && !loading;
   const pagination = node("div", { className: "a-pagination" }, count, actions(previous, next));
   pagination.hidden = last <= 1;
-  const result = node("div", {}, noRows, scroll, pagination);
+  const result = node("div", {className:portList ? "a-port-list" : undefined}, noRows, scroll, pagination);
   if (loading) result.dataset.readingTable = '';
   result.setReadError = () => { noRows.textContent = '尚未读取到数据'; noRows.hidden = rows.length > 0; scroll.hidden = false; };
-  result.tableState = { signature: JSON.stringify([columns, paginate, label, columnWidths, emptyText]), rows, rowKey, afterRow };
+  result.tableState = { signature: JSON.stringify([columns, paginate, label, columnWidths, emptyText, portList]), rows, rowKey, afterRow };
   result.setLoading = value => { loading = value; if (value) result.dataset.readingTable = ''; else delete result.dataset.readingTable; noRows.textContent = loading ? '正在读取…' : emptyText || '暂无记录'; noRows.hidden = rows.length > 0; scroll.hidden = !rows.length && !loading; };
   result.updateRows = value => { rows = value; result.tableState.rows = value; if (!paginate) size = Math.max(1, rows.length); last = Math.max(1, Math.ceil(rows.length / size)); show(page, false); pagination.hidden = last <= 1; result.setLoading(false); };
   result.reconcileTable = fresh => {

@@ -1,3 +1,5 @@
+import { actionMenu } from './action-menu.js';
+import { summaryStrip } from "./summary-strip.js";
 import { apiDocsPage } from "./api-docs.js";
 import { loadingTable } from "./loading.js";
 import { userPermissions } from "../modules/user-model.js";
@@ -7,6 +9,11 @@ import { patch } from "./live-dom.js";
 
 function apiKeysPanel(ctx) {
   let resource = { items: [], read_permissions: [], permissions: [] }, sequence = 0, scopeView = null;
+  let statusFilter = "", touched = false;
+  const stats = summaryStrip([["", "API 密钥"], ["active", "生效中"], ["revoked", "已吊销"]], status => {
+    touched = true; statusFilter = status; ctx.preferences?.patch("api", { status });
+    if (!create.disabled) draw(); else stats.update({}, statusFilter);
+  });
   const results = node("div", {}, loadingTable(["名称", "前缀", "状态", "授权范围", "到期时间", "最近使用", "操作"], "API Key"));
   const feedback = notice("正在读取 API Key…", "");
   const create = button("创建 Key", () => edit(), { tone: "primary", disabled: true });
@@ -29,7 +36,7 @@ function apiKeysPanel(ctx) {
       if (!ctx.current() || request !== sequence || error.name === "AbortError") return;
       feedback.textContent = `无法读取 API Key：${error.message}`; recovery.hidden = false;
       results.firstElementChild?.setReadError?.();
-      if (error.status === 401 || error.status === 403) { scopeView?.box.close(); results.replaceChildren(); results.hidden = true; resource = { items: [], read_permissions: [], permissions: [] }; create.disabled = true; }
+      if (error.status === 401 || error.status === 403) { scopeView?.box.close(); results.replaceChildren(); results.hidden = true; resource = { items: [], read_permissions: [], permissions: [] }; create.disabled = true; stats.update({}, statusFilter); }
     } finally { if (request === sequence) results.removeAttribute("aria-busy"); }
   }
   const body = key => ({ name: key.name, permissions: key.permissions, ip_allowlist: key.ip_allowlist,
@@ -93,38 +100,48 @@ function apiKeysPanel(ctx) {
   }
   function draw() {
     results.hidden = false;
-    const items = list(resource.items);
+    const all = list(resource.items);
+    stats.update({ "": all.length, active: all.filter(item => item.status === "active").length, revoked: all.filter(item => item.status === "revoked").length }, statusFilter);
+    const items = all.filter(item => !statusFilter || item.status === statusFilter);
     const fresh = table(["名称", "前缀", "状态", "授权范围", "到期时间", "最近使用", "操作"], items.map(key => [
-      stack(key.name, muted(date(key.created_at))), `${key.prefix}…`, stack(actions(badge(({ active: "有效", expired: "已过期", disabled: "已停用", revoked: "已撤销" })[key.status] || key.status)), muted(key.mode === "read_write" ? "读写" : "只读")),
+      stack(key.name, muted(date(key.created_at))), `${key.prefix}…`, stack(actions(badge(({ active: "有效", expired: "已过期", disabled: "已停用", revoked: "已撤销" })[key.status] || key.status, key.status === "active" ? "ok" : key.status === "expired" ? "warn" : "")), muted(key.mode === "read_write" ? "读写" : "只读")),
       stack(button(`${list(key.permissions).length} 项权限`, () => showScope(key.id), { "aria-haspopup": "dialog" }),
         muted(list(key.ip_allowlist).length ? `${key.ip_allowlist.length} 个来源` : "来源 IP 不限制")),
       key.expires_at ? date(key.expires_at) : "永不过期", date(key.last_used_at),
       !key.revoked_at && actions(button("编辑授权", () => edit(key)),
+        actionMenu(`${key.name} 的密钥操作`, [
         button(key.disabled ? "启用" : "停用", event => void ctx.mutate(event.currentTarget, async () => {
           await ctx.api(`/settings/api-keys/${pathID(key.id)}`, { method: "PUT", body: { ...body(key), disabled: !key.disabled } });
           await load();
         })),
         button("撤销", async event => {
           const control = event.currentTarget;
-          if (!await ctx.confirm(`撤销“${key.name}”后无法恢复，确定撤销？`, "撤销 API Key") || !ctx.current()) return;
+          if (!await ctx.confirm(`撤销“${key.name}”后无法恢复，确定撤销？`, "撤销 API Key", { tone: "danger", facts: [["名称", key.name], ["密钥前缀", key.prefix], ["授权模式", key.mode === "read_write" ? "读写" : "只读"]] }) || !ctx.current()) return;
           await ctx.mutate(control, async () => {
             await ctx.api(`/settings/api-keys/${pathID(key.id)}`, { method: "DELETE" });
             await load();
           });
-        }, { tone: "danger" })),
+        }, { tone: "danger" })])),
     ]), { label: "API Key", rowKey: (_, index) => items[index].id });
     if (!results.firstElementChild?.reconcileTable?.(fresh)) results.replaceChildren(fresh);
     if (scopeView) {
-      const key = items.find(item => item.id === scopeView.id);
+      const key = all.find(item => item.id === scopeView.id);
       if (key) patch(scopeView.content, scopeContent(key));
       else scopeView.box.close();
     }
   }
   void load();
   ctx.onRefresh(load);
-  return stack(section("接入", node("div", { className: "a-card-body a-stack" },
-    code(`${location.origin}/api/v1`), code("Authorization: Bearer <QCH_API_KEY>"))),
-    section("API Key", stack(recovery, results), create));
+  void ctx.preferences?.ready().then(() => {
+    if (!ctx.current() || touched) return;
+    statusFilter = ctx.preferences.get("api").status || ""; if (!create.disabled) draw();
+  });
+  const example = `curl -H 'Authorization: Bearer <QCH_API_KEY>' '${location.origin}/api/v1/agents'`;
+  const copy = button("复制命令", event => void ctx.mutate(event.currentTarget, async () => {
+    await copyText(example); if (ctx.current()) ctx.announce("命令已复制");
+  }), { glyph: "copy" });
+  return stack(stats.element, section("API Key", stack(recovery, results), create),
+    section("OpenAPI 快速调用示例", node("div", { className: "a-card-body" }, code(example)), copy));
 }
 
 export function apiPage(ctx) {
@@ -159,5 +176,5 @@ export function apiPage(ctx) {
     const saved = ctx.preferences.get('api').tab;
     if (choices.some(([id]) => id === saved)) select(saved);
   });
-  return stack(actions(...controls), content);
+  return stack(node("div", { className: "a-segments", "aria-label": "API" }, controls), content);
 }

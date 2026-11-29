@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"net/http"
 
 	"github.com/qimaoww/qcontrolhub/internal/configschema"
@@ -49,6 +48,17 @@ type agentConfigWorkspaceResource struct {
 	PresentFields     map[string]bool                  `json:"present_fields"`
 }
 
+type workspaceRevision struct {
+	ID      string `json:"id"`
+	Version int    `json:"version"`
+}
+
+type workspaceDeploymentView struct {
+	Agent      core.Agent                       `json:"agent"`
+	Config     *workspaceRevision               `json:"config,omitempty"`
+	Deployment store.ConfigManagementDeployment `json:"deployment"`
+}
+
 type configMutationResult struct {
 	Config core.Config `json:"config"`
 	Task   core.Task   `json:"task"`
@@ -93,24 +103,19 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	snapshot := request.PathValue("snapshot")
+	compact := snapshot == "" && request.URL.Query().Get("view") == "deployment"
 	var agent core.Agent
 	var config core.Config
+	var deployment store.ConfigManagementDeployment
 	var policies []core.MainlandAccessPolicy
 	group, ctx := errgroup.WithContext(request.Context())
 	group.Go(func() error {
 		var err error
-		agent, err = s.store.GetAgent(ctx, request.PathValue("id"))
+		agent, config, deployment, err = s.store.ReadAgentConfigWorkspace(ctx, request.PathValue("id"), engine, !compact)
 		return err
 	})
-	group.Go(func() error {
-		var err error
-		config, err = s.store.AgentConfig(ctx, request.PathValue("id"), engine)
-		if errors.Is(err, store.ErrNotFound) {
-			return nil
-		}
-		return err
-	})
-	if engine == core.EngineShadowsocksRust {
+	if !compact && engine == core.EngineShadowsocksRust {
 		group.Go(func() error {
 			var err error
 			policies, err = s.store.ListMainlandAccessPolicies(ctx, request.PathValue("id"))
@@ -126,6 +131,14 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 		return
 	}
 	s.redactAgentMetrics(request, &agent)
+	if compact {
+		view := workspaceDeploymentView{Agent: agent, Deployment: deployment}
+		if config.ID != "" {
+			view.Config = &workspaceRevision{ID: config.ID, Version: config.Version}
+		}
+		writeJSON(w, http.StatusOK, view)
+		return
+	}
 	catalog, err := configschema.CatalogFor(engine)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -133,12 +146,11 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 	}
 	var result agentConfigWorkspaceResource
 	result = agentConfigWorkspaceResource{
-		Agent: agent, Catalog: catalog, Protocols: serverconfig.Protocols(engine),
+		Agent: agent, Deployment: deployment, Catalog: catalog, Protocols: serverconfig.Protocols(engine),
 		Inbounds: []serverconfig.Input{}, PresentFields: map[string]bool{},
 		InboundTargets: []configInboundTargetResource{}, InboundRows: []configInboundRowResource{},
 	}
-	if config.ID != "" || request.PathValue("snapshot") != "" {
-		snapshot := request.PathValue("snapshot")
+	if config.ID != "" || snapshot != "" {
 		previewChanged := false
 		if snapshot != "" {
 			var content string
@@ -162,11 +174,6 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 		}
 		if config.ID != "" {
 			result.Management, err = s.store.ConfigManagementState(request.Context(), config.ID, config.Version)
-			if err != nil {
-				writeStoreError(w, err)
-				return
-			}
-			result.Deployment, err = s.store.ConfigManagementDeployment(request.Context(), config.ID, config.Version)
 			if err != nil {
 				writeStoreError(w, err)
 				return
@@ -247,6 +254,9 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 		if err := s.describeInboundActions(request, agent, config, result.Inbounds, result.InboundRows, snapshot == ""); err != nil {
 			writeStoreError(w, err)
 			return
+		}
+		for i := range result.Inbounds {
+			result.Inbounds[i].RestoreRealityFormDefaults()
 		}
 		result.PresentFields, err = configschema.RootKeys(engine, config.Content)
 		if err != nil {

@@ -401,3 +401,57 @@ rules: ['MATCH,DIRECT']`
 		}
 	}
 }
+
+func TestWorkspaceDeploymentView(t *testing.T) {
+	db, ctx, _, owner, shared := newConfigScopeAPIFixture(t)
+	agent, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "deployment-view", core.EngineMihomo)
+	base := "/agents/" + agent.ID + "/configs/mihomo"
+	path := base + "/workspace?view=deployment"
+	var empty workspaceDeploymentView
+	owner.call("GET", path, nil, 200, &empty)
+	if empty.Config != nil || empty.Agent.ID != agent.ID {
+		t.Fatal("empty workspace acquired a configuration")
+	}
+	shared.call("GET", path, nil, 404, nil)
+	in := configScopeAPIConfig(t, 24001)
+	// Padding is valid source and makes a second copy of the editor content
+	// immediately visible in the byte count, without relying on network timing.
+	in.Content += "\n# " + strings.Repeat("workspace-source-padding", 4096)
+	var own core.Config
+	owner.call("PUT", base, in, 200, &own)
+	grantConfigScopeAPIAgent(t, ctx, db, agent, shared, 24002)
+	var other core.Config
+	shared.call("PUT", base, configScopeAPIConfig(t, 24002), 200, &other)
+	key, _ := testCreateBusinessKey(t, shared, []core.Permission{core.PermissionAgentConfigRead})
+	key.call("GET", "/agents", nil, 403, nil)
+	for _, tc := range []struct {
+		name   string
+		client configScopeAPIClient
+		want   core.Config
+	}{{"owner", owner, own}, {"shared", shared, other}, {"scoped-key", key, other}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var full agentConfigWorkspaceResource
+			editor := tc.client.call("GET", base+"/workspace", nil, 200, &full)
+			var view workspaceDeploymentView
+			body := tc.client.call("GET", path, nil, 200, &view)
+			if view.Config == nil || *view.Config != (workspaceRevision{ID: tc.want.ID, Version: tc.want.Version}) || view.Deployment != full.Deployment ||
+				view.Agent.ID != full.Agent.ID || !reflect.DeepEqual(view.Agent.SharedAllocation, full.Agent.SharedAllocation) {
+				t.Fatal("poll did not match the authorized editor revision, allocation and receipt")
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			var revision map[string]json.RawMessage
+			if err := json.Unmarshal(fields["config"], &revision); err != nil {
+				t.Fatal(err)
+			}
+			if len(fields) != 3 || len(revision) != 2 || len(body) >= len(editor) || strings.Contains(string(body), "workspace-source-padding") {
+				t.Fatal("status read included editor data")
+			}
+			t.Logf("editor %d bytes, deployment %d bytes", len(editor), len(body))
+		})
+	}
+	denied, _ := testCreateBusinessKey(t, shared, []core.Permission{core.PermissionAgentsRead})
+	denied.call("GET", path, nil, 403, nil)
+}

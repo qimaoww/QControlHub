@@ -70,7 +70,7 @@ export async function testArchiveEnginesRuntime(preview = false) {
     await waitFor(() => document.querySelector('[aria-label="配置档案"]'), "actual analytics archive did not load"); await settled();
   };
   const create = () => { button("新建配置").click(); return openDialog("新建配置"); };
-  const rowFor = name => [...document.querySelectorAll('[aria-label="配置档案"] tbody tr')].find(row => row.cells[0].textContent === name);
+  const rowFor = name => [...document.querySelectorAll('[aria-label="配置档案"] tbody tr')].find(row => row.querySelector('[data-column="配置档案名称"]')?.textContent === name);
   const reopen = name => { button("查看与编辑", rowFor(name)).click(); return openDialog(name); };
   const check = (form, engine, content = configDefaults[engine], dirty = false, valid = true) => {
     assert.equal(form.elements.engine.value, engine, "selected engine"); assert.equal(form.elements.content.value, content, `${engine} source`);

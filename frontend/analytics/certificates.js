@@ -1,3 +1,5 @@
+import { nodeName } from './node-region.js';
+import { summaryStrip } from './summary-strip.js';
 import { bindPreferenceFields } from "./preferences.js";
 import { readRegion, loadingTable, dialogContext } from "./loading.js";
 import { patch } from "./live-dom.js";
@@ -12,7 +14,31 @@ const sourceName = value => ({ acme: "ACME", import: "导入", "self-signed": "�
 export async function certificatesPage(ctx) {
   let resource = { items: [] }, loaded = false;
   const results = node("div", {}, loadingTable(["名称 / 域名", "来源", "归属", "状态", "到期时间", "操作"], "证书"));
-  const search = field("搜索证书", "search", "", { type: "search", placeholder: "名称或域名" });
+  const search = field("搜索证书", "search", "", { type: "search", placeholder: "证书名称、域名、来源或节点" });
+  const nameFor = (id,name) => id || name ? nodeName(ctx, {id:id || '',name:name || id,...(!id?{region_code:''}:{})}) : '—';
+  let selectedStatus = 'all', expanded = '', bindingRead = 0, bindingRows = null, bindingError = '';
+  const stats = summaryStrip([['all','全部证书'],['valid','有效'],['expiring','30 天内到期'],['failed','签发失败']], status => { selectedStatus=status; draw(); });
+  function classify(cert) {
+    if (cert.status === 'failed') return 'failed';
+    const expiry = Date.parse(cert.not_after);
+    if (cert.status === 'revoked' || !Number.isFinite(expiry) || expiry <= Date.now()) return '';
+    return expiry - Date.now() <= 30*86400_000 ? 'expiring' : 'valid';
+  }
+  async function expandBindings(id) {
+    expanded = expanded === id ? '' : id;
+    const sequence = ++bindingRead;
+    bindingRows = null; bindingError = ''; draw();
+    if (!expanded) return;
+    try {
+      const detail = await ctx.api('/certificates/'+pathID(id));
+      if (!ctx.current() || bindingRead !== sequence) return;
+      bindingRows = list(detail.bindings);
+    } catch (error) {
+      if (!ctx.current() || bindingRead !== sequence) return;
+      bindingError = error.message;
+    }
+    draw();
+  }
   let modalRead = 0, accountManager;
   let listRead = 0;
   async function reload() { const request = ++listRead; const value = await ctx.api("/certificates"); if (ctx.current() && request === listRead) { resource = value; loaded = true; draw(); syncCreate(); } }
@@ -34,8 +60,8 @@ export async function certificatesPage(ctx) {
     let accounts = [], nodes = [], accountsReady = source !== 'acme', nodesReady = source !== 'acme';
     const method = field("认证方式", "method", "dns-api", { options: [["dns-api", "DNS API"], ["dns-manual", "手工 DNS"], ["http-01", "HTTP-01"]] });
     const dns = field("DNS 账号", "dns_account_id", "", { options: [["", "选择 DNS 账号"], ...accounts.filter(account => account.kind === "dns").map(account => [account.id, account.name])] });
-    const host = field("认证节点", "agent_id", "", { options: [["", "选择节点"], ...nodes.map(agent => [agent.id, `${agent.name}${agent.available ? "" : " · 暂不可用"}`])] });
-    const autoRenew = field("自动续期", "auto_renew", false, { type: "checkbox" });
+    const host = field("认证节点", "agent_id", "", { options: [["", "选择节点"], ...nodes.map(agent => [agent.id, node("span", {}, nodeName(ctx,agent), agent.available ? "" : " · 暂不可用")])] });
+    const autoRenew = field("自动续期", "auto_renew", false, { type: "checkbox", role:"switch" });
     const accountField = field('ACME 账号', 'account_id', '', { required: true, options: [['', '正在读取账号…']], disabled: true });
     const methodInput = method.querySelector("select");
     const syncReady = () => {
@@ -91,7 +117,7 @@ export async function certificatesPage(ctx) {
     syncReady();
     if (source === 'acme') {
       const local = dialogContext(ctx, box);
-      const fill = (root, options, placeholder) => { const input = root.querySelector('select'), value = input.value; input.replaceChildren(input.querySelector('button'), node('option', { value: '' }, placeholder), ...options.map(item => node('option', { value: item.id }, item.name))); input.value = options.some(item => item.id === value) ? value : ''; };
+      const fill = (root, options, placeholder) => { const input = root.querySelector('select'), value = input.value; input.replaceChildren(input.querySelector('button'), node('option', { value: '' }, placeholder), ...options.map(item => node('option', { value: item.id }, nodeName(ctx,item)))); input.value = options.some(item => item.id === value) ? value : ''; };
       const accountRead = readRegion(local, '证书账号', signal => local.api('/certificate-accounts', { signal }), value => {
         accounts = list(value); accountsReady = true;
         fill(accountField, accounts.filter(item => item.kind === 'acme'), '选择 ACME 账号');
@@ -134,7 +160,7 @@ export async function certificatesPage(ctx) {
       const owned = certificate.owned;
       const control = (label, suffix, method, body, confirmText) => button(label, async event => {
         const button = event.currentTarget;
-        if (confirmText && !await ctx.confirm(confirmText, label)) return;
+        if (confirmText && !await ctx.confirm(confirmText, label, {tone:method==='DELETE'?'danger':undefined,facts:[['证书',certificate.name],['域名',list(certificate.domains).join(' · ')]]})) return;
         if (!ctx.current() || !box.open) return;
         await run(button, async () => {
           const controls = [...box.querySelectorAll('[data-certificate-action]')].filter(control => control !== button);
@@ -183,7 +209,7 @@ export async function certificatesPage(ctx) {
         owned && !["succeeded", "failed", "canceled"].includes(order.status) && control("取消订单", `/orders/${pathID(order.id)}`, "DELETE", undefined, "取消此签发订单？")),
       ]), { label: "签发订单" }), ...list(data.orders).filter(order => order.status === "waiting_dns").map(challengeDetails)));
       const bindings = section("部署绑定", table(["节点", "配置", "用户", "内核", "状态", "保存时间"], list(data.bindings).map(binding => [
-        binding.agent_name || binding.agent_id, binding.config_name || binding.config_id, binding.username || "管理员",
+        nameFor(binding.agent_id,binding.agent_name), binding.config_name || binding.config_id, binding.username || "管理员",
         binding.engine, certStatus(binding.status), date(binding.saved_at),
       ]), { label: "证书绑定" }));
       const shares = owned && section("证书使用授权", stack(
@@ -206,7 +232,7 @@ export async function certificatesPage(ctx) {
           ["保存时间", date(certificate.saved_at || certificate.created_at)], ["指纹", certificate.fingerprint || "—"]]),
         notice(certificate.error ? certificateOrderDiagnostic(certificate.error) : ''), tools,
         ["caddy", "node"].includes(certificate.source) && section('来源与证书同步', table(['项目', '内容'], [
-          ['来源节点', certificate.source_agent || '—'],
+          ['来源节点', nameFor(certificate.agent_id,certificate.source_agent)],
           ['续期管理方', certificate.source === 'node' ? '原有方式续期' : 'Caddy 自动续期'],
           ['同步状态', certStatus(certificate.sync_status)],
           ['最近成功同步', date(certificate.last_synced)],
@@ -258,22 +284,22 @@ export async function certificatesPage(ctx) {
         actions(account.kind === 'dns' && button('检查连接', event => void run(event.currentTarget, async () => { await local.api(`/certificate-accounts/${pathID(account.id)}/check`, { method: 'POST' }); ctx.announce('DNS 读取连接正常'); })),
           account.kind === 'dns' && button('更新凭据', () => accountForm('dns', account)), button('删除', async event => {
             const control = event.currentTarget;
-            if (!await ctx.confirm(`删除账号“${account.name}”？`, '删除证书账号') || !local.current()) return;
+            if (!await ctx.confirm(`删除账号“${account.name}”？`, '删除证书账号', {tone:'danger',facts:[['账号',account.name],['类型',account.kind]]}) || !local.current()) return;
             await run(control, async () => { await local.api(`/certificate-accounts/${pathID(account.id)}`, { method: 'DELETE' }); await accountRead.load(); });
           }, { tone: 'danger' }))]));
     }, { view:accountRows, clear: () => accountRows.updateRows([]) });
     let grants = [];
-    const drawGrants = () => grantRows.updateRows(grants.map(grant => [nodes.find(item => item.id === grant.agent_id)?.name || grant.agent_id, grant.username, grant.domain,
+    const drawGrants = () => grantRows.updateRows(grants.map(grant => [nameFor(grant.agent_id,nodes.find(item=>item.id===grant.agent_id)?.name), grant.username, grant.domain,
       button('撤销', async event => {
         const control = event.currentTarget;
-        if (!await ctx.confirm('撤销此域名的 HTTP-01 认证权限？', '撤销授权') || !local.current()) return;
+        if (!await ctx.confirm('撤销此域名的 HTTP-01 认证权限？', '撤销授权', {tone:'danger',facts:[['节点',nameFor(grant.agent_id,nodes.find(item=>item.id===grant.agent_id)?.name)],['域名',grant.domain],['用户',grant.username]]}) || !local.current()) return;
         await run(control, async () => { await local.api('/certificate-http-grants', { method: 'DELETE', body: grant }); await grantRead.load(); });
       }, { tone: 'danger' })]));
     const grantRead = readRegion(local, 'HTTP-01 授权', signal => local.api('/certificate-http-grants', { signal }), value => { grants = list(value); drawGrants(); }, { view:grantRows, clear() { grants = []; drawGrants(); } });
     const nodeRead = readRegion(local, '认证节点', signal => local.api('/certificate-http-nodes', { signal }), value => {
       nodes = list(value); nodesReady = true;
       const input = target.querySelector('select'), selected = input.value;
-      input.replaceChildren(input.querySelector('button'), node('option', { value: '' }, '选择节点'), ...nodes.filter(item => item.owned).map(item => node('option', { value: item.id }, item.name)));
+      input.replaceChildren(input.querySelector('button'), node('option', { value: '' }, '选择节点'), ...nodes.filter(item => item.owned).map(item => node('option', { value: item.id }, nodeName(ctx,item))));
       input.value = nodes.some(item => item.owned && item.id === selected) ? selected : ''; input.disabled = submit.disabled = false;
       if (grantRead.ready) drawGrants();
     }, { clear() { nodes = []; nodesReady = false; target.querySelector('select').disabled = submit.disabled = true; } });
@@ -343,14 +369,14 @@ export async function certificatesPage(ctx) {
     const sourceRead = readRegion(local, '节点证书来源', signal => local.api('/certificate-managed-sources', { signal }), value => {
       const sourceItems = list(value);
     records.updateRows(sourceItems.map(source => [
-      source.agent_name || source.agent_id, source.domain, source.engine, certStatus(source.status), date(source.last_synced),
+      nameFor(source.agent_id,source.agent_name), source.domain, source.engine, certStatus(source.status), date(source.last_synced),
       actions(source.certificate_id && button('查看证书', event => void readOnly(event.currentTarget, () => detail(source.certificate_id)), { 'data-certificate-detail': source.certificate_id }),
         source.status === 'unsupported' && muted('升级节点 Agent 后重试'),
         source.error && notice(source.error),
         ...(source.status === 'available' ? ['enroll'] : ['unsupported','deleted'].includes(source.status) ? [] : [source.status === 'paused' || source.status === 'detached' ? 'resume' : 'pause', 'detach']).map(action => button(({ enroll: "接入", detach: "解除关联", resume: "恢复同步", pause: "暂停同步" })[action], async event => {
         const control = event.currentTarget;
         const message = action === "detach" ? "停止自动导入和同步？现有证书与绑定保留。" : "接入后同步节点证书，原有 TLS 配置保持不变，确定继续？";
-        if (!await ctx.confirm(message, "更新证书来源") || !ctx.current()) return;
+        if (!await ctx.confirm(message, "更新证书来源", {tone:action==="detach"?"danger":undefined,facts:[["节点",nameFor(source.agent_id,source.agent_name)],["域名",source.domain]]}) || !ctx.current()) return;
         await run(control, async () => {
           await ctx.api(`/certificate-managed-sources/${pathID(source.id)}`, { method: "PUT", body: { action } });
           await Promise.all([reload(), sourceRead.load()]);
@@ -363,18 +389,33 @@ export async function certificatesPage(ctx) {
   function draw() {
     if (!loaded) return;
     const q = search.querySelector("input").value.toLowerCase();
-    patch(results, node("div", {}, table(["名称 / 域名", "来源", "归属", "状态", "到期时间", "操作"], list(resource.items).filter(cert =>
-      [cert.name, ...(cert.domains || [])].join(" ").toLowerCase().includes(q)).map(cert => [
-      stack(node("strong", {}, cert.name), muted(cert.domains.join(" · "))),
-      sourceName(cert.source), cert.owned ? "自有" : "共享授权", certStatus(cert.status), date(cert.not_after),
-      button("详情", event => void readOnly(event.currentTarget, () => detail(cert.id)), { "data-certificate-detail": cert.id }),
-    ]), { label: "证书" })));
+    const scope = list(resource.items).filter(cert => [cert.name, cert.source_agent, cert.agent_name, sourceName(cert.source), ...(cert.domains || [])].join(' ').toLowerCase().includes(q));
+    stats.update({all:scope.length,...Object.fromEntries(['valid','expiring','failed'].map(state=>[state,scope.filter(item=>classify(item)===state).length]))},selectedStatus);
+    const visible = scope.filter(cert => selectedStatus === 'all' || classify(cert) === selectedStatus);
+    const records = visible.map(cert => {
+      const row = [stack(node('strong',{},cert.name), muted((cert.domains || []).join(' · '))),
+        nameFor(cert.agent_id,cert.agent_name || cert.source_agent), sourceName(cert.source), cert.owned?'自有':'共享授权', certStatus(cert.status), date(cert.not_after),
+        actions(button('部署绑定',()=>void expandBindings(cert.id),{'aria-expanded':String(expanded===cert.id)}),
+        button('详情',event=>void readOnly(event.currentTarget,()=>detail(cert.id)),{'data-certificate-detail':cert.id}))];
+      row.id = cert.id;
+      return row;
+    });
+    patch(results,node('div',{},table(['名称 / 域名','来源节点','签发方式','归属','状态','到期时间','操作'],records,{
+      label:'证书', rowKey:row=>row.id, afterRow:row=>{
+        if (row.id !== expanded) return null;
+        const body = bindingError ? actions(notice(bindingError),button('重试',()=>{expanded='';void expandBindings(row.id);}))
+          : bindingRows ? table(['部署节点','配置','内核','状态'],bindingRows.map(item=>[
+            nameFor(item.agent_id,item.agent_name),item.config_name || item.config_id,item.engine,certStatus(item.status),
+          ]),{label:'部署绑定',emptyText:'暂无部署绑定'}) : muted('正在读取部署绑定…');
+        return node('tr',{className:'a-expanded-detail','data-refresh-key':row.id+'-bindings'},node('td',{colspan:7},body));
+      },
+    })));
   }
   const initialRead = readRegion(ctx, '证书', reload, () => {}, { view:results, clear() { resource = { items: [] }; loaded = true; draw(); syncCreate(); } });
   void initialRead.load(); ctx.onRefresh(initialRead.load);
   bindPreferenceFields(ctx, "certificates", [search], { restore: draw });
   search.querySelector("input").addEventListener("input", draw);
-  const content = stack(filterbar(search, actions(
+  const content = stack(stats.element, filterbar(search, actions(
       button("账号与认证授权", event => void readOnly(event.currentTarget, accounts), { "data-certificate-accounts-open": "" }),
       button("节点证书来源", event => void readOnly(event.currentTarget, sources), { "data-certificate-sources-open": "" }),
       ...["acme", "import", "self-signed"].map(source => button(source === "acme" ? "申请证书" : source === "import" ? "导入证书" : "自签证书",

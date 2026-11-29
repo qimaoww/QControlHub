@@ -14,6 +14,7 @@ import { createPermissionChecker } from "../modules/permissions.js";
 import { routeForHash } from "../modules/routes.js";
 import { createSessionWatch } from "../modules/session-watch.js";
 import { node, icon, button, actions, stack, section, notice, empty, field, formData, openDialog, code, copyText } from "./ui.js";
+import { bindResourcePickers } from "./resource-picker.js";
 import { createNotifications } from "./notifications.js";
 import { createRouteModuleLoader } from "../modules/route-loader.js";
 import { createRouteWarmup } from "../modules/route-warmup.js";
@@ -73,6 +74,7 @@ export function startAnalytics({ app, session }) {
   setStorageAccount(session);
   const can = createPermissionChecker(state);
   const lifetime = new AbortController();
+  bindResourcePickers(lifetime.signal);
   let sessionAbort = new AbortController();
   const stopSessionRequests = () => { sessionAbort.abort(); sessionAbort = new AbortController(); };
   const warmup = createRouteWarmup(routeModules, { moduleName: pageModuleName, signal: lifetime.signal });
@@ -93,6 +95,8 @@ export function startAnalytics({ app, session }) {
         isCurrent: () => state.session === bound && !lifetime.signal.aborted,
         report: message => announce(message, "error"),
       });
+      const ownPreferences = preferences;
+      ownPreferences.subscribe(() => presentation.setEnabled(ownPreferences.get("themes").motion !== false));
     }
     return preferences;
   }
@@ -145,6 +149,7 @@ export function startAnalytics({ app, session }) {
     setStorageAccount(state.session);
     state.data = {};
     applyAppearance();
+    presentation.setEnabled(true);
     dirty = false;
     shellTitle = null;
     void render();
@@ -201,6 +206,12 @@ export function startAnalytics({ app, session }) {
     const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""} ${surface}`.trim(), "aria-labelledby": heading.id },
       node("div", { className: "a-dialog-head" }, glyph && icon(glyph), subject ? stack(heading,subject) : heading, closeButton),
       node("div", { className: "a-dialog-body" }, content));
+    if (route !== "node-settings" && content.tagName === "FORM") queueMicrotask(() => {
+      const footer = content.lastElementChild;
+      if (box.open && footer?.matches(".a-actions") && ![...footer.querySelectorAll("button")].some(b => /^(取消|关闭|返回)$/.test(b.textContent.trim()))) {
+        footer.prepend(button("取消", () => closeButton.click(), {className:"a-form-cancel"}));
+      }
+    });
     if (box.classList.contains('a-node-sheet')) {
       // Scroll a normal block. Chromium can position a fieldset's last control
       // under the footer when its anonymous content box is the scroll owner.
@@ -227,10 +238,20 @@ export function startAnalytics({ app, session }) {
   }
   async function confirm(message, label = "确认", options) {
     return new Promise(resolve => {
-      const box = dialog(options?.title || label, stack(message instanceof Node ? message : node("p", {}, message), actions(
+      const inWorkspace = route !== "node-settings";
+      const danger = options?.tone === "danger";
+      const facts = [...(options?.facts || [])];
+      if (inWorkspace && options?.subject && !facts.some(([key]) => key === "目标节点")) facts.unshift(["目标节点", options.subject]);
+      const body = message instanceof Node ? message : node("p", {}, message);
+      const details = inWorkspace && (facts.length || danger && typeof message === "string")
+        ? node("dl", {className:"a-confirm-facts"}, [...facts, ["影响说明",body]].map(([key,value]) =>
+          node("div", {}, node("dt", {}, key), node("dd", {}, value))))
+        : body;
+      const box = dialog(options?.title || label, stack(details, actions(
         button("取消", () => box.close(), { autofocus: true }),
         button(label, () => { resolve(true); box.close(); }, { tone: options?.tone || "primary" }),
-      )), options);
+      )), inWorkspace ? {...options, subject:facts.length ? null : options?.subject,
+        glyph:danger ? "shield" : options?.glyph, surface:[options?.surface,"a-workspace-confirm",danger && "a-danger-confirm"].filter(Boolean).join(" ")} : options);
       box.addEventListener("close", () => resolve(false), { once: true });
     });
   }
@@ -253,6 +274,23 @@ export function startAnalytics({ app, session }) {
       if (control?.isConnected) { control.disabled = disabled; control.removeAttribute("aria-busy"); control.dispatchEvent(new Event("mutationend")); }
     }
   }
+  function showFieldError(control, message) {
+    const field = control.closest?.(".a-field");
+    if (!field || !control.id || route === "node-settings" || control.hasAttribute("aria-errormessage") && !field.querySelector(".a-field-error")) return false;
+    let error = field.querySelector(".a-field-error");
+    if (!error) {
+      error = node("span", {id:control.id+"-error", className:"a-field-error", role:"alert"});
+      field.append(error);
+      const clear = () => {
+        error.remove(); control.removeAttribute("aria-invalid"); control.removeAttribute("aria-errormessage");
+        control.removeEventListener("input",clear); control.removeEventListener("change",clear);
+      };
+      control.addEventListener("input",clear); control.addEventListener("change",clear);
+    }
+    control.setAttribute("aria-errormessage",error.id); control.setAttribute("aria-invalid","true");
+    error.textContent = message;
+    return true;
+  }
   function form(fields, label, save) {
     const formSession = state.session, formEpoch = routeEpoch;
     const feedback = notice("");
@@ -268,13 +306,17 @@ export function startAnalytics({ app, session }) {
         void recordFailure(Object.assign(new Error(`${first.labels?.[0]?.textContent || first.name}：${first.validationMessage}`),{field:first.name}),label,"form_validation");
         first.focus();
         const inline = document.getElementById(first.getAttribute("aria-errormessage"));
-        feedback.textContent = inline?.matches(".a-validation") ? "" : first.validity.customError ? first.validationMessage : first.validity.valueMissing ? "请填写此项。" : "请检查此项的格式或取值范围。";
+        const message = first.validity.customError ? first.validationMessage : first.validity.valueMissing ? "请填写此项。" : "请检查此项的格式或取值范围。";
+        if (inline?.matches(".a-validation") || showFieldError(first, message)) feedback.textContent = "";
+        else feedback.textContent = message;
       }
     }, true);
     element.addEventListener("submit", event => {
       event.preventDefault();
       if (pending || submit.disabled) return;
       const values = formData(element);
+      const cancel = element.querySelector(".a-form-cancel");
+      if (cancel) cancel.disabled = true;
       controls.disabled = true;
       element.setAttribute("aria-busy", "true");
       void mutate(submit, async () => {
@@ -289,11 +331,12 @@ export function startAnalytics({ app, session }) {
           invalid = error.field && element.elements.namedItem(error.field);
         } finally {
           controls.disabled = false;
+          if (cancel) cancel.disabled = false;
           element.removeAttribute("aria-busy");
           if (invalid && !invalid.disabled) {
             for (let parent = invalid.parentElement; parent && parent !== element; parent = parent.parentElement)
               if (parent.tagName === "DETAILS") parent.open = true;
-            invalid.focus();
+            if (invalid.focus) { showFieldError(invalid, feedback.querySelector("span")?.textContent || feedback.textContent); invalid.focus(); }
           }
         }
       });
@@ -313,9 +356,9 @@ export function startAnalytics({ app, session }) {
             onclick: () => drawer?.close(),
           }, icon(glyph), title)));
       })),
-      node("div", { className: "a-user" }, node("span", { className: "a-avatar" }, (state.session?.username || "Q").slice(0, 2).toUpperCase()),
+      node("div", { className: "a-user-footer" }, node("div", { className: "a-user" }, node("span", { className: "a-avatar" }, (state.session?.username || "Q").slice(0, 2).toUpperCase()),
         node("div", {}, node("strong", {}, state.session?.username || "管理员"), node("span", { className: "a-muted" }, state.session?.role === "admin" ? "管理员" : "用户")),
-        button("", () => void logout(), { glyph: "logout", title: "退出登录", className: "a-icon-button" })));
+        button("", () => void logout(), { glyph: "logout", title: "退出登录", className: "a-icon-button" }))));
   }
   function shell(title) {
     // Keep navigation and header nodes alive across routes and refreshes.
@@ -411,11 +454,13 @@ export function startAnalytics({ app, session }) {
     history.replaceState(null, "", loginURL);
     notifications.clear();
     state.session = null;
+    document.body.dataset.page = "login";
     setStorageAccount(null);
     state.data = {};
     shellTitle = navigationToggle = null;
     layout.classList.remove("a-collapsed"); navigationTouched = false;
     applyAppearance();
+    presentation.setEnabled(true);
     dirty = false;
     document.querySelectorAll("dialog.a-dialog").forEach(box => box.close());
     const loginForm = form([
@@ -432,13 +477,18 @@ export function startAnalytics({ app, session }) {
     });
     loginForm.setAttribute("aria-label", "登录控制台");
     app.replaceChildren(node("main", { className: "a-login" },
-      node("div", { className: "a-login-brand" }, bindSiteLogo(node("span", { className: "a-mark" }, icon("brand"))), node("strong", {}, "QControlHub")),
       node("section", { className: "a-login-card", "aria-labelledby": "a-login-heading" },
+        node("div", { className: "a-login-brand" }, bindSiteLogo(node("span", { className: "a-mark" }, icon("brand"))), node("strong", {}, "QControlHub")),
         node("header", { className: "a-login-heading" }, node("h1", { id: "a-login-heading" }, "登录控制台")),
         message && notice(message), loginForm)));
     document.title = "登录 · QControlHub";
     app.querySelector("input")?.focus();
     motion?.page(app);
+  }
+  function focusTargetControl(name) {
+    const select = main.querySelector(`.a-target-form select[name="${CSS.escape(name)}"]`);
+    const choice = select?.closest(".a-field")?.querySelector('[data-choice][aria-pressed=true]');
+    (choice || select)?.focus({preventScroll:true});
   }
   async function render({ targetControl = "" } = {}) {
     if (!state.session) { login(); return; }
@@ -450,6 +500,7 @@ export function startAnalytics({ app, session }) {
     route = routeForHash(location.hash);
     if (route === "dashboard" && !can("overview.read")) route = "my-quota";
     if (["agents", "agent-config", "access-control"].includes(route)) route = "live-config";
+    document.body.dataset.page = route;
     const entry = destinations.flatMap(([, entries]) => entries).find(([id]) => id === route);
     const title = entry?.[1] || "控制台";
     shell(title);
@@ -468,7 +519,7 @@ export function startAnalytics({ app, session }) {
       },
       restoreTargetFocus() {
         if (!signal.aborted && epoch === routeEpoch && targetControl && [document.body, main].includes(document.activeElement))
-          main.querySelector(`.a-target-form select[name="${targetControl}"]`)?.focus({preventScroll:true});
+          focusTargetControl(targetControl);
       },
       onRefresh(read, { local = false } = {}) { if (!signal.aborted && epoch === routeEpoch) { pageRefresh = read; refreshButton.hidden = local; } },
       preferences: accountPreferences(),
@@ -532,15 +583,15 @@ export function startAnalytics({ app, session }) {
     const nextHash = location.hash;
     if (nextHash === currentHash) return;
     const attempt = ++navigation;
-    const targetControl = document.activeElement?.matches('.a-target-form select[name]') ? document.activeElement.name : "";
+    const field = document.activeElement?.closest('.a-target-form .a-field');
+    const targetControl = field?.querySelector('select[name]')?.name;
     const allowed = await leave();
     if (attempt !== navigation) return;
     if (!allowed) { history.replaceState(null, "", currentHash || "#dashboard"); return; }
     currentHash = nextHash;
     document.querySelectorAll("dialog.a-dialog").forEach(box => box.close());
     await render({ targetControl });
-    if (attempt === navigation && targetControl)
-      main.querySelector(`.a-target-form select[name="${targetControl}"]`)?.focus({ preventScroll: true });
+    if (attempt === navigation && targetControl) focusTargetControl(targetControl);
   }, { signal: lifetime.signal });
   window.addEventListener("beforeunload", event => {
     if (!state.session || (!dirty && !pending)) return;

@@ -218,3 +218,45 @@ func accountingSnapshotContent(t *testing.T, engine core.Engine, source string) 
 	}
 	return plan.Content
 }
+
+func TestRealityFormMetadataWithoutConfigKey(t *testing.T) {
+	seed, ctx, database := isolatedConfigScopeStore(t)
+	agent, _ := enrollTaskTestAgent(t, ctx, seed)
+	db, err := Open(ctx, database, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	protocol, _ := serverconfig.FindProtocol(core.EngineMihomo, serverconfig.ProtocolVLESS)
+	plan, err := serverconfig.NewPlan(protocol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.RealityServerName = "native.example.test"
+	source, err := serverconfig.Generate(core.EngineMihomo, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := core.Config{AgentID: agent.ID, Engine: core.EngineMihomo, Name: "Reality", Content: source}
+	private, form, err := serverconfig.MarshalPresetMetadata(config.Engine, plan, "")
+	if err != nil || private != "" || form.String() == "" {
+		t.Fatal("form-only settings classified incorrectly", err)
+	}
+	mutation := ConfigClientMetadataMutation{Tag: plan.Tag, FormMetadata: form}
+	saved, err := db.SaveAgentConfigWithClientMetadata(ctx, config, 0, mutation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := db.ConfigClientMetadata(ctx, saved.ID, saved.Version)
+	if err != nil || values[plan.Tag] != form.String() {
+		t.Fatal("form-only settings did not survive", err)
+	}
+	plan.ClientAddress = "override.example.test"
+	mutation.Content, mutation.FormMetadata, err = serverconfig.MarshalPresetMetadata(config.Engine, plan, "")
+	if err != nil || mutation.Content == "" || mutation.FormMetadata.String() != "" {
+		t.Fatal("client metadata classified as form-only", err)
+	}
+	if _, err := db.SaveAgentConfigWithClientMetadata(ctx, config, saved.Version, mutation); !errors.Is(err, ErrSecretUnavailable) {
+		t.Fatalf("unprotected client metadata save returned %v", err)
+	}
+}

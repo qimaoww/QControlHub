@@ -1,3 +1,4 @@
+import { segmentedField } from './preset-picker.js';
 import { allEngines as engineIDs } from "../modules/runtime-defaults.js";
 import { submitConfigImport } from "../modules/config-import.js";
 import { loadingForm, loadingTable, readRegion, dialogContext, preparedDialog } from "./loading.js";
@@ -45,6 +46,11 @@ export async function liveConfigPage(ctx) {
     ...options, body:options.body === undefined ? undefined : JSON.stringify(options.body),
   })};
   const pageContext=ctx;
+  function agentOption(agent) {
+    const label = nodeName(pageContext,agent);
+    if (agent.status) label.dataset.status = agent.status;
+    return [agent.id,label];
+  }
   const selection = readPresetRoute(location.hash) || {};
   const params = new URLSearchParams(location.hash.split("?")[1]);
   const requested = selection.agentId || location.hash.match(/^#preset-node-(.+)$/)?.[1] || "";
@@ -68,21 +74,29 @@ export async function liveConfigPage(ctx) {
     sourceField.querySelector('select').value = selectedSourceID;
   } }, targetField, engineField, modeField);
   select.addEventListener('change', () => select.requestSubmit());
-  const flagsHost = actions();
+  const nodeLabel = node('div', {className:'a-live-node-label'}, targetField.querySelector('label'));
+  targetField.prepend(nodeLabel);
+  const nodeStatus = node('span');
+  nodeLabel.append(nodeStatus);
+  const sharedScope = actions();
   const studioHost = stack(section('入站配置', loadingTable(['端口', '监听', '协议', '状态', '操作'], '入站配置')),
     section('出站配置', loadingTable(['名称', '类型', '目标状态', '操作'], '出站配置')));
   const sourceBody = node('div', { className: 'a-card-body' }, loadingForm(['名称', '说明', '配置正文']));
-  let renderSource=()=>{};
+  let renderSource=()=>{}, placePreview=()=>{};
   const historySlot=actions(), savedSlot=node('div',{className:'a-muted'});
   const sourceActions=actions();
   const sourceSection=section('配置源码',sourceBody,sourceActions);
   const objectTab=button('配置对象',()=>showPane('objects')), sourceTab=button('配置源码',()=>showPane('source'));
   const tabs=node('div',{className:'a-view-control','aria-label':'配置视图'},objectTab,sourceTab);
-  const scopeBar=node('div',{className:'a-live-target'},select,flagsHost,historySlot);
-  const page=stack(scopeBar,node('div',{className:'a-live-tabs'},tabs,savedSlot),studioHost,sourceSection);
+  const scopeBar=node('div',{className:'a-live-target'},select,sharedScope);
+  const previewBody = node('div', {className:'a-card-body'});
+  const previewSection = section('实时配置预览',previewBody);
+  previewSection.classList.add('a-live-preview-panel');
+  const objects = node('div',{className:'a-live-workspace'},studioHost,previewSection);
+  const page=stack(scopeBar,node('div',{className:'a-live-tabs'},tabs,savedSlot,historySlot),objects,sourceSection);
   page.classList.add('a-live-page');
   function showPane(view) {
-    studioHost.hidden=view!=='objects';sourceSection.hidden=view!=='source';
+    objects.hidden=view!=='objects';sourceSection.hidden=view!=='source';placePreview();
     if(view==='source')renderSource();
     objectTab.setAttribute('aria-pressed',String(view==='objects'));sourceTab.setAttribute('aria-pressed',String(view==='source'));
   }
@@ -91,9 +105,10 @@ export async function liveConfigPage(ctx) {
   const setOptions = (root, options, value, disabled = false) => {
     const input = root.querySelector('select'); input.replaceChildren(input.querySelector('button'), ...options.map(([id, label]) => node('option', { value: id }, label))); input.value = value; input.disabled = disabled;
   };
+  const engineChoices = segmentedField(engineField,'内核');
   const initialRead = readRegion(ctx, '节点配置', initialize, () => ctx.restoreTargetFocus?.(), {view:studioHost});
   page.prepend(initialRead.element);
-  ctx.onRefresh(initialRead.load);
+  // The shell confirms unsaved edits and disposes the old route before rebuilding it.
   void initialRead.load();
   return page;
   async function initialize() {
@@ -108,7 +123,7 @@ export async function liveConfigPage(ctx) {
     agents = orderNodesBySavedOrder(agents, value.ids);
     const input = targetField.querySelector('select');
     if (input.matches(':open')) return;
-    setOptions(targetField, agents.filter(agent => agent.capabilities?.length).map(item => [item.id, nodeName(ctx, item)]), selectedAgentID);
+    setOptions(targetField, agents.filter(agent => agent.capabilities?.length).map(agentOption), selectedAgentID);
   });
   page.prepend(orderRead.element); void orderRead.load();
   let workspace;
@@ -135,8 +150,9 @@ export async function liveConfigPage(ctx) {
   const base = `/agents/${pathID(target.id)}/configs/${pathID(engine)}`;
   if (ctx.can("tasks.read")) void mutations.recover(target.id, engine, target.shared_allocation?.id || "");
   selectedAgentID = target.id; selectedEngineID = engine;
-  setOptions(targetField, available.map(item => [item.id, nodeName(ctx, item)]), target.id);
-  setOptions(engineField, engines.map(id => [id, id]), engine);
+  setOptions(targetField, available.map(agentOption), target.id);
+  targetField.querySelector('select').title = target.name;
+  setOptions(engineField, engines.map(id => [id, id]), engine);engineChoices.rebuild();
   workspace ||= await ctx.api(`${base}/workspace`);
   if (!ctx.current()) return page;
   // Reaching this route means unsaved-change navigation was accepted. A
@@ -170,12 +186,14 @@ export async function liveConfigPage(ctx) {
     sourceMode: mode, managedReadSupported: agent.features?.includes("managed-config-read-v1"),
     existingAvailable: Boolean(runtime.existing_config_available),
   });
-  const flags = actions(status(agent.status), !agent.shared_allocation && muted("主实例"),
-    agent.shared_allocation && muted(`本人端口 · ${formatSharedPorts(agent.shared_allocation.ports) || "未分配"}`),
-    agent.shared_allocation && ctx.can("agents.read") && link("本人共享实例", `#node-settings?instance=${pathID(agent.id)}`));
+  nodeStatus.replaceChildren(status(agent.status));
+  sharedScope.replaceChildren();
+  if (agent.shared_allocation) {
+    sharedScope.append(muted(`本人端口 · ${formatSharedPorts(agent.shared_allocation.ports) || "未分配"}`));
+    if (ctx.can("agents.read")) sharedScope.append(link("本人共享实例", `#node-settings?instance=${pathID(agent.id)}`));
+  }
   selectedMode = mode;
   setOptions(modeField, [['personal', '面板保存的配置'], ...(hostManaged && canReadCurrent ? [['managed', 'QAgent 托管配置']] : []), ...(canReadHost ? [['import', '导入系统配置']] : [])], mode);
-  flagsHost.replaceChildren(flags);
   const liveNotice=node("p",{className:"a-save-state",role:"status"});savedSlot.replaceChildren(liveNotice);liveNotice.textContent=saved ? `已保存 · ${compactDate(saved.updated_at)}` : "尚未保存";
   const errorText = runtime.existing_config_unsupported_reason;
   if(importSource && errorText)void ctx.recordFailure?.(new Error(errorText),`${agent.name} (${agent.id}) · ${engine} 系统配置导入`,"import_discovery");
@@ -275,7 +293,7 @@ export async function liveConfigPage(ctx) {
       return;
     }
     ctx.setDirty(false);
-    try { await inbounds.reload(); }
+    try { await inbounds.reload(saved); }
     catch (error) {
       if (error.name !== "AbortError" && ctx.current()) {
         blockSource(error, saved, Boolean(pendingTask));
@@ -299,14 +317,11 @@ export async function liveConfigPage(ctx) {
         await ctx.mutate(control, async()=>{
           const draft=()=>JSON.stringify([form.elements.name.value,form.elements.description.value,form.elements.content.value]);
           const original=draft();
-          const result = error.recoverConfigSubmission ? await error.recoverConfigSubmission() : {config:(await ctx.api(`${base}/workspace`)).config};
-          if (!ctx.current() || !result.config) return;
-          const fresh=await inbounds.reload();
-          if (!ctx.current()) return;
-          if (draft()!==original) throw new Error("核对期间源码已修改，已保留当前草稿，请再次核对。");
-          if (!fresh || fresh.config?.id!==result.config.id || fresh.config?.version!==result.config.version)
-            throw new Error("配置又有更新，请重新核对保存结果。");
-          saved=result.config;inbounds.acceptConfig(saved);
+          const result = await error.recoverConfigSubmission?.();
+          if (!ctx.current() || (error.recoverConfigSubmission && !result?.config)) return;
+          const fresh=await inbounds.reload(result?.config, () => draft() === original);
+          if (!ctx.current() || !fresh) return;
+          saved=fresh.config;
           if (!error.configSubmissionRejected) {
             form.elements.name.value=saved.name;
             form.elements.description.value=saved.description||"";
@@ -335,7 +350,7 @@ export async function liveConfigPage(ctx) {
     const changed = dirty();
     ctx.setDirty(changed);
     if (reset) reset.disabled = !changed;
-    if (!sourceSection.hidden && sourcePreviewHost.isConnected) showSource();
+    if (sourcePreviewHost.isConnected) showSource();
     liveNotice.textContent = changed ? "有未保存的修改" : source ? `已读取 · ${date(source.readAt)}` : saved ? `已保存 · ${compactDate(saved.updated_at)}` : "尚未保存";
   };
   function acceptSavedSource(config, sourceContent = config.content) {
@@ -441,7 +456,7 @@ export async function liveConfigPage(ctx) {
             acceptSavedSource(restored);
             inbounds.acceptConfig(restored);
             try {
-              const fresh = await inbounds.reload();
+              const fresh = await inbounds.reload(restored);
               if (fresh?.config?.id === restored.id && fresh.config.version === restored.version)
                 acceptSavedSource(fresh.config, fresh.source_content);
             }
@@ -491,7 +506,9 @@ export async function liveConfigPage(ctx) {
     box.addEventListener('close',()=>{if(ctx.current()){editor.hidden=true;sourceBody.append(editor);savedSlot.replaceChildren(liveNotice);showSource();}},{once:true});
   };
   renderSource=showSource;showSource();
-  sourceBody.replaceChildren(sourcePreviewHost,sourceTools,editor);
+  sourceBody.replaceChildren(sourceTools,editor);
+  placePreview=()=>{(sourceSection.hidden ? previewBody : sourceBody).prepend(sourcePreviewHost);};
+  placePreview();
   sourceActions.replaceChildren(button(importSource?'查看快照':editable?'编辑源码':'查看源码',openEditor));
   historySlot.replaceChildren(...(readHistory?[readHistory]:[]));
   return page;

@@ -15,10 +15,10 @@ export async function checkAnalyticsNodeBatch({ page, mode, fixture, evaluate, w
     await evaluate(page, "document.querySelector('dialog[open] [name=action]').form.requestSubmit()");
     await wait(page, "document.querySelectorAll('dialog[open]').length===2");
     await click('执行批量操作', 'dialog[open]:last-of-type');
-    await wait(page, "!document.querySelector('[aria-busy=true]') && [...document.querySelectorAll('dialog[open] button')].some(button=>button.textContent==='重试提交'&&!button.hidden)");
+    await wait(page, "!document.querySelector('[aria-busy=true]') && [...document.querySelectorAll('dialog[open] button')].some(button=>button.textContent==='重试此项'&&!button.hidden)");
     assert.ok(await evaluate(page, "document.querySelector('dialog[open]').textContent.includes('批量提交暂时失败')"));
     await screenshot(page, 'analytics-node-batch-failure');
-    await click('重试提交', 'dialog[open]');
+    await click('重试此项', 'dialog[open]');
     await wait(page, "!document.querySelector('[aria-busy=true]') && document.querySelector('dialog[open]').textContent.includes('已提交 1')");
     const bodies = await evaluate(page, 'window.__batchBodies');
     assert.equal(bodies.length, 2);
@@ -32,7 +32,7 @@ export async function checkAnalyticsNodeBatch({ page, mode, fixture, evaluate, w
     await click('执行批量操作', 'dialog[open]:last-of-type');
     await wait(page, "!document.querySelector('[aria-busy=true]') && window.__batchBodies.length===3");
     await evaluate(page, "document.querySelector('dialog[open] [name=release_channel]').value='stable'");
-    await click('重试提交', 'dialog[open]');
+    await click('重试此项', 'dialog[open]');
     await wait(page, "!document.querySelector('[aria-busy=true]') && window.__batchBodies.length===4");
     const installs = await evaluate(page, 'window.__batchBodies.slice(2)');
     assert.deepEqual(installs[1], installs[0], 'retry retains the submitted channel/source after form changes');

@@ -1,5 +1,5 @@
 import { startAnalytics } from '../analytics/app.js';
-import { assert, waitFor, delay } from './assertions.mjs';
+import { rowAction, assert, waitFor, delay } from './assertions.mjs';
 
 export async function testSettingsAPIKeysRuntime() {
   const nativeFetch = globalThis.fetch;
@@ -40,7 +40,7 @@ export async function testSettingsAPIKeysRuntime() {
     else Object.assign(item, body, { revision: item.revision + 1, status: body.disabled ? 'disabled' : 'active' });
     return response(item);
   };
-  const button = (name, root = document) => [...root.querySelectorAll('button')].find(control => control.textContent === name);
+  const button = (name, root = document) => [...root.querySelectorAll('button')].find(control => control.textContent === name) || (root.matches('tr') ? rowAction(root,name) : undefined);
   const section = () => [...document.querySelectorAll('.a-main section')].find(item => item.querySelector('h2')?.textContent === 'API Key');
   const row = id => [...section().querySelectorAll('tbody tr')].find(item => item.cells[0].textContent.includes(keys.find(key => key.id === id).name));
   const dialog = () => [...document.querySelectorAll('dialog[open]')].at(-1);
@@ -68,7 +68,8 @@ export async function testSettingsAPIKeysRuntime() {
       assert.equal(statusCell.querySelectorAll('.a-badge').length, 1, 'key mode still duplicates status pills');
       assert.ok(pill.getBoundingClientRect().width < 70, 'key status pill stretches across its column');
       assert.ok(statusCell.querySelector('.a-muted').textContent === '只读', 'plain key mode missing');
-      assert.ok([...row(id).cells].every(cell => cell.scrollWidth <= cell.clientWidth + 1), 'key metadata overlaps adjacent columns');
+      for (const cell of row(id).cells) assert.ok(cell.scrollWidth <= cell.clientWidth + 1,
+        `key metadata overlaps adjacent columns: ${id} ${cell.dataset.column} ${cell.scrollWidth}/${cell.clientWidth}`);
     }
     assert.equal(row('revoked').cells[6].querySelector('button'), null, 'revoked key retains mutation controls');
     const scopeButton = button('18 项权限', row('first')), tableScroll = scopeButton.closest('.a-table-scroll');

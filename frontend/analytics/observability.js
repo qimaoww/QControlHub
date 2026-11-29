@@ -13,6 +13,7 @@ import { coreLogInstanceName, coreLogSourceState, coreLogSourceStatus } from "..
 import { createPoller } from "../modules/poller.js";
 import { node, button, actions, stack, section, filterbar, field, muted, notice, formData, badge } from "./ui.js";
 import { observationStream } from "./observability-table.js";
+import { nodeName, nodeDialogContext } from "./node-region.js";
 import { date } from "./operations.js";
 export { connectionsPage } from "./connections.js";
 const engineName = engine => ({ mihomo: "Mihomo", xray: "Xray", "sing-box": "sing-box", "ss-rust": "Shadowsocks Rust" })[engine] || engine;
@@ -50,6 +51,15 @@ export async function logsPage(ctx) {
     if (automatic) void poller.trigger(); else poller.stop();
     if (!status.hasAttribute("aria-busy") && !failures) status.textContent = automatic ? "正在实时更新" : "自动更新已暂停";
   });
+  const exportLogs = button('导出日志', () => {
+    const records = filterCoreLogEntries(entries, filters);
+    if (!records.length) return;
+    const lines = records.map(record => [record.logged_at, levelName(record.level), agentLabels.get(record.agent_id) || record.agent_id,
+      record.engine, coreLogInstanceName(record), redactDiagnostic(record.message)].join('\t'));
+    const url = URL.createObjectURL(new Blob([lines.join('\n')], {type:'text/plain;charset=utf-8'}));
+    const download = node('a', {href:url, download:'core-logs.txt'}); download.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }, {disabled:true});
   const controls = node("form", { className: "a-stack a-filter-form a-auto-filter", "data-log-filters": "" }, node("div", { className: "a-form-grid" },
     field("节点", "agent_id", filters.agent_id, { options: [["", "全部获授权节点"], ...(filters.agent_id ? [[filters.agent_id, '所选节点']] : [])] }),
     field("使用用户 / 实例", "instance_id", filters.instance_id, { options: [["", "全部授权实例"], ...(filters.instance_id ? [[filters.instance_id, '所选实例']] : [])] }),
@@ -60,7 +70,7 @@ export async function logsPage(ctx) {
     actions(button("清除筛选", () => {
       for (const name of ["engine", "level", "q"]) controls.elements[name].value = "";
       preferenceFields.save({ engine: '', level: '', q: '' }); changed();
-    }), toggle, button("刷新", () => { void ctx.preferences?.flush(); void ctx.preferences?.ready(); if (automatic) void poller.trigger(); else void load(); })));
+    }), toggle, exportLogs, button("刷新", () => { void ctx.preferences?.flush(); void ctx.preferences?.ready(); if (automatic) void poller.trigger(); else void load(); })));
   controls.prepend(node("fieldset", { className: "a-form-fields a-stack" }, controls.firstElementChild));
   function remember() {
     if (!ctx.current()) return;
@@ -71,7 +81,7 @@ export async function logsPage(ctx) {
     const select = controls.elements[name], value = filters[name] || "";
     const key = JSON.stringify(values);
     if (select.dataset.options !== key) {
-      select.replaceChildren(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")), ...values.map(([id, text]) => node("option", { value: id }, text)));
+      select.replaceChildren(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")), ...values.map(([id, text]) => node("option", { value: id }, name === "agent_id" && id ? nodeName(ctx, {id, name:text}) : text)));
       select.dataset.options = key;
     }
     if (select.value !== value) select.value = value;
@@ -94,11 +104,12 @@ export async function logsPage(ctx) {
         state: state.key === "active" ? "采集正常" : state.key === "ready" ? "就绪，等待日志" : state.title,
         tone: source.status === "failed" ? "bad" : attention ? "warn" : state.key === "active" ? "ok" : "",
         attention, transport: state.transport, detail: redactDiagnostic(state.detail), lastSeen: state.lastAt ? date(state.lastAt) : "" };
-    }), { scope: [controls.elements.agent_id.selectedOptions[0]?.textContent, controls.elements.instance_id.selectedOptions[0]?.textContent,
+    }), { scope: [controls.elements.instance_id.selectedOptions[0]?.textContent,
       filters.engine ? engineName(filters.engine) : "全部内核"].filter(Boolean).join(" · "),
       policy: coreLogStoragePolicy(data.settings, ctx.can('settings.read')) });
   }
 
+  let displayedLog;
   function draw() {
     const counts = coreLogFilterCounts(entries, engines);
     for (const option of controls.elements.engine.options) {
@@ -106,6 +117,8 @@ export async function logsPage(ctx) {
       if (option.textContent !== label) option.textContent = label;
     }
     const visible = filterCoreLogEntries(entries, filters);
+    exportLogs.disabled = !visible.length;
+    if (displayedLog?.box.open && !visible.some(record => record.id === displayedLog.id)) displayedLog.box.close();
     if (page && anchor) { const position = visible.findIndex(record => record.id === anchor); if (position >= 0) page = Math.floor(position / 200); }
     page = Math.max(0, Math.min(page, Math.ceil(visible.length / 200) - 1));
     let start = page * 200;
@@ -119,15 +132,26 @@ export async function logsPage(ctx) {
       const source = sources.find(source => source.agent_id === record.agent_id && source.engine === record.engine && source.instance_id === record.instance_id);
       const engine = engineName(record.engine);
       const agentName = agentLabels.get(record.agent_id) || record.agent_id;
-      const heading = actions(
-        node("p", {}, node("strong", {}, agentName)),
-        badge(`内核 · ${engine}`), node("p", { className: "a-muted" }, source ? instanceLabel(source) : coreLogInstanceName(record)),
-        badge(levelName(record.level), ["error", "critical"].includes(record.level) ? "bad" : record.level === "warning" ? "warn" : ""),
-        node("time", { className: "a-muted", datetime: record.logged_at }, date(record.logged_at)));
-      return [heading,
-        node("pre", { className: "a-code a-log-message", tabindex: "0", "aria-label": `${agentName} · ${engine} · 日志正文` }, redactDiagnostic(record.message))];
+      const agent = {id:record.agent_id, name:agentName};
+      return [
+        node("time", {className:"a-muted", datetime:record.logged_at}, date(record.logged_at)),
+        badge(levelName(record.level), ["error","critical"].includes(record.level) ? "bad" : record.level === "warning" ? "warn" : ""),
+        nodeName(ctx,agent), stack(engine, muted(source ? instanceLabel(source) : coreLogInstanceName(record))),
+        node("pre", {className:"a-code a-log-message", tabindex:"0", "aria-label":`${agentName} · ${engine} · 日志正文`}, redactDiagnostic(record.message)),
+        button('详情', () => {
+          const box = nodeDialogContext(ctx,agent).dialog('日志详情',stack(
+            muted([date(record.logged_at),engine,levelName(record.level)].join(' · ')),
+            node('pre', {className:'a-code'}, redactDiagnostic(record.message))), {wide:true});
+          displayedLog = {id:record.id, box};
+          box.addEventListener('close', () => { if (displayedLog?.box === box) displayedLog = null; }, {once:true});
+        }),
+      ];
     }, !entries.length && readState === "loading" ? "正在读取日志…" : !entries.length && readState === "failed" ? "日志读取失败" :
-      entries.length ? "没有匹配日志" : sourceUnavailable ? "暂无日志" : !relevant.length ? "没有获授权的日志实例" : collectionState.emptyTitle || "暂无匹配日志");
+      entries.length ? "没有匹配日志" : sourceUnavailable ? "暂无日志" : !relevant.length ? "没有获授权的日志实例" : collectionState.emptyTitle || "暂无匹配日志", record => record.id, record => [
+      record.message, record.logged_at, record.level, record.engine, record.instance_id, agentLabels.get(record.agent_id),
+      sources.find(source => source.agent_id === record.agent_id && source.engine === record.engine && source.instance_id === record.instance_id)?.username,
+      data.settings?.time_display, date(record.logged_at),
+    ].join('\0'));
     count.textContent = `${visible.length} 条日志${visible.length !== entries.length ? ` · 已加载 ${entries.length} 条` : ""}${visible.length > 200 ? ` · 第 ${page + 1} / ${Math.ceil(visible.length / 200)} 页` : ""} · 信息 ${counts.level.info} · 警告 ${counts.level.warning} · 错误 ${counts.level.error}`;
     previous.disabled = page === 0; next.disabled = start + 200 >= visible.length; pageTools.hidden = visible.length <= 200;
   }

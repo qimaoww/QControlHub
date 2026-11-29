@@ -8,10 +8,11 @@ import { savedNodeOrder, orderNodesBySavedOrder } from "../modules/node-order.js
 import { geoRegionDetails } from "../modules/region-model.js";
 import { redactDiagnostic } from "../modules/errors.js";
 import { node, button, actions, stack, section, filterbar, field, badge, muted, notice, formData } from "./ui.js";
+import { summaryStrip } from "./summary-strip.js";
 import { observationTable } from "./observability-table.js";
 import { date } from "./operations.js";
 import { sourceStatus } from "./source-status.js";
-import { nodeName, nodeRegionFlag, regionFlag } from "./node-region.js";
+import { nodeName, nodeDialogContext, nodeRegionFlag, regionFlag } from "./node-region.js";
 
 const connectionPollDelay = 10_000;
 const groupKeys = new WeakMap();
@@ -53,10 +54,10 @@ export async function connectionsPage(ctx) {
   // later refreshes continue to read the current authenticated preference.
 
   let sources = [], result = null, loading = true, reading = false, failures = 0, forcePending = false, controller, serial = 0, cursor = "", cursors = [], nextCursor = "", nodeOrder = savedNodeOrder();
-  const status = muted("正在读取…"), error = notice(""), summary = node("div", { className: "a-card-body a-actions" });
+  const status = muted("正在读取…"), error = notice(""), summary = summaryStrip([["ips","独立 IP"],["flows","观测连接"],["sources","采集节点"],["warnings","需关注"]]);
   const collection = sourceStatus(ctx, { marker: "data-connection-sources" });
   collection.trigger.dataset.connectionSourceStatus = "";
-  const view = observationTable(["客户端来源 IP", "国家 / 地区", "节点", "内核", "入站端口", "观测时间"], "客户端来源 IP 明细");
+  const view = observationTable(["客户端来源 IP", "国家 / 地区", "节点", "内核", "入站端口", "观测时间", "详情"], "客户端来源 IP 明细");
   const previous = button("上一页", () => { const target = cursors.at(-1); if (target !== undefined) void load({ target, history: cursors.slice(0, -1) }); });
   const next = button("下一页", () => { if (nextCursor) void load({ target: nextCursor, history: [...cursors, cursor] }); });
   const page = muted("");
@@ -91,15 +92,34 @@ export async function connectionsPage(ctx) {
     select.value = regions.some(region => region.code === value) ? value : "";
     select.title = geoRegionDetails(select.value)?.name || "全部国家/地区";
   }
+  let nodeDirectory = new Map(), directoryPending = false, directoryReadAt = -Infinity;
+  function sourceAgent(id, name) {
+    const agent = nodeDirectory.get(id);
+    return {...agent, id, name:name || agent?.name || id};
+  }
+  async function readDirectory() {
+    if (!ctx.can('agents.read') || directoryPending || Date.now() - directoryReadAt < 30000) return;
+    directoryPending = true;
+    try {
+      const agents = await ctx.api('/agents', {signal:ctx.signal});
+      if (!ctx.current() || !Array.isArray(agents)) return;
+      nodeDirectory = new Map(agents.map(agent => [agent.id,agent]));
+    } catch (error) {
+      if (!ctx.current()) return;
+      if (![401,403].includes(error.status)) return;
+      nodeDirectory.clear();
+    } finally { directoryPending = false; directoryReadAt = Date.now(); }
+    paintedRecords = null; updateSources(); paint();
+  }
   function updateSources() {
     const select = controls.elements.agent_id, value = filters.agent_id || "";
     const ordered = orderNodesBySavedOrder(sources.map(source => ({ ...source, id: source.agent_id })), nodeOrder);
     const available = new Set(ordered.map(source => source.agent_id));
-    const options = ordered.map(source => [source.agent_id, source.agent_name || source.agent_id]);
+    const options = ordered.map(source => { const a = sourceAgent(source.agent_id, source.agent_name); return [a.id, a.name, a.status, a.region_code, a.labels?.region_code]; });
     if (value && !ordered.some(source => source.agent_id === value)) options.push([value, "所选节点不可用"]);
     const signature = JSON.stringify(options);
     if (select.dataset.options !== signature) {
-      select.replaceChildren(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")), node("option", { value: "" }, "全部节点"), ...options.map(([id, name]) => node("option", { value: id }, available.has(id) ? nodeName(ctx, { id, name }) : name)));
+      select.replaceChildren(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")), node("option", { value: "" }, "全部节点"), ...options.map(([id, name, state]) => node("option", { value: id, "data-status":state }, available.has(id) ? nodeName(ctx, sourceAgent(id,name)) : name)));
       select.dataset.options = signature;
     }
     select.value = value;
@@ -109,8 +129,9 @@ export async function connectionsPage(ctx) {
     updateRegions();
     const records = result?.records || [], reportSources = result?.sources || [];
     const warnings = reportSources.filter(source => source.status !== "ok" || source.truncated || !source.updated_at);
-    const totals = result?.preview ? "结果待更新" : `独立 IP ${result?.ips ?? "—"} · 观测连接 ${result?.flows ?? "—"} · 采集节点 ${result ? reportSources.length : "—"} · 需关注 ${result ? warnings.length : "—"}`;
-    if (summary.textContent !== totals) summary.replaceChildren(...totals.split(" · ").map((total, index) => node("span", {}, `${index ? " · " : ""}${total}`)));
+    const confirmed = result && !result.preview;
+    summary.update(confirmed ? {ips:result.ips, flows:result.flows, sources:reportSources.length, warnings:warnings.length} : {});
+    if (result?.preview) status.textContent = '结果待更新';
     status.hidden = !result;
     view.root.setAttribute("aria-busy", String(loading));
     collection.trigger.disabled = !result;
@@ -118,10 +139,14 @@ export async function connectionsPage(ctx) {
       paintedRecords = globalThis.getSelection?.()?.isCollapsed === false ? null : records; paintedSettings = data.settings;
       view.update(records, record => {
         const ports = [...new Set((record.endpoints?.length ? record.endpoints : [record]).map(endpoint => endpoint.local_port || 0))].sort((a, b) => a - b);
-        const agent = { id: record.agent_id, name: record.agent_name || record.agent_id };
+        const agent = sourceAgent(record.agent_id, record.agent_name);
         const region = !record.location?.non_public && geoRegionDetails(record.location?.country_code);
         return [node("code", {}, String(record.client_ip).split(/(?<=:)/).flatMap(part => [part, node("wbr")])), node("span", { className: "a-probe-name" }, region && regionFlag(region, true), node("span", {}, connectionLocationLabel(record.location))), node("span", { className: "a-probe-name" }, nodeRegionFlag(ctx, agent), node("span", {}, agent.name)),
-          badge(engineName(record.engine)), ports.map(port => port || "—").join(" · "), stack(muted(`最近 ${date(record.last_seen)}`), muted(`首次 ${date(record.first_seen)}`))];
+          badge(engineName(record.engine)), ports.map(port => port || "—").join(" · "), stack(muted(`最近 ${date(record.last_seen)}`), muted(`首次 ${date(record.first_seen)}`)),
+          button('详情', () => nodeDialogContext(ctx,agent).dialog('连接观测详情',
+            stack(node('code', {}, record.client_ip), muted(connectionLocationLabel(record.location)),
+              ...ports.map(port => muted(`${engineName(record.engine)} · 端口 ${port || '—'}`)),
+              muted(`首次 ${date(record.first_seen)} · 最近 ${date(record.last_seen)}`))))];
       }, result ? "暂无记录" : loading ? "正在读取…" : "读取失败，请重试", connectionKey);
     }
     collection.update(reportSources.map(source => ({
@@ -131,11 +156,12 @@ export async function connectionsPage(ctx) {
       tone: source.status === "unavailable" ? "bad" : source.status !== "ok" || source.truncated || !source.updated_at ? "warn" : "ok",
       detail: source.status !== "ok" || source.truncated || !source.updated_at ? redactDiagnostic(source.detail || connectionSourceDetail(source)) : "",
       transport: source.truncated ? "日志窗口不完整" : "", lastSeen: source.updated_at ? date(source.updated_at) : "",
-    })), { scope: `${filters.date} · ${filters.period === "month" ? "所在月份" : "当天"} · ${controls.elements.agent_id.selectedOptions[0]?.textContent || "全部节点"}` });
+    })), { scope: `${filters.date} · ${filters.period === "month" ? "所在月份" : "当天"}` });
     page.textContent = result ? `第 ${cursors.length + 1} 页 · 本页 ${records.length} 条` : "";
     previous.disabled = !cursors.length; next.disabled = !nextCursor;
   }
   async function load({ target = "", history = [], force = false, changedScope = false, verifiedRestore = false } = {}) {
+    void readDirectory();
     if (force && forcePending || reading && !changedScope && target === cursor) return;
     reading = true;
     if (force) forcePending = true;
@@ -357,6 +383,6 @@ export async function connectionsPage(ctx) {
     if (mode && mode !== 'absolute') preferenceFields.save({ time_mode: controls.elements.period.value === 'month' ? 'month' : 'today' });
   });
   void initialize();
-  return stack(filterbar(controls), error, section("客户端连接", stack(summary, node("div", { className: "a-card-body a-stack" }, muted("根据内核日志观测，不代表当前在线会话数"), status), view.root,
+  return stack(summary.element, filterbar(controls), error, section("客户端连接", stack( node("div", { className: "a-card-body a-stack" }, muted("根据内核日志观测，不代表当前在线会话数"), status), view.root,
     node("div", { className: "a-card-body" }, actions(page, previous, next))), collection.trigger));
 }

@@ -127,8 +127,33 @@ func TestAgentIsolationCoversListsAndDirectStoreCalls(t *testing.T) {
 	if _, err := db.ListUsers(alice); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("isolated user read fleet users: %v", err)
 	}
+	users, err := db.ListUsers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, viewed := range users {
+		if viewed.ID == user.ID || viewed.ID == other.ID {
+			// Alice's revoked share remains in her access history, but only
+			// her accepted allocation contributes to the list summary.
+			if viewed.Allocations == nil || viewed.Allocations.SharedNodes != 1 || viewed.Allocations.LimitBytes != 1000 || viewed.Allocations.HasUnlimited {
+				t.Fatalf("unexpected active allocation for %s: %+v", viewed.Username, viewed.Allocations)
+			}
+		}
+	}
 	if _, err := db.SyncSelectedPortTrafficEndpoints(alice, nil, []core.TrafficSyncSelection{{AgentID: allowed.ID, Port: 21001}}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("shared user bypassed accounting via sync: %v", err)
+	}
+}
+
+func TestUserListWhenAllocationStatisticsUnavailable(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	user, _ := sharedTestUser(t, db, ctx, "allocation-stats")
+	if _, err := db.pool.Exec(ctx, `ALTER TABLE agent_shares RENAME COLUMN used_bytes TO unavailable_used_bytes`); err != nil {
+		t.Fatal(err)
+	}
+	users, err := db.ListUsers(ctx)
+	if err != nil || len(users) != 1 || users[0].ID != user.ID || users[0].Allocations != nil {
+		t.Fatalf("account list without quota reporting: %+v, %v", users, err)
 	}
 }
 

@@ -1,3 +1,4 @@
+import { nodeName } from './node-region.js';
 import { bindPreferenceFields } from './preferences.js';
 import { dialogContext, loadingTable } from "./loading.js";
 import { node, button, actions, stack, field, query, list, notice } from './ui.js';
@@ -27,7 +28,7 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
     const shared = policy.shared_quota;
     const source = { 'core-api': '内核计数', 'nft-dual': '网络层双链路', 'listener': '监听端口', 'nft-listener': '监听端口' }[accounting?.source] || accounting?.source || '监听端口';
     const facts = [
-      ['节点', agent?.name || policy.agent_id], ['内核 / 协议', `${policy.engine} / ${protocolName(policy.protocol)}`],
+      ['节点', nodeName(ctx, agent || {id:policy.agent_id, name:policy.agent_id})], ['内核 / 协议', `${policy.engine} / ${protocolName(policy.protocol)}`],
       ['监听端口', String(policy.port)], ['所属用户', policy.owner_name || '当前用户'],
       ['统计周期', `${cycleName(policy.cycle)} · ${policy.period_start && policy.period_end ? `${dateInputValue(policy.period_start)} 至 ${dateInputValue(policy.period_end)}` : '等待周期确认'}`],
       ['接收 / 发送', `${bytes(policy.received_bytes)} / ${bytes(policy.sent_bytes)}`],

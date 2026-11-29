@@ -88,7 +88,7 @@ func TestCoreLogsUseReadableAlignedDesktopGrid(t *testing.T) {
 		}
 	}
 	view := frontendSources(t, "analytics/observability.js", "analytics/observability-table.js")
-	for _, required := range []string{`observationStream("内核日志")`, `data-log-entry`, `a-card-body a-stack`, `a-code a-log-message`, `node("time"`, `a-muted`} {
+	for _, required := range []string{`observationStream("内核日志")`, `data-log-entry`, `observationTable(['时间','级别','节点','来源','日志内容','操作']`, `a-code a-log-message`, `node("time"`, `a-muted`} {
 		if !strings.Contains(view, required) {
 			t.Errorf("mixed log stream attribution missing %q", required)
 		}

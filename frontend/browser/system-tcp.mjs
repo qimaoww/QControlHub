@@ -18,8 +18,8 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   assert.equal([...region().querySelectorAll('tbody tr')].map(row => row.dataset.refreshKey).join(','), 'alpha,delta,bravo,charlie', 'TCP 未按已保存顺序排列');
   assert.match(card().textContent, /BBR 已启用/); assert.match(card().textContent, /未托管/); assert.match(card().textContent, /fq_codel/);
   let lastEditor, lastDetails;
-  const editor = () => { const active = [...document.querySelectorAll('dialog[open]')].find(box => box.querySelector('h2')?.textContent.endsWith(' · TCP 参数')); if (active) lastEditor = active; return lastEditor; };
-  const details = () => { const active = [...document.querySelectorAll('dialog[open]')].find(box => box.querySelector('h2')?.textContent.endsWith(' · 系统参数')); if (active) lastDetails = active; return lastDetails; };
+  const editor = () => { const active = [...document.querySelectorAll('dialog[open]')].find(box => box.querySelector('h2')?.textContent === 'TCP 参数'); if (active) lastEditor = active; return lastEditor; };
+  const details = () => { const active = [...document.querySelectorAll('dialog[open]')].find(box => box.querySelector('h2')?.textContent === '系统参数'); if (active) lastDetails = active; return lastDetails; };
   const openEditor = () => { const button = tcpButton(card(), '自定义参数'); button.focus(); button.click(); };
   const refresh = async () => {
     const before = testAPI.calls.filter(call => call.path === '/agents').length;
@@ -70,11 +70,11 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   edit('4096 262144 33554432'); assert.equal(tcpError(editor()), '', '修改后残留错误');
   tcpClose(editor()); assert.match(card().textContent, /有草稿/); openEditor();
   assert.equal(field().value, '4096 262144 33554432', '重开丢失草稿');
-  field().focus(); field().setSelectionRange(5, 11); editor().scrollTop = 120;
-  const scroll = editor().scrollTop; assert.ok(scroll > 0, '未实际产生弹窗滚动');
+  field().focus(); field().setSelectionRange(5, 11); const scrollBody = editor().querySelector('.a-dialog-body'); scrollBody.scrollTop = 120;
+  const scroll = scrollBody.scrollTop; assert.ok(scroll > 0, '未实际产生弹窗滚动');
   await refresh();
   assert.equal(field().value, '4096 262144 33554432', '刷新覆盖草稿'); assert.ok(editor().matches(':modal'));
-  assert.equal(document.activeElement, field(), '刷新打断输入焦点'); assert.equal(field().selectionStart, 5, '刷新打断文字选择'); assert.equal(editor().scrollTop, scroll, '刷新重置滚动');
+  assert.equal(document.activeElement, field(), '刷新打断输入焦点'); assert.equal(field().selectionStart, 5, '刷新打断文字选择'); assert.equal(scrollBody.scrollTop, scroll, '刷新重置滚动');
   testAPI.agents[0].metrics.bbr.error = 'temporary collection warning'; await refresh(); delete testAPI.agents[0].metrics.bbr.error; await refresh();
   testAPI.agents.reverse(); await refresh(); testAPI.agents.reverse(); await refresh();
   assert.ok(editor().matches(':modal'), '重排或移除提示打断模态'); assert.equal(document.activeElement, field()); assert.equal(field().selectionStart, 5);

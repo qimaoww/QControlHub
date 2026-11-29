@@ -4,6 +4,8 @@ export async function checkNodeAddress({ page, fixture, evaluate, wait, screensh
   const id = fixture.analyticsAgent;
   await evaluate(page, `location.hash='#settings-node-${id}'`);
   await wait(page, `!!document.querySelector('[data-node-address="${id}"]') && !document.querySelector('[aria-busy=true]')`);
+  const openBasics = () => evaluate(page, "document.querySelector('dialog[open] [data-ns-tab=node]').click()");
+  await openBasics();
   const set = async (mode, address = '') => {
     await evaluate(page, `(() => {const form=document.querySelector('[data-node-address="${id}"]');form.elements.node_address_mode.value=${JSON.stringify(mode)};form.elements.node_address_mode.dispatchEvent(new Event('change',{bubbles:true}));form.elements.node_address.value=${JSON.stringify(address)};form.elements.node_address.dispatchEvent(new Event('input',{bubbles:true}));form.requestSubmit();})()`);
     await wait(page, "document.querySelectorAll('dialog[open]').length===2");
@@ -20,14 +22,17 @@ export async function checkNodeAddress({ page, fixture, evaluate, wait, screensh
     await evaluate(page, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
     assert.ok(await evaluate(page, `(() => {const form=document.querySelector('[data-node-address="${id}"]');return form.scrollWidth<=form.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth+1})()`), `${width}x${height}: address form overflow`);
     if (width === 844 && height === 390) {
-      assert.ok(await evaluate(page, `(() => {
+      await evaluate(page, "document.querySelectorAll('.a-toast [aria-label=关闭通知]').forEach(button=>button.click());document.querySelector('dialog[open] [data-ns-tab=maintenance]').click()");
+      const landscape = await evaluate(page, `(() => {
         const form=document.querySelector('[data-node-address="${id}"]');
-        const history=[...form.querySelectorAll('button')].find(button=>button.textContent==='查看指标历史');
+        const history=[...form.closest('dialog').querySelectorAll('[data-settings-panel=maintenance] button')].find(button=>button.textContent==='查看指标历史');
         history.scrollIntoView({block:'center'});
         const rect=history.getBoundingClientRect();
         const target=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2);
-        return history.contains(target);
-      })()`), 'landscape footer overlaps the last node action');
+        return {valid:history.contains(target),rect:rect.toJSON(),target:target?.outerHTML.slice(0,190),footer:getComputedStyle(history.parentNode.parentNode).display};
+      })()`);
+      assert.ok(landscape.valid, 'landscape action inaccessible: '+JSON.stringify(landscape));
+      await openBasics();
     }
   }
   await call('Emulation.setDeviceMetricsOverride', { width: mode === 'mobile' ? 390 : 1920, height: mode === 'mobile' ? 844 : 1080, deviceScaleFactor: 1, mobile: mode === 'mobile' }, page);
@@ -42,6 +47,7 @@ export async function checkNodeAddress({ page, fixture, evaluate, wait, screensh
   await wait(page, "!document.querySelector('[aria-busy=true]') && document.querySelector('.a-top h1')?.textContent==='流量'");
   await evaluate(page, `location.hash='#settings-node-${id}'`);
   await wait(page, `document.querySelector('[data-node-address="${id}"] [name=node_address]')?.value==='manual.example.test'`);
+  await openBasics();
   await set('auto');
   agent = (await api(page, identity, 'GET', '/agents')).find(agent => agent.id === id);
   assert.ok(!agent.labels.client_address && !agent.labels.public_host && !agent.labels.public_ip);

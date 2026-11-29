@@ -125,6 +125,16 @@ export async function testClientLayoutRuntime({ testAPI }) {
     for(const cell of [...row.cells].slice(0,-1)) assert.equal(getComputedStyle(cell).display,'grid','responsive labels must stack above content in every row');
   }
   assert.ok(document.querySelector('input[name=search]').getBoundingClientRect().width>=140,'search input unusable');
+  const qrItem = rows().find(item=>button('二维码',item));
+  button('二维码',qrItem).click();
+  const qrBox = await waitFor(()=>document.querySelector('dialog[open][data-client-qr]'),'local QR dialog missing');
+  assert.ok(qrBox.querySelector('canvas').width>100,'QR canvas has no matrix');
+  assert.ok(qrBox.querySelector('.a-probe-name'),'QR dialog lacks its node');
+  qrBox.querySelector('[aria-label=关闭]').click();
+  button('预览',qrItem).click();
+  const preview = await waitFor(()=>[...document.querySelectorAll('.a-card')].find(card=>card.querySelector('h2')?.textContent==='导出配置预览'),'missing export preview');
+  assert.ok(preview.querySelector('pre').textContent.length>20,'preview has no actual client content');
+  button('收起',preview).click();
   select('agent','sjc-06');
   assert.equal(rows().length,2,'engine filter must show every Mihomo profile');
   assert.ok(rows().some(row=>row.textContent.includes('Mihomo Mieru YAML')),'native-only protocol mislabeled as URL');

@@ -25,8 +25,8 @@ export async function testNativeMotion(fixture,preview){
   window.fetch=async(input,options)=>{if(new URL(String(input),location.href).pathname==='/api/v1/traffic-policies'){started=true;oldRouteSignal=options.signal;await new Promise(resolve=>{release=resolve;});}return originalFetch(input,options);};
   try{
     location.hash='#traffic';await waitFor(()=>started,'缓慢路由未开始读取');
-    await route('#node-settings','.a-probe-grid');assert.ok(oldRouteSignal.aborted,'离开页面未取消旧读取');release();await delay(30);
-    assert.ok(document.querySelector('.a-probe-grid')&&!document.querySelector('.a-traffic-page'),'过期路由响应覆盖新页面');
+    await route('#node-settings','article.a-node-card[data-agent-id]');assert.ok(oldRouteSignal.aborted,'离开页面未取消旧读取');release();await delay(30);
+    assert.ok(document.querySelector('article.a-node-card[data-agent-id]')&&!document.querySelector('.a-traffic-page'),'过期路由响应覆盖新页面');
     assert.equal(document.querySelector('.a-main'),main,'路由切换替换主体容器');
     assert.equal(document.querySelector('.a-rail'),rail,'路由切换替换导航');
   }finally{release?.();window.fetch=originalFetch;}

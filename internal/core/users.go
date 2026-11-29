@@ -42,20 +42,30 @@ func (role Role) Valid() bool {
 	}
 }
 
+// UserAllocationSummary counts the current usable allocations in the administrator's user list.
+type UserAllocationSummary struct {
+	OwnedNodes   int    `json:"owned_nodes"`
+	SharedNodes  int    `json:"shared_nodes"`
+	UsedBytes    uint64 `json:"used_bytes"`
+	LimitBytes   uint64 `json:"limit_bytes"`
+	HasUnlimited bool   `json:"has_unlimited"`
+}
+
 // User is a durable panel login identity. Password hashes are intentionally
 // never included in this public model.
 type User struct {
-	ID             string              `json:"id"`
-	Username       string              `json:"username"`
-	DisplayName    string              `json:"display_name,omitempty"`
-	Role           Role                `json:"role"`
-	Permissions    []Permission        `json:"permissions,omitempty"`
-	Disabled       bool                `json:"disabled"`
-	CreatedAt      time.Time           `json:"created_at"`
-	UpdatedAt      time.Time           `json:"updated_at"`
-	LastLoginAt    *time.Time          `json:"last_login_at,omitempty"`
-	AuthRevision   int64               `json:"-"`
-	AccountActions *UserAccountActions `json:"account_actions,omitempty"`
+	Allocations    *UserAllocationSummary `json:"allocations,omitempty"`
+	ID             string                 `json:"id"`
+	Username       string                 `json:"username"`
+	DisplayName    string                 `json:"display_name,omitempty"`
+	Role           Role                   `json:"role"`
+	Permissions    []Permission           `json:"permissions,omitempty"`
+	Disabled       bool                   `json:"disabled"`
+	CreatedAt      time.Time              `json:"created_at"`
+	UpdatedAt      time.Time              `json:"updated_at"`
+	LastLoginAt    *time.Time             `json:"last_login_at,omitempty"`
+	AuthRevision   int64                  `json:"-"`
+	AccountActions *UserAccountActions    `json:"account_actions,omitempty"`
 }
 
 // Empty restrictions permit an action. These are a snapshot for the UI;

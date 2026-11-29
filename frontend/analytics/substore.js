@@ -3,15 +3,21 @@ import { readRegion, loadingForm, loadingTable, preparedDialog } from "./loading
 import { patch, listen } from "./live-dom.js";
 import { subStoreSelectionPayload, subStoreAddressChoices, groupSubStoreProfiles, filterSubStoreProfiles } from "../modules/substore-model.js";
 import { savedNodeOrder } from "../modules/node-order.js";
-import { geoRegionDetails } from "../modules/region-model.js";
-import { regionFlag } from "./node-region.js";
+import { summaryStrip } from './summary-strip.js';
+import { nodeName } from "./node-region.js";
 import { bindSelectionSurface, node, button, actions, stack, section, table, badge, field, muted, list, pathID, query, notice } from "./ui.js";
 import { date } from "./operations.js";
 
 export async function substorePage(ctx) {
   let resource, agents = [], loaded = false;
-  const regions = new Map();
-  const regionLoads = new Map();
+  const counts = summaryStrip([['all','同步源'],['success','正常同步'],['failed','同步异常']]);
+  const nodeLabel = (id, name) => {
+    const agent = agents.find(item => item.id === id) || {id,name:name || id};
+    const label = nodeName(ctx, agent);
+    if (agent.status) label.dataset.status = agent.status;
+    label.dataset.substoreRegion = id;
+    return label;
+  };
   let order = savedNodeOrder();
   const root = stack(section('Sub-Store', node('div', { className: 'a-card-body' }, loadingForm(['同步组', '连接设置'], '保存连接'))),
     section('同步节点', stack(node('div', { className: 'a-card-body' }, field('搜索节点', 'search', '', { type: 'search' }), field('节点', 'agent', '', { options: [['', '全部节点']], disabled: true })), loadingTable(['选择', '节点', '内核 / 入站', '同步名称', '地址', '状态'], '同步节点'))));
@@ -30,16 +36,6 @@ export async function substorePage(ctx) {
   }
   let syncDraft = () => {};
   function markDirty() { syncDraft(); }
-  function profileRegion(id) {
-    const host = node("span", { "data-substore-region": id }, regionFlag(regions.get(id)));
-    if (!regions.get(id) && ctx.can("agents.read")) {
-      if (!regionLoads.has(id)) regionLoads.set(id, ctx.api(`/agents/${pathID(id)}/region`).then(value => {
-        if (ctx.current()) regions.set(id, geoRegionDetails(value.country_code));
-      }).catch(() => {}));
-      void regionLoads.get(id).then(() => { if (ctx.current()) host.replaceChildren(regionFlag(regions.get(id))); });
-    }
-    return host;
-  }
   function targetForm(target = null) {
     if (dirty) { ctx.announce("请先保存同步选择。", "error"); return; }
     const form = ctx.form([
@@ -58,6 +54,8 @@ export async function substorePage(ctx) {
     const box = ctx.dialog(target ? "编辑同步组" : "新建同步组", form);
   }
   function draw() {
+    const targets = list(resource?.targets);
+    counts.update({all:targets.length, success:targets.filter(item=>item.last_sync_status==='success').length, failed:targets.filter(item=>item.last_sync_status==='failed').length});
     const target = list(resource.targets).find(item => item.id === resource.target_id);
     let profiles = groupSubStoreProfiles(list(resource.profiles), agents, order).flatMap(group => group.profiles);
     const signature = JSON.stringify([target, resource.targets, resource.settings]);
@@ -85,14 +83,14 @@ export async function substorePage(ctx) {
       writable && target && button("移除关联", async event => {
         const control = event.currentTarget;
         if (dirty) { ctx.announce("请先保存同步选择。", "error"); return; }
-        if (!await ctx.confirm("移除面板中的同步关系？Sub-Store 远端组会保留。", "移除关联") || !ctx.current()) return;
+        if (!await ctx.confirm("移除面板中的同步关系？Sub-Store 远端组会保留。", "移除关联", {tone:"danger",facts:[["同步组",target.display_name || target.subscription_name],["已选配置",target.selection_count || 0]]}) || !ctx.current()) return;
         await ctx.mutate(control, async () => {
           await ctx.api(`/substore-sync/targets/${pathID(target.id)}`, { method: "DELETE" });
           await reload("");
         });
       }, { tone: "danger" }));
     const search = field("搜索节点", "search", "", { type: "search" });
-    const agentFilter = field("节点", "agent", "", { options: [["", "全部节点"], ...[...new Map(profiles.map(profile => [profile.agent_id, profile.agent_name || profile.agent_id]))]] });
+    const agentFilter = field("节点", "agent", "", { options: [["", "全部节点"], ...[...new Map(profiles.map(profile => [profile.agent_id, profile.agent_name || profile.agent_id]))].map(([id,name])=>[id,nodeLabel(id,name)])] });
     const rows = node("div"), selectionFields = node("fieldset", { className: "a-form-fields" }, rows);
     bindSelectionSurface(rows, { selector: 'tbody tr', preserveControls: true, signal: ctx.signal });
     let save, sync;
@@ -129,7 +127,7 @@ export async function substorePage(ctx) {
           (row?.querySelector("[data-substore-address]") || addressView).replaceChildren(editing ? address : muted(subStoreAddressChoices(profile).find(item => item.value === (profile.address_mode || "auto"))?.label || "自动选择"));
         }
         showParameters();
-        return [selected, stack(actions(profileRegion(profile.agent_id), node("strong", {}, profile.agent_name || profile.agent_id)),
+        return [selected, stack(nodeLabel(profile.agent_id,profile.agent_name),
           profile.engine === "ss-rust" && muted(profile.custom_name || profile.default_name || profile.profile_tag)), stack(actions(badge(profile.engine)), muted(profile.profile_tag)),
           nameView, addressView, blocked ? stack(notice(profile.mihomo_error || profile.unavailable_reason || "源配置不可用", "warn"),
             writable && target && profile.selected && button("移除选择", () => { profile.selected = false; markDirty(); drawRows(); search.querySelector("input").focus({ preventScroll: true }); })) : badge("可同步", "ok")];
@@ -172,10 +170,22 @@ export async function substorePage(ctx) {
     if (save) save.addEventListener("mutationend", () => syncDraft());
     if (sync) sync.addEventListener("mutationend", () => syncDraft());
     syncDraft();
+    function receipt(item) {
+      ctx.dialog('同步回执',stack(
+        badge(item.last_sync_status === 'success'?'同步成功':'同步失败', item.last_sync_status === 'success'?'ok':'bad'),
+        table(['项目','内容'],[['同步组',item.display_name || item.subscription_name],['同步时间',date(item.last_synced_at)],['已选配置',item.selection_count || 0]]),
+        item.last_sync_error && notice(item.last_sync_error)));
+    }
+    const scopes = table(['同步源名称','目标端点','关联范围','最近同步','状态','操作'], targets.map(item => [
+      item.display_name || item.subscription_name, resource.settings?.endpoint_hint || '—', (item.selection_count || 0) + ' 项配置',
+      item.last_synced_at ? button(date(item.last_synced_at),()=>receipt(item)):'—',
+      badge(({success:'正常', failed:'同步异常'})[item.last_sync_status] || '尚未同步', ({success:'ok',failed:'bad'})[item.last_sync_status]),
+      actions(button(item.id===target?.id?'当前范围':'查看范围',()=>{
+        const select=selectTarget.querySelector('select'); select.value=item.id;select.dispatchEvent(new Event('change',{bubbles:true}));
+      },{disabled:item.id===target?.id}),writable && button('编辑',()=>targetForm(item))),
+    ]),{label:'订阅同步源'});
     const fresh = stack(
-      section("Sub-Store", node("div", { className: "a-card-body" }, stack(selectTarget,
-        muted(resource.settings?.endpoint_hint || "尚未配置连接"),
-        target && muted(target.last_synced_at ? `上次同步 · ${date(target.last_synced_at)}` : "尚未同步"),
+      section("Sub-Store", node("div", { className: "a-card-body" }, stack(scopes,selectTarget,
         actions(writable && button("连接设置", () => {
           if (dirty) { ctx.announce("请先保存同步选择。", "error"); return; }
           const form = ctx.form([field("后端地址", "endpoint_url", "", { type: "password", autocomplete: "new-password",
@@ -213,9 +223,9 @@ export async function substorePage(ctx) {
       baseline = JSON.stringify(subStoreSelectionPayload(profiles));
       const filter = agentFilter.querySelector('select'), selected = filter.value;
       const options = [...new Map(profiles.map(profile => [profile.agent_id, profile.agent_name || profile.agent_id]))];
-      const signature = JSON.stringify(options);
+      const signature = JSON.stringify(options.map(([id,name])=>[id,name,agents.find(agent=>agent.id===id)?.region_code,agents.find(agent=>agent.id===id)?.status]));
       if (filter.dataset.options !== signature) {
-        filter.replaceChildren(filter.querySelector('button'), node('option', {value:''}, '全部节点'), ...options.map(([value, name]) => node('option', {value}, name)));
+        filter.replaceChildren(filter.querySelector('button'), node('option', {value:''}, '全部节点'), ...options.map(([value, name]) => node('option', {value}, nodeLabel(value,name))));
         filter.value = options.some(([value]) => value === selected) ? selected : '';
         filter.dataset.options = signature;
       }
@@ -236,11 +246,11 @@ export async function substorePage(ctx) {
     } else await reload(target, false);
   }, () => {}, { clear() { resource = null; loaded = false; root.replaceChildren(notice('没有访问订阅同步的权限。')); } });
   const agentRead = readRegion(ctx, '节点信息', signal => ctx.api('/agents', { signal }), value => {
-    agents = list(value); agents.forEach(agent => regions.set(agent.id, geoRegionDetails(agent.labels?.region_code || agent.region_code)));
+    agents = list(value);
     if (loaded && !dirty) draw();
-  }, { clear() { agents = []; regions.clear(); } });
+  }, { clear() { agents = []; } });
   const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => { order = value.ids || []; if (loaded && !dirty) draw(); });
   void resourceRead.load(); if (ctx.can('agents.read')) void agentRead.load(); void orderRead.load();
   ctx.onRefresh(() => Promise.all([resourceRead.load(), ctx.can('agents.read') && agentRead.load(), orderRead.load()]));
-  return stack(resourceRead.element, ctx.can('agents.read') && agentRead.element, orderRead.element, root);
+  return stack(counts.element, resourceRead.element, ctx.can('agents.read') && agentRead.element, orderRead.element, root);
 }

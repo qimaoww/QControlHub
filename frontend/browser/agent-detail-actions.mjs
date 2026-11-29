@@ -13,6 +13,7 @@ export async function testAgentDetailActions(fixture) {
   await testSettingsPanels(box, testAPI);
   const reads = testAPI.calls.filter(call => call.path === '/agents/alpha/enrollment-command').length;
   const credentials = testAPI.calls.filter(call => /enrollment-token/.test(call.path) && call.method === 'POST').length;
+  box.querySelector('[data-ns-tab=maintenance]').click();
   let previous;
   for (let index = 0; index < 2; index++) {
     button('查看安装命令', box).click();
@@ -21,7 +22,7 @@ export async function testAgentDetailActions(fixture) {
     if (previous) assert.equal(command.textContent, previous, '重复查看生成不同安装凭据');
     previous = command.textContent;
     await waitFor(() => !document.querySelector('#app[aria-busy=true]'), '命令读取未结束');
-    command.closest('dialog').querySelector('[aria-label=关闭]').click();
+    button('收起命令',box).click();
     await waitFor(() => document.querySelectorAll('dialog[open]').length === 1, '关闭命令后节点设置丢失');
   }
   assert.equal(testAPI.calls.filter(call => call.path === '/agents/alpha/enrollment-command').length, reads + 2);
@@ -34,22 +35,30 @@ export async function testAgentDetailActions(fixture) {
 async function testSettingsPanels(box, testAPI) {
   const nodePanel = box.querySelector('[data-settings-panel=node]'), corePanel = box.querySelector('[data-settings-panel=core]');
   const name = box.querySelector('input[name=name]'), original = name.value;
-  assert.ok(!nodePanel.hidden && corePanel.hidden, '旧节点深链接未进入节点设置');
+  assert.ok(!corePanel.hidden && box.getAttribute('aria-label')==='节点设置','旧节点深链接未进入当前节点内核设置');
+  box.querySelector('[data-ns-tab=node]').click();
+  assert.ok(!nodePanel.hidden && corePanel.hidden,'基本资料不可访问');
+  async function switchDraft(tab) {
+    box.querySelector('[data-ns-tab='+tab+']').click();
+    const confirm = await waitFor(()=>[...document.querySelectorAll('dialog[open]')].find(d=>d.querySelector('h2')?.textContent==='保留并切换'),'切换未确认草稿');
+    [...confirm.querySelectorAll('button')].find(b=>b.textContent==='保留并切换').click();
+    await waitFor(()=>!box.querySelector('[data-settings-panel='+tab+']').hidden,'分组未切换');
+  }
   assert.ok(!nodePanel.querySelector('[data-core-installed],[data-engine-capability]'), '节点设置混入内核操作');
   assert.ok(!corePanel.querySelector('[name=name],[data-agent-timezone]'), '内核设置混入节点表单');
   name.value = '未提交的节点名称'; name.focus(); name.setSelectionRange(1, 3);
   const top = box.scrollTop;
   testAPI.agents[0].metrics.network_rx_bps = 1048576;
-  await waitFor(() => document.querySelector('.a-probe-network').querySelector('strong').textContent === '1.00', '节点未实时更新');
+  await waitFor(() => document.querySelector('.a-node-card[data-agent-id=alpha] [data-reading=rx]').textContent === '1.00', '节点未实时更新');
   assert.ok(!nodePanel.querySelector('.a-probe-network,.a-probe-meters,[data-ip-family]'), '节点设置重复列表概览');
   assert.equal(document.activeElement, name, '设置刷新丢失焦点'); assert.equal(name.selectionStart, 1, '设置刷新丢失选择'); assert.equal(box.scrollTop, top, '设置刷新重置滚动');
-  openCoreSettings(box);
+  await switchDraft('core');
   const capability = corePanel.querySelector('[data-engine-capability=xray]');
   const before = capability.checked; capability.click();
-  const stable = capability.closest('form');
+  const stable = corePanel.querySelector('.ns-cap-form');
   testAPI.agents[0].runtime.mihomo.version = 'v1.2.3';
   await waitFor(() => corePanel.textContent.includes('v1.2.3'), '内核设置未实时更新');
-  assert.equal(capability.closest('form'), stable, '刷新重建能力表单'); assert.equal(capability.checked, !before, '刷新覆盖能力草稿');
+  assert.equal(corePanel.querySelector('.ns-cap-form'), stable, '刷新重建能力表单'); assert.equal(capability.checked, !before, '刷新覆盖能力草稿');
   assert.equal(corePanel.hidden, false, '刷新重置当前设置分区');
   for (const engine of ['mihomo', 'xray', 'sing-box', 'ss-rust']) {
     const card = corePanel.querySelector(`[data-refresh-key="${engine}"]`);
@@ -57,10 +66,10 @@ async function testSettingsPanels(box, testAPI) {
     assert.equal(card.querySelectorAll('[type=submit]').length, 0, '内核卡片保留重复保存按钮');
   }
   assert.equal(corePanel.querySelectorAll('[type=submit]').length, 1, '内核能力未使用统一保存入口');
-  [...box.querySelectorAll('button')].find(control => control.textContent === '节点设置').click();
+  await switchDraft('node');
   assert.equal(name.value, '未提交的节点名称', '分区切换丢失名称草稿');
-  openCoreSettings(box); assert.equal(capability.checked, !before, '分区切换丢失能力草稿'); capability.click();
-  [...box.querySelectorAll('button')].find(control => control.textContent === '节点设置').click(); name.value = original;
+  await switchDraft('core'); assert.equal(capability.checked, !before, '分区切换丢失能力草稿'); capability.click();
+  [...box.querySelectorAll('button')].find(control => control.matches('[data-ns-tab=node]')).click(); name.value = original;
 }
 
 export async function startNativeNodes() {
@@ -79,16 +88,13 @@ export async function startNativeNodes() {
 
 export function openNodeSettings(id) {
   const tile = id ? document.querySelector(`article[data-agent-id="${CSS.escape(id)}"]`) : document.querySelector('article[data-agent-id]');
-  const trigger = tile.querySelector('.a-node-expand');
-  if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
-  const detail = document.querySelector('.a-probe-grid > .a-node-detail');
-  const choose = label => [...detail.querySelectorAll('button')].find(control => control.textContent === label && control.checkVisibility());
-  choose('节点设置').click();
+  const trigger = [...tile.querySelectorAll('footer button')].find(control=>control.textContent==='节点设置');
+  trigger.click();
   assert.ok(document.querySelector('dialog[open] [data-settings-panel]'), '设置没有从详情直接打开');
 }
 
 export function openCoreSettings(box) {
-  [...box.querySelectorAll('button')].find(control => control.textContent === '内核设置').click();
+  [...box.querySelectorAll('button')].find(control => control.matches('[data-ns-tab=core]')).click();
   assert.ok(!box.querySelector('[data-settings-panel=core]').hidden && box.querySelector('[data-settings-panel=node]').hidden, '节点与内核设置未独立切换');
 }
 
@@ -96,7 +102,7 @@ export async function testWriteOnlyCoreUninstall({ testAPI }) {
   await startNativeNodes();
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
   openNodeSettings('alpha');
-  const settings = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(box => box.textContent.includes('节点设置')), '节点设置未打开');
+  const settings = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(box => box.matches('.ns-dialog')), '节点设置未打开');
   openCoreSettings(settings);
   const service = settings.querySelector('[data-refresh-key=mihomo]');
   const uninstall = await waitFor(() => button('卸载内核', service), '只有执行权的节点所有者不能卸载内核');
@@ -124,7 +130,8 @@ export async function testNativeNodeTaskLifecycle(fixture) {
     assert.equal(innerWidth, 390, '节点任务移动回归没有使用 390px 视口');
     assert.ok(matchMedia('(pointer:coarse)').matches, '节点任务移动回归未启用触摸模拟');
   }
-  await testAgentOverview(fixture);
+  // The admin journey already completed the same overview before opening settings.
+  if (fixture.mode !== 'admin') await testAgentOverview(fixture);
   if (fixture.mode.startsWith('node-task-lifecycle')) {
     await testNativeInstallSource(fixture);
     await testNativeRuntimeRefresh(fixture);
@@ -136,7 +143,7 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
   const modal = () => [...document.querySelectorAll('dialog[open]')].at(-1);
   openNodeSettings();
-  const settings = await waitFor(() => modal()?.textContent.includes('节点设置') && modal(), '节点设置未打开');
+  const settings = await waitFor(() => modal()?.matches('.ns-dialog') && modal(), '节点设置未打开');
   openCoreSettings(settings);
   const core = () => settings.querySelector('[data-refresh-key=mihomo]');
   const uninstall = () => button('卸载内核', core());
@@ -180,8 +187,8 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   await waitFor(() => core()?.dataset.capabilityEnabled === '0', '关闭能力丢失已安装内核');
   assert.ok(uninstall() && !uninstall().disabled, '关闭能力后无法卸载已安装内核');
   assert.ok(button('切换版本', core()).disabled, '关闭能力后仍允许版本安装');
-  for (const label of ['查询状态', '启动服务', '停止服务', '重启服务']) assert.ok(button(label, core()).disabled, '关闭能力后仍可执行服务操作');
-  assert.ok(core().textContent.includes('能力已关闭') && core().textContent.includes('版本未上报'), '内核能力或版本状态误报');
+  for (const label of ['查询状态', '启动', '停止', '重启']) assert.ok(button(label, core()).disabled, '关闭能力后仍可执行服务操作');
+  assert.ok(!core().querySelector('[data-engine-capability=mihomo]').checked && core().textContent.includes('版本未上报'), '内核能力或版本状态误报');
   testAPI.agents[0].features = [];
   button('刷新', document.querySelector('.a-top')).click();
   await waitFor(() => uninstall().disabled, '旧版 Agent 仍允许卸载');
@@ -191,7 +198,7 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   const capability = engine => settings.querySelector(`[data-engine-capability="${engine}"]`);
   await waitFor(() => capability('mihomo').checked && !uninstall().disabled, '恢复能力未更新');
   const toggle = async engine => {
-    const input = capability(engine); input.click(); input.closest('form').requestSubmit();
+    const input = capability(engine); input.click(); settings.querySelector('.ns-cap-form').requestSubmit();
     await waitFor(() => !document.querySelector('#app[aria-busy=true]'), '能力保存未结束');
     if (modal() !== settings) {
       assert.equal(modal().querySelector('h2').textContent, '任务详情', '启停任务结果未显示');
@@ -212,14 +219,14 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   await toggle('xray');
   await waitFor(() => capability('xray').checked && settings.querySelector('[data-refresh-key=xray]'), '开启未安装内核丢失管理入口');
   testAPI.capabilityFailure = true; await toggle('xray');
-  assert.ok(capability('xray').closest('form').textContent.includes('冲突'), '能力保存失败没有反馈');
+  assert.ok(capability('xray').closest('.ns-engine').textContent.includes('冲突'), '能力保存失败没有反馈');
   assert.ok(testAPI.agents[0].capabilities.includes('xray'), '保存失败改变真实能力');
   testAPI.capabilityFailure = false;
   // The failed attempt retains the chosen disabled draft for retry.
-  capability('xray').closest('form').requestSubmit();
+  settings.querySelector('.ns-cap-form').requestSubmit();
   await waitFor(() => !document.querySelector('#app[aria-busy=true]') && settings.querySelector('[data-refresh-key=xray]')?.dataset.capabilityEnabled === '0', '关闭未安装内核未更新能力状态');
   const capabilityWrites = () => testAPI.calls.filter(call => call.method === 'PUT' && call.path.includes('/capabilities/'));
-  const combined = capability('xray').closest('form'), save = combined.querySelector('[type=submit]');
+  const combined = settings.querySelector('.ns-cap-form'), save = combined.querySelector('[type=submit]');
   capability('xray').click(); capability('ss-rust').click();
   testAPI.capabilityFailures = new Set(['ss-rust']);
   const beforeCombined = capabilityWrites().length;
@@ -240,9 +247,9 @@ export async function testNativeNodeTaskLifecycle(fixture) {
     const wasEnabled = testAPI.agents[0].capabilities.includes('mihomo');
     await toggle('mihomo');
     assert.ok(capability('mihomo').disabled && capability('mihomo').checked === wasEnabled, '启停任务完成前提前修改能力状态');
-    assert.ok(capability('mihomo').closest('form').textContent.includes('排队中'), '启停等待状态未显示');
+    assert.ok(capability('mihomo').closest('.ns-engine').textContent.includes('排队中'), '启停等待状态未显示');
     await complete(success);
-    if (!success) assert.ok(capability('mihomo').closest('form').textContent.includes('失败或取消'), '启停失败缺少可见提示');
+    if (!success) assert.ok(capability('mihomo').closest('.ns-engine').textContent.includes('失败或取消'), '启停失败缺少可见提示');
     if (!testAPI.agents[0].capabilities.includes('mihomo')) {
       assert.ok(core() && uninstall() && !uninstall().disabled, '停止能力后丢失已安装内核卸载入口');
       assert.ok(button('切换版本', core()).disabled, '能力关闭后允许切换版本');
@@ -264,7 +271,7 @@ async function testNativeInstallSource({ testAPI, onlineAgent }) {
   const settings = await waitFor(() => modal()?.querySelector('input[name=name]') && modal(), 'settings missing');
   openCoreSettings(settings);
   button('切换版本', settings.querySelector('[data-refresh-key=mihomo]')).click();
-  const box = modal(), form = box.querySelector('form');
+  const box = settings, form = box.querySelector('[name=release_channel]').form;
   const change = (name, value) => { form.elements[name].value = value; form.elements[name].dispatchEvent(new Event('change', { bubbles: true })); };
   const source = form.elements.core_source.closest('.a-field'), custom = form.elements.custom_version.closest('.a-field');
   const mirror = form.elements.core_source.querySelector('[value=mirror]');
@@ -275,11 +282,13 @@ async function testNativeInstallSource({ testAPI, onlineAgent }) {
   change('release_channel', 'custom');
   assert.ok(!custom.hidden && form.elements.custom_version.required && !form.checkValidity(), 'custom version is not required');
   change('custom_version', 'v9.8.7-draft');
+  const reads = testAPI.calls.filter(call=>call.path==='/agents').length;
   testAPI.agents[0].features.push('mihomo-development-source-v1');
-  await waitFor(() => !mirror.disabled, 'live Agent feature upgrade did not enable mirror');
+  document.dispatchEvent(new Event('visibilitychange'));
+  await waitFor(()=>testAPI.calls.filter(call=>call.path==='/agents').length>reads,'updated Agent features were not read');
   assert.equal(form.elements.custom_version.value, 'v9.8.7-draft', 'feature refresh overwrote draft');
   change('release_channel', 'development');
-  assert.ok(source.querySelector('.a-field-hint').hidden, 'supported Agent retains upgrade warning');
+  assert.ok(!mirror.disabled && source.querySelector('.a-field-hint').hidden, 'supported Agent retains a disabled mirror or upgrade warning');
   for (const selected of ['official', 'mirror']) {
     change('core_source', selected);
     const count = testAPI.pendingTasks.length;
@@ -312,7 +321,7 @@ async function testNativeInstallSource({ testAPI, onlineAgent }) {
   testAPI.agents[0].owner_id = 'other-owner';
   button('提交安装', modal()).click(); await idle();
   assert.equal(testAPI.pendingTasks.length, count, 'changed owner installed after confirmation');
-  box.querySelector('[aria-label=关闭]').click(); settings.querySelector('[aria-label=关闭]').click();
+  settings.querySelector('[aria-label=关闭]').click();
 }
 
 async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
@@ -339,18 +348,19 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
   assert.equal(importEntry?.getAttribute('href'), '#live-config?agent=runtime-parity&engine=ss-rust&source=import', 'optional import replaced the managed entry or targets another core');
   assert.ok(!box.textContent.includes('请先手动导入'), 'optional import became a configuration prerequisite');
 
+  box.querySelector('[data-ns-tab=node]').click();
   draft.value = '未保存的名称'; draft.focus(); draft.setSelectionRange(1, 3);
   assert.equal(core('xray').dataset.coreInstalled, 'unknown', 'unreported runtime is reported as uninstalled');
-  assert.ok(core('xray').textContent.includes('安装状态未知'), 'initial unknown installation is not identified');
+  assert.ok(core('xray').textContent.includes('未上报'), 'initial unknown installation is not identified');
   for (const installed of [false, true, undefined]) {
     testAPI.agents[0].runtime = installed === undefined ? {} : { mihomo: { installed, service_status: installed ? 'running' : 'unknown' }, xray: { installed: false } };
     const marker = installed === undefined ? 'unknown' : installed ? '1' : '0';
     await waitFor(() => core('mihomo')?.dataset.coreInstalled === marker, 'live runtime transition did not converge');
     assert.equal(core('mihomo'), stable, 'runtime transition rebuilt the existing engine section');
-    assert.ok(core('mihomo').textContent.includes(installed === undefined ? '安装状态未知' : installed ? '版本未上报' : '尚未安装'), 'installation state text is inaccurate');
+    assert.ok(core('mihomo').textContent.includes(installed === undefined ? '未上报' : installed ? '版本未上报' : '未安装'), 'installation state text is inaccurate');
     if (installed !== true) {
       assert.ok(!button('卸载内核', core('mihomo')), 'unknown/uninstalled core retains uninstall action');
-      for (const name of ['查询状态', '启动服务', '停止服务', '重启服务']) assert.ok(button(name, core('mihomo')).disabled, 'unknown/uninstalled core permits a service task');
+      for (const name of ['查询状态', '启动', '停止', '重启']) assert.ok(!button(name, core('mihomo')) || button(name, core('mihomo')).disabled, 'unknown/uninstalled core permits a service task');
     }
     assert.equal(draft.value, '未保存的名称', 'runtime poll replaced the name draft');
     assert.equal(document.activeElement, draft, 'runtime poll stole input focus');
@@ -369,6 +379,10 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
   assert.ok(box.open && draft.value === '未保存的名称' && document.activeElement === draft, 'API response ordering lost settings, draft or focus');
   const targetReads = () => testAPI.calls.filter(call => call.path === '/metrics/runtime-parity').length;
   const readsBeforeOpening = targetReads();
+  box.querySelector('[data-ns-tab=maintenance]').click();
+  const permission = await waitFor(()=>[...document.querySelectorAll('dialog[open]')].find(d=>d.querySelector('h2')?.textContent==='保留并切换'),'保留指标检查期间的名称草稿');
+  button('保留并切换',permission).click();
+  await waitFor(()=>!box.querySelector('[data-settings-panel=maintenance]').hidden,'维护分组未打开');
   button('查看指标历史', box).click();
   const history = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(dialog => dialog.querySelector('h2')?.textContent.includes('指标历史')), 'native metric history did not open');
   await waitFor(() => history.textContent.includes('暂无指标记录'), 'empty metric history missing');
@@ -376,23 +390,23 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
   testAPI.metricSamples.set('runtime-parity', Array.from({ length: 36 }, (_, index) => ({ sampled_at: new Date(Date.UTC(2026, 10, 7, 0, index)).toISOString(), cpu_percent: index, memory_percent: 50, rx_rate_bps: 1024 * (index + 1), tx_rate_bps: 512 * (index + 1) })));
   const refreshHistory = button('刷新指标', history);
   refreshHistory.click();
-  await waitFor(() => history.querySelector('svg.a-chart') && !refreshHistory.disabled, 'metric history did not recover from empty data');
-  assert.ok(history.querySelector('svg.a-chart').getAttribute('aria-label').includes('最近 24 小时网络速率'), 'history chart lacks scoped accessible description');
+  await waitFor(() => history.querySelector('qch-telemetry[data-mode=net]') && !refreshHistory.disabled, 'metric history did not recover from empty data');
+  assert.ok(history.querySelector('.nm-tabs [data-hours="24"][aria-pressed=true]') && history.querySelector('[data-mode=net]').closest('section').textContent.includes('网络收发'), 'history chart lacks scoped accessible description');
   const historyPanels = history.querySelectorAll('details');
-  assert.equal(historyPanels.length, 2, '趋势与采样明细应能分别展开');
-  historyPanels[0].querySelector('summary').click(); historyPanels[1].querySelector('summary').click();
+  assert.equal(historyPanels.length,1,'采样明细必须可展开');assert.equal(history.querySelectorAll('.nm-history-panel').length,2,'CPU/网络图均应可见');
+  historyPanels[0].querySelector('summary').click();await waitFor(()=>history.querySelector('tbody tr'),'采样明细未加载');
   assert.equal(history.querySelectorAll('tbody tr').length, 24, 'metric history lost bounded pagination');
   button('下一页', history).click();
   assert.equal(history.querySelectorAll('tbody tr').length, 12, 'metric history cannot read older samples');
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  const chart = history.querySelector('svg.a-chart');
+  const chart = history.querySelector('qch-telemetry[data-mode=net]');
   testAPI.metricFailure = true; refreshHistory.click();
   await waitFor(() => !refreshHistory.disabled, 'failed metric history read left retry locked');
-  assert.equal(history.querySelector('svg.a-chart'), chart, 'failed metric history read discarded valid chart');
+  assert.equal(history.querySelector('qch-telemetry[data-mode=net]'), chart, 'failed metric history read discarded valid chart');
   assert.equal(history.querySelectorAll('tbody tr').length, 12, 'failed metric history read changed historical page');
   testAPI.metricFailure = false; testAPI.metricSamples.delete('runtime-parity');
   refreshHistory.click();
-  await waitFor(() => !history.querySelector('svg.a-chart') && history.textContent.includes('暂无指标记录') && !refreshHistory.disabled, 'metric history retry retained obsolete samples');
+  await waitFor(() => !history.querySelector('qch-telemetry[data-mode=net]') && history.textContent.includes('暂无指标记录') && !refreshHistory.disabled, 'metric history retry retained obsolete samples');
   history.querySelector('[aria-label=关闭]').click();
   assert.ok(box.open && draft.value === '未保存的名称', 'closing metric history lost parent settings or draft');
 
@@ -408,7 +422,7 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
     await waitFor(() => document.querySelector('[data-agent-id=without-metrics-permission]'), 'node discovery incorrectly requires metrics.read');
     assert.ok(!button('添加节点') && !button('批量操作'), 'roster read grant exposes mutation controls');
     openNodeSettings();
-    const details = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(dialog => dialog.querySelector('h2')?.textContent.includes('节点设置')), 'readonly node details missing');
+    const details = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(dialog => dialog.matches('.ns-dialog')), 'readonly node details missing');
     assert.ok(!button('查看指标历史', details), 'metric history exposed without metrics.read');
     details.querySelector('[aria-label=关闭]').click();
 

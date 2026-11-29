@@ -65,7 +65,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     [['new-config','templates','archive'],'配置档案'], [['traffic-new','traffic-all'],'流量'],
   ]) for (const alias of aliases) {
     await evaluate(page, `location.hash=${JSON.stringify('#'+alias)}`);
-    await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !!document.querySelector('.a-main .a-card') && !document.querySelector('[aria-busy=true]')`);
+    await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !!document.querySelector('.a-main .a-card,.a-nodes-page [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
     assert.ok(await evaluate(page, `![...document.querySelectorAll('.a-main [role=alert]')].some(el=>el.textContent.trim())`), `${alias}: legacy entry completes`);
   }
   await evaluate(page, `location.hash='#tasks'`);
@@ -100,20 +100,25 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await call('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier }, page);
   const navigate = async route => {
     await call('Page.navigate', {url:`${base}/?dialog=${encodeURIComponent(route)}#${route}`}, page);
-    await wait(page, `!!document.querySelector('.a-main .a-card') && !document.querySelector('[aria-busy=true]')`);
+    await wait(page, `!!document.querySelector('.a-main .a-card,.a-nodes-page [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
   };
   const click = async label => evaluate(page, `[...document.querySelectorAll('.a-main button')].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
   for (const [route, trigger, title] of [
     ['certificates', '账号与认证授权', '证书账号与认证授权'],
     ['users', '共享资源', '共享资源'],
-    ['live-config', '添加入站', '添加入站'],
-    ['live-config?engine=xray', '展开源码', '展开源码'],
+    ['live-config', '添加入站', '新增入站'],
+    ['live-config?engine=xray', '编辑源码', '编辑配置源码'],
   ]) {
     await navigate(route);
     await evaluate(page, source);
-    if (trigger === '展开源码') await click('配置源码');
+    if (trigger === '编辑源码') await click('配置源码');
     await click(trigger);
-    await wait(page, `!!document.querySelector('dialog[open] [aria-label=关闭]') && window.__held.length > 0`);
+    await wait(page, `!!document.querySelector('dialog[open] [aria-label=关闭]')`);
+    if (trigger === '编辑源码') {
+      assert.ok(await evaluate(page, `!!document.querySelector('dialog[open] textarea[name=content]')?.value`), 'source editor restores the loaded configuration');
+    } else {
+      await wait(page, 'window.__held.length > 0');
+    }
     assert.ok(await evaluate(page, `!!document.querySelector('dialog[open] label,dialog[open] th')`), `${title}: fields or headers precede reads`);
     await screenshot(page, `structure-dialog-${trigger}-pending`);
     await evaluate(page, 'window.__releaseReads()');

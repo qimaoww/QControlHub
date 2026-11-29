@@ -30,19 +30,21 @@ async function run() {
   await waitFor(core, "native node settings did not render");
   const settings = core().closest('dialog');
   const nodePanel = settings.querySelector('[data-settings-panel=node]'), corePanel = settings.querySelector('[data-settings-panel=core]');
-  assert.ok(!nodePanel.hidden && corePanel.hidden, 'node deep link did not open node settings');
+  assert.ok(!corePanel.hidden && nodePanel.hidden, 'node deep link did not open the core workspace');
+  settings.querySelector('[data-ns-tab=node]').click();
+  assert.ok(!nodePanel.hidden && corePanel.hidden, 'basic settings tab did not open');
   assert.ok(!nodePanel.querySelector('[data-core-installed],.a-probe-network,.a-probe-meters,[data-ip-family]'), 'node settings repeats the overview or exposes core controls');
   assert.equal(Boolean(nodePanel.querySelector('[name=name]')), !shared, 'node editing escaped its owner scope');
-  button('内核设置', settings).click();
+  settings.querySelector('[data-ns-tab=core]').click();
   assert.ok(nodePanel.hidden && !corePanel.hidden, 'core settings did not open independently');
   assert.ok(core().checkVisibility(), 'core operations remain hidden');
   assert.equal(Boolean(core().querySelector('[data-engine-capability]')), !shared, 'recipient received host capability controls');
   assert.equal(corePanel.querySelectorAll('[type=submit]').length, shared ? 0 : 1, 'capability save entry escaped its scope or was duplicated');
   if (!shared) {
-    const input = corePanel.querySelector('[data-engine-capability=xray]'), form = input.form;
+    const input = corePanel.querySelector('[data-engine-capability=xray]');
     const initial = input.checked;
     for (const enabled of [!initial, initial]) {
-      input.click(); form.requestSubmit();
+      input.click(); button('保存更改', settings).click();
       await waitFor(() => !document.querySelector('#app[aria-busy=true]') && corePanel.querySelector('[data-refresh-key=xray]').dataset.capabilityEnabled === String(Number(enabled)), 'unified capability save did not refresh');
       const agents = await (await fetch('/api/v1/agents')).json();
       assert.equal(agents.find(agent => agent.id === agentID).capabilities.includes('xray'), enabled, 'capability save did not reach the real API');
@@ -54,9 +56,9 @@ async function run() {
   }
   const open = button(shared ? "准备内核" : "安装内核", core());
   assert.ok(open && !open.disabled, "manual first installation is blocked"); open.click();
-  const installBox = await waitFor(() => dialog("mihomo"), "native installation dialog missing");
-  assert.equal(installBox.querySelector('.a-dialog-head .a-probe-name strong')?.textContent, 'Browser install', 'installation dialog lost target identity');
-  const form = installBox.querySelector("form"), submit = form.querySelector('[type=submit]');
+  const form = await waitFor(() => core().querySelector(".ns-install-form"), "inline installation editor missing");
+  assert.equal(settings.querySelector('.a-dialog-head .a-probe-name strong')?.textContent, 'Browser install', 'installation dialog lost target identity');
+  const submit = form.querySelector('[type=submit]');
   assert.ok(!submit.disabled, "manual installation is disabled");
   assert.equal([...form.elements.release_channel.options].map(option => option.value).join(','), shared ? "stable" : "stable,development,custom", "host release selection escaped its scope");
   const bounds = form.getBoundingClientRect();
@@ -76,9 +78,14 @@ async function run() {
   form.requestSubmit(); await confirmation("提交安装");
   const success = await waitFor(() => dialog("任务详情")?.textContent.includes("成功") && dialog("任务详情"), "installation retry did not succeed");
   success.querySelector('[aria-label=关闭]').click();
-  await waitFor(() => core()?.textContent.includes("1.19.30"), "runtime version did not refresh");
+  await waitFor(() => core()?.textContent.includes(shared ? "已安装 · 尚未配置" : "1.19.30"), "installation did not refresh the scoped runtime state");
+  if (shared) {
+    const agents = await (await fetch("/api/v1/agents")).json();
+    assert.equal(agents.find(agent => agent.id === agentID).runtime.mihomo.version, "1.19.30", "prepared core version did not reach the API");
+  }
   assert.ok(!corePanel.hidden && core().checkVisibility(), 'runtime refresh changed the settings section');
-  installBox.querySelector('[aria-label=关闭]').click();
+  button('取消', form).click();
+  assert.ok(!core().querySelector('.ns-install-form'), 'installation editor did not close');
   document.querySelector('dialog[open] [data-refresh-key=mihomo]').closest('dialog').querySelector('[aria-label=关闭]').click();
   location.hash = `#live-config?agent=${agentID}&engine=xray`;
   const add = await waitFor(() => button("添加入站"), "native add inbound action missing"); add.click();

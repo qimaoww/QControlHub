@@ -1,5 +1,5 @@
 import { binaryBytes } from "./node-telemetry.js";
-import { nodeName } from './node-region.js';
+import { nodeName, nodeDialogContext } from './node-region.js';
 import { panelDefaults, panelSettingOptions, taskFilterActions } from "../modules/runtime-defaults.js";
 import { createPoller } from "../modules/poller.js";
 import { bindPreferenceFields } from "./preferences.js";
@@ -12,6 +12,7 @@ import { bindSourceEditorTools } from "./source-editor.js";
 import { readableConfigSource } from '../modules/code-format.js';
 import { editAgentSharing } from "./sharing.js";
 import { aggregateDashboardTrafficDays, dashboardMonthBytes, summarizeDashboardTraffic, summarizeDashboardNodes, rankDashboardTraffic, utcMonth, panelMetricUsage } from "../modules/dashboard-model.js";
+import { summaryStrip } from "./summary-strip.js";
 import { metricTrack } from './metric-track.js';
 import { orderNodesBySavedOrder, readOrderedNodes } from "../modules/node-order.js";
 import { diagnosticError, redactDiagnostic } from "../modules/errors.js";
@@ -50,7 +51,7 @@ export const actionName = value => ({
   "disable-bbr": "关闭 BBR", "configure-tcp": "配置 TCP", "check-nginx":"检查 Nginx", "update-nginx":"更新 Nginx", "check-caddy":"检查 Caddy", "update-caddy":"更新 Caddy", "ip-quality": "IP 质量检测", "network-diagnostic":"网络诊断",
 })[value] || value;
 
-function responsiveChart(days, signal) {
+export function responsiveChart(days, signal) {
   const container = node("div", { className: "a-chart-container" });
   let currentDays = days, selectedDay = '', previous = "", width = 0;
   const render = () => {
@@ -171,10 +172,11 @@ export async function dashboardPage(ctx) {
   const finite = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
   const sampling = muted("正在读取资源采样");
   sampling.setAttribute("role", "status");
-  const resourceGrid = node("div", { className: "a-stack" });
-  const stat = (title, value, subtitle) => node("div", { className: "a-stat", "data-refresh-key": title },
+  const resourceGrid = node("div", { className: "a-dashboard-resources" });
+  const networkMetrics = node('div', {className:'a-dashboard-network'});
+  const stat = (title, value, subtitle) => node("div", { className: "a-stat nm-stat", "data-refresh-key": title },
     node("div", { className: "a-stat-heading" }, muted(title)), node("strong", {}, value), muted(subtitle));
-  const overviewGrid = node('div', { className: can('agents.read') && can('metrics.read') ? 'a-stat-grid' : 'a-form-grid' });
+  const overviewGrid = node('div', { className: 'a-ops-stats a-panel-stats' });
   function paintMetrics() {
     const m = readings.get("metrics") || {};
     const valid = kind => panelMetricUsage(m, kind) !== null;
@@ -184,29 +186,27 @@ export async function dashboardPage(ctx) {
     const meter = (title, kind, detail) => node('div', { className: 'a-stat', 'data-refresh-key': title },
       node('div', { className: 'a-stat-heading' }, muted(title)), node('strong', {}, percent(kind)),
       metricTrack(parseFloat(percent(kind)), valid(kind)), muted(detail));
-    patch(resourceGrid, stack(node('div', { className: 'a-form-grid' },
+    patch(resourceGrid, node('div', {className:'a-dashboard-resources'},
       meter("CPU 使用率", 'cpu', valid("cpu") ? "全部逻辑核心平均值" : "本次采样不可用"),
-      meter("内存使用率", 'memory', capacity("memory")),
-      meter("根目录磁盘", 'disk', capacity("disk"))),
-      node('div', { className: 'a-probe-footer' }, node('div', { className: 'a-probe-network' },
-        node('div', { className: 'a-stack', 'data-refresh-key': '网络接收速率' }, muted('网络接收速率'), node('strong', {}, network ? `${bytes(m.network_rx_bps)}/s` : '—'),
-          muted(`累计 ${m.network_available && finite(m.network_rx_bytes) ? bytes(m.network_rx_bytes) : '—'}`)),
-        stack(muted('网络发送速率'), node('strong', {}, network ? `${bytes(m.network_tx_bps)}/s` : '—'),
-          muted(`累计 ${m.network_available && finite(m.network_tx_bytes) ? bytes(m.network_tx_bytes) : '—'}`))))));
+      meter("内存使用率", 'memory', capacity("memory")), meter("根目录磁盘", 'disk', capacity("disk"))));
+    patch(networkMetrics, node('div', {className:'a-dashboard-network'}, [['rx','接收'], ['tx','发送']].map(([key,label]) =>
+      node('span', {'data-refresh-key':`网络${label}速率`}, label, node('strong', {}, network ? `${bytes(m[`network_${key}_bps`])}/s` : '—'),
+        muted(`累计 ${m.network_available && finite(m[`network_${key}_bytes`]) ? bytes(m[`network_${key}_bytes`]) : '—'}`)))));
     const time = Date.parse(m.collected_at);
     const collected = Number.isFinite(time) && time > 0;
     const stale = collected && Date.now() - time > 15000;
     sampling.textContent = states.get("metrics") === "denied" ? "资源查看权限已变化" : states.get("metrics") === "failed" ? (collected ? "刷新失败 · 保留上次采样" : "资源读取失败 · 自动重试中") : !collected ? "尚无有效采样" : stale ? `采样已过期 · ${date(m.collected_at)}` : `最近采样 ${date(m.collected_at)}`;
   }
   const host = can("panel-metrics.read") && section("面板运行资源",
-    resourceGrid, sampling,
-    "当前控制面运行环境；容器部署仅反映容器可见的资源范围。");
+    resourceGrid, stack(sampling, networkMetrics));
+  if (host) host.querySelector("h2").title = "容器部署仅反映容器可见的资源范围";
   const businessState = muted("正在读取业务状态");
   businessState.setAttribute("role", "status");
-  const overviewCard = section('运行概况', overviewGrid, businessState);
+  const overviewCard = node('section', {className:'a-dashboard-overview', 'aria-label':'运行概况'}, overviewGrid, businessState);
   const nodeSummary = actions();
-  const nodeTable = table(["节点", "运行内核"], [], { label: "节点运行状态", columnWidths: ['72%', '28%'], emptyText: "尚未添加可访问的节点", paginate: 4, rowKey: row => row[0].querySelector("a").getAttribute("href") });
-  const nodes = can("agents.read") && section("节点运行状态", stack(node("div", { className: "a-card-body" }, nodeSummary), nodeTable), link("管理节点", "#node-settings"));
+  const nodeTable = table(["节点", "运行内核", "状态"], [], { label: "节点运行状态", emptyText: "尚未添加可访问的节点", paginate: 4, rowKey: row => row[0].querySelector("a").getAttribute("href") });
+  const nodes = can("agents.read") && section("节点运行状态", nodeTable, nodeSummary);
+  if (can("agents.read")) overviewCard.append(link("管理节点", "#node-settings"));
   const plot = responsiveChart([], ctx.signal);
   const trafficSummary = (receive, sent, caption = '接收与发送合计') => node('div', { className: 'a-stat', 'data-refresh-key': '月累计流量' },
     node('div', { className: 'a-stat-heading' }, muted('月累计流量')), node('strong', {}, receive == null ? '—' : bytes(receive + sent)), muted(caption),
@@ -234,15 +234,12 @@ export async function dashboardPage(ctx) {
   let trafficDialog;
   const detailsButton = button("流量明细", () => {
     if (trafficDialog?.open) return;
-    trafficDialog = ctx.dialog("流量明细", stack(detailPeriod, detailTable, actions(link("流量管理", "#traffic"))), { wide: true });
+    trafficDialog = ctx.dialog("流量明细", stack(detailPeriod, trafficTotals, trafficTrends, detailTable, actions(link("流量管理", "#traffic"))), { wide: true });
   });
-  const trafficCard = can("traffic.read") && section("流量概况", stack(
-    node('div', { className: 'a-card-body' }, node('div', { className: 'a-ipq-filter' },
-      node('div', { className: 'a-form-fields' }, monthField), detailsButton)),
-    node('div', { className: 'a-ipq-layout' }, trafficTotals, node('div', { className: 'a-card-body' }, stack(plot,
-      node("div", { className: "a-chart-meta" }, muted('实线 接收 · 虚线 发送'), trafficPeriod)))),
-    node('div', { className: 'a-card-body' }, stack(trafficTrends,
-      node('div', { className: 'a-filterbar' }, node('h3', {}, '用量最高的节点'), trafficState), trafficRanking))));
+  const trafficCard = can("traffic.read") && section("月度流量趋势", stack(
+    node('div', {className:'a-card-body a-stack'}, plot, node("div", {className:"a-chart-meta"}, muted('实线 接收 · 虚线 发送'), trafficPeriod)),
+    node('div', {className:'a-dashboard-ranking'}, node('div', {className:'a-card-head'}, node('h3', {}, '节点流量排行'), trafficState), trafficRanking)),
+    actions(monthField,detailsButton));
   let businessPaint;
   let businessReady, finishBusiness;
   const queueBusiness = () => {
@@ -261,6 +258,7 @@ export async function dashboardPage(ctx) {
     const agents = orderNodesBySavedOrder(list(readings.get("agents")), readings.get("order")?.ids);
     const failed = [...states].filter(([key, state]) => key !== "metrics" && key !== "traffic" && ["failed", "denied"].includes(state));
     const waiting = ["overview", ...(can("agents.read") ? ["agents"] : [])].some(key => !readings.has(key) && (!states.has(key) || states.get(key) === "loading"));
+    businessState.hidden = !waiting && !failed.length;
     businessState.textContent = waiting ? "正在读取业务状态" : failed.length ? "部分业务状态不可用 · 自动重试中" : "业务状态每 5 秒更新";
     const knownNodes = readings.has("overview") || readings.has("agents");
     const online = knownNodes ? overview.agents_online ?? agents.filter(agent => agent.status === "online").length : "—";
@@ -270,13 +268,14 @@ export async function dashboardPage(ctx) {
     patch(overviewGrid, node('div', { className: overviewGrid.className },
       stat('在线节点', online, `共 ${count} 个节点${knownNodes ? ` · 离线 ${Math.max(0, count - online)}` : ''}`),
       can('agents.read') ? stat('运行内核', knownRuntime ? fleet.running : '—', knownRuntime ? `共 ${fleet.installed} 个已安装实例` : '正在读取实例状态') : stat('节点配置', overview.node_configs ?? '—', '当前获授权的节点配置'),
-      can('agents.read') && can('metrics.read') && stat('节点速率合计', fleet.sampled ? `${bytes(fleet.receiveBPS + fleet.sendBPS)}/s` : '—', fleet.sampled ? `接收 ${bytes(fleet.receiveBPS)}/s · 发送 ${bytes(fleet.sendBPS)}/s · ${fleet.sampled} 个节点` : '暂无有效的在线节点采样'),
-      stat('配置档案', overview.configs ?? '—', `节点配置 ${overview.node_configs ?? '—'}`)));
-    patch(nodeSummary, actions(...fleet.engines.map(item => badge(`${({mihomo:'Mihomo',xray:'Xray','sing-box':'sing-box','ss-rust':'SS Rust'})[item.engine] || item.engine} ${item.running}/${item.installed}`)),
-      !fleet.engines.length && muted('暂无内核运行记录')));
+      can('traffic.read') && stat(month === utcMonth() ? '本月累计流量' : '所选月累计流量', trafficTotals.querySelector('strong')?.textContent || '—', trafficPeriod.textContent),
+      stat('进行中任务', overview.tasks_pending ?? '—', `排队 ${overview.tasks_queued ?? '—'} · 执行中 ${overview.tasks_running ?? '—'}`)));
+    patch(nodeSummary, actions(muted(`${online} 在线 · ${knownNodes ? Math.max(0, count-online) : '—'} 离线`)));
     if (readings.has("agents") || states.get("agents") === "denied") nodeTable.updateRows(agents.map(agent => [
-      stack(actions(node("a", { href: `#node-settings?agent=${pathID(agent.id)}` }, agent.name), status(agent.status)), muted(`最近心跳 ${date(agent.last_seen)}`)),
-      (() => { const current = summarizeDashboardNodes([agent]); return current.installed ? `${current.running} / ${current.installed}` : '—'; })()]));
+      stack(node("a", { href: `#node-settings?agent=${pathID(agent.id)}` }, nodeName(ctx, agent)), muted(date(agent.last_seen))),
+      Object.entries(agent.runtime || {}).filter(([, runtime]) => runtime.installed)
+        .map(([engine, runtime]) => [engine, runtime.version].filter(Boolean).join(' ')).join(' · ') || '—',
+      status(agent.status)]));
   }
   function paintTraffic() {
     const traffic = readings.get("traffic");
@@ -299,7 +298,7 @@ export async function dashboardPage(ctx) {
       trafficTotals.replaceChildren(); trafficTrends.replaceChildren(); trafficRanking.replaceChildren(); plot.updateDays([]); detailTable.updateRows([]);
     }
     detailsButton.disabled = !traffic;
-    trafficState.textContent = states.get("traffic") === "denied" ? "流量查看权限已变化" : states.get("traffic") === "loading" ? "正在读取" : states.get("traffic") === "failed" ? (traffic ? "刷新失败 · 保留已有记录" : "流量读取失败 · 自动重试中") : traffic ? (list(traffic.days).length ? "每日流量" : "所选月份暂无流量记录") : "尚无流量记录";
+    trafficState.textContent = states.get("traffic") === "denied" ? "流量查看权限已变化" : states.get("traffic") === "loading" ? "正在读取" : states.get("traffic") === "failed" ? (traffic ? "刷新失败 · 保留已有记录" : "流量读取失败 · 自动重试中") : traffic ? (list(traffic.days).length ? "" : "所选月份暂无流量记录") : "尚无流量记录";
   }
   function paintRanking() {
     const traffic = readings.get('traffic');
@@ -308,7 +307,7 @@ export async function dashboardPage(ctx) {
     const ranked = rankDashboardTraffic(traffic.days, traffic.month, undefined, agents.map(agent => agent.id)), total = ranked.reduce((sum, entry) => sum + entry.used, 0);
     patch(trafficRanking, node('div', { className: 'a-form-grid', 'aria-label': '节点流量排行' }, ranked.length ? ranked.slice(0, 3).map(entry =>
       node('div', { className: 'a-probe-meter', 'data-refresh-key': entry.agentID },
-        node('div', { className: 'a-probe-meter-label' }, node('a', { href: `#traffic?agent=${pathID(entry.agentID)}` }, agents.find(agent => agent.id === entry.agentID)?.name || '关联节点'), node('strong', {}, bytes(entry.used))),
+        node('div', { className: 'a-probe-meter-label' }, node('a', { href: `#traffic?agent=${pathID(entry.agentID)}` }, nodeName(ctx, agents.find(agent => agent.id === entry.agentID) || { id: entry.agentID, name: '关联节点' })), node('strong', {}, bytes(entry.used))),
         metricTrack(total ? entry.used / total * 100 : 0, true, false))) : muted('尚无按节点归集的流量记录')));
   }
   const reading = new Map();
@@ -342,7 +341,7 @@ export async function dashboardPage(ctx) {
       if (ctx.current() && requests.get(key) === controller) {
         requests.delete(key);
         if (key === "metrics") paintMetrics();
-        else if (key === "traffic") paintTraffic();
+        else if (key === "traffic") { paintTraffic(); await queueBusiness(); }
         else await queueBusiness();
       }
     }
@@ -360,7 +359,33 @@ export async function dashboardPage(ctx) {
   paintMetrics(); paintTraffic(); paintBusiness();
   void refresh();
   poll(ctx, refresh, 5000);
-  return stack(overviewCard, host, trafficCard, nodes);
+  const columns = node('div', { className: 'a-dashboard-columns' }, nodes, trafficCard);
+  const page = stack(overviewCard, host, columns);
+  page.classList.add('a-dashboard-page');
+  return page;
+}
+
+function taskAgent(ctx, task, targetAgent) {
+  if (!task.agent_id) return null;
+  return (targetAgent?.id === task.agent_id && targetAgent) ||
+    (ctx.can('agents.read') && ctx.state.data.taskAgents?.find(agent => agent.id === task.agent_id)) ||
+    {id:task.agent_id, name:task.agent_id};
+}
+
+async function retryTask(ctx, task, control, agent) {
+  if (!ctx.can('tasks.execute') || !taskRetryState(task).canRetry) return;
+  const local = agent ? nodeDialogContext(ctx, agent) : ctx;
+  const message = task.config_id
+    ? `重试原任务关联的配置？${task.install_if_missing ? '仅缺少内核时安装稳定版。' : ''}配置已更新时请编辑后重试或重新部署。`
+    : '重新执行此任务？请先核对原任务结果。';
+  if (!await local.confirm(message, '重试任务') || !ctx.current()) return;
+  await ctx.mutate(control, async () => {
+    const result = await ctx.api(`/tasks/${pathID(task.id)}/retry`, {method:'POST',
+      body:task.config_id ? {expected_config_version:task.config_version} : {}});
+    if (!ctx.current()) return;
+    ctx.announce('已提交重试任务');
+    taskDetail(ctx, result.id, {targetAgent:agent});
+  });
 }
 
 function taskEngine(task) {
@@ -375,16 +400,16 @@ function taskEngine(task) {
 function taskContext(ctx, task, targetAgent) {
   if (task.action === "network-diagnostic") return stack(muted(`节点网络测量 · ${date(task.created_at)}`),link("查看测量结果", `#network-tools?measurement=${pathID(task.id)}`));
   if (task.action === "panel-failure") return stack(muted(`面板操作 · ${date(task.created_at)}`),muted("未进入 Agent 执行"));
-  const agent = targetAgent?.id === task.agent_id ? targetAgent : ctx.can('agents.read') && ctx.state.data.taskAgents?.find(agent => agent.id === task.agent_id);
+  const agent = taskAgent(ctx, task, targetAgent);
   const source = coreSourceLabel(task.engine, task.core_version, task.core_source);
-  return stack(muted(`节点 ${agent?.name || task.agent_id} · ${date(task.created_at)}`),
+  return stack(actions(task.agent_id && nodeName(ctx, agent || {id:task.agent_id, name:task.agent_id}), muted(date(task.created_at)), muted(task.id)),
     muted(task.attempt ? `第 ${task.attempt} 次执行` : '尚未开始'),
     muted(`${task.engine || '来源未返回内核'} · ${task.shared_instance ? `共享实例 ${task.shared_traffic_id || '来源未返回实例标识'}` : '主实例'}`),
     !task.config_id && task.core_version && muted(`内核版本 ${task.core_version}${source ? ` · ${source}` : ''}`),
     task.install_if_missing && muted('缺少时安装稳定版；已有内核保持版本'));
 }
 
-export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent} = {}) {
+export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, matchesTask} = {}) {
   if (!ctx.can("tasks.read")) return;
   let task = {id:taskID,status:"loading",error:"",output:""};
   let diagnosticSignature = "";
@@ -424,20 +449,40 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent} = 
   const active = () => ctx.current() && box.open;
   const refresh = button("刷新结果", () => void initialRead.load());
   refresh.addEventListener('mutationend', () => { refresh.disabled = task.status === 'denied'; });
-  content.insertBefore(actions(refresh,button("复制诊断",event=>void ctx.mutate(event.currentTarget,async()=>{
+  const retry = button('重试任务', event => retryTask(ctx, task, event.currentTarget, taskAgent(ctx, task, targetAgent)), {tone:'primary', hidden:true});
+  const copy = button("复制日志", event => void ctx.mutate(event.currentTarget, async () => {
     await copyText([taskID, failure.textContent, output.textContent].filter(Boolean).join("\n\n"));
-    ctx.announce("诊断已复制");
-  }))), output);
+    ctx.announce("日志已复制");
+  }));
+  content.append(node('footer', {className:'a-actions a-ops-footer'}, refresh, copy, retry));
+  function clearDetail(label, message) {
+    for (const history of historyDialogs) history.close();
+    previousAttempts.replaceChildren();
+    output.textContent = ""; output.hidden = true;
+    timing.textContent = ""; context.replaceChildren();
+    state.textContent = label; heading.replaceChildren(state);
+    failure.textContent = message;
+    task = {status:"denied"}; refresh.disabled = true; copy.disabled = true; retry.hidden = true;
+    paintDiagnosis(); stop();
+  }
+  function requireMatch(candidate) {
+    if (!matchesTask || matchesTask(candidate)) return;
+    const message = "部署状态已变化，请重新核对当前端口的结果。";
+    clearDetail("部署状态已变化", message);
+    throw new Error(message);
+  }
   async function read({ automatic = false } = {}) {
     if (reading || !active()) return;
     reading = true;
     try {
+      if (task.status !== "loading") requireMatch(task);
       // Completed output is immutable until its task metadata changes. Keep
       // independently authorizing this resource without transferring its log.
       const terminal = ['succeeded', 'failed', 'canceled'].includes(task.status);
       if (automatic && terminal) {
         const state = await ctx.api(`/tasks/${pathID(taskID)}?view=status`, { signal });
         if (!active()) return;
+        requireMatch(state);
         if (diagnosticSignature && ['status', 'attempt', 'finished_at', 'error'].every(key => state[key] === task[key])) {
           failure.textContent = errorSummary();
           return;
@@ -445,7 +490,9 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent} = 
       }
       const latest = await ctx.api(`/tasks/${pathID(taskID)}`, { signal });
       if (!active()) return;
+      requireMatch(latest);
       task = latest;
+      retry.hidden = !ctx.can("tasks.execute") || !taskRetryState(task).canRetry;
       engineLabel.textContent = taskEngine(task);
       actionLabel.textContent = actionName(task.action);
       timing.textContent = taskTiming(task);
@@ -460,11 +507,13 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent} = 
       if (["succeeded","failed","canceled"].includes(task.status) && diagnosticSignature !== signature) {
         const diagnostic = await ctx.api(`/tasks/${pathID(taskID)}/diagnostics`, {signal});
         if (!active()) return;
+        requireMatch(task);
         const metadata = diagnostic.attempts || [];
         const attempts = [{...metadata.find(item=>item.attempt===task.attempt),attempt:task.attempt,error:diagnostic.error,output:diagnostic.output,source:diagnostic.source}];
         previousAttempts.replaceChildren(...metadata.filter(item=>item.attempt!==task.attempt).map(item=>button(`查看第 ${item.attempt} 次记录`, event=>void ctx.mutate(event.currentTarget,async()=>{
           const previous=await ctx.api(`/tasks/${pathID(taskID)}/diagnostics?attempt=${item.attempt}`,{signal});
           if (!active()) return;
+          requireMatch(task);
           const detail=[`领取次数：${item.attempt}`,`来源：${previous.source}`,previous.error,previous.output].filter(Boolean).join("\n\n");
           const history=ctx.dialog(`任务记录 · 第 ${item.attempt} 次`,stack(code(detail),actions(button("复制诊断",event=>void ctx.mutate(event.currentTarget,()=>copyText(detail))))),{wide:true});
           history.classList.add('a-task-dialog');
@@ -495,17 +544,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent} = 
         if(follow)output.scrollTop=output.scrollHeight;
       }
     } catch (error) {
-      if (active() && [403, 404].includes(error.status)) {
-        for (const history of historyDialogs) history.close();
-        previousAttempts.replaceChildren();
-        output.textContent = ''; output.hidden = true; state.textContent = '无权读取';
-        timing.textContent = '';
-        context.replaceChildren();
-        heading.replaceChildren(state);
-        failure.textContent = '无权读取此任务。';
-        task = { status: 'denied' }; refresh.disabled = true; stop();
-        paintDiagnosis();
-      }
+      if (active() && [403, 404].includes(error.status)) clearDetail("无权读取", "无权读取此任务。");
       throw error;
     } finally { reading = false; }
   }
@@ -549,11 +588,11 @@ export async function tasksPage(ctx) {
       selected = ''; agentPicker.value = ''; preferenceFields.save({ agent_id: '' });
       queueMicrotask(() => { if (ctx.current()) filter.requestSubmit(); });
     }
-    const options = [['', '全部节点'], ...choices.map(agent => [agent.id, agent.name])];
+    const options = [['', '全部节点'], ...choices.map(agent => [agent.id, agent.name, agent.region_code, agent.labels?.region_code, agent.status])];
     if (selected && !choices.some(agent => agent.id === selected)) options.push([selected, selected]);
     const signature = JSON.stringify(options);
     if (signature === agentSignature || agentPicker.matches(':open') && ctx.can('agents.read') && agents.length) return;
-    agentPicker.replaceChildren(agentPicker.querySelector('button'), ...options.map(([value, label]) => node('option', { value }, label)));
+    agentPicker.replaceChildren(agentPicker.querySelector('button'), ...options.map(([value, label, , , status]) => node('option', { value, 'data-status':status }, value ? nodeName(ctx, choices.find(item => item.id === value) || {id:value, name:label}) : label)));
     agentPicker.value = selected;
     agentSignature = signature;
   }
@@ -579,12 +618,26 @@ export async function tasksPage(ctx) {
   filter.addEventListener('reset', () => queueMicrotask(() => preferenceFields.save(Object.fromEntries(new FormData(filter)))));
   filter.addEventListener('input', () => { queryTouched = true; });
   filter.addEventListener('change', () => { queryTouched = true; });
+  const statusChoices = [['', '全部任务'], ['running', '执行中'], ['succeeded', '成功'], ['failed', '失败']];
+  const stats = summaryStrip(statusChoices, key => {
+    filter.elements.status.value = key;
+    filter.elements.status.dispatchEvent(new Event('change', {bubbles:true}));
+  });
+  let expanded = '';
+  const failureRow = row => {
+    if (expanded !== row.taskID || row.task.status !== 'failed') return null;
+    const receipt = redactDiagnostic(row.task.error || row.task.output || '来源未返回错误摘要');
+    return node('tr', {className:'a-ops-detail-row','data-refresh-key':row.taskID + '-receipt'},
+      node('td', {colspan:6}, stack(actions(node('strong', {}, '失败回执'), muted(row.taskID),
+        button('复制日志', event => ctx.mutate(event.currentTarget, () => copyText(receipt)))), code(receipt))));
+  };
   const results = node("div");
-  const taskTable = table(["操作", "节点", "执行对象", "状态", "创建时间", "操作"], [], { label: "任务", rowKey: row => row.taskID });
+  const taskTable = table(["操作", "节点", "执行对象", "状态", "创建时间", "操作"], [], { label: "任务", rowKey: row => row.taskID, afterRow:failureRow });
   results.append(taskTable);
   const refreshState = muted('正在实时更新'); refreshState.setAttribute('role', 'status');
   function editRetry(task) {
-    return preparedDialog(ctx, '编辑后重试', ['当前配置'], local => editRetryLoaded(local, task, ctx), { submit: '保存并重试' });
+    const agent = taskAgent(ctx, task);
+    return preparedDialog(agent ? nodeDialogContext(ctx,agent) : ctx, '编辑后重试', ['当前配置'], local => editRetryLoaded(local, task, ctx), { submit: '保存并重试' });
   }
   async function editRetryLoaded(ctx, task, parentContext) {
     const resource = await ctx.api(`/tasks/${pathID(task.id)}/retry-editor`);
@@ -615,25 +668,26 @@ export async function tasksPage(ctx) {
   }
   function draw(tasks) {
     lastTasks = list(tasks); syncAgents();
+    const selected = filter.elements.status.value;
+    stats.update(Object.fromEntries(statusChoices.map(([key]) => [
+      key, selected && selected !== key ? null : lastTasks.filter(task => !key || key === task.status).length])), selected);
+    if (!lastTasks.some(task => task.id === expanded && task.status === 'failed')) expanded = '';
     taskTable.updateRows(lastTasks.map(task => Object.assign(() => {
       const retryState = taskRetryState(task);
       return [
-        actionName(task.action), agents.find(agent => agent.id === task.agent_id)?.name || task.agent_id || (task.action === "network-diagnostic" ? "节点网络" : "面板"), taskEngine(task), stack(actions(status(task.status)), muted(taskTiming(task)), retryState.missingConfigVersion && muted("缺少配置历史关联")), date(task.created_at),
+        actionName(task.action), task.agent_id ? nodeName(ctx, agents.find(agent => agent.id === task.agent_id) || {id:task.agent_id, name:task.agent_id}) : taskEngine(task) || "面板", taskEngine(task), stack(actions(status(task.status)), muted(taskTiming(task)), retryState.missingConfigVersion && muted("缺少配置历史关联")), date(task.created_at),
         node('div', { className: 'a-actions', 'data-task-id': task.id }, button("详情", () => void ctx.mutate(null, () => taskDetail(ctx, task.id))),
-          ctx.can("tasks.execute") && retryState.canRetry && button(task.config_id ? "重试配置" : "重试任务", async event => {
-            const control = event.currentTarget;
-            if (!await ctx.confirm(task.config_id ? `确定重试原任务关联配置？${task.install_if_missing ? "仅缺少内核时安装稳定版，已安装的内核不会切换版本。" : ""}配置已有更新时会拒绝本次重试，请选择编辑后重试或重新部署。` : "重新执行此任务？请先核对原任务结果。", "重试任务") || !ctx.current()) return;
-            await ctx.mutate(control, async () => {
-              const retry = await ctx.api(`/tasks/${pathID(task.id)}/retry`, { method: "POST", body: task.config_id ? { expected_config_version: task.config_version } : {} });
-              ctx.announce("已提交重试任务");
-              await taskDetail(ctx, retry.id);
-            });
-          }, { "data-retry": task.id }),
+          task.status === 'failed' && button('失败回执', () => {
+            expanded = expanded === task.id ? '' : task.id; draw(lastTasks);
+          }, {'aria-expanded':String(expanded === task.id)}),
+          ctx.can("tasks.execute") && retryState.canRetry && button(task.config_id ? "重试配置" : "重试任务",
+            event => retryTask(ctx, task, event.currentTarget, taskAgent(ctx, task)), { "data-retry": task.id }),
           ctx.can("tasks.execute") && retryState.canEditRetry &&
             (ctx.can("agent-config.write") || ctx.can("configs.write")) && button("编辑后重试", () => editRetry(task)),
           ctx.can("tasks.execute") && ["pending", "running"].includes(task.status) && button("取消", async event => {
             const control = event.currentTarget;
-            if (!await ctx.confirm("取消此任务？已在节点执行的操作可能仍需核实结果。", "取消任务") || !ctx.current()) return;
+            const agent = taskAgent(ctx, task);
+            if (!await (agent ? nodeDialogContext(ctx,agent) : ctx).confirm("取消此任务？已在节点执行的操作可能仍需核实结果。", "取消任务", {tone:"danger"}) || !ctx.current()) return;
             await ctx.mutate(control, async () => {
               await ctx.api(`/tasks/${pathID(task.id)}`, { method: "DELETE" });
               ctx.announce("已提交取消请求");
@@ -641,7 +695,7 @@ export async function tasksPage(ctx) {
             });
           }, { tone: "danger" })),
       ];
-    }, { taskID: task.id })));
+    }, { taskID: task.id, task })));
   }
   async function refresh() {
     if (filtering) return;
@@ -699,7 +753,7 @@ export async function tasksPage(ctx) {
   void initialRead.load();
   ctx.onRefresh(initialRead.load);
   poll(ctx, refresh, pollDelay);
-  return stack(filterbar(filter), initialRead.element, refreshState, section(null, results));
+  return stack(stats.element, filterbar(filter), initialRead.element, refreshState, section(null, results));
 }
 
 export async function quotaPage(ctx) {
@@ -735,6 +789,6 @@ export async function quotaPage(ctx) {
   const managedRead = readRegion(ctx, '可管理的共享节点', readManaged, () => {}, {view:managedTable});
   void managedRead.load();
   ctx.onRefresh(() => Promise.all([invitations.refresh(), managedRead.load()]));
-  const page=stack(managedRead.element,management,invitations);
+  const page=stack(invitations,managedRead.element,management);
   page.classList.add("a-quota-page");return page;
 }

@@ -1,4 +1,7 @@
-import { node, field, stack, actions, muted, list } from './ui.js';
+import { nodeName, nodeDialogContext } from './node-region.js';
+import { nodeProxyManager } from './node-proxies.js';
+import { readRegion } from './loading.js';
+import { node, field, stack, actions, button, table, section, muted, list } from './ui.js';
 
 export function proxyIngressLabel(share) {
   const modes = [...new Set(list(share.proxy_ingresses).map(g => g.mode))].filter(mode => ['nginx', 'caddy'].includes(mode));
@@ -22,4 +25,25 @@ export function proxyIngressEditor(grants, supported = true) {
   const value = () => [...choices.querySelectorAll('input:checked')].map(input => ({ mode: input.value, scope: 'type' }));
   setSupported(supported);
   return { element, value, setSupported };
+}
+
+export function settingsProxyPanel(ctx) {
+  function open(agent) {
+    const local = nodeDialogContext(ctx, agent);
+    const host = stack();
+    const box = local.dialog('代理组件', host, { wide: true });
+    const manager = nodeProxyManager(local, agent, () => ctx.current() && box.open, () => box.close());
+    host.replaceChildren(manager.element);
+    box.addEventListener('close', manager.dispose, { once: true });
+  }
+  const rows = table(['节点', '状态', '代理组件', '操作'], [], { label: '代理入口', rowKey: row => row.id });
+  rows.setLoading(true);
+  const read = readRegion(ctx, '代理入口', signal => ctx.api('/agents', { signal }), agents => {
+    rows.updateRows(list(agents).filter(agent => agent.can_manage !== false).map(agent => Object.assign([
+      nodeName(ctx, agent), agent.status === 'online' ? '在线' : '离线',
+      ['nginx','caddy'].filter(mode => agent.managed_proxies?.[mode]?.managed).join(' / ') || '暂无托管组件',
+      button('管理组件', () => open(agent)),
+    ], { id: agent.id })));
+  }, { view: rows, clear: () => rows.updateRows([]) });
+  return { element: section('代理入口', stack(read.element, rows)), load: read.load };
 }

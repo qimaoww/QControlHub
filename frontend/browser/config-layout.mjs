@@ -37,8 +37,9 @@ export async function testConfigLayoutRuntime({ testAPI }) {
         assert.ok(configForm().querySelector("[type=submit]").disabled, "离线仍允许部署");
       }
     }
-    change(target().elements.engine, "sing-box"); await waitFor(() => target()?.elements.engine.value === "sing-box" && editor(), "切换内核失败"); await settled();
-    assert.equal(document.activeElement, target().elements.engine, "切换内核丢失选择框焦点");
+    const singBox = target().querySelector('[data-choice="sing-box"]');
+    singBox.focus(); singBox.click(); await waitFor(() => target()?.elements.engine.value === "sing-box" && editor(), "切换内核失败"); await settled();
+    assert.equal(document.activeElement, target().querySelector('[data-choice="sing-box"]'), "切换内核丢失分段按钮焦点");
     assert.ok(location.hash.includes("engine=sing-box"), "内核未写入安全链接");
     const source = editor(), original = source.value, draft = `${original}\n`;
     assert.ok(!source.readOnly && !root().querySelector("[data-config-preview]"), "完整源码不能直接编辑");
@@ -51,7 +52,7 @@ export async function testConfigLayoutRuntime({ testAPI }) {
     }
     const accessReads = testAPI.calls.filter(call => call.path === "/access-controls").length;
     button("更多").click();
-    button("访问限制",document.querySelector("dialog[open] .a-config-row-menu")).click(); await delay(40);
+    button("访问限制",document.querySelector(".a-action-menu:popover-open")).click(); await delay(40);
     assert.equal(testAPI.calls.filter(call => call.path === "/access-controls").length, accessReads, "未保存源码仍读取可提交的访问限制");
     assert.equal(source.value, draft, "访问限制覆盖源码草稿");
     button("重置修改").click(); assert.equal(source.value, original); assert.ok(button("重置修改").disabled, "重置后仍显示待重置");

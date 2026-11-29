@@ -16,7 +16,7 @@ func TestClientAccessUsesOneScopedNodeFilter(t *testing.T) {
 		`button('参数详情', () => details(entry, item))`, `part.secret ? secret(part.label, part.value, false, check)`,
 		`type: 'password', readonly: true, autocomplete: 'off'`, `if (multiline) input.value = '••••••••'`,
 		`disabled: !exported.value`, `...exported.outputs.map(output => secret(`,
-		`button('修改显示参数', () => display(entry, item))`, `ctx.dialog('修改显示参数'`,
+		`button('修改显示参数', () => display(entry, item))`, `dialogFor(entry)('修改显示参数'`, `nodeDialogContext(ctx, agentFor(entry)).dialog`,
 		`客户端地址协议栈`, `disabled: Boolean(item.address_overridden)`, `恢复自动识别`,
 		`config_id: entry.config_id, config_version: entry.config_version`,
 		`/agents/${pathID(entry.agent_id)}/client-address`, `address: '', profile: selector`,

@@ -1,3 +1,7 @@
+import { recordPages } from './page-size.js';
+import { summaryStrip } from './summary-strip.js';
+import { nodeName } from './node-region.js';
+import { patch } from './live-dom.js';
 import { readRegion, loadingTable, loadingForm } from "./loading.js";
 import { node, button, actions, stack, grid, section, table, badge, field, muted, notice } from "./ui.js";
 import { date } from "./operations.js";
@@ -41,7 +45,8 @@ export function notificationsPage(ctx) {
   const recordHost = node('div', { className: 'a-stack' }, deliveriesRead.element, recordTable);
   recordTable.querySelector('.a-table-scroll').classList.add('a-traffic-list');
   void deliveriesRead.load();
-  const page = stack(section("通知渠道", channelHost, addChannel), section("通知规则", ruleHost, addRule),
+  const stats = summaryStrip([['channels','通知渠道'], ['enabled','已启用'], ['events','订阅事件']]);
+  const page = stack(stats.element, section("通知渠道", channelHost, addChannel), section("通知规则", ruleHost, addRule),
     section("通知模板", templateHost), section("投递记录", recordHost, button('刷新记录', () => void refreshRecords())), section("通知服务状态", serviceHost));
   ctx.mount?.(page);
   const targetRead = readRegion(ctx, '通知目标选项', async signal => {
@@ -59,7 +64,7 @@ export function notificationsPage(ctx) {
     return value;
   }, value => { if (value) { configDenied = false; acceptConfiguration(value); } }, { clear() {
     configDenied = true; ready = false; if (addChannel) addChannel.disabled = true; if (addRule) addRule.disabled = true;
-    channelHost.replaceChildren(); ruleHost.replaceChildren(); templateHost.replaceChildren(); serviceHost.replaceChildren(); clearConfiguration();
+    stats.update({}); channelHost.replaceChildren(); ruleHost.replaceChildren(); templateHost.replaceChildren(); serviceHost.replaceChildren(); clearConfiguration();
   }, view: page });
   page.prepend(configRead.element, targetRead.element);
   void targetRead.load();
@@ -73,9 +78,14 @@ export function notificationsPage(ctx) {
   let config = resource.configuration, uncertainSave = false;
   const writable = ctx.can("settings.manage");
   const feedback = notice("", "info");
-  const channelList = table(["名称", "类型", "状态", "操作"], [], {label: "通知渠道", emptyText: "尚未添加通知渠道", rowKey: row => row[0].dataset.channelId});
+  const channelList = node('div', {className:'a-channel-grid',role:'region','aria-label':'通知渠道'});
+  const paging = recordPages(() => draw());
+  const count = muted('');
+  const prev = button('上一页', () => paging.setPage(paging.page - 1));
+  const next = button('下一页', () => paging.setPage(paging.page + 1));
+  const channelPages = node('div', {className:'a-pagination'}, count, actions(prev,next));
   const ruleList = table(["名称", "事件 / 范围", "接收渠道", "状态", "操作"], [], {label: "通知规则", emptyText: "尚未添加通知规则", rowKey: row => row[0].dataset.ruleId});
-  [channelList, ruleList].forEach(list => list.querySelector('.a-table-scroll').classList.add('a-traffic-list'));
+  ruleList.querySelector('.a-table-scroll').classList.add('a-traffic-list');
   const records = recordTable;
   let recordSequence = 0, templateDirty = false, modalDirty = false, activeModal = null, pollTimer, activeTestID, hasPending = false, pollFailures = 0;
   ctx.signal.addEventListener("abort", () => clearTimeout(pollTimer), { once: true });
@@ -126,7 +136,7 @@ export function notificationsPage(ctx) {
     }); drawFields();
     const form = ctx.form([
       grid(field("名称", "name", channel?.name || "", { required: true, maxlength: 100 }), typeField),
-      field("启用", "enabled", channel?.enabled ?? true, { type: "checkbox" }), dynamic,
+      field("启用", "enabled", channel?.enabled ?? true, { type: "checkbox", role:"switch" }), dynamic,
     ], "保存渠道", async (values, element) => {
       const next = { id: channel?.id || id(), name: values.name, type: type.value, enabled: element.elements.enabled.checked, values: {}, secrets: {} };
       for (const [key, , secret] of fields[type.value]) {
@@ -148,8 +158,8 @@ export function notificationsPage(ctx) {
       specific.disabled = event.value !== "panel.update" && (!agentsReady || event.value.startsWith("traffic.") && !policiesReady);
       if (submit) submit.disabled = specific.disabled;
       const content = [
-        event.value !== "panel.update" ? field("节点", "agent_id", rule?.agent_id || "", { required: speed, options: [["", speed ? "选择节点" : "所有有权接收的节点"], ...(rule?.agent_id && !agents.some(a => a.id === rule.agent_id && (!speed || a.can_manage)) ? [[rule.agent_id, "原节点已不可用"]] : []), ...agents.filter(a => !speed || a.can_manage).map(a => [a.id, a.name])], hint: speed ? "主机网卡速率，需 QAgent 支持有效速率采样" : "" }) : null,
-        ["traffic.warning", "traffic.quota"].includes(event.value) ? field("端口统计对象", "policy_id", rule?.policy_id || "", { required: event.value === "traffic.warning", options: [["", "选择统计对象"], ...(rule?.policy_id && !policies.some(p => p.id === rule.policy_id && p.monitoring_enabled) ? [[rule.policy_id, "原统计对象已不可用"]] : []), ...policies.filter(p => p.monitoring_enabled).map(p => [p.id, `${agents.find(a => a.id === p.agent_id)?.name || p.agent_id} · ${p.engine} · ${p.port} · ${p.name}`])], hint: "按端口计费口径；共享端口使用所属分配的用量和限额" }) : null,
+        event.value !== "panel.update" ? field("节点", "agent_id", rule?.agent_id || "", { required: speed, options: [["", speed ? "选择节点" : "所有有权接收的节点"], ...(rule?.agent_id && !agents.some(a => a.id === rule.agent_id && (!speed || a.can_manage)) ? [[rule.agent_id, "原节点已不可用"]] : []), ...agents.filter(a => !speed || a.can_manage).map(a => {const name = nodeName(ctx,a); if (a.status) name.dataset.status = a.status; return [a.id,name];})], hint: speed ? "主机网卡速率，需 QAgent 支持有效速率采样" : "" }) : null,
+        ["traffic.warning", "traffic.quota"].includes(event.value) ? field("端口统计对象", "policy_id", rule?.policy_id || "", { required: event.value === "traffic.warning", options: [["", "选择统计对象"], ...(rule?.policy_id && !policies.some(p => p.id === rule.policy_id && p.monitoring_enabled) ? [[rule.policy_id, "原统计对象已不可用"]] : []), ...policies.filter(p => p.monitoring_enabled).map(p => [p.id, policyLabel(p)])], hint: "按端口计费口径；共享端口使用所属分配的用量和限额" }) : null,
         event.value === "traffic.warning" ? field("预警比例（%）", "threshold", rule?.threshold || 80, { type: "number", min: 1, max: 100, step: "any", required: true }) : null,
         speed ? field("方向", "direction", rule?.direction || "upload", { options: [["upload", "上传（TX）"], ["download", "下载（RX）"], ["total", "上传 + 下载"]] }) : null,
         speed ? field("异常阈值（B/s）", "threshold", rule?.threshold || (event.value === "speed.low" ? 1000 : 10000000), { type: "number", min: 1, step: "any", required: true, hint: "1 KB/s = 1000 B/s；1 MB/s = 1000000 B/s；1 bit/s = 0.125 B/s。" }) : null,
@@ -177,7 +187,7 @@ export function notificationsPage(ctx) {
     }); drawSpecific();
     const form = ctx.form([
       grid(field("名称", "name", rule?.name || "", { required: true, maxlength: 100 }), eventField),
-      field("启用", "enabled", rule?.enabled ?? false, { type: "checkbox" }),
+      field("启用", "enabled", rule?.enabled ?? false, { type: "checkbox", role:"switch" }),
       muted("新规则以当前状态为基线，不补发历史事件；速度异常与恢复均需满足持续时间。"), specific,
       section("接收渠道", node("div", { className: "a-card-body a-stack" }, config.channels.length ? config.channels.map(c => field(c.enabled ? c.name : `${c.name}（停用）`, `channel:${c.id}`, rule?.channels?.includes(c.id), { type: "checkbox" })) : muted("尚无渠道，请先添加通知渠道。"))),
     ], "保存规则", async (values, element) => {
@@ -196,7 +206,7 @@ export function notificationsPage(ctx) {
     box.addEventListener('close', () => { updateRuleTargets = () => {}; configRead.element.after(targetRead.element); }, {once:true});
   }
   async function removeChannel(ch, control) {
-    if (!await ctx.confirm(`删除“${ch.name}”？仅引用此渠道的规则将停用。`, "删除通知渠道") || !ctx.current()) return;
+    if (!await ctx.confirm(`删除“${ch.name}”？仅引用此渠道的规则将停用。`, "删除通知渠道", {tone:"danger",facts:[["渠道",ch.name]]}) || !ctx.current()) return;
     await ctx.mutate(control, async () => { await change(c => { c.channels = c.channels.filter(v => v.id !== ch.id); c.rules = c.rules.map(r => ({ ...r, channels: r.channels.filter(id => id !== ch.id), enabled: r.enabled && r.channels.some(id => id !== ch.id) })); }); });
   }
   async function testSaved(channelID, event) {
@@ -209,16 +219,28 @@ export function notificationsPage(ctx) {
     if (!ctx.current()) return;
     activeTestID = result.id; hasPending = true; feedback.textContent = "测试已入队，正在等待投递结果。"; await loadRecords();
   }
+  function policyLabel(p) {
+    return node('span', {}, nodeName(ctx, agents.find(a => a.id === p.agent_id) || {id:p.agent_id, name:p.agent_id}), ` · ${p.engine} · ${p.port} · ${p.name}`);
+  }
   function draw() {
-    channelList.updateRows(config.channels.map(ch => [node("span", {"data-channel-id": ch.id}, ch.name), badge(types.find(([t]) => t === ch.type)?.[1]), badge(ch.enabled ? "启用" : "停用"), writable ? actions(
-      button("编辑", () => editChannel(ch)), button(ch.enabled ? "停用" : "启用", event => void ctx.mutate(event.currentTarget, () => change(c => { c.channels.find(v => v.id === ch.id).enabled = !ch.enabled; }))),
-      button("测试已保存配置", event => void ctx.mutate(event.currentTarget, () => testSaved(ch.id)), { disabled: !ch.enabled }), button("删除", event => void removeChannel(ch, event.currentTarget), { tone: "danger" })) : null,
-    ]));
+    stats.update({channels:config.channels.length, enabled:config.channels.filter(ch => ch.enabled).length,
+      events:new Set(config.rules.filter(r => r.enabled).map(r => r.event)).size});
+    const channels = paging.slice(config.channels);
+    count.textContent = paging.summary(); prev.disabled = paging.page === 1; next.disabled = paging.page === paging.last;
+    channelPages.hidden = paging.last <= 1;
+    patch(channelList, node('div', {className:'a-channel-grid',role:'region','aria-label':'通知渠道'}, channels.length ? channels.map(ch =>
+      node('article', {className:'a-channel-card','data-refresh-key':ch.id,'data-channel-id':ch.id},
+        actions(node('strong', {}, ch.name), badge(ch.enabled ? '已启用' : '已停用', ch.enabled ? 'ok' : '')),
+        muted(types.find(([type]) => type === ch.type)?.[1] || ch.type),
+        writable && actions(button('编辑', () => editChannel(ch)),
+          button(ch.enabled ? '停用' : '启用', event => ctx.mutate(event.currentTarget, () => change(c => {c.channels.find(v => v.id === ch.id).enabled = !ch.enabled;}))),
+          button('测试已保存配置', event => ctx.mutate(event.currentTarget, () => testSaved(ch.id)), {disabled:!ch.enabled}),
+          button('删除', event => removeChannel(ch,event.currentTarget), {tone:'danger'})))) : muted('尚未添加通知渠道')));
     ruleList.updateRows(config.rules.map(r => [node("span", {"data-rule-id": r.id}, r.name),
-      stack(resource.events[r.event], muted(r.policy_id ? (() => { const p = policies.find(p => p.id === r.policy_id); return p ? `${agents.find(a => a.id === p.agent_id)?.name || p.agent_id} · ${p.engine} · ${p.port} · ${p.name}` : targetsReady() ? "统计对象已不可用" : "正在读取统计对象…"; })() : agents.find(a => a.id === r.agent_id)?.name || (r.agent_id ? targetsReady() ? "节点已不可用" : "正在读取节点…" : r.event === "panel.update" ? "面板" : "有权接收的资源"))),
+      stack(resource.events[r.event], muted(r.policy_id ? (() => { const p = policies.find(p => p.id === r.policy_id); return p ? policyLabel(p) : targetsReady() ? "统计对象已不可用" : "正在读取统计对象…"; })() : (agents.some(a => a.id === r.agent_id) ? nodeName(ctx, agents.find(a => a.id === r.agent_id)) : r.agent_id ? targetsReady() ? "节点已不可用" : "正在读取节点…" : r.event === "panel.update" ? "面板" : "有权接收的资源"))),
       stack(...r.channels.map(key => node("span", {}, config.channels.find(c => c.id === key)?.name || "已删除")), !r.channels.length && muted("未选择")), badge(r.enabled ? "启用" : "停用"), writable ? actions(
-        button("编辑", () => editRule(r), { disabled: !ready }), button(r.enabled ? "停用" : "启用", event => void ctx.mutate(event.currentTarget, () => change(c => { c.rules.find(v => v.id === r.id).enabled = !r.enabled; }))),
-        button("删除", async event => { const control = event.currentTarget; if (await ctx.confirm(`删除“${r.name}”？`, "删除通知规则") && ctx.current()) await ctx.mutate(control, () => change(c => { c.rules = c.rules.filter(v => v.id !== r.id); })); }, { tone: "danger" })) : null,
+        button("编辑", () => editRule(r), { disabled: !ready }), button(r.enabled ? "停用" : "启用", event => void ctx.mutate(event.currentTarget, () => change(c => { c.rules.find(v => v.id === r.id).enabled = !r.enabled; })), { role:"switch", "aria-label":r.name, "aria-checked":String(r.enabled), className:"a-event-switch" }),
+        button("删除", async event => { const control = event.currentTarget; if (await ctx.confirm(`删除“${r.name}”？`, "删除通知规则", {tone:"danger",facts:[["规则",r.name]]}) && ctx.current()) await ctx.mutate(control, () => change(c => { c.rules = c.rules.filter(v => v.id !== r.id); })); }, { tone: "danger" })) : null,
     ]));
     const selected = testChannel.value;
     const choices = config.channels.filter(ch => ch.enabled);
@@ -307,7 +329,7 @@ export function notificationsPage(ctx) {
       const test = result.find(d => d.id === activeTestID);
       if (test) {
         feedback.textContent = test.status === "accepted" ? "测试消息已被平台接受。" : test.status === "failed" || test.status === "canceled" ? `测试${statusNames[test.status]}：${test.error || "请检查渠道配置"}` : test.attempts > 0 && test.status === "pending" ? `测试暂未成功，将于 ${date(test.next_at)} 重试。` : "测试正在投递，请稍候。";
-        if (!["pending", "sending"].includes(test.status)) activeTestID = null;
+        if (!["pending", "sending"].includes(test.status)) { activeTestID = null; ctx.announce(feedback.textContent, test.status === "accepted" ? "ok" : "error"); }
       }
       hasPending = result.some(d => ["pending", "sending"].includes(d.status));
       if (hasPending) pollTimer = setTimeout(() => void loadRecords(), 3000);
@@ -351,7 +373,8 @@ export function notificationsPage(ctx) {
   const serviceRows = () => [["原有 Webhook 默认签名", badge(resource.webhook_signing_configured ? "已配置" : "未配置", resource.webhook_signing_configured ? "ok" : "warn")]];
   const serviceTable = table(["项目", "状态"], serviceRows(), {label: "通知服务状态"});
   draw();
-  channelHost.replaceChildren(feedback, channelList);
+  channelHost.replaceChildren(feedback, channelList, channelPages);
+  paging.setSize(12);
   ruleHost.replaceChildren(ruleList);
   templateHost.replaceChildren(node("details", { className: "a-disclosure" }, node("summary", {}, "编辑事件模板"), node("div", { className: "a-disclosure-body" }, templateForm)));
   recordHost.replaceChildren(deliveriesRead.element, node("div", {className: "a-card-body"}, muted("保留最近 14 天记录，每个账号最多 5000 条，当前显示最近 100 条。")), records);

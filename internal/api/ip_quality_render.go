@@ -60,13 +60,18 @@ type ipQualityLine []ipQualityCell
 
 // renderIPQualitySVG converts one printed report into the archived SVG. The
 // text is bounded and escaped; only SGR sequences are interpreted.
-func renderIPQualitySVG(text string) ([]byte, error) {
+func renderIPQualitySVG(text string, maskIP bool) ([]byte, error) {
 	if len(text) > ipQualityRenderMaxText || !utf8.ValidString(text) {
 		return nil, errors.New("IPQuality 报告原文超过大小限制")
 	}
 	lines := ipQualityStyledLines(text)
 	if len(lines) == 0 {
 		return nil, errors.New("IPQuality 报告原文为空")
+	}
+	if maskIP {
+		if err := maskIPQualityLines(lines); err != nil {
+			return nil, err
+		}
 	}
 	svg := buildIPQualitySVG(lines)
 	if len(svg) == 0 || len(svg) > core.MaxIPQualityArchiveBytes {
@@ -256,15 +261,11 @@ func ipQualityMediaRegionOffsets(lines []ipQualityLine) map[int]map[int]int {
 		start, width int
 	}
 	words := func(line ipQualityLine) []word {
-		var text strings.Builder
-		for _, cell := range line {
-			text.WriteString(cell.text)
-		}
 		var result []word
 		column := 0
 		// Track byte slices separately from terminal columns: Chinese labels
 		// occupy two cells per rune, while region identifiers use ASCII.
-		rest := text.String()
+		rest := line.visibleText()
 		for len(rest) > 0 {
 			trimmed := strings.TrimLeft(rest, " ")
 			column += len(rest) - len(trimmed)

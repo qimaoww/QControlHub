@@ -289,7 +289,10 @@ try {
   // An already-open recipient detail must lose its stale content when the
   // owner revokes access; the read poll must distinguish 404 from outages.
   const c=await createPage(), recipient=await login(c,'bob');
-  await open(c);await click(c,`[data-certificate-detail="${cert.id}"]`);
+  await open(c);
+  const recipientDetail = `[data-certificate-detail="${cert.id}"]`;
+  await wait(c, `!!document.querySelector(${JSON.stringify(recipientDetail)})`);
+  await click(c, recipientDetail);
   await wait(c,`!!document.querySelector('dialog.a-dialog[data-certificate-id="${cert.id}"]')`);
   await api(a,alice,'DELETE',`/certificates/${cert.id}/grants`,{username:'bob'},204);
   await wait(c,`!document.querySelector('dialog.a-dialog[open]:last-of-type') && !document.querySelector('[data-certificate-detail="${cert.id}"]')`);

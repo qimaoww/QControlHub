@@ -38,7 +38,19 @@ func TestAccountUIPreferences(t *testing.T) {
 	if p := read(alice); p.Revision != 0 || len(p.Values) != 0 {
 		t.Fatalf("default: %+v", p)
 	}
-	p := patch(alice, map[string]any{"logs": map[string]any{"q": "search", "automatic": false}, "traffic": map[string]any{"scope": "all"}, "live-config": map[string]any{"agent": "agt_0123456789abcdef"}, "tasks": map[string]any{"action": "network-diagnostic"}}, 0, 200)
+	initial := map[string]map[string]any{
+		"logs":          {"q": "search", "automatic": false},
+		"traffic":       {"scope": "all"},
+		"live-config":   {"agent": "agt_0123456789abcdef"},
+		"tasks":         {"action": "network-diagnostic"},
+		"ip-quality":    {"mask_ip": true},
+		"api":           {"status": "revoked"},
+		"settings":      {"tab": "proxies"},
+		"themes":        {"motion": false},
+		"users":         {"role": "admin"},
+		"client-access": {"format": "sing-box"},
+	}
+	p := patch(alice, initial, 0, 200)
 	if p.Revision != 1 || string(p.Values["logs"]["automatic"]) != "false" || string(p.Values["tasks"]["action"]) != `"network-diagnostic"` {
 		t.Fatalf("save: %+v", p)
 	}
@@ -46,8 +58,17 @@ func TestAccountUIPreferences(t *testing.T) {
 		t.Fatal("cross-account leak")
 	}
 	device, _ := managementLogin(t, alice.handler, "alice", configScopeFixturePassword, 200)
-	if string(read(device).Values["logs"]["q"]) != `"search"` {
-		t.Fatal("another login did not restore")
+	restored := read(device)
+	for page, fields := range initial {
+		for field, expected := range fields {
+			want, err := json.Marshal(expected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(restored.Values[page][field]); got != string(want) {
+				t.Fatalf("second login restored %s.%s=%s, want %s", page, field, got, want)
+			}
+		}
 	}
 	patch(device, map[string]any{"logs": map[string]any{"level": "error"}}, 1, 200)
 	patch(alice, map[string]any{"logs": map[string]any{"q": ""}}, 1, 409)

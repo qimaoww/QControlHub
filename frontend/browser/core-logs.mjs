@@ -34,7 +34,7 @@ export async function testLargeLogRuntime({ testAPI }) {
   const expanded = performance.now() - selectedAt;
   assert.equal(document.querySelectorAll("[data-log-entry]").length, 200, "8000 entries must not create 8000 DOM rows");
   const stream = document.querySelector('[aria-label="内核日志"]');
-  assert.equal(stream.querySelector('button'), null, "pagination must not split headings and log rows");
+  assert.ok(![...stream.querySelectorAll('button')].some(control => ['上一页','下一页'].includes(control.textContent)), "pagination must not split headings and log rows");
   assert.equal([...document.querySelectorAll('.a-main button')].filter(item => item.textContent === '下一页').length, 1, "pagination has duplicate controls");
   const toolbarBox = logButton('下一页').getBoundingClientRect();
   const streamBox = stream.getBoundingClientRect();

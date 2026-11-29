@@ -71,7 +71,7 @@ export async function testLogReadOwnership() {
     await waitFor(() => calls.filter(call => call.kind === 'window').length === 2, 'preview and full windows did not start concurrently');
     order.resolve(); order = null;
     await waitFor(() => document.querySelector('[name=agent_id]').options[1]?.value === 'gamma', 'log node choices ignored the delayed server order');
-    const nodeLabels = new Map([...document.querySelector('[name=agent_id]').options].map(option => [option.value, option.textContent]));
+    const nodeLabels = new Map([...document.querySelector('[name=agent_id]').options].map(option => [option.value, option.querySelector(".a-probe-name strong")?.textContent || option.textContent]));
     assert.equal(nodeLabels.get('gamma'), 'GAMMA', 'unique name changed');
     assert.ok(nodeLabels.get('alpha') !== nodeLabels.get('beta'), 'duplicate node labels are indistinguishable');
     assert.equal(rows()[0].querySelector('strong').textContent, nodeLabels.get('alpha'), 'log heading does not identify the selected node');

@@ -18,7 +18,9 @@ const child = spawn(process.env.QCH_CHROME_BIN || "chromium", ["--headless=new",
 const report = [];
 const record = message => { report.push(message); console.log(message); };
 let socket;
-const timer = setTimeout(() => child.kill("SIGKILL"), 120000);
+// The full multi-user journey includes both the 20-route layout matrix and
+// real API writes. Individual CDP and assertion waits retain their own limits.
+const timer = setTimeout(() => child.kill("SIGKILL"), 180000);
 try {
   await runSessions();
 } finally {
@@ -323,8 +325,10 @@ async function runSessions() {
     agents = await api(page, session, "GET", "/agents");
     assert.ok(agents.some(agent => agent.id === fixture.shared && !agent.can_manage));
     await evaluate(page, "location.hash='#node-settings'");
-    await wait(page, "document.querySelectorAll('[data-agent-id]').length===2");
-    assert.equal(await evaluate(page, "[...document.querySelectorAll('[data-agent-id]')].find(el=>el.textContent.includes('本人共享实例'))?.querySelectorAll('[title=共享]').length || 0"), 0,
+    await wait(page, "document.querySelectorAll('.a-node-card[data-agent-id]').length===2");
+    const sharedCard = `.a-node-card[data-agent-id="${fixture.shared}"]`;
+    assert.ok(await evaluate(page, `!!document.querySelector(${JSON.stringify(sharedCard)}).querySelector('a[href*="instance="]')`));
+    assert.equal(await evaluate(page, `document.querySelector(${JSON.stringify(sharedCard)}).querySelectorAll('[title=共享],button[aria-label="节点设置"]').length`), 0,
       "a shared instance never exposes host sharing management");
   }
   record(`${mode}: owned nodes isolated; pending shares denied, accepted shares visible without host management`);
@@ -366,7 +370,7 @@ async function runSessions() {
   assert.equal(await evaluate(a, `document.querySelector('[data-retry="${taskA.id}"]').textContent`), "重试配置");
   await evaluate(a, `document.querySelector('[data-retry="${taskA.id}"]').click()`);
   await wait(a, "!!document.querySelector('dialog[open]')");
-  assert.ok(await evaluate(a, "document.querySelector('dialog[open] .a-dialog-body').textContent.includes('配置已有更新')"));
+  assert.ok(await evaluate(a, "document.querySelector('dialog[open] .a-dialog-body').textContent.includes('配置已更新时请编辑后重试或重新部署')"));
   assert.ok(await evaluate(a, "!document.querySelector('dialog[open] .a-dialog-body').textContent.includes('安装稳定版')"));
   await screenshot(a, "after");
   await evaluate(a, "[...document.querySelectorAll('dialog[open] button')].find(el=>el.textContent==='重试任务').click()");

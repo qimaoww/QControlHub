@@ -875,6 +875,42 @@
         },
         "type": "object"
       },
+      "api_workspaceDeploymentView": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "$ref": "#/components/schemas/core_Agent"
+          },
+          "config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/api_workspaceRevision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deployment": {
+            "$ref": "#/components/schemas/store_ConfigManagementDeployment"
+          }
+        },
+        "type": "object"
+      },
+      "api_workspaceRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "version": {
+            "description": "并发校验标识；编辑时回传最新读取值；不在界面展示内部编号。",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "certificates_DNSCredentials": {
         "additionalProperties": false,
         "properties": {
@@ -5144,6 +5180,16 @@
               }
             ]
           },
+          "allocations": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_UserAllocationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -5200,6 +5246,27 @@
           },
           "disable_restriction": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "core_UserAllocationSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "has_unlimited": {
+            "type": "boolean"
+          },
+          "limit_bytes": {
+            "type": "integer"
+          },
+          "owned_nodes": {
+            "type": "integer"
+          },
+          "shared_nodes": {
+            "type": "integer"
+          },
+          "used_bytes": {
+            "type": "integer"
           }
         },
         "type": "object"
@@ -12207,6 +12274,18 @@
               "minLength": 1,
               "type": "string"
             }
+          },
+          {
+            "description": "deployment 只返回授权节点、当前配置标识和版本以及部署回执。省略时返回完整工作区。",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "enum": [
+                "deployment"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -12228,7 +12307,7 @@
                     "can_hide": false,
                     "can_manage": false,
                     "capabilities": [
-                      "mihomo"
+                      null
                     ],
                     "capability_transitions": {},
                     "enrolled_at": "2026-11-10T12:00:00Z",
@@ -12243,34 +12322,32 @@
                     "metrics": {
                       "bbr": null,
                       "clock_sync": null,
-                      "collected_at": "2026-11-10T12:00:00Z",
-                      "cpu_available": false,
-                      "cpu_percent": 1,
-                      "disk_available": false,
-                      "disk_total_bytes": 1,
-                      "disk_used_bytes": 1,
-                      "memory_available": false,
-                      "memory_total_bytes": 1,
-                      "memory_used_bytes": 1,
-                      "network_available": false,
-                      "network_interfaces": [
-                        null
-                      ],
+                      "collected_at": null,
+                      "cpu_available": null,
+                      "cpu_percent": null,
+                      "disk_available": null,
+                      "disk_total_bytes": null,
+                      "disk_used_bytes": null,
+                      "memory_available": null,
+                      "memory_total_bytes": null,
+                      "memory_used_bytes": null,
+                      "network_available": null,
+                      "network_interfaces": null,
                       "network_rate_available": null,
-                      "network_rx_bps": 1,
-                      "network_rx_bytes": 1,
-                      "network_sampled_at": "2026-11-10T12:00:00Z",
-                      "network_tx_bps": 1,
-                      "network_tx_bytes": 1,
-                      "observed_public_ip": "example",
-                      "public_ipv4": "example",
-                      "public_ipv4_changed_at": "2026-11-10T12:00:00Z",
-                      "public_ipv4_observed_at": "2026-11-10T12:00:00Z",
-                      "public_ipv4_source": "example",
-                      "public_ipv6": "example",
-                      "public_ipv6_changed_at": "2026-11-10T12:00:00Z",
-                      "public_ipv6_observed_at": "2026-11-10T12:00:00Z",
-                      "public_ipv6_source": "example"
+                      "network_rx_bps": null,
+                      "network_rx_bytes": null,
+                      "network_sampled_at": null,
+                      "network_tx_bps": null,
+                      "network_tx_bytes": null,
+                      "observed_public_ip": null,
+                      "public_ipv4": null,
+                      "public_ipv4_changed_at": null,
+                      "public_ipv4_observed_at": null,
+                      "public_ipv4_source": null,
+                      "public_ipv6": null,
+                      "public_ipv6_changed_at": null,
+                      "public_ipv6_observed_at": null,
+                      "public_ipv6_source": null
                     },
                     "name": "example",
                     "observed_public_ip_at": "2026-11-10T12:00:00Z",
@@ -12278,42 +12355,21 @@
                     "os": "example",
                     "region_code": "example",
                     "runtime": {},
-                    "shared_allocation": {
-                      "agent_id": null,
-                      "agent_name": null,
-                      "created_at": null,
-                      "display_name": null,
-                      "enabled": null,
-                      "engines": null,
-                      "http_domains": null,
-                      "id": "resource_example",
-                      "invitation_revision": null,
-                      "limit_bytes": null,
-                      "owner_username": null,
-                      "ports": null,
-                      "proxy_ingress_error": null,
-                      "proxy_ingress_status": null,
-                      "proxy_ingresses": null,
-                      "status": null,
-                      "updated_at": null,
-                      "used_bytes": null,
-                      "user_id": null,
-                      "username": null
-                    },
+                    "shared_allocation": null,
                     "shared_engines": [
-                      "mihomo"
+                      null
                     ],
                     "status": "example",
                     "supported_capabilities": [
-                      "mihomo"
+                      null
                     ],
                     "time_zone": {
-                      "applied_time_zone": "example",
-                      "error": "example",
-                      "mode": "example",
-                      "revision": 1,
-                      "status": "example",
-                      "time_zone": "example"
+                      "applied_time_zone": null,
+                      "error": null,
+                      "mode": null,
+                      "revision": null,
+                      "status": null,
+                      "time_zone": null
                     },
                     "version": "example"
                   },
@@ -12324,7 +12380,7 @@
                     "content": "mixed-port: 21001",
                     "created_at": "2026-11-10T12:00:00Z",
                     "description": "example",
-                    "engine": "mihomo",
+                    "engine": null,
                     "id": "resource_example",
                     "name": "example",
                     "owner_id": "example",
@@ -12345,7 +12401,7 @@
                       "port": 1,
                       "port_spec": "example",
                       "preset_editable": false,
-                      "projection_index": 1,
+                      "projection_index": null,
                       "protocol_label": "example",
                       "section": "example",
                       "tag": "example",
@@ -12363,7 +12419,7 @@
                     {
                       "block_mainland_destination": false,
                       "block_mainland_source": false,
-                      "block_udp_443": false,
+                      "block_udp_443": null,
                       "certificate_path": "example",
                       "client_address": "example",
                       "client_host": "example",
@@ -12491,10 +12547,7 @@
                   ],
                   "management": {
                     "disabled": [
-                      {
-                        "section": null,
-                        "tag": null
-                      }
+                      null
                     ]
                   },
                   "outbound_bindings": {},
@@ -12511,13 +12564,13 @@
                       "description": "example",
                       "docs": "example",
                       "forward_networks": [
-                        "example"
+                        null
                       ],
                       "group": "example",
                       "ignores_username": false,
                       "key": "example",
                       "methods": [
-                        "example"
+                        null
                       ],
                       "name": "example",
                       "port_forward": false,
@@ -12536,7 +12589,7 @@
                       "supports_udp_443_block": false,
                       "transport_config": false,
                       "transports": [
-                        "example"
+                        null
                       ],
                       "uses_endpoint": false,
                       "uses_reality": false,
@@ -12547,11 +12600,18 @@
                   "source_content": "example"
                 },
                 "schema": {
-                  "$ref": "#/components/schemas/api_agentConfigWorkspaceResource"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/api_agentConfigWorkspaceResource"
+                    },
+                    {
+                      "$ref": "#/components/schemas/api_workspaceDeploymentView"
+                    }
+                  ]
                 }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "所选配置工作区视图。"
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -12983,7 +13043,7 @@
                 }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "所选配置工作区视图。"
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -20947,6 +21007,16 @@
             }
           },
           {
+            "description": "传 true 时，报告中的 IPv4 仅保留前两段，IPv6 仅保留前三段（/48）。预览和下载均生效。省略或 false 返回完整地址。无法生成脱敏图时返回 409。",
+            "in": "query",
+            "name": "mask_ip",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          {
             "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
             "in": "query",
             "name": "layout",
@@ -22995,6 +23065,7 @@
                   "api": {
                     "api-filter": "example",
                     "api-group": "",
+                    "status": "",
                     "tab": "keys"
                   },
                   "certificates": {
@@ -23020,7 +23091,8 @@
                   },
                   "ip-quality": {
                     "agent": "example",
-                    "date": "example"
+                    "date": "example",
+                    "mask_ip": false
                   },
                   "live-config": {
                     "agent": "example"
@@ -23043,6 +23115,9 @@
                   "notifications": {
                     "template_event": "task.failed"
                   },
+                  "settings": {
+                    "tab": "basics"
+                  },
                   "shell": {
                     "collapsed": false
                   },
@@ -23060,6 +23135,9 @@
                   "tcp": {
                     "agent": "example"
                   },
+                  "themes": {
+                    "motion": false
+                  },
                   "traffic": {
                     "advanced": false,
                     "agent": "example",
@@ -23072,7 +23150,8 @@
                     "view": "cards"
                   },
                   "users": {
-                    "query": "example"
+                    "query": "example",
+                    "role": ""
                   }
                 }
               },
@@ -23085,12 +23164,12 @@
                   },
                   "values": {
                     "additionalProperties": false,
-                    "maxProperties": 17,
+                    "maxProperties": 19,
                     "minProperties": 1,
                     "properties": {
                       "api": {
                         "additionalProperties": false,
-                        "maxProperties": 3,
+                        "maxProperties": 4,
                         "minProperties": 1,
                         "properties": {
                           "api-filter": {
@@ -23108,6 +23187,14 @@
                               "客户端与订阅",
                               "设置与用户",
                               "认证与接入"
+                            ],
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "",
+                              "active",
+                              "revoked"
                             ],
                             "type": "string"
                           },
@@ -23146,7 +23233,9 @@
                           "format": {
                             "enum": [
                               "url",
-                              "mihomo"
+                              "mihomo",
+                              "sing-box",
+                              "xray"
                             ],
                             "type": "string"
                           },
@@ -23229,7 +23318,7 @@
                       },
                       "ip-quality": {
                         "additionalProperties": false,
-                        "maxProperties": 2,
+                        "maxProperties": 3,
                         "minProperties": 1,
                         "properties": {
                           "agent": {
@@ -23241,6 +23330,9 @@
                             "maxLength": 10,
                             "pattern": "^(?:\\d{4}-\\d{2}-\\d{2}|)$",
                             "type": "string"
+                          },
+                          "mask_ip": {
+                            "type": "boolean"
                           }
                         },
                         "type": "object"
@@ -23358,6 +23450,23 @@
                         },
                         "type": "object"
                       },
+                      "settings": {
+                        "additionalProperties": false,
+                        "maxProperties": 1,
+                        "minProperties": 1,
+                        "properties": {
+                          "tab": {
+                            "enum": [
+                              "basics",
+                              "agents",
+                              "retention",
+                              "proxies"
+                            ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
                       "shell": {
                         "additionalProperties": false,
                         "maxProperties": 1,
@@ -23459,6 +23568,17 @@
                         },
                         "type": "object"
                       },
+                      "themes": {
+                        "additionalProperties": false,
+                        "maxProperties": 1,
+                        "minProperties": 1,
+                        "properties": {
+                          "motion": {
+                            "type": "boolean"
+                          }
+                        },
+                        "type": "object"
+                      },
                       "traffic": {
                         "additionalProperties": false,
                         "maxProperties": 9,
@@ -23526,11 +23646,19 @@
                       },
                       "users": {
                         "additionalProperties": false,
-                        "maxProperties": 1,
+                        "maxProperties": 2,
                         "minProperties": 1,
                         "properties": {
                           "query": {
                             "maxLength": 200,
+                            "type": "string"
+                          },
+                          "role": {
+                            "enum": [
+                              "",
+                              "admin",
+                              "user"
+                            ],
                             "type": "string"
                           }
                         },
@@ -30686,6 +30814,13 @@
                       "demote_restriction": "example",
                       "disable_restriction": "example"
                     },
+                    "allocations": {
+                      "has_unlimited": false,
+                      "limit_bytes": 1,
+                      "owned_nodes": 1,
+                      "shared_nodes": 1,
+                      "used_bytes": 1
+                    },
                     "created_at": "2026-11-10T12:00:00Z",
                     "disabled": false,
                     "display_name": "example",
@@ -30823,6 +30958,13 @@
                     "delete_restriction": "example",
                     "demote_restriction": "example",
                     "disable_restriction": "example"
+                  },
+                  "allocations": {
+                    "has_unlimited": false,
+                    "limit_bytes": 1,
+                    "owned_nodes": 1,
+                    "shared_nodes": 1,
+                    "used_bytes": 1
                   },
                   "created_at": "2026-11-10T12:00:00Z",
                   "disabled": false,
@@ -31048,6 +31190,13 @@
                     "delete_restriction": "example",
                     "demote_restriction": "example",
                     "disable_restriction": "example"
+                  },
+                  "allocations": {
+                    "has_unlimited": false,
+                    "limit_bytes": 1,
+                    "owned_nodes": 1,
+                    "shared_nodes": 1,
+                    "used_bytes": 1
                   },
                   "created_at": "2026-11-10T12:00:00Z",
                   "disabled": false,

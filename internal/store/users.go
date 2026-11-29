@@ -21,23 +21,49 @@ func (s *Store) ListUsers(ctx context.Context) ([]core.User, error) {
 	if !scopeForConfig(ctx).Admin {
 		return nil, ErrForbidden
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT id,username,display_name,role,permissions,disabled,created_at,updated_at,last_login_at,auth_revision
-		FROM panel_users ORDER BY disabled ASC, username ASC`)
+	const withSummary = `
+		SELECT u.id,u.username,u.display_name,u.role,u.permissions,u.disabled,u.created_at,u.updated_at,u.last_login_at,u.auth_revision,
+			COALESCE(o.owned_nodes,0),COALESCE(g.shared_nodes,0),COALESCE(g.used_bytes,0),COALESCE(g.limit_bytes,0),COALESCE(g.has_unlimited,false)
+		FROM panel_users u
+		LEFT JOIN (SELECT owner_id,count(*) AS owned_nodes FROM agents WHERE revoked_at IS NULL GROUP BY owner_id) o ON o.owner_id=u.id
+		LEFT JOIN (SELECT s.user_id,count(*) AS shared_nodes,sum(s.used_bytes) AS used_bytes,sum(s.limit_bytes) AS limit_bytes,
+				bool_or(s.limit_bytes=0) AS has_unlimited
+			FROM agent_shares s JOIN agents a ON a.id=s.agent_id
+			WHERE a.revoked_at IS NULL AND s.enabled AND s.status='accepted' GROUP BY s.user_id) g ON g.user_id=u.id
+		ORDER BY u.disabled ASC, u.username ASC`
+	const accountsOnly = `SELECT id,username,display_name,role,permissions,disabled,created_at,updated_at,last_login_at,auth_revision
+		FROM panel_users ORDER BY disabled ASC,username ASC`
+	read := func(query string, withAllocations bool) ([]core.User, error) {
+		rows, err := s.pool.Query(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		users := make([]core.User, 0)
+		for rows.Next() {
+			var summary core.UserAllocationSummary
+			var fields []any
+			if withAllocations {
+				fields = []any{&summary.OwnedNodes, &summary.SharedNodes, &summary.UsedBytes, &summary.LimitBytes, &summary.HasUnlimited}
+			}
+			user, err := scanUser(rows, fields...)
+			if err != nil {
+				return nil, err
+			}
+			if withAllocations {
+				user.Allocations = &summary
+			}
+			users = append(users, user)
+		}
+		return users, rows.Err()
+	}
+	users, err := read(withSummary, true)
+	if err != nil && ctx.Err() == nil {
+		// Account actions must remain available when optional reporting is unavailable.
+		users, err = read(accountsOnly, false)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list users: %w", err)
-	}
-	defer rows.Close()
-	users := make([]core.User, 0)
-	for rows.Next() {
-		user, err := scanUser(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan user: %w", err)
-		}
-		users = append(users, user)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	activeAdmins := 0
 	for _, user := range users {
@@ -258,10 +284,11 @@ func (s *Store) SetUserDisabled(ctx context.Context, id string, disabled bool) (
 	return s.UpdateUser(ctx, id, core.UserUpdate{Disabled: &disabled}, "")
 }
 
-func scanUser(row pgx.Row) (core.User, error) {
+func scanUser(row pgx.Row, extra ...any) (core.User, error) {
 	var user core.User
 	var permissions []byte
-	err := row.Scan(&user.ID, &user.Username, &user.DisplayName, &user.Role, &permissions, &user.Disabled, &user.CreatedAt, &user.UpdatedAt, &user.LastLoginAt, &user.AuthRevision)
+	fields := []any{&user.ID, &user.Username, &user.DisplayName, &user.Role, &permissions, &user.Disabled, &user.CreatedAt, &user.UpdatedAt, &user.LastLoginAt, &user.AuthRevision}
+	err := row.Scan(append(fields, extra...)...)
 	if err == nil {
 		err = json.Unmarshal(permissions, &user.Permissions)
 		if err == nil {

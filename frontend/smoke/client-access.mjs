@@ -32,6 +32,12 @@ for (const format of ['url','mihomo']) {
   assert.equal(exported.outputs[1].value, native.profile.uri);
   assert.equal(exported.outputs[0].value, format === 'url' ? exportSample.profile.uri : exportSample.mihomo_yaml);
 }
+assert.equal(clientAccessExport(native,'sing-box').format,'sing-box JSON');
+assert.equal(clientAccessExport(native,'xray').outputs.length,0,'wrong engine JSON must not be offered');
+assert.equal(clientAccessExport(exportSample,'sing-box').outputs.length,0,'URI must not be relabeled JSON');
+const xrayExport = clientAccessExport(variants,'xray');
+assert.equal(xrayExport.outputs.length,1); assert.equal(xrayExport.outputs[0].name,'split');
+assert.equal(xrayExport.errors.length,1,'unsupported variant must remain visible');
 assert.ok(clientAccessExport({error:'missing credential',profile:exportSample.profile},'url').error);
 assert.equal(clientAccessExport({profile:{uri:'vless://uuid@host:443',uri_error:'use JSON'}},'url').value, '');
 const accessEntries = [

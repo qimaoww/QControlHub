@@ -154,7 +154,7 @@ export async function testLiveTaskRuntime(preview = false) {
     document.body.replaceChildren(Object.assign(document.createElement('div'),{id:'task-preferences-test'}));
     startAnalytics({app:document.querySelector('#task-preferences-test'),session});
     await waitFor(()=>row('live-0'),'带设置的任务页面未加载');
-    await waitFor(()=>document.querySelector('.a-main input[name=limit]').value==='50' && row('live-0').cells[1].textContent==='节点 Alpha', '独立任务偏好与节点名称未读取');
+    await waitFor(()=>document.querySelector('.a-main input[name=limit]').value==='50' && row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent==='节点 Alpha', '独立任务偏好与节点名称未读取');
     assert.equal(document.querySelector('.a-main input[name=limit]').value,'50','任务条数未读取账号设置');
     assert.equal(settingsReads,1,'首次加载重复读取设置');
     await waitFor(()=>delays.at(-1)===5000, '设置晚到后轮询未采用账号间隔');
@@ -164,7 +164,7 @@ export async function testLiveTaskRuntime(preview = false) {
     assert.equal(agentReads,1,'首次任务读取重复加载节点目录');
     assert.equal(orderReads,1,'首次任务读取没有加载账号节点顺序');
     assert.equal(picker.options[1].value,'beta','任务节点筛选没有使用账号顺序');
-    assert.equal(row('live-0').cells[1].textContent,'节点 Alpha','任务列表没有显示授权节点名称');
+    assert.equal(row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent,'节点 Alpha','任务列表没有显示授权节点名称');
     assert.equal(row('live-1').cells[2].textContent,'QAgent','升级任务没有区分 Agent');
     assert.equal(row('live-2').cells[2].textContent,'IPQuality','IP 质量任务没有区分检测工具');
     assert.equal(row('live-3').cells[2].textContent,'BBR / TCP','TCP 任务没有区分系统操作');
@@ -184,7 +184,7 @@ export async function testLiveTaskRuntime(preview = false) {
     assert.equal(settingsReads,2,'设置缓存过期未重新读取');
     assert.equal(pollTimers.size,1,'缓存过期后创建了重复轮询计时器');
     assert.equal(agentReads,2,'节点目录缓存过期未重新读取');
-    assert.equal(row('live-0').cells[1].textContent,updatedName,'节点名称更新未应用到任务行');
+    assert.equal(row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent,updatedName,'节点名称更新未应用到任务行');
     assert.ok(document.documentElement.scrollWidth<=innerWidth+1,'超长节点名称导致任务页面溢出');
     assert.equal(document.querySelector('.a-main input[name=limit]').value,'50','设置更新覆盖当前查询');
     await refresh();assert.equal(settingsReads,2,'普通任务刷新重复读取未过期设置');
@@ -192,11 +192,11 @@ export async function testLiveTaskRuntime(preview = false) {
     clockOffset=62000;settingsFailed=true;agentsStatus=503;
     await refresh(()=>document.querySelector('.a-main [role=status]')?.textContent==='正在实时更新');
     assert.ok(row('live-0'),'设置失败清空仍获授权的任务');
-    assert.equal(row('live-0').cells[1].textContent,updatedName,'节点目录临时失败清空有效名称');
+    assert.equal(row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent,updatedName,'节点目录临时失败清空有效名称');
     picker.value='alpha';picker.dispatchEvent(new Event('change',{bubbles:true}));
     await waitFor(()=>!document.querySelector('.a-filter-form[aria-busy]'),'节点筛选未结束');
     clockOffset=93000;agentsStatus=403;
-    await refresh(()=>row('live-0').cells[1].textContent==='alpha');
+    await refresh(()=>row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent==='alpha');
     assert.equal(picker.value,'alpha','节点目录权限撤销重置了任务查询');
     assert.ok(!picker.textContent.includes('节点 Alpha'),'节点目录权限撤销仍保留名称');
     tasks[0].status='pending';await refresh(()=>row('live-0').textContent.includes('准备中'));

@@ -1,3 +1,4 @@
+import { segmentedField } from './preset-picker.js';
 import {
   node,
   button,
@@ -98,6 +99,7 @@ export function networkToolsPage(ctx) {
       ["iperf3", "iperf3"],
     ],
   });
+  const toolSegments = segmentedField(tool, "诊断工具");
   const protocol = f("协议", "protocol", "icmp", {
     options: [["icmp", "ICMP"]],
   });
@@ -230,6 +232,7 @@ export function networkToolsPage(ctx) {
     const label = nodeName(ctx, { id: n.agent_id,
       name: `${n.name}${n.instance_id ? " · 共享实例" : ""}${n.online ? "" : " · 离线"}`,
       region_code: agent?.region_code || "" });
+    if (typeof n.online === 'boolean') label.dataset.status = n.online ? 'online' : 'offline';
     label.dataset.diagnosticNode = key(n);
     label.dataset.regionCode = agent?.region_code || "";
     return label;
@@ -289,6 +292,7 @@ export function networkToolsPage(ctx) {
       : ips.find((ip) => !ip.includes(":")) || ips[0] || "";
   }
   function update(event) {
+    toolSegments.sync();
     syncSelectedNodeLabels(event?.target ? [event.target] : []);
     const custom = value("target_mode") === "ip";
     n2.hidden = a2.hidden = custom;
@@ -344,20 +348,21 @@ export function networkToolsPage(ctx) {
         reasons.push(`请选择节点${i + 1}`);
         continue;
       }
-      if (!n.online) reasons.push(`${n.name} 离线`);
+      const labeled = text => node('span', {}, nodeName(ctx, {id:n.agent_id, name:n.name, region_code:regionAgents.find(agent => agent.id === n.agent_id)?.region_code || ''}), ' · ', text);
+      if (!n.online) reasons.push(labeled('离线'));
       const name = trace ? "nexttrace" : t,
         tool = n.capabilities?.tools?.[name];
-      if (tool?.auto_install) preparation.push(`${n.name}：开始后自动安装 ${name === "nexttrace" ? "NextTrace" : name}`);
+      if (tool?.auto_install) preparation.push(labeled(`开始后自动安装 ${name === "nexttrace" ? "NextTrace" : name}`));
       if (!tool?.auto_install && (!tool?.version || tool.error))
         reasons.push(
-          `${n.name}：${tool?.error || "请升级 Agent 并准备诊断工具"}`,
+          labeled(tool?.error || "请升级 Agent 并准备诊断工具"),
         );
       if (trace) {
         const all = n.capabilities?.providers || {},
           reason = Object.hasOwn(all, value("provider"))
             ? all[value("provider")]
             : "未上报查询能力";
-        if (reason) reasons.push(`${n.name}：${reason}`);
+        if (reason) reasons.push(labeled(reason));
       }
     }
     if (!custom && pair[0] && pair[1] && pair[0].agent_id === pair[1].agent_id)
@@ -375,16 +380,12 @@ export function networkToolsPage(ctx) {
       value("address1").includes(":") !== targetAddress.includes(":")
     )
       reasons.push("两端必须使用同一地址族");
-    const visibleReasons = reasons.filter(
-      (reason) => !reason.startsWith("请选择"),
-    );
-    capability.textContent = nodes
-      ? visibleReasons.join("；") || preparation.join("；") ||
-        ((custom ? [pair[0]] : pair).every(Boolean) &&
-        pair.some((n) => n?.instance_id)
-          ? `使用宿主机网络${t === "iperf3" ? "；测速按流量上限预留共享额度" : ""}。`
-          : "")
-      : "正在读取节点能力…";
+    const visibleReasons = reasons.filter(reason => typeof reason !== 'string' || !reason.startsWith('请选择'));
+    const notes = visibleReasons.length ? visibleReasons : preparation;
+    if (!nodes) capability.textContent = '正在读取节点能力…';
+    else if (notes.length) capability.replaceChildren(...notes.flatMap((note,index) => index ? ['；', note] : [note]));
+    else capability.textContent = (custom ? [pair[0]] : pair).every(Boolean) && pair.some(n => n?.instance_id)
+      ? `使用宿主机网络${t === "iperf3" ? "；测速按流量上限预留共享额度" : ""}。` : '';
     capability.hidden = !capability.textContent;
     forward.disabled = both.disabled =
       !nodes || creating || reasons.length > 0 || !ctx.can("tasks.execute");
@@ -673,7 +674,7 @@ export function networkToolsPage(ctx) {
                           badge(r.stage === "installing" ? "正在安装诊断工具" : labels[r.state] || r.state),
                         ),
                         node("dl", {className:"a-tools-endpoints"},
-                          endpointView("来源", from), endpointView("目标", to),
+                          endpointView(ctx, "来源", from, regionAgents), endpointView(ctx, "目标", to, regionAgents),
                         ),
                         (r.error || r.output?.error) &&
                           r.error !== "测量已停止" &&
@@ -745,7 +746,10 @@ export function networkToolsPage(ctx) {
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     const choice = recordChoices.get(t), selected = data.find(item => item.id === choice) || data[0];
     if (choice && !data.some(item => item.id === choice)) recordChoices.delete(t);
-    const regions = item => [item.request.node1, item.request.node2].map(endpoint => regionAgents.find(agent => agent.id === endpoint.agent_id)?.region_code || "");
+    const regions = item => [item.request.node1, item.request.node2].map(endpoint => {
+      const agent = regionAgents.find(agent => agent.id === endpoint.agent_id);
+      return agent?.labels?.region_code || agent?.region_code || "";
+    });
     const signature = JSON.stringify([t, data.map(item => [item.id, item.created_at, item.request, regions(item)])]);
     if (signature !== recordOptions) {
       const choices = data.map(item => [item.id, recordLabel(item)]);
@@ -760,7 +764,7 @@ export function networkToolsPage(ctx) {
       content.dataset.recordLabel = labelSignature;
     }
     const visible = selected ? [selected] : [];
-    const next = JSON.stringify([t, visible, historyTool, historyError]);
+    const next = JSON.stringify([t, visible, selected && regions(selected), historyTool, historyError]);
     if (next !== snapshot) {
       snapshot = next;
       render(visible);
@@ -835,7 +839,7 @@ export function networkToolsPage(ctx) {
         ["", "请选择"],
         ...orderNodesBySavedOrder(managedAgents, ordering.ids())
           .filter(a => a.can_manage !== false && ctx.can("agents.manage", a))
-          .map(a => [a.id, a.name]),
+          .map(a => { const name = nodeName(ctx,a); if (a.status) name.dataset.status = a.status; return [a.id,name]; }),
       ]);
       if (select.value !== old) select.value = old;
     };
@@ -933,9 +937,10 @@ export function networkToolsPage(ctx) {
 function toolPanel(title, content) {
   return node("section", {className:"a-tools-panel"}, node("h2", {}, title), content);
 }
-function endpointView(label, endpoint) {
+function endpointView(ctx, label, endpoint, agents) {
+  const agent = agents.find(agent => agent.id === endpoint.agent_id) || { region_code: "" };
   return node("div", {}, node("dt", {}, label), node("dd", {},
-    node("strong", {}, endpoint.name || endpoint.address),
+    endpoint.agent_id ? nodeName(ctx, {...agent, id:endpoint.agent_id, name:endpoint.name || endpoint.address}) : node("strong", {}, endpoint.name || endpoint.address),
     endpoint.name && endpoint.name !== endpoint.address && muted(endpoint.address),
   ));
 }

@@ -84,7 +84,7 @@ try {
   assert.equal(await evaluate(`document.querySelector('td[data-column="国家 / 地区"] [data-region-code=US] img').getAttribute('src')`), '/api/v1/region-flags/us');
   await change('country_code', 'CN'); await wait(ready);
   assert.equal(await evaluate(rows), 2);
-  assert.ok(await evaluate(`document.querySelector('.a-main').textContent.includes('独立 IP 2')`));
+  assert.ok(await evaluate(`[...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '独立 IP' && item.querySelector('strong')?.textContent === '2')`));
   const countryRead = await counts(); await reload(); await wait(ready);
   assert.equal((await counts()).reads, countryRead.reads, 'reload repeated a fresh country query');
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').value`), 'CN');
@@ -149,7 +149,7 @@ try {
   assert.ok(!await evaluate(`document.querySelector('.a-main').textContent.includes('结果已过期')`));
   assert.equal(await evaluate(rows), 1); await screenshot('failed-1920x1080');
   await configure({ failure: 0, empty: true }); await refresh(); await wait(ready);
-  assert.equal(await evaluate(rows), 0); assert.ok(await evaluate(`document.querySelector('.a-main').textContent.includes('独立 IP 0')`));
+  assert.equal(await evaluate(rows), 0); assert.ok(await evaluate(`[...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '独立 IP' && item.querySelector('strong')?.textContent === '0')`));
   const empty = await counts(); await reload(); await wait(ready); assert.equal((await counts()).reads, empty.reads, 'empty success did not replace old snapshot');
   await screenshot('empty-1920x1080');
   await configure({ empty: false }); await refresh(); await wait(ready);

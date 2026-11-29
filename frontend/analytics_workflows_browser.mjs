@@ -67,7 +67,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.deepEqual((await api(page,identity,'GET','/preferences/node-order')).ids.filter(id=>originalOrder.includes(id)),originalOrder,'restored order persists independently of metrics refresh');
   await evaluate(page,"delete window.__orderHandle");
   assert.equal(await evaluate(page,"document.querySelectorAll('.a-main input[type=checkbox]').length"),0,'initial node monitor has no selection boxes');
-  assert.ok(await evaluate(page,"!!document.querySelector('.a-probe-grid')"));
+  assert.ok(await evaluate(page,"!!document.querySelector('.nm-grid')"));
   const {targetInfo} = await call('Target.getTargetInfo', {}, page);
   await call('Browser.grantPermissions', {origin:new URL(await evaluate(page,'location.href')).origin,
     browserContextId:targetInfo.browserContextId, permissions:['clipboardReadWrite','clipboardSanitizedWrite']});
@@ -75,23 +75,21 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
     const agents = await api(page, identity, 'GET', '/agents');
     const agent = agents.find(item => item.id === agentID);
     assert.equal(agent.region_code, 'JP');
+    const row = `.a-node-card[data-agent-id="${agentID}"], .nm-row[data-refresh-key="${agentID}"]`;
+    const detail = `tr[data-refresh-key="detail-${agentID}"] .nm-mobile-ip .nm-endpoint`;
+    const visibleEndpoint = `[...document.querySelectorAll('${row.split(', ').map(selector=>selector+' .nm-endpoint').join(', ')}, ${detail}')].find(el=>el.getClientRects().length && el.offsetWidth)`;
+    await evaluate(page, `(() => {const target=document.querySelector(${JSON.stringify(row)}); if(target.matches('tr') && !(${visibleEndpoint})) target.querySelector('.nm-expand').click()})()`);
     assert.ok(await evaluate(page, `(() => {
-      const identity=[...document.querySelectorAll('.a-probe,.a-probe-identity')].find(item=>item.querySelector('.a-probe-flag[data-region-code="JP"]'))?.closest('article,tr');
-      return identity && identity.querySelector('[data-ip-family=v4] [dir]').textContent===${JSON.stringify(agent.metrics.public_ipv4)}
-        && identity.querySelector('[data-ip-family=v6] [dir]').textContent===${JSON.stringify(agent.metrics.public_ipv6)}
-        && identity.querySelector('.a-probe-flag').getAttribute('aria-label')==='日本'
-        && identity.querySelector('[data-ip-stack=dual]').querySelectorAll('.a-ip-copy').length===2
-        && (()=>{const rows=[...identity.querySelectorAll('.a-probe-address')];const copies=rows.map(row=>row.querySelector('button').getBoundingClientRect());return (identity.matches('article') ? copies[0].right < copies[1].left : Math.abs(copies[0].right-copies[1].right)<1) && rows.every(row=>row.scrollWidth<=row.clientWidth+1)})()
-        && document.documentElement.scrollWidth<=innerWidth+1;
-    })()`), 'card/list display both real API address families and the resolved region');
+      const target=document.querySelector(${JSON.stringify(row)});
+      return target.querySelector('.a-probe-flag').getAttribute('aria-label')==='日本' &&
+        target.querySelector('[data-ip-stack=dual]')?.querySelectorAll('[data-family]').length===2;
+    })()`), 'both address families and the resolved region belong to the API node');
     for (const [family, value] of [['v4',agent.metrics.public_ipv4],['v6',agent.metrics.public_ipv6]]) {
-      const selector=`.a-probe-flag[data-region-code="JP"]`;
-      await evaluate(page, `(() => {
-        const identity=[...document.querySelectorAll('.a-probe,.a-probe-identity')].find(item=>item.querySelector(${JSON.stringify(selector)}))?.closest('article,tr');
-        window.__ipCopyControl=identity.querySelector('[data-ip-family=${family}] button');
-        window.__ipCopyControl.click();
-      })()`);
-      await wait(page,"!window.__ipCopyControl.disabled && document.querySelector('.a-toast-region').textContent.includes('已复制')");
+      await evaluate(page, `(${visibleEndpoint}).querySelector('[data-family=${family}]').click()`);
+      assert.equal(await evaluate(page, `(${visibleEndpoint}).querySelector('[data-ip-family=${family}] [dir]').textContent`),value);
+      assert.ok(await evaluate(page, "document.documentElement.scrollWidth<=innerWidth+1"));
+      await evaluate(page, `window.__ipCopyControl=(${visibleEndpoint}).querySelector('[data-ip-family=${family}] button');window.__ipCopyControl.click()`);
+      await wait(page,`(${visibleEndpoint}).querySelector('.nm-copy[data-copied]') && document.querySelector('.a-toast-region').textContent.includes('已复制')`);
       const clipboard = await call('Runtime.evaluate', {expression:'navigator.clipboard.readText()',awaitPromise:true,returnByValue:true,userGesture:true},page);
       assert.equal(clipboard.result.value,value,`${mode}: ${family} copy writes the exact API address to the real clipboard`);
       assert.ok(await evaluate(page,"window.__ipCopyControl.getAttribute('aria-label').includes('复制') && !window.__ipCopyControl.textContent.includes('√') && !!window.__ipCopyControl.querySelector('svg')"));
@@ -99,13 +97,13 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   };
   const captureAddresses = async label => {
     await evaluate(page, `(() => {const input=document.querySelector('.a-probe-toolbar [name=search]');input.value=${JSON.stringify(agentID)};input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelectorAll('.a-toast [aria-label=关闭通知]').forEach(button=>button.click());})()`);
-    await wait(page, "document.querySelectorAll('[data-ip-stack=dual]').length===1 && !document.querySelector('.a-toast,.a-motion-tail') && [...document.querySelectorAll('.a-probe-flag img')].every(image=>image.complete)");
+    await wait(page, "[...document.querySelectorAll('[data-ip-stack=dual]')].filter(el=>el.getClientRects().length && el.offsetWidth).length===1 && !document.querySelector('.a-toast,.a-motion-tail') && [...document.querySelectorAll('.a-probe-flag img')].every(image=>image.complete)");
     await screenshot(page,label);
     await evaluate(page, "(() => {const input=document.querySelector('.a-probe-toolbar [name=search]');input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
   };
   await checkAddresses();
   await checkNodeAddress({ page, fixture, evaluate, wait, screenshot, api, identity, record, mode, call });
-  const regionTrigger = `.a-probe[data-agent-id="${agentID}"] .a-region-trigger`;
+  const regionTrigger = `.a-node-card[data-agent-id="${agentID}"] .a-region-trigger`;
   await evaluate(page, `document.querySelector(${JSON.stringify(regionTrigger)}).click()`);
   await wait(page, "!!document.querySelector('dialog[open] [data-region-choice=JP]') && !document.querySelector('dialog[open] button[type=submit]').disabled");
   assert.ok(await evaluate(page, "[...document.querySelectorAll('dialog[open] .a-region-options button')].every(button=>!button.textContent.includes('√')&&!button.textContent.includes('✓'))"));
@@ -119,15 +117,15 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.equal((await api(page,identity,'GET','/agents')).find(agent=>agent.id===agentID).labels.region_code,'JP','failed manual region save preserves confirmed server value');
   assert.ok(await evaluate(page, "document.querySelector('dialog[open] [data-region-choice=DE]').getAttribute('aria-pressed')==='true'"));
   await evaluate(page, "document.querySelector('dialog[open] [name=region_search]').form.requestSubmit()");
-  await wait(page, `!document.querySelector('dialog[open],[aria-busy=true]') && !!document.querySelector('.a-probe[data-agent-id="${agentID}"] .a-probe-flag[data-region-code=DE]')`);
+  await wait(page, `!document.querySelector('dialog[open],[aria-busy=true]') && !!document.querySelector('.a-node-card[data-agent-id="${agentID}"] .a-probe-flag[data-region-code=DE]')`);
   assert.equal((await api(page,identity,'GET','/agents')).find(agent=>agent.id===agentID).labels.region_code,'DE');
   await navigate('#traffic');await navigate('#node-settings');
-  assert.ok(await evaluate(page, `!!document.querySelector('.a-probe[data-agent-id="${agentID}"] .a-probe-flag[data-region-code=DE]')`),'manual region survives remount');
+  assert.ok(await evaluate(page, `!!document.querySelector('.a-node-card[data-agent-id="${agentID}"] .a-probe-flag[data-region-code=DE]')`),'manual region survives remount');
   await evaluate(page, `document.querySelector(${JSON.stringify(regionTrigger)}).click()`);
   await wait(page, "!!document.querySelector('dialog[open] [name=region_search]')");
   await evaluate(page, "(() => {const input=document.querySelector('dialog[open] [name=region_search]');input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
   await wait(page, "!!document.querySelector('dialog[open] [data-region-choice=JP]') && !document.querySelector('dialog[open] button[type=submit]').disabled");
-  await click('自动识别');
+  await click('恢复自动识别');
   await evaluate(page, "document.querySelector('dialog[open] [name=region_search]').form.requestSubmit()");
   await wait(page, "!document.querySelector('dialog[open],[aria-busy=true]')");
   assert.ok(!(await api(page,identity,'GET','/agents')).find(agent=>agent.id===agentID).labels?.region_code,'automatic mode clears only manual override');
@@ -135,27 +133,27 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await navigate('#traffic');await navigate('#node-settings');
   await evaluate(page, "window.fetch=window.__regionFetch;delete window.__regionFetch;delete window.__regionFail");
   await captureAddresses('analytics-dual-stack-cards');await click('列表','.a-main');
-  await wait(page,"!!document.querySelector('.a-probe-list') && !document.querySelector('[aria-busy=true]')");
+  await wait(page,"!!document.querySelector('.nm-list') && !document.querySelector('[aria-busy=true]')");
   await checkAddresses();
   await captureAddresses('analytics-dual-stack-list');
-  record(`${mode}: dual-stack cards/list retain both API addresses, align independent copy controls, wrap long IPv6 and write exact IPv4/IPv6 to the real clipboard`);
+  record(`${mode}: dual-stack cards/list retain both API addresses, switch address families, retain complete IPv6 and write exact IPv4/IPv6 to the real clipboard`);
   await evaluate(page, `(() => { const image=document.querySelector('.a-probe-flag[data-region-code="JP"] img'); if(image) image.dispatchEvent(new Event('error')); })()`);
   assert.equal(await evaluate(page,"document.querySelector('.a-probe-flag[data-region-code=JP]').textContent"),'JP','flag failure keeps a readable region fallback');
   assert.ok(await evaluate(page,"!document.querySelector('.a-main input[type=checkbox], .a-probe-summary, .a-main h1')"));await screenshot(page,'analytics-probe-list');
   assert.equal((await api(page,identity,'GET','/preferences/node-view')).view,'list');
   await navigate('#traffic');await navigate('#node-settings');
-  assert.ok(await evaluate(page,"!!document.querySelector('.a-probe-list')"),'account layout restored after route remount');
+  assert.ok(await evaluate(page,"!!document.querySelector('.nm-list')"),'account layout restored after route remount');
   await evaluate(page,`window.__viewFetch=window.fetch;window.fetch=(url,options)=>String(url).includes('/preferences/node-view')&&options?.method==='PUT'?Promise.resolve(new Response(JSON.stringify({error:'布局保存测试失败'}),{status:503,headers:{'Content-Type':'application/json'}})):window.__viewFetch(url,options)`);
   await click('卡片','.a-main');await wait(page,"!document.querySelector('[aria-busy=true]') && document.querySelector('.a-toast.error')?.textContent");
-  assert.ok(await evaluate(page,"!!document.querySelector('.a-probe-list')"),'failed save retains confirmed layout');
+  assert.ok(await evaluate(page,"!!document.querySelector('.nm-list')"),'failed save retains confirmed layout');
   assert.equal((await api(page,identity,'GET','/preferences/node-view')).view,'list');
   await evaluate(page,"window.fetch=window.__viewFetch;delete window.__viewFetch");
   const preference=await api(page,identity,'GET','/preferences/node-view');
   await api(page,identity,'PUT','/preferences/node-view',{view:'cards',revision:preference.revision});
-  await click('卡片','.a-main');await wait(page,"!!document.querySelector('.a-probe-grid') && !document.querySelector('[aria-busy=true]')");
+  await click('卡片','.a-main');await wait(page,"!!document.querySelector('.nm-grid') && !document.querySelector('[aria-busy=true]')");
   assert.equal((await api(page,identity,'GET','/preferences/node-view')).revision,preference.revision+1,'stale UI write cannot overwrite concurrent account preference');
-  await click('列表','.a-main');await wait(page,"!!document.querySelector('.a-probe-list') && !document.querySelector('[aria-busy=true]')");
-  await click('卡片','.a-main');await wait(page,"!!document.querySelector('.a-probe-grid') && !document.querySelector('[aria-busy=true]')");
+  await click('列表','.a-main');await wait(page,"!!document.querySelector('.nm-list') && !document.querySelector('[aria-busy=true]')");
+  await click('卡片','.a-main');await wait(page,"!!document.querySelector('.nm-grid') && !document.querySelector('[aria-busy=true]')");
   await click('批量操作','.a-main');
   await wait(page, "!!document.querySelector('dialog[open] form [name=action]')");
   assert.ok(await evaluate(page, "!document.querySelector('.a-main input[type=checkbox],.a-probe-batch')"));
@@ -175,8 +173,9 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   const token=(await api(page,identity,'GET','/enrollment-tokens')).find(token=>token.name==='独立主题添加验证');assert.ok(token?.id);
   assert.ok(await evaluate(page,"[...document.querySelectorAll('dialog[open] pre')].some(item=>item.textContent.includes('/install-agent.sh')&&item.textContent.includes('X-QControlHub-Enrollment'))"));
   await close();await api(page,identity,'DELETE',`/enrollment-tokens/${token.id}`,undefined,204);
-  await evaluate(page,`document.querySelector(${JSON.stringify('[data-agent-id="'+agentID+'"]')}).querySelector('.a-node-expand').click()`);
-  await click('节点设置','.a-probe-grid > .a-node-detail');
+  await click('节点设置', `.a-node-card[data-agent-id="${agentID}"]`);
+  await wait(page, "!!document.querySelector('dialog[open] [data-ns-tab=node]')");
+  await evaluate(page, "document.querySelector('dialog[open] [data-ns-tab=node]').click()");
   await wait(page,"!!document.querySelector('dialog[open] [name=name]')");
   await evaluate(page,"(()=>{const form=document.querySelector('dialog[open] [name=name]').form;form.elements.name.value='主题工作流节点';form.requestSubmit()})()");
   await wait(page,"!document.querySelector('[aria-busy=true]') && document.querySelector('.a-main').textContent.includes('主题工作流节点')");
@@ -186,7 +185,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await screenshot(page,'analytics-notification-modal');
   await evaluate(page,"document.querySelector('.a-toast [aria-label=关闭通知]').click()");
 
-  await screenshot(page,'analytics-node-settings');await click('查看指标历史');await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent.includes('指标历史')) && !document.querySelector('[aria-busy=true]')");await close();
+  await screenshot(page,'analytics-node-settings');await evaluate(page,"document.querySelector('dialog[open] [data-ns-tab=maintenance]').click()");await click('查看指标历史');await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent.includes('指标历史')) && !document.querySelector('[aria-busy=true]')");await close();
   await close(); await navigate('#my-quota');
   await evaluate(page,`document.querySelector(${JSON.stringify('[data-sharing-agent="'+agentID+'"]')}).click()`);
   await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent==='共享设置') && !document.querySelector('[aria-busy=true]')");await click('添加用户');
@@ -204,7 +203,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await screenshot(page,'analytics-node-sharing');
   await evaluate(page,"location.hash='#users'");
   await wait(page,"document.querySelector('.a-top h1')?.textContent==='用户管理' && !document.querySelector('[aria-busy=true]')");
-  await evaluate(page,"[...document.querySelectorAll('tbody tr')].find(row=>row.cells[0].textContent==='alice').querySelectorAll('button')[1].click()");
+  await evaluate(page,"[...[...document.querySelectorAll('tbody tr')].find(row=>row.cells[0].querySelector('strong')?.textContent==='alice').querySelectorAll('button')].find(button=>button.textContent==='共享资源').click()");
   await wait(page,"!!document.querySelector('dialog[open] [data-label],dialog[open] tbody') && !document.querySelector('[aria-busy=true]')");
   await evaluate(page,`[...document.querySelectorAll('dialog[open] tbody tr')].find(row=>(row.cells[0]?.querySelector('.a-probe-name strong')?.textContent ?? row.cells[0]?.textContent)===${JSON.stringify(sharing.shares[0].agent_name)}).querySelector('button').click()`);
   await wait(page,"document.querySelectorAll('dialog[open] [name=proxy_mode]:checked').length===2");
@@ -243,7 +242,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await cancelPending();
   await click('配置对象','.a-main');
   await evaluate(page,"(()=>{const row=[...document.querySelectorAll('.a-main tr')].find(row=>row.textContent.includes('theme-inbound'));[...row.querySelectorAll('button')].find(button=>button.textContent==='更多').click()})()");
-  await click('访问限制','.a-config-row-menu');
+  await click('访问限制','.a-action-menu:popover-open');
   await wait(page,"!!document.querySelector('dialog[open] [name=block_mainland_destination]') && !document.querySelector('[aria-busy=true]')");
   assert.ok(await evaluate(page,"document.querySelector('dialog[open]').textContent.includes('主实例')"),'inbound policy identifies the actual instance');
   await evaluate(page,"(()=>{const input=document.querySelector('dialog[open] [name=block_mainland_destination]');globalThis.__policyInput=input;globalThis.__policyChecked=input.checked;input.checked=!input.checked;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();globalThis.__policyScroll=scrollY})()");
@@ -254,7 +253,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await wait(page,"!document.querySelector('dialog[open]')");
   for (const [enabled,label] of [[false,'停用'],[true,'启用']]) {
     await evaluate(page,"[...document.querySelectorAll('.a-main tr')].find(row=>row.textContent.includes('theme-inbound')).querySelector('.a-row-more').click()");
-    await click(label,'.a-config-row-menu');
+    await click(label,'.a-action-menu:popover-open');
     await wait(page,"!!document.querySelector('dialog[open] [name=intent]') && !document.querySelector('[aria-busy=true]')");
     await evaluate(page,"document.querySelector('dialog[open] [name=intent]').form.requestSubmit()");
     await confirmDeploy();
@@ -287,7 +286,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   const exitWorkspace=await api(page,identity,'GET',`/agents/${agentID}/configs/mihomo/workspace`);
   assert.ok(exitWorkspace.managed_objects.some(item=>!item.inbound&&item.tag==='unused-exit'));
   await evaluate(page,"(()=>{const row=[...document.querySelectorAll('.a-main tr')].find(row=>row.textContent.includes('unused-exit'));row.querySelector('.a-row-more').click()})()");
-  await click('删除','.a-config-row-menu');
+  await click('删除','.a-action-menu:popover-open');
   await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent==='删除出站') && !!document.querySelector('dialog[open] [name=intent]')");
   await evaluate(page,"document.querySelector('dialog[open] [name=intent]').form.requestSubmit()");
   await confirmDeploy();
@@ -325,7 +324,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await wait(page,"!document.querySelector('[aria-busy=true]') && (!!document.querySelector('dialog[open] tbody tr') || [...document.querySelectorAll('dialog[open] [role=alert]')].some(item=>item.textContent))");
   assert.ok(await evaluate(page,"!!document.querySelector('dialog[open] tbody tr') && document.querySelector('dialog[open]').textContent.includes('成功')"),await evaluate(page,"document.querySelector('dialog[open]')?.textContent"));
   await screenshot(page,'analytics-traffic-batch');await close();
-  await navigate(`#live-config?agent=${fixture.analyticsXray}&engine=xray`);await click('更多','.a-port-list');await click('出站','.a-config-row-menu');await click('添加并绑定');
+  await navigate(`#live-config?agent=${fixture.analyticsXray}&engine=xray`);await click('更多','.a-port-list');await click('出站','.a-action-menu:popover-open');await click('添加并绑定');
   await wait(page,"!!document.querySelector('dialog[open] [name=fragment]') && !document.querySelector('[aria-busy=true]')");
   await wait(page,"document.querySelector('dialog[open] [data-outbound-protocol]')?.value==='direct' && document.querySelector('dialog[open] [name=fragment]')?.value.includes('freedom') && document.querySelector('dialog[open] [name=fragment]').readOnly && !document.querySelector('[aria-busy=true]')");
   await evaluate(page,"document.querySelector('dialog[open] [name=fragment]').form.requestSubmit()");
@@ -397,7 +396,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   }
   const notificationName=`Notification fixture ${mode}`;
   await evaluate(page,`(()=>{const f=document.querySelector('dialog[open] form');f.elements.name.value=${JSON.stringify(notificationName)};f.elements.enabled.checked=false;f.elements.url.value='https://example.invalid/isolated-notification';f.requestSubmit();})()`);
-  await wait(page,`!document.querySelector('dialog[open]') && [...document.querySelectorAll('.a-main td')].some(c=>c.textContent===${JSON.stringify(notificationName)})`);
+  await wait(page,`!document.querySelector('dialog[open]') && [...document.querySelectorAll('.a-channel-card strong')].some(c=>c.textContent===${JSON.stringify(notificationName)})`);
   const notificationConfig=(await api(page,identity,'GET','/settings/notifications')).configuration;
   const notificationChannel=notificationConfig.channels.find(c=>c.name===notificationName);
   assert.equal(notificationChannel.enabled,false);
@@ -437,7 +436,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await click('刷新','.a-top');
   await wait(page,"[...document.querySelectorAll('dialog[open]')].some(d=>d.textContent.includes('载入最新配置'))");
   await click('刷新通知配置');
-  await wait(page,`!document.querySelector('dialog[open]') && [...document.querySelectorAll('.a-main td')].some(c=>c.textContent===${JSON.stringify(notificationName+' refreshed')})`);
+  await wait(page,`!document.querySelector('dialog[open]') && [...document.querySelectorAll('.a-channel-card strong')].some(c=>c.textContent===${JSON.stringify(notificationName+' refreshed')})`);
   assert.ok(await evaluate(page,"document.querySelector('textarea[name=body]').value.includes('Unicode')"),'explicit refresh loads the saved template and current channels');
   await screenshot(page,'analytics-notification-templates');
   record(`${mode}: notification dynamic fields, disabled channel save, redacted API, template preview/save, stale-save conflict and explicit refresh draft preservation passed`);

@@ -7,6 +7,7 @@ export async function testAgentRenameActions({ testAPI, onlineAgent, populatedAg
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
   openNodeSettings('alpha');
   const box = await waitFor(() => document.querySelector('dialog[open] input[name=name]')?.closest('dialog'), '改名设置未打开');
+  box.querySelector('[data-ns-tab=node]').click();
   const form = box.querySelector('input[name=name]').form, input = form.elements.name;
   const submit = form.querySelector('[type=submit]');
   const writes = () => testAPI.calls.filter(call => call.method === 'PUT' && call.path === '/agents/alpha/name').length;

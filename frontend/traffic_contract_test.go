@@ -56,7 +56,7 @@ func TestTrafficServesScopeChangesFromTheAccountSnapshot(t *testing.T) {
 		`if (!cached) data.analyticsTrafficSnapshot =`, `at: Date.now()`,
 		`agents: structuredClone(agents), policies: structuredClone(policies), endpoints: structuredClone(endpoints)`,
 		`if (!ctx.current() || expected !== readSequence) return false`,
-		`() => reload({ initial: true })`, `ctx.onRefresh(() => reload({ quiet: true }))`,
+		`() => reload({ initial: true })`, `ctx.onRefresh(() => Promise.all([reload({quiet:true}),monthly.load()]))`,
 		`dialog.a-dialog[open]:not([data-traffic-details]):not([data-traffic-sync])`,
 		`if ([401, 403, 404].includes(error.status))`, `agents.length = policies.length = endpoints.length = 0`,
 		`刷新失败，保留上次数据`,

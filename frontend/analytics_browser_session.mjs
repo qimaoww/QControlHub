@@ -28,7 +28,9 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   await call("Page.navigate", { url: `${base}/assets/testdata/analytics-runtime.html#dashboard` }, page);
   await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !document.querySelector('[aria-busy=true]')");
   assert.equal(await evaluate(page, `document.querySelectorAll('link[href*="app.css"],.workspace-main,.app-dock').length`), 0);
-  assert.equal(await evaluate(page, "document.querySelectorAll('.a-stat').length"), 8);
+  assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-dashboard-overview .a-stat-heading')].map(el=>el.textContent)"), ['在线节点','运行内核','本月累计流量','进行中任务']);
+  assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-dashboard-resources .a-stat-heading')].map(el=>el.textContent)"), ['CPU 使用率','内存使用率','根目录磁盘']);
+  assert.equal(await evaluate(page, "document.querySelectorAll('.a-dashboard-network [data-refresh-key]').length"), 2);
   assert.ok(await evaluate(page, "document.querySelector('.a-chart')?.getAttribute('aria-label').includes('流量')"));
   await evaluate(page, "document.fonts.ready.then(()=>true)");
   assert.ok(await evaluate(page, `document.fonts.check('500 14px "Analytics Sans"')`));
@@ -196,7 +198,7 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     await wait(page, "!document.querySelector('dialog.a-drawer[open]')");
   }
   await evaluate(page, "location.hash='#themes'");
-  await wait(page, "!!document.querySelector('[data-theme-i-d=analytics]') || !![...document.querySelectorAll('button')].find(item=>item.dataset.themeID==='analytics')");
+  await wait(page, "!!document.querySelector('.a-appearance-grid .a-preview.analytics') && !!document.querySelector('[name=motion]')");
   assert.equal(await evaluate(page, "document.querySelectorAll('[data-theme-i-d=classic]').length"), 0);
   assert.equal((await api(page, identity, "GET", "/preferences/theme")).theme_id, "analytics");
   await screenshot(page, "analytics-only-theme");

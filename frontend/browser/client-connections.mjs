@@ -19,6 +19,9 @@ export async function testClientConnectionsRuntime(preview = false) {
   window.fetch = async (input, options) => {
     const url = new URL(typeof input === "string" ? input : input.url, location.href);
     if (url.pathname === "/api/v1/preferences/node-order") orderRequests.push(options?.signal);
+    if (url.pathname === '/api/v1/agents') return new Response(JSON.stringify([
+      {id:'alpha',name:'Alpha',status:'online'}, {id:'bravo',name:'Bravo',status:'offline'},
+    ]), {headers:{'Content-Type':'application/json'}});
     if (/^\/api\/v1\/agents\/(alpha|bravo)\/region$/.test(url.pathname)) {
       regionRequests.push(url.pathname);
       await regionsReady;
@@ -72,7 +75,7 @@ export async function testClientConnectionsRuntime(preview = false) {
   await waitFor(() => form() && requests.length, "first history read must not block mounting filters");
   assert.ok([...form().elements].filter(control => control.name).every(control => !control.disabled), "first history read disabled filters");
   assert.ok(pageText().includes("正在读取") && !pageText().includes("已读取") && !pageText().includes("暂无记录"), "pending history was reported as a completed empty result");
-  assert.ok(pageText().includes("独立 IP —") && !pageText().includes("观测连接 0"), "pending history invented statistics");
+  assert.ok([...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '独立 IP' && item.querySelector('strong')?.textContent === '—') && ![...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '观测连接' && item.querySelector('strong')?.textContent === '0'), "pending history invented statistics");
   assert.ok(button("上一页").disabled && button("下一页").disabled, "unknown pagination must remain disabled");
   form().elements.client_ip.focus();
   const firstInput = document.activeElement;
@@ -106,7 +109,7 @@ export async function testClientConnectionsRuntime(preview = false) {
   assert.equal(locationRequests.at(-1).get("cursor"), "first-start", "enrichment must use the page cursor");
   assert.ok(!body().textContent.includes("未知入站"));
   assert.ok(document.querySelector('a[href="#client-connections"]'), "connection navigation missing");
-  assert.ok(pageText().includes("观测连接 2") && pageText().includes("不代表当前在线"), "history must not claim a live connection count");
+  assert.ok([...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '观测连接' && item.querySelector('strong')?.textContent === '2') && pageText().includes("不代表当前在线"), "history must not claim a live connection count");
   document.querySelector('[data-source-status]').click();
   const dialog = document.querySelector('dialog[open]:last-of-type');
   assert.ok(dialog && !dialog.querySelector('summary'), "source status uses a dialog with text expansion buttons");
@@ -159,7 +162,7 @@ export async function testClientConnectionsRuntime(preview = false) {
   await waitFor(() => pageText().includes("第 2 页") && settled(), "next page missing");
   assert.equal(requests.at(-1).get("cursor"), "next-page");
   assert.equal(requests.at(-1).get("include_non_public"), "true");
-  assert.ok(pageText().includes("观测连接 2"));
+  assert.ok([...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '观测连接' && item.querySelector('strong')?.textContent === '2'));
   const beforeRefresh = requests.length;
   button("刷新").click();
   await requested(beforeRefresh, "refresh did not complete");

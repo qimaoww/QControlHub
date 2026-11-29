@@ -1,3 +1,4 @@
+import {nodeName, nodeDialogContext} from './node-region.js';
 import { patch } from "./live-dom.js";
 import { node, button, actions, stack, section, table, badge, muted, empty } from "./ui.js";
 
@@ -35,12 +36,12 @@ export function sourceStatus(ctx, { marker, lastSeenLabel = "最近更新", last
     }
     for (const key of expanded.keys()) if (!grouped.has(key)) expanded.delete(key);
     const fresh = node("div", { className: "a-stack" }, [...grouped].map(([key, rows], index) => {
-      const first = rows[0], failed = rows.filter(row => row.attention).length;
+      const first = rows[0], agent = {id:first.agentID, name:first.agentName || first.agentID}, failed = rows.filter(row => row.attention).length;
       if (!expanded.has(key)) expanded.set(key, Boolean(failed || !attention && index === 0));
       const body = node("div", { "data-source-body": "", hidden: !expanded.get(key) }, table(["采集范围", "采集状态"], rows.map(row => [
           row.engine,
           stack(actions(badge(row.state, row.tone), row.detail && button("详情", () => {
-            const detail = ctx.dialog(`${first.agentName} · ${row.engine}`, stack(first.instance && muted(first.instance), muted(row.state), row.transport && muted(row.transport), muted(row.detail)));
+            const detail = nodeDialogContext(ctx,agent).dialog(row.engine, stack(first.instance && muted(first.instance), muted(row.state), row.transport && muted(row.transport), muted(row.detail)));
             dialog.addEventListener("close", () => detail.close(), { once: true });
           })), row.transport && muted(row.transport), muted(`${lastSeenLabel} · ${row.lastSeen || lastSeenEmpty}`)),
         ]), { paginate: 0, motion: false, rowKey: row => row[0], label: `${first.agentName}采集状态` }));
@@ -50,7 +51,7 @@ export function sourceStatus(ctx, { marker, lastSeenLabel = "最近更新", last
         event.currentTarget.textContent = open ? "收起" : "展开";
         event.currentTarget.setAttribute("aria-expanded", String(open));
       }, { "aria-expanded": String(expanded.get(key)), "data-source-expand": "" });
-      const group = section(first.agentName, body, actions(
+      const group = section(nodeName(ctx,agent), body, actions(
         failed ? badge(`${failed} 项需关注`, "warn") : muted(`${rows.length} 个来源`), toggle), first.instance);
       group.dataset.refreshKey = key; group.dataset.sourceGroup = "";
       return group;

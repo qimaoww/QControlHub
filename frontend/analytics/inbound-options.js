@@ -58,7 +58,7 @@ export function protocolOptions(form, protocol, plan) {
     const download = extra.downloadSettings, settings = download?.xhttpSettings || {};
     const security = download?.tlsSettings || download?.realitySettings || {};
     const tls = protocol.key === "vless-xhttp-tls";
-    const toggle = field("启用独立下载参数", "xhttp_split", Boolean(download), { type: "checkbox", value: "1" });
+    const toggle = field("启用独立下载参数", "xhttp_split", Boolean(download), { type: "checkbox", role:"switch", value: "1" });
     const area = grid(
       field("下载连接地址", "xhttp_download_address", download?.address || ""),
       field("下载连接端口", "xhttp_download_port", download?.port || plan.client_port || plan.port, { type: "number", min: 1, max: 65535 }),
@@ -98,10 +98,10 @@ export function protocolOptions(form, protocol, plan) {
   if (protocol.key === "mieru") {
     const custom = plan.mieru_custom_pattern || {};
     const controls = [
-      field("启用 TCP 分片", "mieru_custom_tcp_fragment", custom.tcp_fragment ?? true, { type: "checkbox" }),
+      field("启用 TCP 分片", "mieru_custom_tcp_fragment", custom.tcp_fragment ?? true, { type: "checkbox", role:"switch" }),
       field("最大等待（毫秒）", "mieru_custom_max_sleep_ms", custom.max_sleep_ms ?? 8, { type: "number", min: 0, max: 100 }),
       field("Nonce 类型", "mieru_custom_nonce_type", custom.nonce_type || "PRINTABLE", { options: [["RANDOM", "随机"], ["PRINTABLE", "可打印字符"], ["PRINTABLE_SUBSET", "可打印字符子集"], ["FIXED", "固定前缀"]] }),
-      field("应用于每个 UDP 包", "mieru_custom_nonce_apply_to_all_udp", custom.nonce_apply_to_all_udp ?? true, { type: "checkbox" }),
+      field("应用于每个 UDP 包", "mieru_custom_nonce_apply_to_all_udp", custom.nonce_apply_to_all_udp ?? true, { type: "checkbox", role:"switch" }),
       ...[["nonce_min_len", "最短长度（字节）", 6, 12], ["nonce_max_len", "最长长度（字节）", 8, 12], ["padding_middle", "中间填充上限（字节）", 64, 255], ["padding_end", "末尾填充上限（字节）", 128, 255]].map(([key, label, fallback, max]) => field(label, `mieru_custom_${key}`, custom[key] ?? fallback, { type: "number", min: 0, max })),
       field("固定前缀（Hex）", "mieru_custom_nonce_fixed_hex", custom.nonce_fixed_hex || "", { placeholder: "多个值用逗号分隔，每个最多 12 字节" }),
       field("低熵处理", "mieru_custom_low_entropy_mode", custom.low_entropy_mode ?? 56, { options: [[0, "关闭"], ...[32, 40, 48, 56].map(value => [value, String(value)])] }),

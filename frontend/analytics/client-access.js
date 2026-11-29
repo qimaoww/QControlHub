@@ -3,7 +3,8 @@ import { readRegion, loadingTable } from "./loading.js";
 import { groupClientAccessEntries, clientAccessAddressChoices, clientAccessExport, clientAccessBatchExport, clientAccessRecordKey, filterClientAccessEntries, normalizeClientAccessFilters } from '../modules/client-access-model.js';
 import { createNodeOrderSync, orderNodesBySavedOrder } from '../modules/node-order.js';
 import { accountStorage } from '../modules/account-storage.js';
-import { nodeRegionFlag, nodeName } from './node-region.js';
+import { segmentedField } from './preset-picker.js';
+import { nodeDialogContext, nodeName } from './node-region.js';
 import { patch } from './live-dom.js';
 import { filterbar, copyText, node, button, actions, stack, section, table, field, muted, list, notice, link, pathID } from './ui.js';
 
@@ -12,15 +13,42 @@ export async function clientAccessPage(ctx) {
   let entries = [], agents = [], loaded = false;
   const search = field('搜索接入配置', 'search', '', { type: 'search', placeholder: '节点、协议、入站或地址' });
   const groupAgent = group => agents.find(agent => agent.id === group.agent_id) || { id: group.agent_id, name: group.entries[0].agent_name || group.agent_id, region_code: group.entries[0].region_code || '' };
-  const agentOptions = () => [['', '全部节点'], ...groupClientAccessEntries(entries, agents).map(group => [group.agent_id, nodeName(ctx, groupAgent(group))])];
+  const agentOptions = () => [['', '全部节点'], ...groupClientAccessEntries(entries, agents).map(group => {
+    const agent = groupAgent(group), label = nodeName(ctx,agent);
+    if (agent.status) label.dataset.status = agent.status;
+    return [group.agent_id,label];
+  })];
   const agentFilter = field('节点', 'agent', '', { options: agentOptions() });
-  const format = field('导出格式', 'format', 'url', { options: [['url', 'URL'], ['mihomo', 'Mihomo YAML']] });
+  const format = field('导出格式', 'format', 'url', { options: [['mihomo','Mihomo YAML'], ['sing-box','sing-box JSON'], ['xray','Xray JSON'], ['url','分享 URI / 原生']] });
+  const segment = segmentedField(format, '导出格式');
+  const agentFor = entry => groupAgent({agent_id:entry.agent_id,entries:[entry]});
+  const dialogFor = entry => nodeDialogContext(ctx, agentFor(entry)).dialog;
   const result = node('div', { className: 'a-stack' }, section('接入配置', loadingTable(['入站', '协议', '客户端', '操作'], '客户端接入')));
+  const preview = node('div',{hidden:true});
+  let previewing;
   const scopes = new Map();
+  function clearPreview() { previewing = null; preview.hidden = true; preview.replaceChildren(); }
+  function showExport(entry,item,control) {
+    const expectedFormat = selectedFormat();
+    return ctx.mutate(control,async () => {
+      await validate(entry,item);
+      if (!current() || expectedFormat !== selectedFormat()) return;
+      const exported = clientAccessExport(item,expectedFormat);
+      if (!exported.value) throw new Error(exported.error || '暂无接入配置');
+      previewing = {entry,item,format:expectedFormat};
+      preview.replaceChildren(section('导出配置预览',node('div',{className:'a-card-body'},node('pre',{className:'a-code',tabindex:0},exported.value)),
+        actions(button('下载文件',event=>void downloadExport(entry,item,event.currentTarget)),
+        button('收起',()=>{clearPreview();if (control.isConnected) control.focus();})),
+        [item.tag,exported.format].filter(Boolean).join(' · ')));
+      preview.hidden = false;
+      preview.querySelector('pre').focus({preventScroll:true});
+      preview.scrollIntoView({block:'nearest'});
+    });
+  }
   let readSequence = 0;
   function updateOptions(control, options) {
     const picker = control.querySelector('select'), selected = picker.value;
-    const identity = value => typeof value === 'string' ? [value, ''] : [value.textContent, value.querySelector('[data-region-code]')?.dataset.regionCode || ''];
+    const identity = value => typeof value === 'string' ? [value, ''] : [value.textContent, value.querySelector('[data-region-code]')?.dataset.regionCode || '', value.dataset.status || ''];
     const signature = JSON.stringify(options.map(([value, label]) => [value, ...identity(label)]));
     if (picker.dataset.options !== signature && !picker.matches(':open')) {
       picker.replaceChildren(picker.querySelector('button'), ...options.map(([value, label]) => node('option', { value }, label)));
@@ -100,12 +128,33 @@ export async function clientAccessPage(ctx) {
     const profile = item.profile || {};
     const exported = clientAccessExport(item, selectedFormat());
     const check = () => validate(entry, item);
-    track(ctx.dialog(`${item.protocol || entry.engine} · 参数详情`, stack(
+    track(dialogFor(entry)(`${item.protocol || entry.engine} · 参数详情`, stack(
       actions(muted(item.tag), muted(`端口 ${item.port}`)),
       ...list(profile.fields).map(part => part.secret ? secret(part.label, part.value, false, check) : field(part.label, 'parameter', part.value, { readonly: true })),
       ...exported.outputs.map(output => secret([output.name, output.format].filter(Boolean).join(' · '), output.value, !output.isURL, check, output)),
       exported.error && notice(exported.error),
     ), { wide: true }), entry, item);
+  }
+  async function qrCodes(entry, item, control) {
+    await ctx.mutate(control, async () => {
+      const [{ encode }] = await Promise.all([import('./qr-encoder.js'), validate(entry, item)]);
+      if (!current()) return;
+      const outputs = clientAccessExport(item, 'url').outputs.filter(output => output.isURL);
+      const codes = outputs.map(output => {
+        let qr;
+        try { qr = encode(output.value, { border:4 }); }
+        catch { return notice('此链接超过二维码容量，请复制链接。'); }
+        const canvas = node('canvas', { width:qr.size * 4, height:qr.size * 4, className:'a-access-qr', role:'img', 'aria-label':output.name || '接入二维码' });
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height);
+        context.fillStyle = '#18181b';
+        qr.data.forEach((row,y) => row.forEach((dark,x) => { if (dark) context.fillRect(x*4,y*4,4,4); }));
+        return stack(output.name && node('strong', {}, output.name), canvas);
+      });
+      const box = dialogFor(entry)('接入二维码', stack(...codes));
+      box.dataset.clientQr = '';
+      track(box, entry, item);
+    });
   }
   function display(entry, item) {
     let changed = false;
@@ -127,7 +176,7 @@ export async function clientAccessPage(ctx) {
       ctx.setDirty(false); box.close(); await reload(); ctx.announce('客户端显示参数已保存');
     });
     for (const event of ['input', 'change']) form.addEventListener(event, () => { changed = true; ctx.setDirty(true); });
-    const box = ctx.dialog('修改显示参数', stack(form, item.address_overridden && button('恢复自动识别', async event => {
+    const box = dialogFor(entry)('修改显示参数', stack(form, item.address_overridden && button('恢复自动识别', async event => {
       const control = event.currentTarget;
       if (!await ctx.confirm('清除当前端口的手动连接地址？', '恢复自动识别') || !ctx.current()) return;
       await ctx.mutate(control, async () => {
@@ -146,11 +195,13 @@ export async function clientAccessPage(ctx) {
     const sequence = ++readSequence;
     const received = await ctx.api('/client-access');
     if (!ctx.current() || sequence !== readSequence) return;
-    entries = list(received); loaded = true; batchCopy.disabled = false;
+    entries = list(received);
+    if (previewing && !matching(entries,previewing.entry,previewing.item)) clearPreview();
+    loaded = true; batchCopy.disabled = false;
     updateOptions(agentFilter, agentOptions());
     for (const [box, scope] of scopes) {
       if (matching(entries, scope.entry, scope.item) || scope.invalid) continue;
-      if (!entries.some(entry => clientAccessRecordKey(entry) === clientAccessRecordKey(scope.entry))) {
+      if (box.hasAttribute('data-client-qr') || !entries.some(entry => clientAccessRecordKey(entry) === clientAccessRecordKey(scope.entry))) {
         ctx.setDirty(false); box.close();
       } else {
         // Keep an editor's draft visible, but never apply it to a changed
@@ -164,6 +215,7 @@ export async function clientAccessPage(ctx) {
     draw();
   }
   function draw() {
+    segment.sync();
     if (!loaded) return;
     updateOptions(agentFilter, agentOptions());
     // Export-only accounts group the authorized response without /agents.
@@ -173,15 +225,17 @@ export async function clientAccessPage(ctx) {
     });
     agentFilter.querySelector('select').value = filters.agent;
     const groups = groupClientAccessEntries(filterClientAccessEntries(entries, filters), agents);
+    if (previewing && (previewing.format !== selectedFormat() || !groups.some(group => group.entries.some(entry => matching([entry],previewing.entry,previewing.item))))) clearPreview();
     const cards = groups.map(group => {
-      const first = group.entries[0];
       const agent = groupAgent(group);
       const rows = group.entries.flatMap(entry => list(entry.profiles).map(item => {
         const exported = clientAccessExport(item, selectedFormat());
         const row = [stack(item.tag || '—', muted(`端口 ${item.port}`)), stack(item.protocol || '—',
           exported.format && muted(exported.format), exported.error && muted(exported.error)),
-        item.client_name || entry.client_name || item.tag || '—', actions(
+        stack(item.client_name || entry.client_name || item.tag || '—', node('span',{className:'a-access-address'},item.address || entry.address || '')), actions(
+          clientAccessExport(item, 'url').outputs.some(output => output.isURL) && button('二维码', event => void qrCodes(entry, item, event.currentTarget)),
           button('参数详情', () => details(entry, item)),
+          button('预览', event => void showExport(entry,item,event.currentTarget), {disabled:!exported.value}),
           button('复制', event => void copy(exported.value, event.currentTarget, () => validate(entry, item), exported.error), { disabled: !exported.value }),
           button('下载', event => void downloadExport(entry, item, event.currentTarget), { disabled: !exported.value }),
           ctx.can('agents.manage') && (entry.config_id || agent && ctx.can('agents.manage', agent)) && button('修改显示参数', () => display(entry, item)),
@@ -191,7 +245,7 @@ export async function clientAccessPage(ctx) {
       }));
       const records = table(['入站', '协议', '客户端', '操作'], rows, { label: '客户端接入', rowKey: row => row.key });
       records.querySelector('.a-table-scroll').classList.add('a-traffic-list');
-      const card = section(node('span', { className: 'a-probe-name' }, nodeRegionFlag(ctx, agent), first.agent_name || group.agent_id), stack(
+      const card = section(nodeName(ctx, agent), stack(
         ...group.entries.filter(entry => !entry.profiles?.length).map(entry => node('div', { className: 'a-card-body' }, notice(entry.error || (entry.address_required ? '暂无接入地址' : '暂无可用接入配置')))),
         Boolean(rows.length) && records,
       ), actions(button('复制全部协议', event => void copyBatch(group.agent_id, event.currentTarget))));
@@ -206,11 +260,11 @@ export async function clientAccessPage(ctx) {
   search.querySelector('input').addEventListener('input', draw);
   for (const control of [agentFilter, format]) control.querySelector('select').addEventListener('change', () => { draw(); });
   bindPreferenceFields(ctx, 'client-access', [search, agentFilter, format], { restore: () => { if (loaded) draw(); } });
-  const entryRead = readRegion(ctx, '接入配置', reload, () => {}, { view: result, clear() { loaded = true; entries = []; batchCopy.disabled = true; scopes.forEach((_, box) => box.close()); draw(); } });
+  const entryRead = readRegion(ctx, '接入配置', reload, () => {}, { view: result, clear() { loaded = true; entries = []; batchCopy.disabled = true; clearPreview(); scopes.forEach((_, box) => box.close()); draw(); } });
   const nodeRead = readRegion(ctx, '节点名称', signal => ctx.api('/agents', { signal }), value => { agents = orderNodesBySavedOrder(list(value), ordering.ids()); draw(); }, { clear() { agents = []; draw(); } });
   const orderRead = readRegion(ctx, '节点排序', () => ordering.load(), () => { agents = orderNodesBySavedOrder(agents, ordering.ids()); draw(); });
   const batchCopy = button('复制全部节点', event => void copyBatch('', event.currentTarget), { disabled: true });
   void entryRead.load(); if (ctx.can('agents.read')) void nodeRead.load(); void orderRead.load();
   ctx.onRefresh(() => Promise.all([entryRead.load(), ctx.can('agents.read') && nodeRead.load(), orderRead.load()]));
-  return stack(entryRead.element, ctx.can('agents.read') && nodeRead.element, orderRead.element, filterbar(node('div', { className: 'a-filter-fields a-traffic-filters' }, agentFilter, format, search), batchCopy), result);
+  return stack(entryRead.element, ctx.can('agents.read') && nodeRead.element, orderRead.element, filterbar(node('div', { className: 'a-filter-fields a-traffic-filters' }, agentFilter, format, search), batchCopy), result, preview);
 }

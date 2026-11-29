@@ -16,19 +16,21 @@ export async function checkNotificationSettings({page, mode, evaluate, wait, scr
   await api(page, identity, 'PUT', '/settings/notifications', config);
   await click('刷新', '.a-top'); await loaded();
   await wait(page, `!!document.querySelector('[data-channel-id="layout-${mode}-0"]')`);
-  await evaluate(page, `window.__layoutScroll=document.querySelector('.a-table-scroll[aria-label="通知渠道"]');window.__layoutRow=document.querySelector('[data-channel-id="layout-${mode}-0"]').closest('tr')`);
+  await evaluate(page, `window.__layoutScroll=document.querySelector('.a-channel-grid')`);
   await click('下一页', '.a-main section:first-of-type');
   await click('刷新', '.a-top'); await loaded();
-  assert.ok(await evaluate(page, `window.__layoutScroll===document.querySelector('.a-table-scroll[aria-label="通知渠道"]') && document.querySelector('.a-main section:first-of-type .a-pagination').textContent.includes('第 2 /')`), 'configuration refresh retains the table and current page');
+  assert.ok(await evaluate(page, `window.__layoutScroll===document.querySelector('.a-channel-grid') && document.querySelector('.a-main section:first-of-type .a-pagination').textContent.includes('第 2 /')`), 'configuration refresh retains the channel grid and current page');
   await click('上一页', '.a-main section:first-of-type');
   const measure = async label => {
     const result = await evaluate(page, `(() => {
       const box=document.querySelector('dialog[open]');
+      const controls=[...(box||document.querySelector('.a-main')).querySelectorAll('button,input,select,textarea')].filter(e=>e.getClientRects().length);
+      const overflowing=controls.filter(e=>{const r=e.getBoundingClientRect();return r.left < -1 || r.right > innerWidth+1;});
       return {viewport:[innerWidth,innerHeight,devicePixelRatio,visualViewport.scale],
         page:document.documentElement.scrollWidth<=innerWidth,
         tables:[...document.querySelectorAll('.a-main .a-table-scroll')].filter(e=>e.clientWidth).every(e=>e.scrollWidth<=e.clientWidth+1),
         dialog:!box||box.scrollWidth<=box.clientWidth+1,
-        controls:[...(box||document.querySelector('.a-main')).querySelectorAll('button,input,select,textarea')].filter(e=>e.getClientRects().length).every(e=>{const r=e.getBoundingClientRect();return r.left>=-1&&r.right<=innerWidth+1})};
+        controls:overflowing.length===0, offending:overflowing.slice(0,5).map(e=>[e.tagName,e.className,e.name||e.textContent.slice(0,18),e.closest("article,tr,section")?.className,e.parentElement.className,e.getBoundingClientRect().right])};
     })()`);
     assert.ok(result.page && result.tables && result.dialog && result.controls, `${label}: ${JSON.stringify(result)}`);
     record(`${mode}: notification ${label} CSS viewport/DPR/scale ${result.viewport.join('/')} fits`);

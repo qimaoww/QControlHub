@@ -1,3 +1,4 @@
+import { tcpBatch } from './tcp-batch.js';
 import { pageSizePreference, recordPages } from './page-size.js';
 import { readRegion, loadingTable } from "./loading.js";
 import { systemBBRState, validateTCPSelection, validateTCPAvailability, hasTCPParameter, taskLabel, actionLabel } from '../modules/system-bbr-model.js';
@@ -5,7 +6,7 @@ import { systemTCPPresets, prepareTCPPreset } from '../modules/system-bbr-preset
 import { orderNodesBySavedOrder } from '../modules/node-order.js';
 import { diagnosticError } from '../modules/errors.js';
 import { patch, poll } from './live-dom.js';
-import { nodeName } from './node-region.js';
+import { nodeName, nodeDialogContext } from './node-region.js';
 import { node, button, actions, stack, grid, section, table, badge, field, muted, list, notice } from './ui.js';
 import { date, taskDetail } from './operations.js';
 
@@ -34,7 +35,8 @@ export async function tcpPage(ctx) {
   };
   async function confirmFor(id, message, label) {
     const before = new Set(document.querySelectorAll('dialog'));
-    const result = ctx.confirm(message, label);
+    const agent = currentAgent(id);
+    const result = (agent ? nodeDialogContext(ctx, agent) : ctx).confirm(message, label);
     const box = [...document.querySelectorAll('dialog')].find(dialog => !before.has(dialog));
     confirmations.set(id, box);
     try { return await result; } finally { if (confirmations.get(id) === box) confirmations.delete(id); }
@@ -73,17 +75,17 @@ export async function tcpPage(ctx) {
     draw(); syncDialogs();
     return true;
   }
-  async function submit(id, action, settings) {
+  async function submit(id, action, settings, confirmedBaseline) {
     const initial = currentAgent(id);
     if (!editable(initial)) throw new Error('节点状态或权限已变化，请刷新后重试。');
     const changes = settings || { 'net.ipv4.tcp_congestion_control': action === 'enable-bbr' ? 'bbr' : 'cubic', 'net.core.default_qdisc': 'fq' };
     validateTCPAvailability(changes, initial.metrics?.bbr?.parameters);
     const normalize = value => String(value).trim().replace(/\s+/g, ' ');
-    const baseline = Object.fromEntries(Object.keys(changes).map(key => [key, normalize(initial.metrics.bbr.parameters[key])]));
+    const baseline = Object.fromEntries(Object.keys(changes).map(key => [key, normalize((confirmedBaseline || initial.metrics.bbr.parameters)[key])]));
     const summary = Object.entries(changes).map(([key, value]) => `${key}: ${baseline[key]} → ${value}`).join('\n');
     submitting.add(id); draw(); syncDialogs();
     try {
-      if (!await confirmFor(id, `应用到「${initial.name}」？\n${summary}\n\n保存到 /etc/sysctl.d/90-qcontrolhub-bbr.conf。${Object.keys(changes).some(key => /rmem|wmem/.test(key)) ? '\n缓冲区上限请结合节点内存与并发连接数评估。' : ''}`, actionLabel(action)) || !ctx.current()) return;
+      if (!confirmedBaseline && !await confirmFor(id, `应用以下 TCP 参数？\n${summary}\n\n保存到 /etc/sysctl.d/90-qcontrolhub-bbr.conf。${Object.keys(changes).some(key => /rmem|wmem/.test(key)) ? '\n缓冲区上限请结合节点内存与并发连接数评估。' : ''}`, actionLabel(action)) || !ctx.current()) return;
       const refreshed = await reload();
       if (!ctx.current()) return;
       if (!refreshed) throw new Error('节点状态正在更新，请核对后重试。');
@@ -94,20 +96,20 @@ export async function tcpPage(ctx) {
       const task = await ctx.api('/tasks', { method: 'POST', body: { agent_id: id, action, engine: '', ...(settings ? { tcp_settings: settings } : {}) } });
       if (!ctx.current()) return;
       latest.set(id, ctx.can('tasks.read') ? task : { ...task, status: 'submitted' });
-      if (settings) drafts.delete(id);
+      if (settings && !confirmedBaseline) drafts.delete(id);
       ctx.announce('TCP 调优任务已提交，等待 Agent 执行。');
       return task;
     } finally { submitting.delete(id); if (ctx.current()) { draw(); syncDialogs(); } }
   }
   async function action(id, name) {
     const task = await submit(id, name);
-    if (task && ctx.can('tasks.read')) await taskDetail(ctx, task.id);
+    if (task && ctx.can('tasks.read')) await taskDetail(ctx, task.id, {targetAgent:currentAgent(task.agent_id)});
   }
-  function editor(id) {
+  function editor(id, preset) {
     const agent = currentAgent(id);
     if (!editable(agent)) return;
     const parameters = agent.metrics?.bbr?.parameters || {};
-    const draft = drafts.get(id) || {};
+    const draft = preset ? prepareTCPPreset(preset.id, rules, parameters, drafts.get(id) || {}) : drafts.get(id) || {};
     const currentLabels = new Map();
     const rows = list(rules).map(rule => {
       const value = field(rule.key, rule.key, draft[rule.key] ?? parameters[rule.key] ?? '', {
@@ -136,7 +138,7 @@ export async function tcpPage(ctx) {
       const task = await submit(id, 'configure-tcp', settings);
       if (!task) return;
       box.close();
-      if (ctx.can('tasks.read')) await taskDetail(ctx, task.id);
+      if (ctx.can('tasks.read')) await taskDetail(ctx, task.id, {targetAgent:currentAgent(task.agent_id)});
     });
     const presetButtons = systemTCPPresets.map(preset => button(preset.name, () => {
       try {
@@ -170,7 +172,7 @@ export async function tcpPage(ctx) {
     form.addEventListener('change', () => { form.querySelectorAll('.a-notice').forEach(item => { item.textContent = ''; }); capture(); });
     const liveStatus = muted('');
     form.prepend(liveStatus);
-    const box = ctx.dialog(`${agent.name} · TCP 参数`, form, { wide: true });
+    const box = nodeDialogContext(ctx,agent).dialog("TCP 参数", form, { wide: true });
     function reconcile() {
       if (!ctx.current() || !box.isConnected) return false;
       const fresh = currentAgent(id);
@@ -198,7 +200,7 @@ export async function tcpPage(ctx) {
     capture(); observe(reconcile);
   }
   function parameters(id) {
-    const content = stack(), box = ctx.dialog(`${currentAgent(id).name} · 系统参数`, content, { wide: true });
+    const content = stack(), box = nodeDialogContext(ctx,currentAgent(id)).dialog("系统参数", content, { wide: true });
     let signature;
     const refresh = () => {
       const agent = currentAgent(id);
@@ -218,8 +220,47 @@ export async function tcpPage(ctx) {
     };
     refresh(); observe(refresh);
   }
+  const workspace = node('div', {className:'a-stack a-tcp-workspace',hidden:true});
+  function drawWorkspace(agent) {
+    workspace.hidden = !agent;
+    if (!agent) { workspace.replaceChildren(); return; }
+    const current = agent.metrics?.bbr?.parameters || {};
+    const draft = drafts.get(agent.id) || {};
+    const presets = systemTCPPresets.map(preset => {
+      const matches = Object.entries(preset.settings).every(([key,value]) => String(current[key]) === value);
+      let reason = '';
+      try { prepareTCPPreset(preset.id,rules,current); } catch (error) { reason = error.message; }
+      return node('article', {className:'a-channel-card'}, actions(node('strong', {}, preset.name), badge(matches ? '当前生效' : '预设', matches ? 'ok' : '')),
+        muted(Object.keys(preset.settings).join(' · ')),
+        owned(agent) && ctx.can('tasks.execute') && button('应用预设', event => ctx.mutate(event.currentTarget, () => editor(agent.id,preset)),
+          {disabled:!editable(agent) || !rulesReady || Boolean(reason), title:reason}));
+    });
+    const parameters = [...new Set([...Object.keys(current), ...Object.keys(draft)])].map(key => [key, current[key] ?? '—', draft[key] ?? agent.metrics?.bbr?.configured_parameters?.[key] ?? '—']);
+    patch(workspace, node('div', {className:'a-stack a-tcp-workspace'},
+      node('div', {className:'a-channel-grid'}, presets),
+      section('Sysctl 参数', table(['参数','当前值','目标值'], parameters, {label:'Sysctl 参数', rowKey:row=>row[0]}))));
+  }
+  const batch = ctx.can('tasks.execute') && ctx.can('agents.manage') && button('批量下发', () => tcpBatch(ctx, {
+    agents:() => agents, rules:() => rules, editable,
+    submit:(id,settings,baseline) => submit(id,'configure-tcp',settings,baseline),
+    detail:(task,agent) => taskDetail(ctx,task.id,{targetAgent:agent}),
+  }), {disabled:true});
+  const filter = field('节点', 'agent_id', '', {options:[['','全部节点']]});
+  const picker = filter.querySelector('select');
+  picker.addEventListener('change', () => { selectedID = picker.value; ctx.preferences?.patch('tcp', {agent:selectedID}); paging.setPage(1); draw(); });
   function draw() {
     if (!agentsReady) return;
+    const available = orderNodesBySavedOrder(list(agents), order?.ids).filter(agent => agent.can_manage !== false);
+    const signature = JSON.stringify(available.map(agent => [agent.id, agent.name, agent.status, agent.region_code, agent.labels?.region_code]));
+    if (!picker.matches(':open') && picker.dataset.options !== signature) {
+      picker.replaceChildren(picker.querySelector('button'), node('option', {value:''}, '全部节点'),
+        ...available.map(agent => node('option', {value:agent.id,'data-status':agent.status}, nodeName(ctx,agent))));
+      picker.dataset.options = signature;
+    }
+    picker.value = selectedID;
+    drawWorkspace(currentAgent(selectedID));
+    if (batch) batch.disabled = !rulesReady || !available.some(editable);
+
     const ordered = paging.slice(selected());
     pageCount.textContent = paging.summary(); pages.hidden = paging.last <= 1;
     previous.disabled = paging.page <= 1; next.disabled = paging.page >= paging.last;
@@ -233,14 +274,10 @@ export async function tcpPage(ctx) {
           owned(agent) && ctx.can('tasks.execute') && button('切换 CUBIC', event => void ctx.mutate(event.currentTarget, () => action(agent.id, 'disable-bbr')), { disabled: !editable(agent) || !hasTCPParameter(metrics.parameters, 'net.core.default_qdisc') || !hasTCPParameter(metrics.parameters, 'net.ipv4.tcp_congestion_control') }),
           owned(agent) && ctx.can('tasks.execute') && button(drafts.has(agent.id) && Object.keys(drafts.get(agent.id)).length ? '自定义参数 · 有草稿' : '自定义参数', () => editor(agent.id), { disabled: !editable(agent) || !rulesReady }),
           button('查看参数', () => parameters(agent.id)),
-          task && ctx.can('tasks.read') && button('任务详情', event => void ctx.mutate(event.currentTarget, () => taskDetail(ctx, task.id))))];
+          task && ctx.can('tasks.read') && button('任务详情', event => void ctx.mutate(event.currentTarget, () => taskDetail(ctx, task.id, {targetAgent:currentAgent(task.agent_id)}))))];
       row.refreshKey = agent.id; return row;
     });
-    if (resultTable) resultTable.updateRows(rows);
-    else {
-      resultTable = table(['节点', '状态', '拥塞控制', '队列', '持久配置', '最近任务', '操作'], rows, { label: 'TCP 调优', rowKey: row => row.refreshKey, motion: false });
-      results.append(resultTable);
-    }
+    resultTable.updateRows(rows);
   }
   const agentRead = readRegion(ctx, '节点状态', async signal => { try { return await ctx.api('/agents', { signal }); } catch (error) { if (ctx.current()) refreshStatus.textContent = agentsReady ? '状态刷新失败，保留上次数据并重试。' : '节点状态读取失败，请重试。'; throw error; } }, value => { agents = value; agentsReady = true; normalizeSelection(); draw(); syncDialogs(); refreshStatus.textContent = '正在实时更新'; }, { view: resultTable, clear() { agents = []; agentsReady = true; drafts.clear(); draw(); syncDialogs(); } });
   const rulesRead = readRegion(ctx, 'TCP 参数选项', signal => ctx.api('/system-tcp/parameters', { signal }), value => { rules = value; rulesReady = true; draw(); }, { clear() { rulesReady = false; draw(); } });
@@ -250,5 +287,5 @@ export async function tcpPage(ctx) {
   ctx.onRefresh(refreshView);
   poll(ctx, refreshView, 5000);
   void refreshView();
-  return stack(agentRead.element, taskRead.element, rulesRead.element, orderRead.element, pageSize.status, node('div', { className: 'a-probe-toolbar' }, refreshStatus, pageSize.element), section(null, results), pages);
+  return stack(agentRead.element, taskRead.element, rulesRead.element, orderRead.element, pageSize.status, node('div', { className: 'a-probe-toolbar' }, filter, refreshStatus, pageSize.element, batch), workspace, section(null, results), pages);
 }

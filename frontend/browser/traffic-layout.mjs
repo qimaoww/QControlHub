@@ -72,7 +72,7 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
     await diagnose('dual accounting unavailable: outbound tags must be present and unique', '重复标签须修改配置，不能合并计数');
     await diagnose('dual accounting unavailable: outbounds[1].tag duplicates an earlier outbound; assign distinct tags and update the intended route targets', '使用不同标签并同步修改路由');
     await diagnose('<script>window.trafficInjected=true</script><img src=x onerror="window.trafficInjected=true">', '<script>');
-    assert.equal(detailDialog.querySelectorAll('script,img').length, 0, 'Agent diagnostic became executable markup');
+    assert.equal(detailDialog.querySelectorAll('script,img:not(.a-probe-flag > img[src^="/api/v1/region-flags/"])').length, 0, 'Agent diagnostic became executable markup');
     assert.ok(!window.trafficInjected, 'Agent diagnostic executed');
     policy.enforcement_error = ''; policy.enforcement_available = false;
     await waitFor(() => detailDialog.textContent.includes('暂未提供详细诊断'), 'unavailable accounting lacks fallback diagnostic');
@@ -304,7 +304,7 @@ async function startTrafficTheme(route = '#traffic', sessionOverride) {
   history.replaceState(null,'',route);
   const session=await(await fetch('/api/v1/auth/session')).json();
   startAnalytics({app:document.querySelector('#app'),session:sessionOverride || session});
-  await waitFor(()=>document.querySelector(route === '#traffic' ? '.a-traffic-page [data-traffic-key]' : '.a-probe'),'native theme did not load');
+  await waitFor(()=>document.querySelector(route === '#traffic' ? '.a-traffic-page [data-traffic-key]' : '.nm-list .nm-row, .a-node-card[data-agent-id]'),'native theme did not load');
 }
 async function fitDialog(dialog) {
   await Promise.all(dialog.getAnimations({subtree:true}).filter(animation=>animation.effect?.getTiming().iterations!==Infinity).map(animation=>animation.finished.catch(()=>{})));
