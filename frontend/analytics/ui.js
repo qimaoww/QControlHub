@@ -193,7 +193,13 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
     const rendered = rows.slice(start, page * size).flatMap((row, index) => {
       const cells = typeof row === "function" ? row() : row;
       const attrs = rowKey ? { "data-refresh-key": rowKey(row, start + index) } : {};
-      const record = node("tr", attrs, cells.map((cell, i) => node("td", { "data-column": columns[i] }, cell ?? "—")));
+      let column = 0;
+      const record = node("tr", attrs, cells.map(cell => {
+        const td = cell instanceof HTMLTableCellElement ? cell : node("td", {}, cell ?? "—");
+        td.dataset.column = columns[column];
+        column += td.colSpan;
+        return td;
+      }));
       return [record, afterRow?.(row)];
     });
     patch(body, node("tbody", {}, rendered));

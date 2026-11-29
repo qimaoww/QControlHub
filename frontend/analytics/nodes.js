@@ -47,7 +47,7 @@ export async function nodesPage(context) {
   const guard = createServiceActionGuard(ctx.can);
   const search = field('搜索节点', 'search', '', { type: 'search', placeholder: '名称、节点 ID 或地址' });
   search.prepend(icon('search'));
-  const results = node('div');
+  const results = node('div', {className:'a-node-results'});
   const history = cardHistory(ctx);
   let expandedID = '', gridColumns=2;
   function toggleDetails(agent) {
@@ -57,20 +57,27 @@ export async function nodesPage(context) {
   const counts = ['节点总数','在线','离线'].map(label => node('div',{},muted(label),node('strong',{},'—')));
   const summary = node('div',{className:'a-node-counts','aria-label':'节点数量'},counts);
   const expand = agent => button(agent.name,()=>toggleDetails(agent),{className:'a-node-expand','aria-expanded':String(expandedID===agent.id)});
-  function detail(agent) {
+  function detail(agent, inline = false) {
 
     const values=agent.metrics || {};
     const online=agent.status==='online';
     const memory=values.memory_available ? bytes(values.memory_used_bytes)+' / '+bytes(values.memory_total_bytes) : '—';
     const disk=values.disk_available ? bytes(values.disk_used_bytes)+' / '+bytes(values.disk_total_bytes) : '—';
-    const facts=node('div',{className:'a-node-facts'},
-      [['CPU',online && values.cpu_available ? values.cpu_percent.toFixed(1)+'%' : '—'],['接收速率',traffic(agent,'network_rx_bps',true)],['发送速率',traffic(agent,'network_tx_bps',true)],['内存用量',memory],['磁盘用量',disk],['累计接收',traffic(agent,'network_rx_bytes')],['累计发送',traffic(agent,'network_tx_bytes')],['最近在线',date(agent.last_seen)]].map(([label,value])=>stack(muted(label),node('strong',{},value))));
+    const totals = [['内存用量',memory], ['磁盘用量',disk], ['累计接收',traffic(agent,'network_rx_bytes')], ['累计发送',traffic(agent,'network_tx_bytes')], ['最近在线',date(agent.last_seen)]];
+    const live = [['CPU',online && values.cpu_available ? values.cpu_percent.toFixed(1)+'%' : '—'], ['接收速率',traffic(agent,'network_rx_bps',true)], ['发送速率',traffic(agent,'network_tx_bps',true)]];
+    const facts=node('div',{className:'a-node-facts'},[...live,...totals].map(([label,value],i)=>{
+      const fact=stack(muted(label),node('strong',{},value));
+      if(i<live.length) fact.classList.add('a-detail-live');
+      return fact;
+    }));
     const tools = actions(
       button('节点设置', () => settings(agent), {glyph:'settings'}),
       agent.can_manage !== false && button('内核设置', () => settings(agent, undefined, 'core'), {glyph:'cpu'}),
       ctx.can('agent-config.read') && link('实时配置', `#live-config?agent=${pathID(agent.id)}`),
       agent.can_manage === false && link('本人共享实例', `#node-settings?instance=${pathID(agent.id)}`),
     );
+    if (inline) return node('section', {className:'a-card a-node-detail a-list-detail','aria-label':agent.name+' 运行概况'},
+      node('header', {}, node('strong', {}, '运行概况'), tools), facts);
     return node('section', {className:'a-card a-node-detail', 'data-refresh-key':'detail-'+agent.id},
       node('header', {}, nodeName(ctx,agent), muted(agent.can_manage===false?'本人共享实例':'主实例'),
         button('',()=>toggleDetails(agent),{glyph:'chevron',className:'a-node-collapse','aria-label':'收起详情',title:'收起详情'})),
@@ -274,7 +281,7 @@ export async function nodesPage(context) {
         const percent = Math.min(100,Math.max(0,Number(value)||0));
         return node('div',{className:'a-probe-cell',title:available?detail:'暂无数据'},
           node('strong',{},available?`${percent.toFixed(1)}%`:'—'),
-          metricTrack(percent, available),
+          available && metricTrack(percent, true),
           detail&&muted(available?detail:'暂无数据'));
       };
       const columns=['节点 / 实例','公网地址','CPU','内存','磁盘','接收 MiB/s','发送 MiB/s','操作'];
@@ -282,24 +289,30 @@ export async function nodesPage(context) {
         const m=agent.metrics||{},online=agent.status==='online';
         const identity=node('div',{className:'a-probe-identity','data-agent-id':agent.id},
           node('div',{className:'a-probe-name'},regionFlag(agent),expand(agent)),
-          actions(status(agent.status),node('span',{className:'a-muted','data-owned':String(agent.can_manage!==false)},agent.can_manage===false?'共享实例':'主实例')));
+          actions(status(agent.status),node('span',{className:'a-muted','data-owned':String(agent.can_manage!==false)},agent.can_manage===false?'本人共享实例':'主实例')));
         function rate(key){
           return online && m.network_available && m.network_rate_available!==false && Number.isFinite(m[key]) ? (m[key]/1048576).toFixed(2) : '—';
+        }
+        const rowActions = actions(button('',()=>toggleDetails(agent),{glyph:'chevron','aria-label':expandedID===agent.id?'收起详情':'展开详情','aria-expanded':String(expandedID===agent.id)}),dragControl(agent));
+        if (agent.status === 'offline') {
+          return [identity, addresses(agent),
+            node('td',{colspan:3},muted('最近在线 · '+date(agent.last_seen))),
+            node('td',{colspan:2},muted('暂无实时速率')),rowActions];
         }
         return [identity,addresses(agent),compactMeter(m.cpu_percent,online&&m.cpu_available),
           compactMeter(percentage(m.memory_used_bytes,m.memory_total_bytes),online&&m.memory_available),
           compactMeter(percentage(m.disk_used_bytes,m.disk_total_bytes),online&&m.disk_available),
-          rate('network_rx_bps'),rate('network_tx_bps'),actions(button('',()=>toggleDetails(agent),{glyph:'chevron','aria-label':expandedID===agent.id?'收起详情':'展开详情','aria-expanded':String(expandedID===agent.id)}),dragControl(agent))];
+          rate('network_rx_bps'),rate('network_tx_bps'),rowActions];
       });
       if(liveTable && results.contains(liveTable)){
         liveTable.updateRows(rows);
       }else{
-        liveTable=table(columns,rows,{paginate:false,label:'节点监控',columnWidths:['21%','34%','7%','7%','7%','9%','9%','6%'],rowKey:row=>row[0].dataset.agentId,
+        liveTable=table(columns,rows,{paginate:false,label:'节点监控',columnWidths:['20.7%','34%','7.4%','7.4%','8.7%','8.55%','8.55%','4.7%'],rowKey:row=>row[0].dataset.agentId,
           afterRow(row) {
             if (row[0].dataset.agentId !== expandedID) return;
             const selected = agents.find(agent => agent.id === expandedID);
             if (selected) return node('tr', {className:'a-node-detail-row', 'data-refresh-key':'detail-'+expandedID},
-              node('td',{colspan:columns.length},detail(selected)));
+              node('td',{colspan:columns.length},detail(selected,true)));
           },
         });
         results.replaceChildren(node('div',{className:'a-card a-probe-list'},liveTable));
