@@ -549,8 +549,9 @@ func TestFlagRejectsOversizedAndUnsafeArtwork(t *testing.T) {
 					t.Fatalf("unsafe response: bytes=%d err=%v, want %q", len(body), err, tc.wantError)
 				}
 			}
-			if requests.Load() != 2 {
-				t.Fatal("rejected artwork must not be cached")
+			entry, remembered := client.readCachedFlag("es")
+			if requests.Load() != 1 || !remembered || entry.err == nil || entry.body != nil {
+				t.Fatal("only the failure may be retained during backoff")
 			}
 		})
 	}
@@ -568,5 +569,56 @@ func TestFlagLiveCatalog(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestFlagFailureBackoffIsIndependentAndRecovers(t *testing.T) {
+	var calls atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/jp.svg" && calls.Add(1) == 1 {
+			close(started)
+			<-release
+			http.Error(w, "fixture unavailable", 503)
+			return
+		}
+		_, _ = w.Write([]byte("<svg></svg>"))
+	}))
+	defer server.Close()
+	client := New(server.Client())
+	client.flagEndpoint = server.URL
+	ctx, cancel := context.WithCancel(t.Context())
+	first := make(chan error, 1)
+	go func() { _, err := client.Flag(ctx, "jp"); first <- err }()
+	<-started
+	second := make(chan error, 1)
+	go func() { _, err := client.Flag(t.Context(), "JP"); second <- err }()
+	cancel()
+	firstErr := <-first
+	close(release)
+	if !errors.Is(firstErr, context.Canceled) {
+		t.Fatal(firstErr)
+	}
+	if err := <-second; err == nil {
+		t.Fatal("missing provider failure")
+	}
+	for range 10 {
+		if _, err := client.Flag(t.Context(), "jp"); err == nil {
+			t.Fatal("backoff lost the failure")
+		}
+	}
+	if _, err := client.Flag(t.Context(), "cn"); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("duplicate requests: %d", calls.Load())
+	}
+	client.mu.Lock()
+	entry := client.flagCache["jp"]
+	entry.retryAt = time.Now().Add(-time.Second)
+	client.flagCache["jp"] = entry
+	client.mu.Unlock()
+	if _, err := client.Flag(t.Context(), "JP"); err != nil || calls.Load() != 2 {
+		t.Fatalf("recovery: %v; calls %d", err, calls.Load())
 	}
 }
