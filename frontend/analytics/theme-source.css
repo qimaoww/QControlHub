@@ -188,7 +188,7 @@ strong, b { font-weight: 600; }
 @media (forced-colors: active) { .a-field .a-source-json textarea, .a-field .a-source-json textarea:disabled { color: CanvasText; } .a-source-highlight { visibility: hidden; } }
 .a-dialog { width: min(680px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--paper); color: var(--ink); box-shadow: 0 20px 70px #18181b35; }
 .a-dialog.wide { width: min(1120px, calc(100% - 32px)); }
-.a-dialog::backdrop { position: fixed; inset: 0; background: #18181b74; }
+.a-dialog::backdrop { position: fixed; inset: 0; background: rgb(24 24 27 / 14%); }
 .a-dialog-head { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 64px; padding: 12px var(--card-gutter); background: var(--paper); border-bottom: 1px solid var(--border); z-index: 1; }
 .a-dialog-body { padding: var(--card-gutter); }
 .a-dialog.a-task-dialog { width: min(880px, calc(100% - 32px)); }
@@ -261,11 +261,13 @@ strong, b { font-weight: 600; }
 .a-button, .a-nav-link, .a-field :is(input, select, textarea) { transition: background-color 180ms var(--a-ease-state), border-color 180ms var(--a-ease-state), box-shadow 180ms var(--a-ease-state), scale 180ms var(--a-ease-arrive); }
 .a-button:active:not(:disabled) { scale: .97; }
 .a-dialog::backdrop { animation: analytics-scrim 240ms var(--a-ease-arrive); }
-@keyframes analytics-scrim { from { background-color: #18181b00; } to { background-color: #18181b74; } }
+@keyframes analytics-scrim { from { background-color: transparent; } }
+/* Keep one scrim over the page while a confirmation is open above its parent. */
+.a-dialog:modal ~ .a-dialog:modal::backdrop { background: transparent; animation: none; }
+.a-dialog:modal:has(~ .a-dialog:modal) { filter: brightness(.96); }
 .a-motion-tail[popover] { display: block; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; background: transparent; color: var(--ink); overflow: clip; pointer-events: none; }
 .a-motion-tail::backdrop { background: transparent; pointer-events: none; }
 .a-motion-tail * { pointer-events: none !important; }
-.a-modal-tail[popover] { background: #18181b74; }
 .a-tooltip[popover] { position: fixed; inset: auto; margin: 0; max-width: min(280px, calc(100vw - 16px)); padding: 6px 10px; border: 0; border-radius: 6px; background: #27272a; color: white; font-size: var(--text-caption); line-height: 1.6; pointer-events: none; }
 :root[data-ui-theme="analytics"][data-theme-motion="off"] *,
 :root[data-ui-theme="analytics"][data-theme-motion="off"] *::before,
@@ -1889,7 +1891,6 @@ dialog.ns-dialog[open] { width:min(840px,calc(100% - 32px)); height:min(560px,ca
  .a-nodes-page .a-probe-toolbar .a-view-control { margin-left:0; }
  .a-nodes-page .a-probe-toolbar .a-view-control::before { display:none; }
 }
-.ns-dialog::backdrop { background:#e8ebef; }
 .ns-dialog .a-dialog-head { height:59px; min-height:59px; }
 .ns-heading .a-probe-flag { transform:translateY(7px); }
 .ns-engine .ns-compact-config { margin-bottom:8px; }

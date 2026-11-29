@@ -166,7 +166,8 @@ export function createAnalyticsMotion(scope) {
         play(content, [{ opacity: 1 }, { opacity: 0 }], { duration: 100, name: "dialog-content-exit", easing: "ease-out", settled() { content.style.visibility = "hidden"; } });
       play(clone, [{ opacity: 1, translate, scale }, { opacity: 1, offset: .6 }, { opacity: drawer ? 1 : 0, translate: drawer ? "-100% 0" : "0 8px", scale: drawer ? "1" : ".98" }],
         { duration: drawer ? 220 : 180, name: "dialog-exit", easing: exitEase, settled() { clone.style.visibility = "hidden"; } });
-      play(host, [{ backgroundColor: getComputedStyle(host).backgroundColor }, { backgroundColor: "rgba(24,24,27,0)" }],
+      host.style.backgroundColor = getComputedStyle(element, "::backdrop").backgroundColor;
+      play(host, [{ backgroundColor: host.style.backgroundColor }, { backgroundColor: "transparent" }],
         { delay: drawer ? 100 : 120, duration: 140, name: "exit", easing: "ease-out", settled() { [...clone.children].forEach(stop); stop(clone); host.remove(); tails.delete(host); } });
     } else play(host, [{ opacity: 1 }, { opacity: 0 }], { duration: 160, name: "exit", easing: exitEase,
       settled() { host.remove(); tails.delete(host); } });
