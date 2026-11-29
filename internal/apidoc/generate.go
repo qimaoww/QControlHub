@@ -300,6 +300,9 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 				if len(n.Rhs) == 1 {
 					if call, ok := n.Rhs[0].(*ast.CallExpr); ok {
 						name := source(call.Fun)
+						if name == "url.ParseQuery" && len(call.Args) == 1 && strings.HasSuffix(source(call.Args[0]), ".RawQuery") {
+							queryVariables[source(n.Lhs[0])] = true
+						}
 						pkg := "api"
 						if strings.HasPrefix(name, "s.store.") {
 							pkg = "store"
@@ -493,6 +496,8 @@ func querySchema(path, key string) object {
 		s = object{"type": "integer", "minimum": 1, "maximum": 65535}
 	case "node_order":
 		s = object{"type": "array", "items": object{"type": "string", "minLength": 1, "maxLength": 100}, "maxItems": 500}
+	case "mask_ip":
+		s = object{"type": "boolean", "default": false}
 	case "scope_only", "sync", "include_non_public", "timeline":
 		s = object{"type": "boolean"}
 		if key == "scope_only" || key == "sync" {
@@ -524,6 +529,9 @@ func querySchema(path, key string) object {
 	return s
 }
 func queryDescription(path, key string) string {
+	if key == "mask_ip" {
+		return "传 true 时，报告中的 IPv4 仅保留前两段，IPv6 仅保留前三段（/48）。预览和下载均生效。省略或 false 返回完整地址。无法生成脱敏图时返回 409。"
+	}
 	if key == "view" && strings.HasSuffix(path, "/workspace") {
 		return "deployment 只返回授权节点、当前配置标识和版本以及部署回执。省略时返回完整工作区。"
 	}

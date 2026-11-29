@@ -36,7 +36,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
     task_id: taskID, agent_id: "quality-a", status: "succeeded",
     created_at: `${day}T06:00:00Z`, finished_at: `${day}T06:05:00Z`,
     archives: [4, 6].map((family) => ({ family, rendered_at: `${day}T06:05:00Z`, sha256: "a".repeat(64) })),
-    result: { reports: [report("203.0.113.10"), report("2001:0db8:1234:5678:90ab:cdef:1234:5678")] },
+    result: { reports: [report("203.0.113.1"), report("2001:0db8:1234:5678:90ab:cdef:1234:5678")] },
   });
   const fixture = {
     records: [completeRecord(), { ...completeRecord("quality-offline", nextIPQualityDay(today, -3)), agent_id: "quality-c" }],
@@ -53,6 +53,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
   let releaseHistory;
   const historyReady = new Promise(resolve => { releaseHistory = resolve; });
   const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
+  const preferences = new Map();
   window.fetch = async (input, options = {}) => {
     const url = new URL(input instanceof Request ? input.url : input, location.href);
     const path = url.pathname.replace(/^\/api\/v1/, "");
@@ -60,6 +61,17 @@ export async function testIPQualityRuntime(mode, preview = false) {
     const call = { path, method, search: url.search, at: performance.now() };
     fixture.calls.push(call);
     if (path === "/auth/session" || path === "/auth/login") return json(fixture.session || session);
+    if (path === "/preferences/ui") {
+      const id = (fixture.session || session).user_id;
+      const saved = preferences.get(id) || { values: {}, revision: 0 };
+      if (method === "PATCH") {
+        const { values } = JSON.parse(options.body);
+        for (const [page, fields] of Object.entries(values)) Object.assign(saved.values[page] ||= {}, fields);
+        saved.revision++;
+        preferences.set(id, saved);
+      }
+      return json(saved);
+    }
     if (path === "/preferences/node-order") return json({ ids: (fixture.agents || [agents[0], agents[2], agents[1], ...agents.slice(3)]).map(agent => agent.id), revision: 1 });
     if (path === "/preferences/theme") return json({ theme_id: "analytics", revision: 1 });
     if (path === "/agent-access") return json({ isolated: false, shares: [] });
@@ -146,6 +158,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
   else assert.ok(run()?.disabled, "partial read enabled a mutation");
   releaseHistory();
   await waitFor(() => card()?.querySelectorAll("img").length === 2 && settled(), "IP quality page did not load");
+  if (preview) return;
   assert.ok(fixture.calls.filter(call => call.path === "/ip-quality").every(call => !new URLSearchParams(call.search).has("date")), "latest view requested a single day");
   assert.equal(selectedDate().value, "", "latest view was presented as today's results");
   assert.equal(card().querySelector("time").dateTime, `${reportDay}T06:05:00Z`, "latest view lost last week's report");
@@ -160,6 +173,28 @@ export async function testIPQualityRuntime(mode, preview = false) {
   assert.ok(images.every(image => image.src.startsWith(location.origin + "/api/v1/ip-quality/")), "preview fetched upstream report");
   assert.equal(card().querySelector("details"), null, "reports require opening a disclosure");
   assert.equal(card().querySelectorAll("a[download]").length, 2, "report downloads missing");
+  const maskSwitch = main().querySelector('[role="switch"][name="mask_ip"]');
+  assert.equal(maskSwitch.checked, false, "new account should see the original report");
+  maskSwitch.click();
+  const maskedImages = [...card().querySelectorAll("img")];
+  for (const image of maskedImages) {
+    assert.ok(!images.includes(image), "old report remained visible during masking");
+    assert.equal(new URL(image.src).searchParams.get("mask_ip"), "true");
+    assert.equal(image.closest("a").href, image.src);
+    assert.equal(new URL(image.closest("section").querySelector("a[download]").href).searchParams.get("mask_ip"), "true");
+    image.scrollIntoView({block:"center",behavior:"instant"});
+  }
+  await waitFor(() => maskedImages.every(image => image.complete && image.naturalWidth), "masked reports failed to load");
+  await refresh();
+  assert.equal(card().querySelector("img"), maskedImages[0], "refresh replaced the masked report");
+  maskSwitch.click();
+  images.splice(0, images.length, ...card().querySelectorAll("img"));
+  for (const image of images) {
+    assert.ok(!new URL(image.src).searchParams.has("mask_ip"));
+    assert.ok(!new URL(image.closest("section").querySelector("a[download]").href).searchParams.has("mask_ip"));
+    image.scrollIntoView({block:"center",behavior:"instant"});
+  }
+  await waitFor(() => images.every(image => image.complete && image.naturalWidth), "original reports failed to reload");
   await testIPQualitySVG(images);
   const reports = images.map(image => image.getBoundingClientRect());
   for (const [index, rect] of reports.entries()) {
@@ -275,5 +310,4 @@ export async function testIPQualityRuntime(mode, preview = false) {
   await waitFor(() => panel("quality-a") && settled(), "second account page did not load");
   releaseOld(); await delay(30); assert.equal(card().querySelector("img"), null, "obsolete response restored first account report");
   fixture.records = priorRecords; await refresh();
-  if (preview) await new Promise(() => {});
 }

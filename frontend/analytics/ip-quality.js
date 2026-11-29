@@ -18,16 +18,25 @@ export function ipQualityPage(ctx) {
     grid(section('IPv4 报告', node('div', {className:'a-card-body'}, muted('正在读取检测记录…'))), section('IPv6 报告', node('div', {className:'a-card-body'}, muted('正在读取检测记录…'))))),
     actions(button('立即检测', () => {}, {disabled:true}), button('启用定时检测', () => {}, {disabled:true})));
   const results = node("div", { className: "a-ipq-detail a-stack" }, pendingReport());
-  let nodeTouched = false;
+  let nodeTouched = false, maskTouched = false;
   const archiveStates = new Map();
   const loading = muted("正在读取检测记录…");
   loading.setAttribute("role", "status");
   const dateField = field("检测日期", "date", "", { options: [["", "最新检测"]] });
   const select = dateField.querySelector("select");
+  // While account preferences are loading, only request the masked rendition.
+  const maskField = field("报告 IP 脱敏", "mask_ip", Boolean(ctx.preferences), { type: "checkbox", role: "switch" });
+  maskField.title = "IPv4 保留前两段，IPv6 保留前三段";
+  const mask = maskField.querySelector("input");
+  mask.addEventListener("change", () => {
+    maskTouched = true;
+    ctx.preferences?.patch("ip-quality", { mask_ip: mask.checked });
+    if (lastSnapshot) draw(lastSnapshot);
+  });
   const reset = button("重置", () => { select.value = ""; preferenceFields.save({ date: "" }); void controller.load(ipQualityLatest); });
   const filter = node("form", { className: "a-stack a-filter-form a-auto-filter a-ipq-filter", onsubmit(event) {
     event.preventDefault(); void controller.load(select.value || ipQualityLatest);
-  } }, node("fieldset", { className: "a-form-fields a-stack" }, dateField), actions(reset));
+  } }, node("fieldset", { className: "a-form-fields a-stack" }, dateField), maskField, actions(reset));
   select.addEventListener("change", () => void controller.load(select.value || ipQualityLatest));
   const state = {
     get data() { return ctx.state.data; },
@@ -84,11 +93,12 @@ export function ipQualityPage(ctx) {
       canOperate && editable(agent) && button(schedules.get(agent.id)?.enabled ? "关闭定时检测" : "启用定时检测", () => void controller.setSchedule(agent.id, !schedules.get(agent.id)?.enabled), { "data-ip-quality-schedule": agent.id, "aria-pressed": String(Boolean(schedules.get(agent.id)?.enabled)), disabled: Boolean(!history || readFailed || pending || !schedules.get(agent.id)?.enabled && !agent.features?.includes(ipQualityFeature)) }),
       record?.task_id && ctx.can("tasks.read") && button("任务详情", () => void taskDetail(ctx, record.task_id)));
     const archives = list(report?.archives).map(archive => {
-      const key = `${report.task_id}:${archive.family}`;
+      const key = `${report.task_id}:${archive.family}:${mask.checked}`;
       if (!archiveStates.has(key)) archiveStates.set(key, { failed: false, reload: 0 });
       const state = archiveStates.get(key);
       const link = `/api/v1/ip-quality/${pathID(report.task_id)}/archives/${archive.family}`;
-      const preview = `${link}?layout=aligned`;
+      const maskQuery = mask.checked ? "&mask_ip=true" : "";
+      const preview = `${link}?layout=aligned${maskQuery}`;
       const update = (image, failed) => {
         if (failed && !state.failed) void ctx.recordFailure?.(Object.assign(new Error(`报告图片加载失败：${agent.name} · IPv${archive.family} · ${report.task_id}；浏览器未提供具体网络或图片解码原因。`),{agentID:agent.id,resource:preview}), "IP 质量报告图片", "image_loading");
         state.failed = failed;
@@ -113,7 +123,7 @@ export function ipQualityPage(ctx) {
       const view = section(`IPv${archive.family} 报告`, node("div", { className: "a-card-body" }, stack(
         node("a", { href: preview, target: "_blank", rel: "noopener noreferrer", "aria-label": `查看 IPv${archive.family} 报告原图`, title: "查看原图" }, image),
         notice(state.failed ? "报告图片加载失败，请重试。" : "", "error"), retry)),
-        node("a", { className: "a-button", href: link, download: "" }, "下载报告"));
+        node("a", { className: "a-button", href: `${link}?download=1${maskQuery}`, download: "" }, "下载报告"));
       view.dataset.refreshKey = key;
       return view;
     });
@@ -136,10 +146,11 @@ export function ipQualityPage(ctx) {
   ctx.signal.addEventListener("abort", () => { controller.dispose(); archiveStates.clear(); }, { once: true });
   ctx.onRefresh(() => controller.load());
   const preferenceFields = bindPreferenceFields(ctx, 'ip-quality', [dateField], { restore: () => void controller.load(select.value || ipQualityLatest) });
-  void ctx.preferences?.ready().then(() => {
-    if (!ctx.current() || nodeTouched) return;
+  void ctx.preferences?.ready().then(loaded => {
+    if (!ctx.current()) return;
     const saved = ctx.preferences.get('ip-quality');
-    if (Object.hasOwn(saved, 'agent')) state.data.ipQualityAgent = saved.agent;
+    if (!maskTouched && loaded) mask.checked = saved.mask_ip === true;
+    if (!nodeTouched && Object.hasOwn(saved, 'agent')) state.data.ipQualityAgent = saved.agent;
     if (lastSnapshot) draw(lastSnapshot);
   });
   void controller.load();
