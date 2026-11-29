@@ -132,8 +132,10 @@ async function testNetworkLayout(testAPI) {
   row().querySelector('[aria-label=展开详情]').click();
   const details = () => document.querySelector('.a-node-detail-row');
   const fact = label => details().querySelectorAll('.nm-tile-flow b')[label==='累计接收'?0:1].textContent.slice(2);
-  const focused = details().querySelector('button');
+  const focused = [...details().querySelectorAll('button')].find(control => control.checkVisibility() && !control.disabled);
+  assert.ok(focused,'节点详情缺少可用操作');
   focused.focus();
+  assert.equal(document.activeElement, focused, '节点详情操作未取得焦点');
   const refresh = () => document.dispatchEvent(new Event('visibilitychange'));
   for (const value of [0,999,1024,1024 ** 3,2 ** 64 - 1]) {
     Object.assign(testAPI.agents[0].metrics, {network_rx_bps:value,network_tx_bps:value,network_rx_bytes:value,network_tx_bytes:value});

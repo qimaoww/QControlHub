@@ -317,6 +317,11 @@ async function fitDialog(dialog) {
     assert.ok(box.left>=bounds.left-1&&box.right<=bounds.right+1&&box.top>=0&&box.bottom<=innerHeight+1,'quota control unreachable');
   }
 }
+function trafficPageButton(label) {
+  const buttons = document.querySelectorAll('section:has(> .a-traffic-list) ~ .a-pagination button');
+  return [...buttons].find(control => control.textContent === label && control.checkVisibility());
+}
+
 export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   await startTrafficTheme();
   const key = index => `policy:${testAPI.trafficPolicies[index].id}`;
@@ -356,13 +361,13 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   const detail=document.querySelector('dialog[open]');
   assert.ok([...detail.querySelectorAll('button')].find(control=>control.textContent==='删除')?.classList.contains('danger'),'delete lost danger styling in details');
   detail.querySelector('[aria-label=关闭]').click();
-  [...document.querySelectorAll('.a-main button')].find(control=>control.textContent==='下一页').click();
+  trafficPageButton('下一页').click();
   assert.equal(rows().length,30,'dense final page lost records');inspect();
   assert.equal(new Set(all).size,60,'dense pagination repeats or drops records');
-  [...document.querySelectorAll('.a-main button')].find(control=>control.textContent==='下一页' && control.checkVisibility()).click();
+  trafficPageButton('下一页').click();
   assert.equal(rows().length,1,'61st traffic record missing');
   assert.ok(!all.includes(rows()[0].dataset.trafficKey),'traffic final page repeats records');
-  [...document.querySelectorAll('.a-main button')].find(control=>control.textContent==='上一页' && control.checkVisibility()).click();
+  trafficPageButton('上一页').click();
   const records = [...rows()].map(row => ({ key: row.dataset.trafficKey, total: row.querySelector('[data-column="累计流量"] strong').textContent, receive: row.querySelector('[data-column="累计接收"] .a-stack').firstChild.textContent, send: row.querySelector('[data-column="累计发送"] .a-stack').firstChild.textContent }));
   const view = name => [...document.querySelectorAll('.a-main button')].find(button => button.textContent === name);
   view('卡片').click();
@@ -383,7 +388,7 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   assert.ok(document.querySelector('.a-main').textContent.includes('第 2 / 3 页'),'view switch lost page position');
 
   assert.ok(document.documentElement.scrollWidth<=innerWidth,'dense page overflows horizontally');
-  [...document.querySelectorAll('.a-main button')].find(button => button.textContent === '上一页').click();
+  trafficPageButton('上一页').click();
   const first = item(0), meter = first.querySelector('[role=meter]'), control = first.querySelector('button');
   control.focus();
   const original = structuredClone(testAPI.trafficPolicies[0]);
@@ -419,7 +424,7 @@ async function testTrafficPageSizes(testAPI) {
     testAPI.trafficPolicies = original.slice(0,count);
     await refresh(Math.min(30,count));
     assert.ok(picker().checkVisibility(), 'single or empty traffic page hides page size');
-    if (count===31) { button('下一页').click(); assert.equal(records().length,1); }
+    if (count===31) { trafficPageButton('下一页').click(); assert.equal(records().length,1); }
   }
   testAPI.trafficPolicies=original.slice(0,29); await refresh(29);
   const choose = async size => {

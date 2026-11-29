@@ -21,7 +21,7 @@ export async function testShellLayoutRuntime({ mode }) {
   const root = document.documentElement, original = root.style.fontSize;
   try {
     for (const [hash, selector, title] of [
-      ['#node-settings', '.a-probe-grid', '节点'], ['#settings-node-alpha', 'dialog[open] [data-refresh-key=mihomo]', '节点'],
+      ['#node-settings', 'article.a-node-card[data-agent-id]', '节点'], ['#settings-node-alpha', 'dialog[open] [data-refresh-key=mihomo]', '节点'],
       ['#client-access', '[data-client-agent]', '客户端接入'], ['#settings-engines', '#panel-settings-form', '面板设置'],
       ['#archive-config', '.a-main .a-card', '配置档案'],
     ]) {
@@ -31,7 +31,7 @@ export async function testShellLayoutRuntime({ mode }) {
         root.style.fontSize = scale;
         for (const animation of document.getAnimations()) if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
         assert.ok(root.scrollWidth <= innerWidth + 1, `${hash}/${scale} 页面横向溢出`);
-        for (const panel of document.querySelectorAll('.a-layout,.a-work,.a-main,.a-probe,.a-dialog[open],.a-card,.a-filterbar')) {
+        for (const panel of document.querySelectorAll('.a-layout,.a-work,.a-main,.a-node-card,.a-dialog[open],.a-card,.a-filterbar')) {
           if (!panel.checkVisibility()) continue;
           assert.ok(panel.scrollWidth <= panel.clientWidth + 1, `${hash}/${scale} 内容被裁切：${panel.className}`);
         }
