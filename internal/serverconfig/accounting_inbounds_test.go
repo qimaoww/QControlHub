@@ -186,3 +186,16 @@ func TestAccountingExpandsLargeStaticRange(t *testing.T) {
 		t.Fatalf("large static range: %d ports, %v", len(plan.Ports), err)
 	}
 }
+
+func TestAccountingOutputBudgetAtSaveLimit(t *testing.T) {
+	var size accountingOutputSize
+	if err := size.add(core.MaxConfigBytes - 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := size.addJSON(map[string]any{}); err != nil {
+		t.Fatalf("exact size rejected: %v", err)
+	}
+	if err := size.add(1); err == nil {
+		t.Fatal("accepted generated output above the save limit")
+	}
+}

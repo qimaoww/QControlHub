@@ -2,6 +2,7 @@ package serverconfig
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	"go.yaml.in/yaml/v4"
@@ -109,6 +110,7 @@ func prepareMihomoAccounting(root map[string]any) (AccountingPlan, error) {
 		}
 	}
 	var clones, groupClones []any
+	var generatedSize accountingOutputSize
 	seenPorts, seenNames := map[int]bool{}, map[string]bool{}
 	for index, raw := range listeners {
 		in := mapValue(raw)
@@ -150,14 +152,7 @@ func prepareMihomoAccounting(root map[string]any) (AccountingPlan, error) {
 			if p == nil {
 				return "", fmt.Errorf("unknown Mihomo outbound %s", target)
 			}
-			data, err := yaml.Marshal(p)
-			if err != nil {
-				return "", err
-			}
-			var clone map[string]any
-			if err = yaml.Unmarshal(data, &clone); err != nil {
-				return "", err
-			}
+			clone := maps.Clone(p)
 			clone["name"] = cloneName
 			if group != nil {
 				members := []string{}
@@ -174,6 +169,13 @@ func prepareMihomoAccounting(root map[string]any) (AccountingPlan, error) {
 				clone["routing-mark"] = mark
 				clones = append(clones, clone)
 				entry.Outbounds = append(entry.Outbounds, cloneName)
+			}
+			data, err := yaml.Marshal(clone)
+			if err != nil {
+				return "", err
+			}
+			if err = generatedSize.add(len(data)); err != nil {
+				return "", err
 			}
 			delete(visiting, target)
 			cloned[target] = true
@@ -221,7 +223,11 @@ func prepareMihomoAccounting(root map[string]any) (AccountingPlan, error) {
 				if parts[0] != "MATCH" {
 					match = "AND,((" + match + "),(" + strings.Join(parts[:index], ",") + "))"
 				}
-				rules = append(rules, match+","+accountingTag(entry.Port, parts[index])+suffix)
+				generated := match + "," + accountingTag(entry.Port, parts[index]) + suffix
+				if err := generatedSize.add(len(generated)); err != nil {
+					return plan, err
+				}
+				rules = append(rules, generated)
 			}
 		}
 		rules = append(rules, original)

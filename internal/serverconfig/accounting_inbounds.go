@@ -312,13 +312,31 @@ func rewriteAccountingInboundReferences(engine core.Engine, root map[string]any,
 		}
 		return nil
 	}
+	// A static port list can appear in several selectors. Account for its
+	// expanded names before allocating a new slice at each reference.
+	nameBytes := make(map[string]int)
+	for tag, names := range replacements {
+		if len(names) > 1 {
+			for _, name := range names {
+				nameBytes[tag] += len(name)
+			}
+		}
+	}
+	var generatedSize accountingOutputSize
+	var sizeErr error
 	accountingInboundSelectors(engine, root, func(rule map[string]any, key string) {
+		if sizeErr != nil {
+			return
+		}
 		switch values := rule[key].(type) {
 		case string:
 			if names := replacements[values]; len(names) > 0 && (len(names) != 1 || names[0] != values) {
 				if len(names) == 1 {
 					rule[key] = names[0]
 				} else {
+					if sizeErr = generatedSize.add(nameBytes[values]); sizeErr != nil {
+						return
+					}
 					rule[key] = stringsToAny(names)
 				}
 			}
@@ -328,6 +346,9 @@ func rewriteAccountingInboundReferences(engine core.Engine, root map[string]any,
 			for _, value := range values {
 				tag, ok := value.(string)
 				if names := replacements[tag]; ok && len(names) > 0 {
+					if sizeErr = generatedSize.add(nameBytes[tag]); sizeErr != nil {
+						return
+					}
 					for _, name := range names {
 						updated = append(updated, name)
 					}
@@ -341,7 +362,7 @@ func rewriteAccountingInboundReferences(engine core.Engine, root map[string]any,
 			}
 		}
 	})
-	return nil
+	return sizeErr
 }
 
 func stringsToAny(values []string) []any {

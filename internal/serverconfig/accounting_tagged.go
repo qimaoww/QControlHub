@@ -3,6 +3,7 @@ package serverconfig
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"strings"
 
@@ -285,6 +286,7 @@ func prepareTaggedAccounting(engine core.Engine, root map[string]any, plan *Acco
 		originalRules = append(originalRules, raw)
 	}
 	var clones, legacyClones, generatedBalancers []any
+	var generatedSize accountingOutputSize
 	seenPorts, seenTags := map[int]bool{}, map[string]bool{}
 	for index, raw := range inbounds {
 		in := mapValue(raw)
@@ -328,17 +330,17 @@ func prepareTaggedAccounting(engine core.Engine, root map[string]any, plan *Acco
 			if out[kindKey] == "block" || out[kindKey] == "blackhole" || out[kindKey] == "dns" {
 				continue
 			}
-			clone := cloneAccountingObject(out)
+			clone := maps.Clone(out)
 			clone["tag"] = accountingTag(port, original)
 			if marked {
-				legacyClones = append(legacyClones, cloneAccountingObject(clone))
+				legacyClones = append(legacyClones, maps.Clone(clone))
 			}
 			if marked && xray {
-				stream := mapValue(clone["streamSettings"])
+				stream := maps.Clone(mapValue(clone["streamSettings"]))
 				if stream == nil {
 					stream = map[string]any{}
 				}
-				sockopt := mapValue(stream["sockopt"])
+				sockopt := maps.Clone(mapValue(stream["sockopt"]))
 				if sockopt == nil {
 					sockopt = map[string]any{}
 				}
@@ -346,6 +348,9 @@ func prepareTaggedAccounting(engine core.Engine, root map[string]any, plan *Acco
 				stream["sockopt"], clone["streamSettings"] = sockopt, stream
 			} else if marked {
 				clone["routing_mark"] = entry.Mark
+			}
+			if err := generatedSize.addJSON(clone); err != nil {
+				return err
 			}
 			clones = append(clones, clone)
 			entry.Outbounds = append(entry.Outbounds, stringValue(clone["tag"]))
@@ -370,13 +375,19 @@ func prepareTaggedAccounting(engine core.Engine, root map[string]any, plan *Acco
 					"selector":    []string{accountingTag(entry.Port, selectors[0])},
 					"fallbackTag": accountingTag(entry.Port, stringValue(balancer["fallbackTag"])),
 				}
+				if err := generatedSize.addJSON(cloneBalancer); err != nil {
+					return err
+				}
 				generatedBalancers = append(generatedBalancers, cloneBalancer)
 				if err := observeXrayFallbackPrimary(root, accountingTag(entry.Port, selectors[0])); err != nil {
 					return err
 				}
-				cloneRule := cloneAccountingObject(rule)
+				cloneRule := maps.Clone(rule)
 				cloneRule[inKey] = accountingEntryRuleTags(rule[inKey], entry)
 				cloneRule["balancerTag"] = accountingTag(entry.Port, balancerTag)
+				if err := generatedSize.addJSON(cloneRule); err != nil {
+					return err
+				}
 				compiled = append(compiled, cloneRule)
 			}
 			compiled = append(compiled, raw)
@@ -414,9 +425,12 @@ func prepareTaggedAccounting(engine core.Engine, root map[string]any, plan *Acco
 			if out == nil || out[kindKey] == "block" || out[kindKey] == "blackhole" || out[kindKey] == "dns" {
 				continue
 			}
-			clone := cloneAccountingObject(rule)
+			clone := maps.Clone(rule)
 			clone[inKey] = accountingEntryRuleTags(rule[inKey], entry)
 			clone[targetKey] = accountingTag(entry.Port, target)
+			if err := generatedSize.addJSON(clone); err != nil {
+				return err
+			}
 			compiled = append(compiled, clone)
 		}
 		compiled = append(compiled, raw)
@@ -431,6 +445,9 @@ func prepareTaggedAccounting(engine core.Engine, root map[string]any, plan *Acco
 			rule["type"] = "field"
 		} else {
 			rule["action"] = "route"
+		}
+		if err := generatedSize.addJSON(rule); err != nil {
+			return err
 		}
 		compiled = append(compiled, rule)
 	}
