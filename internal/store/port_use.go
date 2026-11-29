@@ -57,6 +57,11 @@ func (s *Store) checkTaskPortUseTx(ctx context.Context, tx pgx.Tx, task *core.Ta
 	for _, endpoint := range serverconfig.DiscoverTrafficPorts(task.Engine, task.ConfigContent) {
 		ports = append(ports, endpoint.Port)
 	}
+	if task.Action == core.ActionDeploy || task.Action == core.ActionImportExisting {
+		if err := checkDeploymentTrafficCount(ctx, tx, task, ports); err != nil {
+			return err
+		}
+	}
 	if err := s.checkSharedPortsAvailableTx(ctx, tx, task.SharedTrafficID, owner, task.AgentID, ports, task); err != nil {
 		return err
 	}

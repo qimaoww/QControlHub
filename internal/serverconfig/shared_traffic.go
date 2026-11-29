@@ -119,7 +119,7 @@ func SharedTrafficEndpoints(engine core.Engine, content string) ([]core.PortTraf
 		entries, ok = []any{root}, true
 	}
 	if !ok || len(entries) == 0 || len(entries) > maxDiscoveredTrafficPorts {
-		return nil, fmt.Errorf("shared configurations require 1 to 256 explicit listeners")
+		return nil, fmt.Errorf("shared configurations require 1 to %d explicit listeners", maxDiscoveredTrafficPorts)
 	}
 	result := make([]core.PortTrafficEndpoint, 0, len(entries))
 	seen := map[int]bool{}

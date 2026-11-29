@@ -9,6 +9,13 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	LegacyTrafficPorts         = 256
+	MaxTrafficPorts            = math.MaxUint16
+	AgentFeatureTrafficBatches = "traffic-batches-v1"
+	TrafficUpgradeRequired     = "此节点的流量监控超过旧版 Agent 的 256 个端口上限，请升级 Agent 后重试"
+)
+
 type TrafficProtocol string
 
 const (

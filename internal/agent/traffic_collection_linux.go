@@ -282,9 +282,6 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 						saturatedTrafficAdd(trafficUsed(record), record.QuotaBaselineBytes) < record.Policy.LimitBytes {
 						next.Blocked = false
 					}
-					if next.Blocked != record.Blocked {
-						manager.rulesDirty = true
-					}
 					desired[id] = &next
 					continue
 				}
@@ -339,22 +336,18 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 		next := *record
 		next.Blocked = blocked
 		desired[id] = &next
-		if blocked != record.Blocked {
-			manager.rulesDirty = true
-			manager.dirty = true
-			manager.urgentDirty = true
-		}
 	}
 	// One aggregate decision after sampling every port. Billing a full quota
 	// independently to each port would multiply the user's allowance.
+	sharedUsed := sharedTrafficTotals(desired)
 	for id, record := range desired {
 		if quota := record.Policy.SharedQuota; quota != nil {
-			record.Blocked = quota.ProcessMetering && record.AccountingError != "" || !quota.AllowsEngine(record.Policy.Engine) || (quota.LimitBytes > 0 && sharedTrafficUsed(desired, quota.ID) >= quota.LimitBytes)
-			if record.Blocked != manager.records[id].Blocked {
-				manager.rulesDirty = true
-				manager.dirty = true
-				manager.urgentDirty = true
-			}
+			record.Blocked = quota.ProcessMetering && record.AccountingError != "" || !quota.AllowsEngine(record.Policy.Engine) || (quota.LimitBytes > 0 && sharedUsed[quota.ID] >= quota.LimitBytes)
+		}
+		if record.Blocked != manager.records[id].Blocked {
+			manager.rulesDirty = true
+			manager.dirty = true
+			manager.urgentDirty = true
 		}
 	}
 

@@ -47,13 +47,13 @@ func (s *Store) AgentConfigsForMonitoring(ctx context.Context, agentID string) (
 	if !scopeForConfig(ctx).Admin {
 		return nil, ErrForbidden
 	}
-	configurations, err := s.trafficConfigurations(ctx, s.pool, true)
+	configurations, err := s.trafficConfigurations(ctx, s.pool, trafficConfigQuery{agentID: agentID, allOwners: true})
 	if err != nil {
 		return nil, err
 	}
 	result := []core.Config{}
 	for _, item := range configurations {
-		if (agentID == "" || item.Config.AgentID == agentID) && item.ShareID == "" && item.AppliedVersion > 0 && item.AppliedContent != "" {
+		if item.ShareID == "" && item.AppliedVersion > 0 && item.AppliedContent != "" {
 			config := item.Config
 			config.Content = item.AppliedContent
 			config.Version = item.AppliedVersion

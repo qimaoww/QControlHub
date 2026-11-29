@@ -1,6 +1,7 @@
 package serverconfig
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -73,6 +74,7 @@ func normalizeAccountingInbounds(engine core.Engine, root map[string]any) error 
 	kept := map[string]bool{}
 	seenPorts := map[int]string{}
 	count := 0
+	expansionBytes := 0
 	for _, section := range sections {
 		rawEntries, exists := root[section]
 		if !exists {
@@ -110,6 +112,20 @@ func normalizeAccountingInbounds(engine core.Engine, root map[string]any) error 
 			ports, err := accountingListenerPorts(engine, in[portKey])
 			if err != nil {
 				return fmt.Errorf("%s.%s：%w", field, portKey, err)
+			}
+			// Reject an oversized static range before cloning its settings per port.
+			if len(ports) > 1 {
+				if stringValue(in["protocol"]) == "" {
+					return fmt.Errorf("%s.protocol：展开监听端口时必须指定协议", field)
+				}
+				body, err := json.Marshal(in)
+				if err != nil {
+					return err
+				}
+				if len(body) > (core.MaxConfigBytes-expansionBytes)/(len(ports)-1) {
+					return fmt.Errorf("expanded configuration exceeds %d bytes", core.MaxConfigBytes)
+				}
+				expansionBytes += len(body) * (len(ports) - 1)
 			}
 			for _, port := range ports {
 				if previous := seenPorts[port]; previous != "" {

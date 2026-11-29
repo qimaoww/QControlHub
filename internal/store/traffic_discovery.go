@@ -33,18 +33,34 @@ type TrafficSyncPreview struct {
 	Endpoints  []core.PortTrafficEndpoint  `json:"endpoints"`
 }
 
+type trafficConfigQuery struct {
+	agentID       string
+	allOwners     bool
+	includeDrafts bool
+}
+
 func (s *Store) trafficConfigurations(ctx context.Context, q interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
-}, allOwners bool) ([]trafficConfiguration, error) {
+}, filter trafficConfigQuery) ([]trafficConfiguration, error) {
 	args := []any{}
 	where := agentEngineAccessClause(ctx, "a.id", "c.engine", &args)
-	if !allOwners {
+	if !filter.allOwners {
 		if scope, scoped := requestConfigScope(ctx); scoped && !scope.Admin {
 			args = append(args, scope.OwnerID)
 			where += fmt.Sprintf(" AND (c.owner_id=$%[1]d OR a.owner_id=$%[1]d)", len(args))
 		}
 	}
-	rows, err := q.Query(ctx, `SELECT c.id,a.id,c.name,c.engine,c.content,c.version,c.updated_at,c.owner_id,
+	if filter.agentID != "" {
+		args = append(args, filter.agentID)
+		where += fmt.Sprintf(" AND a.id=$%d", len(args))
+	}
+	draft := "''"
+	if filter.includeDrafts {
+		draft = "c.content"
+	} else {
+		where += " AND state.config_version > 0"
+	}
+	rows, err := q.Query(ctx, `SELECT c.id,a.id,c.name,c.engine,`+draft+`,c.version,c.updated_at,c.owner_id,
   COALESCE(state.config_version,0),COALESCE(state.share_id,''),COALESCE(state.uncertain,false),COALESCE(state.service_status,'unknown'),
   COALESCE(r.content,CASE WHEN c.version=state.config_version THEN c.content ELSE '' END),
  COALESCE(NULLIF(u.display_name,''),NULLIF(u.username,''),CASE WHEN c.owner_id='' THEN '管理员' WHEN starts_with(c.owner_id,'token_') THEN '令牌用户' ELSE '已删除用户' END)
@@ -66,7 +82,7 @@ func (s *Store) trafficConfigurations(ctx context.Context, q interface {
     AND base.owner_id=c.owner_id AND base.config_id=c.id
  ) state ON true
  LEFT JOIN config_revisions r ON r.config_id=c.id AND r.version=state.config_version
- WHERE c.deleted_at IS NULL AND a.revoked_at IS NULL`+where+` ORDER BY a.id,c.engine,c.owner_id,state.share_id`, args...)
+ WHERE c.deleted_at IS NULL AND a.revoked_at IS NULL`+where+` ORDER BY a.id,c.engine,c.owner_id,state.share_id,c.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +129,7 @@ func configurationTrafficEndpoints(config core.Config, content string, version i
 }
 
 func (s *Store) AppliedTrafficEndpoints(ctx context.Context) ([]core.PortTrafficEndpoint, error) {
-	configurations, err := s.trafficConfigurations(ctx, s.pool, false)
+	configurations, err := s.trafficConfigurations(ctx, s.pool, trafficConfigQuery{})
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +157,7 @@ func (s *Store) PreviewPortTrafficSync(ctx context.Context) (TrafficSyncPreview,
 
 func (s *Store) trafficSyncPreviewTx(ctx context.Context, tx pgx.Tx) (TrafficSyncPreview, error) {
 	result := TrafficSyncPreview{Candidates: []core.TrafficSyncCandidate{}, Endpoints: []core.PortTrafficEndpoint{}}
-	configurations, err := s.trafficConfigurations(ctx, tx, false)
+	configurations, err := s.trafficConfigurations(ctx, tx, trafficConfigQuery{includeDrafts: true})
 	if err != nil {
 		return result, err
 	}
@@ -330,7 +346,7 @@ func (s *Store) SyncPortTrafficSnapshot(ctx context.Context, snapshot string, se
 			if active {
 				continue
 			}
-			if err = bindSharedTrafficPortsTx(ctx, tx, c.ShareID, c.AgentID, []core.PortTrafficEndpoint{c.PortTrafficEndpoint}); err != nil {
+			if err = s.bindSharedTrafficPortsTx(ctx, tx, c.ShareID, c.AgentID, []core.PortTrafficEndpoint{c.PortTrafficEndpoint}); err != nil {
 				return nil, err
 			}
 			changed[c.AgentID] = true
@@ -363,12 +379,10 @@ func (s *Store) SyncPortTrafficSnapshot(ctx context.Context, snapshot string, se
 			}
 		}
 	}
-	var over bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM port_traffic_policies WHERE monitoring_enabled GROUP BY agent_id HAVING count(*)>256)`).Scan(&over); err != nil {
-		return nil, err
-	}
-	if over {
-		return nil, fmt.Errorf("%w: at most 256 monitored ports per Agent", ErrConflict)
+	for agentID := range changed {
+		if err := s.checkActiveTrafficCapacity(ctx, tx, agentID); err != nil {
+			return nil, err
+		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return nil, err
@@ -537,7 +551,7 @@ func (s *Store) RepairAppliedTrafficPolicies(ctx context.Context, agentID string
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	configs, err := s.trafficConfigurations(ctx, tx, true)
+	configs, err := s.trafficConfigurations(ctx, tx, trafficConfigQuery{agentID: agentID, allOwners: true})
 	if err != nil {
 		return nil, err
 	}
@@ -590,7 +604,7 @@ func (s *Store) RepairAppliedTrafficPolicies(ctx context.Context, agentID string
 		changedAgents[p.agent] = true
 	}
 	for _, c := range configs {
-		if agentID != "" && c.Config.AgentID != agentID || c.Uncertain || c.AppliedVersion == 0 || c.AppliedContent == "" {
+		if c.Uncertain || c.AppliedVersion == 0 || c.AppliedContent == "" {
 			continue
 		}
 		endpoints := c.endpoints(c.AppliedContent, c.AppliedVersion)

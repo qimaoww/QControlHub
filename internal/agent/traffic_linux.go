@@ -22,7 +22,7 @@ const (
 	trafficMaxIdleCollect     = 5 * time.Second
 	trafficEmptyCollectEvery  = 30 * time.Second
 	trafficCheckpointInterval = 15 * time.Second
-	trafficStateMaxBytes      = 2 << 20
+	trafficStateMaxBytes      = (2 << 20) * (core.MaxTrafficPorts/core.LegacyTrafficPorts + 1)
 )
 
 type trafficCounterBackend interface {
@@ -212,7 +212,7 @@ func (manager *TrafficManager) nextCollectIntervalLocked(now time.Time) time.Dur
 	if target <= trafficCollectionEvery {
 		return trafficCollectionEvery
 	}
-	sharedUsedByQuota := make(map[string]uint64)
+	var sharedUsedByQuota map[string]uint64
 	for _, record := range manager.records {
 		if record.AccountingError != "" {
 			return trafficCollectionEvery
@@ -230,11 +230,10 @@ func (manager *TrafficManager) nextCollectIntervalLocked(now time.Time) time.Dur
 			}
 		}
 		if quota := record.Policy.SharedQuota; quota != nil && quota.LimitBytes > 0 {
-			if _, seen := sharedUsedByQuota[quota.ID]; !seen {
-				sharedUsedByQuota[quota.ID] = sharedTrafficUsed(manager.records, quota.ID)
+			if sharedUsedByQuota == nil {
+				sharedUsedByQuota = sharedTrafficTotals(manager.records)
 			}
-			used := max(quota.UsedBytes, sharedUsedByQuota[quota.ID])
-			if nearTrafficQuotaLimit(used, quota.LimitBytes) {
+			if nearTrafficQuotaLimit(sharedUsedByQuota[quota.ID], quota.LimitBytes) {
 				return trafficCollectionEvery
 			}
 		}
@@ -316,7 +315,7 @@ func (manager *TrafficManager) SetPolicies(ctx context.Context, policies []core.
 	if manager == nil {
 		return errors.New("traffic manager is unavailable")
 	}
-	if len(policies) > 256 {
+	if len(policies) > core.MaxTrafficPorts {
 		return errors.New("control plane returned too many traffic policies")
 	}
 	seenIDs := make(map[string]struct{}, len(policies))
