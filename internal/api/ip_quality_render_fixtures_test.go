@@ -137,19 +137,31 @@ func TestIPQualityBrowserFixtureMatchesRenderer(t *testing.T) {
 			if strings.Contains(scenario.ip, ":") && strings.Contains(strings.Join(lines, "\n"), "黑名单数据库：") {
 				t.Fatal("IPv6 contains IPv4-only DNS blacklist data")
 			}
-			path := "../../frontend/testdata/" + scenario.name + ".svg"
-			if os.Getenv("QCH_UPDATE_IP_QUALITY_FIXTURE") == "1" {
-				if err := os.WriteFile(path, []byte(want), 0644); err != nil {
+			checkIPQualityBrowserFixture(t, scenario.name, want)
+			if strings.HasPrefix(scenario.name, "ip-quality-report") {
+				masked, err := renderIPQualitySVG(text, true)
+				if err != nil {
 					t.Fatal(err)
 				}
-			}
-			got, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(got) != want {
-				t.Fatal("browser fixture is stale; run QCH_UPDATE_IP_QUALITY_FIXTURE=1 go test ./internal/api -run TestIPQualityBrowserFixtureMatchesRenderer")
+				checkIPQualityBrowserFixture(t, scenario.name+"-masked", string(masked))
 			}
 		})
+	}
+}
+
+func checkIPQualityBrowserFixture(t *testing.T, name, want string) {
+	t.Helper()
+	path := "../../frontend/testdata/" + name + ".svg"
+	if os.Getenv("QCH_UPDATE_IP_QUALITY_FIXTURE") == "1" {
+		if err := os.WriteFile(path, []byte(want), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Fatal("browser fixture is stale; run QCH_UPDATE_IP_QUALITY_FIXTURE=1 go test ./internal/api -run TestIPQualityBrowserFixtureMatchesRenderer")
 	}
 }

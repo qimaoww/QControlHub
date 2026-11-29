@@ -132,7 +132,7 @@ var uiPreferenceRules = map[string]map[string]preferenceRule{
 	"client-access": {"search": preferenceText(200), "agent": preferenceAgent, "format": preferenceEnum("url", "mihomo")},
 	"substore":      {"search": preferenceText(200), "agent": preferenceAgent, "target": preferenceTarget},
 	"api":           {"tab": preferenceEnum("keys", "docs"), "api-filter": preferenceText(200), "api-group": preferenceEnum("", "配置", "节点与共享", "任务与部署", "证书", "流量与日志", "客户端与订阅", "设置与用户", "认证与接入")},
-	"ip-quality":    {"agent": preferenceAgent, "date": preferenceDate},
+	"ip-quality":    {"agent": preferenceAgent, "date": preferenceDate, "mask_ip": preferenceBool},
 	"tcp":           {"agent": preferenceAgent},
 	// Live configuration deliberately remembers ONLY the node.
 	"live-config": {"agent": preferenceAgent},

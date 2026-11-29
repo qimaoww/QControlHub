@@ -75,7 +75,9 @@ const server = createServer(async (request, response) => {
       const variants = { "quality-clean": "clean", "quality-medium": "medium", "quality-high": "high",
         "quality-missing": "missing", "quality-vsix-short": "v6-short", "quality-vsix-missing": "v6-missing" };
       const variant = variants[path.split("/")[4]];
-      const fixture = variant ? `ip-quality-${variant}.svg` : path.endsWith("/6") ? "ip-quality-report-v6.svg" : "ip-quality-report.svg";
+      const name = variant || (path.endsWith("/6") ? "report-v6" : "report");
+      const suffix = url.searchParams.get("mask_ip") === "true" ? "-masked" : "";
+      const fixture = `ip-quality-${name}${suffix}.svg`;
       const svg = await readFile(join(root, "testdata", fixture), "utf8");
       response.end(svg);
       return;

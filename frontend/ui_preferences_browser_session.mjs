@@ -112,7 +112,7 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
     {route:'client-access',scope:'client-access',fields:{search:'remembered access',format:'mihomo'}},
     {route:'substore-sync',scope:'substore',fields:{search:'remembered subscription',agent:''}},
     {route:'notifications',scope:'notifications',fields:{template_event:'task.failed'}},
-    {route:'ip-quality',scope:'ip-quality',fields:{date:''}},
+    {route:'ip-quality',scope:'ip-quality',fields:{date:'',mask_ip:true}},
     {route:'api?tab=docs',scope:'api',fields:{'api-filter':'preferences','api-group':'设置与用户'}},
   ]) {
     const first = `[name="${Object.keys(item.fields)[0]}"]`;
@@ -120,7 +120,7 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
     for (const [name,value] of Object.entries(item.fields)) await choose(a, `[name="${name}"]`, value);
     await saved(a, alice, item.scope, item.fields);
     await reload(a);
-    await wait(a, Object.entries(item.fields).map(([name,value])=>`document.querySelector(${JSON.stringify(`[name="${name}"]`)})?.value===${JSON.stringify(value)}`).join(' && '));
+    await wait(a, Object.entries(item.fields).map(([name,value])=>`document.querySelector(${JSON.stringify(`[name="${name}"]`)})?.${typeof value==='boolean'?'checked':'value'}===${JSON.stringify(value)}`).join(' && '));
   }
   record(`${mode}: dashboard month, certificates, client export format, subscription filters, template event, IP history and API search/category restored after real reloads`);
 
