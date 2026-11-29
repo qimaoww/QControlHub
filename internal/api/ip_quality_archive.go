@@ -77,7 +77,7 @@ func (s *Server) getIPQualityArchive(w http.ResponseWriter, request *http.Reques
 	maskIP := false
 	if values, present := query["mask_ip"]; present {
 		if len(values) != 1 || (values[0] != "true" && values[0] != "false") {
-			writeError(w, http.StatusBadRequest, "mask_ip must be true or false")
+			writeError(w, http.StatusBadRequest, "mask_ip 必须是单个 true 或 false 值")
 			return
 		}
 		maskIP = values[0] == "true"
