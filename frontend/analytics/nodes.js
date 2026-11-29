@@ -49,10 +49,28 @@ export async function nodesPage(context) {
   search.prepend(icon('search'));
   const results = node('div', {className:'a-node-results'});
   const history = cardHistory(ctx);
+  const copyStatus = node('span', {className:'a-phone-copy-status', role:'status', 'aria-live':'polite'});
+  const phone = matchMedia('(max-width:40rem), (max-width:56rem) and (max-height:32rem) and (orientation:landscape)');
+  const shortLandscape = matchMedia('(max-width:56rem) and (max-height:32rem) and (orientation:landscape)');
   let expandedID = '', gridColumns=2;
+  let returnScroll = 0, controlsReady = false;
+  let resume = window.history.state?.phoneNodeList;
+  if (!ctx.session?.username || resume?.account !== ctx.session.username) resume=null;
   function toggleDetails(agent) {
-    expandedID = expandedID === agent.id ? '' : agent.id;
+    const scroll = phone.matches && view === 'list' && results.querySelector('.a-table-scroll');
+    const closing = expandedID === agent.id;
+    if (scroll && !closing) returnScroll = scroll.scrollTop;
+    expandedID = closing ? '' : agent.id;
     renderSignature = undefined; draw(true);
+    if (!scroll) return;
+    const row = results.querySelector(`tr[data-refresh-key="${CSS.escape(agent.id)}"]`);
+    if (closing) {
+      scroll.scrollTop = returnScroll;
+      row?.querySelector('.a-node-expand')?.focus({preventScroll:true});
+    } else if (row?.nextElementSibling?.getBoundingClientRect().bottom > scroll.getBoundingClientRect().bottom) {
+      const header = scroll.querySelector('thead').getBoundingClientRect().height;
+      scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - header;
+    }
   }
   const counts = ['节点总数','在线','离线'].map(label => node('div',{},muted(label),node('strong',{},'—')));
   const summary = node('div',{className:'a-node-counts','aria-label':'节点数量'},counts);
@@ -63,6 +81,19 @@ export async function nodesPage(context) {
     const online=agent.status==='online';
     const memory=values.memory_available ? bytes(values.memory_used_bytes)+' / '+bytes(values.memory_total_bytes) : '—';
     const disk=values.disk_available ? bytes(values.disk_used_bytes)+' / '+bytes(values.disk_total_bytes) : '—';
+    if (inline && phone.matches) {
+      const shared = agent.can_manage === false;
+      const cells = [['内存',memory],['磁盘',disk],['接收 MiB/s',listRate(values,'network_rx_bps',online)],['发送 MiB/s',listRate(values,'network_tx_bps',online)],['累计接收',traffic(agent,'network_rx_bytes')],['累计发送',traffic(agent,'network_tx_bytes')]];
+      return node('section',{className:'a-node-detail a-phone-detail','aria-label':agent.name+' 详情'},
+        node('div',{className:'a-phone-address',onclick:event=>{
+          const value=event.target.closest('[dir="ltr"]');
+          if(value && !window.getSelection()?.toString()) value.parentElement.querySelector('.a-ip-copy')?.click();
+        }},node('strong',{},'公网地址'),addresses(agent)),
+        node('div',{className:'a-node-facts'},cells.map(([label,value])=>stack(muted(label),node('strong',{},value)))),
+        actions(shared ? link('查看实例',`#node-settings?instance=${pathID(agent.id)}`) : button('节点设置',()=>settings(agent)),
+          !shared && button('内核设置',()=>settings(agent,undefined,'core')),
+          ctx.can('agent-config.read') && link('实时配置',`#live-config?agent=${pathID(agent.id)}`)));
+    }
     const totals = [['内存用量',memory], ['磁盘用量',disk], ['累计接收',traffic(agent,'network_rx_bytes')], ['累计发送',traffic(agent,'network_tx_bytes')], ['最近在线',date(agent.last_seen)]];
     const live = [['CPU',online && values.cpu_available ? values.cpu_percent.toFixed(1)+'%' : '—'], ['接收速率',traffic(agent,'network_rx_bps',true)], ['发送速率',traffic(agent,'network_tx_bps',true)]];
     const facts=node('div',{className:'a-node-facts'},[...live,...totals].map(([label,value],i)=>{
@@ -96,7 +127,7 @@ export async function nodesPage(context) {
     enabled: () => true,
     order: () => shownAgents().map(agent => agent.id), save: ids => ordering.save(ids), redraw: () => draw(true),
   });
-  let view = 'cards';
+  let view = 'cards', controlsLayout = '';
   const paging = recordPages(() => draw(true));
   const pageSize = pageSizePreference(ctx, 'nodes', size => paging.setSize(size));
   const pageCount = muted('');
@@ -178,6 +209,9 @@ export async function nodesPage(context) {
   }
   let copiedAddress='', copyTimer;
   ctx.signal.addEventListener('abort',()=>clearTimeout(copyTimer),{once:true});
+  function listRate(metrics,key,online) {
+    return online && metrics.network_available && metrics.network_rate_available !== false && Number.isFinite(metrics[key]) ? (metrics[key]/1048576).toFixed(2) : '—';
+  }
   function addresses(agent) {
     const rows = addressRows(agent).filter(row => row.ok);
     return node('div', { className: 'a-probe-addresses', 'aria-label': '节点 IP 地址', 'data-ip-stack': rows.length === 2 ? 'dual' : rows[0]?.cls || 'none' }, rows.length ? rows.map(row =>
@@ -190,15 +224,22 @@ export async function nodesPage(context) {
             try {
               await copyText(row.value,ctx.current);
               if (ctx.current()) {
+                for (const previous of results.querySelectorAll('.a-ip-copy[data-copied]')) {
+                  previous.removeAttribute('data-copied');
+                  previous.replaceChildren(icon('copy'));
+                }
                 copiedAddress=JSON.stringify([agent.id,row.cls,row.value]);
-                control.replaceChildren(icon('check'));ctx.announce(`${row.label} 已复制`);
+                control.dataset.copied = 'true';
+                control.replaceChildren(icon('check'));
+                if (phone.matches && view === 'list') copyStatus.textContent = `${row.label} 已复制`;
+                else ctx.announce(`${row.label} 已复制`);
                 clearTimeout(copyTimer);
-                copyTimer=setTimeout(()=>{copiedAddress='';renderSignature=undefined;if(ctx.current())draw(true);},1500);
+                copyTimer=setTimeout(()=>{copiedAddress='';copyStatus.textContent='';renderSignature=undefined;if(ctx.current())draw(true);},1500);
               }
             } catch {
               if (ctx.current()) ctx.announce('复制失败，请重试。', 'error');
             } finally { if (control.isConnected) control.disabled = false; }
-          }, { glyph: copiedAddress===JSON.stringify([agent.id,row.cls,row.value])?'check':'copy', className: 'a-ip-copy', title: `复制 ${row.label}`, 'aria-label': `复制 ${agent.name} 的 ${row.label}：${row.value}` })))) : muted('暂无公网 IP'),
+          }, { glyph: copiedAddress===JSON.stringify([agent.id,row.cls,row.value])?'check':'copy', className: 'a-ip-copy', 'data-copied': copiedAddress===JSON.stringify([agent.id,row.cls,row.value]) || undefined, title: `复制 ${row.label}`, 'aria-label': `复制 ${agent.name} 的 ${row.label}：${row.value}` })))) : muted('暂无公网 IP'),
       manualConnectionAddressNote(agent.labels) && node('div', { className: 'a-probe-address-value' }, node('span', { dir: 'ltr' }, muted(manualConnectionAddressNote(agent.labels)))));
   }
 
@@ -245,12 +286,29 @@ export async function nodesPage(context) {
   }
   function draw(live = false) {
     if (dragging.active()) return;
+    if (!controlsReady) return;
+    placeControls();
     if (!loaded) return;
     const online = agents.filter(a=>a.status==='online').length;
     const offline = agents.filter(a=>a.status==='offline').length;
     [agents.length,online,offline].forEach((value,i)=>{const el=counts[i].lastElementChild;if(el.textContent!==String(value))el.textContent=String(value);});
     const all = shownAgents();
     const shown = view === 'list' ? paging.slice(all) : all;
+    const returning = loaded && preference && phone.matches && view==='list' && resume;
+    if (returning) {
+      resume=null;
+      if (shown.some(agent=>agent.id===returning.id)) {
+        expandedID=returning.id;returnScroll=returning.anchor;
+        requestAnimationFrame(()=>{
+          if (!ctx.current()) return;
+          const scroller=results.querySelector('.a-table-scroll');
+          if (scroller) scroller.scrollTop=returning.scroll;
+          results.querySelector(`tr[data-refresh-key="${CSS.escape(returning.id)}"] .a-node-expand`)?.focus({preventScroll:true});
+        });
+      }
+      const {phoneNodeList,...rest}=window.history.state || {};
+      window.history.replaceState(rest,'');
+    }
     pageSize.element.hidden = view !== 'list';
     pages.hidden = view !== 'list' || paging.last <= 1;
     pageCount.textContent = paging.summary();
@@ -259,7 +317,7 @@ export async function nodesPage(context) {
     // Only retain the current projection, within this page/account lifetime.
     // Include permissions and formatted time (including relative
     // age), so unchanged payloads never suppress a visible state transition.
-    const signature = JSON.stringify([view, paging.page, paging.size, Boolean(agents.length), shown,
+    const signature = JSON.stringify([view, controlsLayout, paging.page, paging.size, Boolean(agents.length), shown,
       ctx.can('agents.read'), ctx.can('agent-config.read'), shown.map(agent => [canManage(agent), date(agent.last_seen)])]);
     // Legacy responses without a resolved region still need their lookup's
     // normal retry/update path. Current API lists always include region_code.
@@ -287,22 +345,21 @@ export async function nodesPage(context) {
       const columns=['节点 / 实例','公网地址','CPU','内存','磁盘','接收 MiB/s','发送 MiB/s','操作'];
       const rows=shown.map(agent=>{
         const m=agent.metrics||{},online=agent.status==='online';
+        const publicAddresses = addresses(agent);
+        const network = {dual:'双栈',v4:'仅 IPv4',v6:'仅 IPv6',none:'无公网地址'}[publicAddresses.dataset.ipStack];
         const identity=node('div',{className:'a-probe-identity','data-agent-id':agent.id},
           node('div',{className:'a-probe-name'},regionFlag(agent),expand(agent)),
-          actions(status(agent.status),node('span',{className:'a-muted','data-owned':String(agent.can_manage!==false)},agent.can_manage===false?'本人共享实例':'主实例')));
-        function rate(key){
-          return online && m.network_available && m.network_rate_available!==false && Number.isFinite(m[key]) ? (m[key]/1048576).toFixed(2) : '—';
-        }
+          actions(status(agent.status),phone.matches && node('span',{className:'a-muted a-phone-network'},network),node('span',{className:'a-muted','data-owned':String(agent.can_manage!==false)},agent.can_manage===false?'本人共享实例':'主实例'), phone.matches && agent.status==='offline' && node('time',{className:'a-muted a-phone-seen',title:date(agent.last_seen)},date(agent.last_seen).split(' · ').at(-1))));
         const rowActions = actions(button('',()=>toggleDetails(agent),{glyph:'chevron','aria-label':expandedID===agent.id?'收起详情':'展开详情','aria-expanded':String(expandedID===agent.id)}),dragControl(agent));
         if (agent.status === 'offline') {
-          return [identity, addresses(agent),
+          return [identity, publicAddresses,
             node('td',{colspan:3},muted('最近在线 · '+date(agent.last_seen))),
             node('td',{colspan:2},muted('暂无实时速率')),rowActions];
         }
-        return [identity,addresses(agent),compactMeter(m.cpu_percent,online&&m.cpu_available),
+        return [identity,publicAddresses,compactMeter(m.cpu_percent,online&&m.cpu_available),
           compactMeter(percentage(m.memory_used_bytes,m.memory_total_bytes),online&&m.memory_available),
           compactMeter(percentage(m.disk_used_bytes,m.disk_total_bytes),online&&m.disk_available),
-          rate('network_rx_bps'),rate('network_tx_bps'),rowActions];
+          listRate(m,'network_rx_bps',online),listRate(m,'network_tx_bps',online),rowActions];
       });
       if(liveTable && results.contains(liveTable)){
         liveTable.updateRows(rows);
@@ -779,7 +836,7 @@ export async function nodesPage(context) {
   ctx.onRefresh(() => Promise.all([nodeRead.load(), !preference && preferenceRead.load(), orderRead.load()]));
   const add=ctx.can('enrollment.manage')&&button('添加节点',enrollment,{tone:'primary',glyph:'plus'});
   const directoryButton=ctx.can('users.manage')&&button('节点目录',directory,{glyph:'server'});
-  const more=(directoryButton || batchToggle) && button('更多操作',()=>{
+  const more=button('更多操作',()=>{
     const menu=stack(), box=ctx.dialog('节点操作',menu,{surface:'a-node-sheet a-node-menu',glyph:'more'});
     const item = (label, hint, glyph, run) => button([stack(node('strong',{},label),muted(hint)),icon('chevron')],
       () => {box.addEventListener('close',run,{once:true});box.close();}, {glyph,'aria-label':label});
@@ -791,10 +848,48 @@ export async function nodesPage(context) {
       box.addEventListener('close',()=>{if(ctx.current() && slot)placeSize();},{once:true});
     }
   },{glyph:'more',className:'a-node-more'});
-  const page=stack(node('div',{className:'a-node-summary'},summary,add),
-    node('div',{className:'a-probe-toolbar'},search,desktopSize,actions(directoryButton,batchToggle,
-      node('div',{className:'a-view-control'},cardToggle,listToggle),more)),
-    nodeRead.element,preferenceRead.element,pageSize.status,orderRead.element,refreshState,results,sizeFooter,pages);
+  const summaryRow = node('div',{className:'a-node-summary'},summary,add);
+  const views = node('div',{className:'a-view-control'},cardToggle,listToggle);
+  const tools = actions(directoryButton,batchToggle,views,more);
+  const toolbar = node('div',{className:'a-probe-toolbar'},search,desktopSize,tools);
+  const phoneStatus = node('div',{className:'a-phone-status',hidden:true});
+  const page=stack(summaryRow,toolbar,phoneStatus,nodeRead.element,preferenceRead.element,pageSize.status,orderRead.element,refreshState,results,sizeFooter,pages,copyStatus);
   page.classList.add('a-nodes-page');
+  function placeControls() {
+    const next = view === 'list' && phone.matches ? (shortLandscape.matches ? 'wide-phone' : 'phone') : 'standard';
+    if (next === controlsLayout) return;
+    controlsLayout = next;
+    const compact = next !== 'standard', landscape = next === 'wide-phone';
+    page.classList.toggle('a-phone-node-list',compact);
+    page.classList.toggle('a-phone-landscape',landscape);
+    summaryRow.hidden=compact;phoneStatus.hidden=!compact;toolbar.hidden=landscape;
+    more.hidden=!compact && !directoryButton && !batchToggle && view!=='list';
+    if (compact) {
+      phoneStatus.append(summary);
+      counts[0].classList.add('a-phone-total');
+      const headerItems = [counts[0]];
+      if (landscape) headerItems.push(search,views,more);
+      else { toolbar.prepend(search);toolbar.append(more);phoneStatus.append(views); }
+      if (add) headerItems.push(add);
+      ctx.pageActions(...headerItems);
+    } else {
+      ctx.pageActions(); counts[0].classList.remove('a-phone-total');summary.prepend(counts[0]);
+      summaryRow.prepend(summary);if(add)summaryRow.append(add);
+      toolbar.prepend(search);tools.append(views,more);
+    }
+  }
+  for (const query of [phone,shortLandscape]) query.addEventListener('change',()=>draw(true),{signal:ctx.signal});
+  results.addEventListener('click',event=>{
+    if (!phone.matches || view !== 'list') return;
+    if (expandedID && event.target.closest('.a-phone-detail a[href^="#"]') && ctx.session?.username) {
+      const scroller=results.querySelector('.a-table-scroll');
+      window.history.replaceState({...window.history.state,phoneNodeList:{account:ctx.session.username,id:expandedID,scroll:scroller.scrollTop,anchor:returnScroll}},'');
+    }
+    if(event.target.closest('button,a,input,select,.a-node-detail-row')) return;
+    const row=event.target.closest('tr[data-refresh-key]');
+    const agent=row && agents.find(item=>item.id===row.dataset.refreshKey);
+    if(agent)toggleDetails(agent);
+  },{signal:ctx.signal});
+  controlsReady=true;placeControls();
   return page;
 }

@@ -65,8 +65,8 @@ func TestNativeConsoleStylesRemainExact(t *testing.T) {
 	// the approved open tools layout, metric strips and readable route columns,
 	// plus wrapped record endpoints with independently centered direction markers,
 	// readable inbound port values at narrow desktop widths, and the responsive node proxy version rows with aligned retry feedback.
-	// Includes the node monitor typography, inline details and offline summary.
-	const expected = "da025789b4f0053ecd577f83e5a9fc131b7bb774a74f6caa4342694a5cc0f990"
+	// Includes the node monitor typography, offline summary and compact phone list.
+	const expected = "bee87677468882a6aedaa887e860ec2a61fae9b1d112b1e1b440fd0a64f81db7"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(styles)); actual != expected {
 		t.Fatalf("native theme hash = %s, want approved surface %s", actual, expected)
 	}

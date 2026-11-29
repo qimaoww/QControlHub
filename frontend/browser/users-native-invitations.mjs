@@ -63,7 +63,8 @@ export async function testNativeInvitations() {
     assert.ok(cards().textContent.includes('待接受') && cards().textContent.includes('已撤销'), '邀请或撤销状态不正确');
     assert.ok(!button('接受邀请', cards()) && !button('拒绝邀请', cards()), '邀请决策未移入详情');
     assert.ok(!cards().querySelector('img'), '节点名称未转义');
-    const revoked = [...cards().querySelectorAll('.a-card')].find(card => card.querySelector('h2')?.textContent === '已撤销节点');
+    const revoked = cards().querySelector('.a-card[data-refresh-key="revoked"]');
+    assert.equal(revoked?.querySelector('h2 .a-probe-name strong')?.textContent, '已撤销节点', '撤销记录显示错误节点');
     assert.ok(revoked && !button('查看邀请', revoked) && !button('共享详情', revoked), '已撤销邀请仍可以接受或使用');
     assert.ok(cards().textContent.includes('21000-21100'), '连续端口未压缩');
     if (new URLSearchParams(location.search).get('preview') === 'invitations') { access.shares[0].agent_name = '香港 · 边缘节点'; access.shares[0].owner_username = 'alice'; access.shares[0].limit_bytes = 100 * 1024 ** 3; access.shares[0].used_bytes = 6.4 * 1024 ** 3; await reload(); }
