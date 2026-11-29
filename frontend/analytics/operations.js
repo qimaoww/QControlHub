@@ -674,6 +674,7 @@ export async function tasksPage(ctx) {
     if (!lastTasks.some(task => task.id === expanded && task.status === 'failed')) expanded = '';
     taskTable.updateRows(lastTasks.map(task => Object.assign(() => {
       const retryState = taskRetryState(task);
+      const canCancel = task.status === "pending" || (task.status === "running" && task.action === "network-diagnostic");
       return [
         actionName(task.action), task.agent_id ? nodeName(ctx, agents.find(agent => agent.id === task.agent_id) || {id:task.agent_id, name:task.agent_id}) : taskEngine(task) || "面板", taskEngine(task), stack(actions(status(task.status)), muted(taskTiming(task)), retryState.missingConfigVersion && muted("缺少配置历史关联")), date(task.created_at),
         node('div', { className: 'a-actions', 'data-task-id': task.id }, button("详情", () => void ctx.mutate(null, () => taskDetail(ctx, task.id))),
@@ -684,7 +685,7 @@ export async function tasksPage(ctx) {
             event => retryTask(ctx, task, event.currentTarget, taskAgent(ctx, task)), { "data-retry": task.id }),
           ctx.can("tasks.execute") && retryState.canEditRetry &&
             (ctx.can("agent-config.write") || ctx.can("configs.write")) && button("编辑后重试", () => editRetry(task)),
-          ctx.can("tasks.execute") && ["pending", "running"].includes(task.status) && button("取消", async event => {
+          ctx.can("tasks.execute") && canCancel && button("取消", async event => {
             const control = event.currentTarget;
             const agent = taskAgent(ctx, task);
             if (!await (agent ? nodeDialogContext(ctx,agent) : ctx).confirm("取消此任务？已在节点执行的操作可能仍需核实结果。", "取消任务", {tone:"danger"}) || !ctx.current()) return;

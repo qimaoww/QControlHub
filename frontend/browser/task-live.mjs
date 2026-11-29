@@ -33,7 +33,11 @@ export async function testLiveTaskRuntime(preview = false) {
     if (path.startsWith('/tasks/')) {
       if (options.method === 'DELETE') {
         assert.equal(new Headers(options.headers).get('X-QControlHub-CSRF'),'tasks-live-fixture','取消任务缺少 CSRF');
-        cancels++;tasks.find(task=>task.id===path.split('/')[2]).status='canceled';return reply({});
+        const target = tasks.find(item => item.id === path.split('/')[2]);
+        if (!target) return reply({error:'任务不存在'},404);
+        if (target.status !== 'pending' && !(target.id.startsWith('ndg_') && target.status === 'running'))
+          return reply({error:'只能取消等待执行的任务'},409);
+        cancels++;target.status='canceled';return reply({});
       }
       if (detailDenied) return reply({error:'任务详情访问已撤销'},detailDenied);
       const task = tasks.find(task=>task.id===path.split('/')[2]);
@@ -199,13 +203,26 @@ export async function testLiveTaskRuntime(preview = false) {
     await refresh(()=>row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent==='alpha');
     assert.equal(picker.value,'alpha','节点目录权限撤销重置了任务查询');
     assert.ok(!picker.textContent.includes('节点 Alpha'),'节点目录权限撤销仍保留名称');
+    assert.ok(!button('取消',row('live-0')),'普通任务执行中仍显示取消');
     tasks[0].status='pending';await refresh(()=>row('live-0').textContent.includes('准备中'));
-    button('取消',row('live-0')).click();
+    const cancelPending = button('取消',row('live-0'));
+    assert.ok(cancelPending && !cancelPending.disabled,'等待执行的普通任务无法取消');
+    cancelPending.click();
     let confirmation=await waitFor(()=>document.querySelector('dialog[open]'),'取消任务没有确认');
     button('取消',confirmation).click();await delay(20);
     assert.equal(cancels,0,'放弃取消确认仍提交了请求');
     button('取消',row('live-0')).click();
     confirmation=await waitFor(()=>document.querySelector('dialog[open]'),'再次取消任务没有确认');
     button('取消任务',confirmation).click();await waitFor(()=>cancels===1&&row('live-0').textContent.includes('已取消'),'取消任务未更新结果');
+    const diagnosticID = 'ndg_live';
+    tasks.unshift({...task(0), id:diagnosticID, agent_id:'', engine:'', action:'network-diagnostic'});
+    picker.value='';picker.dispatchEvent(new Event('change',{bubbles:true}));
+    const diagnosticRow = await waitFor(()=>row(diagnosticID),'清除节点筛选后未显示运行中网络诊断');
+    const stopDiagnostic = button('取消',diagnosticRow);
+    assert.ok(stopDiagnostic && !stopDiagnostic.disabled,'运行中网络诊断无法停止');
+    stopDiagnostic.click();
+    confirmation=await waitFor(()=>document.querySelector('dialog[open]'),'停止网络诊断缺少确认');
+    button('取消任务',confirmation).click();
+    await waitFor(()=>cancels===2 && row(diagnosticID)?.textContent.includes('已取消'),'停止诊断未更新任务行');
   } finally { window.dispatchEvent(new Event('pagehide'));document.querySelectorAll('dialog').forEach(box=>box.close());globalThis.fetch=nativeFetch;Date.now=nativeNow;window.setTimeout=nativeTimeout;window.clearTimeout=nativeClearTimeout;styles.remove(); }
 }
