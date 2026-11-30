@@ -296,7 +296,12 @@ async function testClientBatchClipboard(testAPI,button,dialog,rows,search,select
     assert.equal(writes,before,'revoked export reached clipboard');
     stale.querySelector('[aria-label=关闭]').click();
     await refresh();
-    assert.equal(document.querySelector('main [data-client-agent],main .a-empty,main a[href="#node-settings"]'), null, 'empty access list retained records or setup guidance');
+    assert.equal(document.querySelector('main [data-client-agent],main a[href="#node-settings"]'), null, 'empty access list retained records or setup guidance');
+    assert.equal(document.querySelector('.a-access-results > [role=status]')?.textContent, '暂无数据');
+    assert.ok(button('复制全部节点').disabled, 'empty fleet allowed a batch copy');
+    testAPI.clientAccessEntries=[{...original[0],profiles:[]}];await refresh();
+    assert.equal(document.querySelector('[data-client-agent] .a-access-empty')?.textContent, '暂无数据');
+    assert.ok(button('复制全部协议').disabled && button('复制全部节点').disabled, 'node without protocols allowed a batch copy');
     assert.ok(document.querySelector('main .a-filterbar')?.checkVisibility(), 'empty list lost its filters');
     testAPI.clientAccessEntries=[{...original[0],profiles:[{...row,error:'credential missing'}]}];await refresh();
     assert.ok(rows()[0].textContent.includes('credential missing')&&button('复制',rows()[0]).disabled,'real generation failure hidden');

@@ -27,7 +27,7 @@ export async function clientAccessPage(ctx) {
   const segment = segmentedField(format, '导出格式');
   const agentFor = entry => groupAgent({agent_id:entry.agent_id,entries:[entry]});
   const dialogFor = entry => nodeDialogContext(ctx, agentFor(entry)).dialog;
-  const result = node('div', { className: 'a-stack' }, section('接入配置', loadingTable(['入站', '协议', '客户端', '操作'], '客户端接入')));
+  const result = node('div', { className: 'a-stack a-access-results' }, section('接入配置', loadingTable(['入站', '协议', '客户端', '操作'], '客户端接入')));
   const preview = node('div',{hidden:true});
   let previewing;
   const scopes = new Map();
@@ -201,7 +201,7 @@ export async function clientAccessPage(ctx) {
     if (!ctx.current() || sequence !== readSequence) return;
     entries = list(received);
     if (previewing && !matching(entries,previewing.entry,previewing.item)) clearPreview();
-    loaded = true; batchCopy.disabled = false;
+    loaded = true;
     updateOptions(agentFilter, agentOptions());
     for (const [box, scope] of scopes) {
       if (matching(entries, scope.entry, scope.item) || scope.invalid) continue;
@@ -218,9 +218,16 @@ export async function clientAccessPage(ctx) {
     }
     draw();
   }
+  function copyableNodes(records) {
+    return new Set(records.filter(entry => entry.profiles?.length).map(entry => entry.agent_id));
+  }
+  const emptyResult = message => node('p', {className:'a-empty a-access-empty', role:'status'}, message);
   function draw() {
     segment.sync();
     if (!loaded) return;
+    const scoped = linkedEntries(entries);
+    const copyable = copyableNodes(scoped);
+    batchCopy.disabled = !copyable.size || batchCopy.hasAttribute('aria-busy');
     updateOptions(agentFilter, agentOptions());
     if (linked) {
       search.querySelector('input').value = target.inbound;
@@ -232,7 +239,7 @@ export async function clientAccessPage(ctx) {
       query: search.querySelector('input').value, agent: agentFilter.querySelector('select').value,
     });
     agentFilter.querySelector('select').value = filters.agent;
-    const groups = groupClientAccessEntries(filterClientAccessEntries(linkedEntries(entries), filters), agents);
+    const groups = groupClientAccessEntries(filterClientAccessEntries(scoped, filters), agents);
     if (previewing && (previewing.format !== selectedFormat() || !groups.some(group => group.entries.some(entry => matching([entry],previewing.entry,previewing.item))))) clearPreview();
     const cards = groups.map(group => {
       const agent = groupAgent(group);
@@ -253,15 +260,16 @@ export async function clientAccessPage(ctx) {
       }));
       const records = table(['入站', '协议', '客户端', '操作'], rows, { label: '客户端接入', rowKey: row => row.key });
       records.querySelector('.a-table-scroll').classList.add('a-traffic-list');
+      const diagnostics = group.entries.filter(entry => !entry.profiles?.length && (entry.error || entry.address_required))
+        .map(entry => node('div', { className:'a-card-body' }, notice(entry.error || '暂无接入地址')));
       const card = section(nodeName(ctx, agent), stack(
-        ...group.entries.filter(entry => !entry.profiles?.length).map(entry => node('div', { className: 'a-card-body' }, notice(entry.error || (entry.address_required ? '暂无接入地址' : '暂无可用接入配置')))),
-        Boolean(rows.length) && records,
-      ), actions(button('复制全部协议', event => void copyBatch(group.agent_id, event.currentTarget))));
+        ...diagnostics, rows.length ? records : emptyResult('暂无数据'),
+      ), actions(button('复制全部协议', event => void copyBatch(group.agent_id, event.currentTarget), { disabled: !copyable.has(group.agent_id) })));
       card.dataset.clientAgent = group.agent_id; card.dataset.refreshKey = group.agent_id;
       return card;
     });
-    if (entries.length && !cards.length) cards.push(node('p', {className:'a-empty'}, '没有符合条件的接入配置'));
-    patch(result, node('div', {className:'a-stack', hidden:!entries.length}, cards));
+    if (!cards.length) cards.push(emptyResult(entries.length ? '没有符合条件的接入配置' : '暂无数据'));
+    patch(result, node('div', {className:'a-stack a-access-results'}, cards));
   }
   function leaveLinked() {
     if (!linked) return;
@@ -272,11 +280,19 @@ export async function clientAccessPage(ctx) {
   agentFilter.querySelector('select').addEventListener('change', leaveLinked);
   for (const control of [agentFilter, format]) control.querySelector('select').addEventListener('change', () => { draw(); });
   bindPreferenceFields(ctx, 'client-access', [search, agentFilter, format], { explicit:linked ? ['search','agent'] : [], restore: () => { if (loaded) draw(); } });
-  const entryRead = readRegion(ctx, '接入配置', reload, () => {}, { view: result, clear() { loaded = true; entries = []; batchCopy.disabled = true; clearPreview(); scopes.forEach((_, box) => box.close()); draw(); } });
+  const entryRead = readRegion(ctx, '接入配置', reload, () => {}, { view: result, clear() {
+    loaded = false; entries = []; batchCopy.disabled = true; clearPreview();
+    updateOptions(agentFilter, agentOptions()); scopes.forEach((_, box) => box.close()); result.replaceChildren();
+  } });
   const nodeRead = readRegion(ctx, '节点名称', signal => ctx.api('/agents', { signal }), value => { agents = orderNodesBySavedOrder(list(value), ordering.ids()); draw(); }, { clear() { agents = []; draw(); } });
   const orderRead = readRegion(ctx, '节点排序', () => ordering.load(), () => { agents = orderNodesBySavedOrder(agents, ordering.ids()); draw(); });
   const batchCopy = button('复制全部节点', event => void copyBatch('', event.currentTarget), { disabled: true });
+  batchCopy.addEventListener('mutationend', () => { batchCopy.disabled = !copyableNodes(linkedEntries(entries)).size; });
+  const toolbar = filterbar(node('div', {className:'a-filter-fields'}, agentFilter, format, search), batchCopy);
+  toolbar.classList.add('a-access-toolbar');
+  const page = stack(entryRead.element, ctx.can('agents.read') && nodeRead.element, orderRead.element, toolbar, result, preview);
+  page.classList.add('a-access-page');
   void entryRead.load(); if (ctx.can('agents.read')) void nodeRead.load(); void orderRead.load();
   ctx.onRefresh(() => Promise.all([entryRead.load(), ctx.can('agents.read') && nodeRead.load(), orderRead.load()]));
-  return stack(entryRead.element, ctx.can('agents.read') && nodeRead.element, orderRead.element, filterbar(node('div', { className: 'a-filter-fields a-traffic-filters' }, agentFilter, format, search), batchCopy), result, preview);
+  return page;
 }
