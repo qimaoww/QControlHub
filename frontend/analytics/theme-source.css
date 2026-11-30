@@ -2584,3 +2584,6 @@ body.analytics[data-page=core-logs] :is(.a-log-detail-dialog,.a-log-source-dialo
 :is(.a-log-detail-dialog,.a-log-source-dialog) .a-dialog-footer { position:static; flex:none; }
 
 .a-log-export::before { content:"↓"; font:600 12px/10px var(--font-ui); border-bottom:1px solid; }
+.a-log-toolbar .a-resource-current .a-probe-name strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.a-log-list [data-column="时间"] time { display:grid; white-space:normal; overflow-wrap:anywhere; }
+.a-log-list time .a-muted { font-size:.69rem; }

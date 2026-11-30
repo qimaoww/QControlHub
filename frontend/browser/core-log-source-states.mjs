@@ -55,7 +55,13 @@ export async function testLogSourceStates() {
     assert.ok(details.querySelector('.a-dialog-head .a-probe-flag') && details.querySelector('.a-dialog-head .a-badge.bad'));
     assert.ok(details.querySelector('.a-log-full').textContent.includes('[redacted]') && !details.textContent.includes(privateToken));
     assert.equal(getComputedStyle(details.querySelector('.a-log-full')).borderLeftWidth, '3px');
-    details.close(); kpis[0].click(); sources = []; records = [];
+    details.close(); kpis[0].click();
+    sources = [source('ss-rust', {status:'offline', last_log_at:''})];
+    await refresh(); open();
+    const offline = dialog().querySelector('[data-log-source]');
+    assert.ok(offline.textContent.includes('节点离线') && offline.querySelector('[data-column="最近日志"]').textContent !== '尚无日志', 'offline source lost its retained observation time');
+    close(); sources = []; records = [];
+
     await boot(); open();
     assert.equal(dialog().querySelectorAll('[data-log-source]').length, 0, 'empty source totals leaked a duplicate zero'); close();
     sources = [source('xray')]; await boot();

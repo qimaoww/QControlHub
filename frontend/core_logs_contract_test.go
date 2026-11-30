@@ -124,7 +124,7 @@ func TestCoreLogSourceStatesNameTheBrokenSource(t *testing.T) {
 		`部署后自动采集`, `采集已就绪，尚未收到日志`, `采集正常，最近日志 `,
 		`部分来源采集失败`, `读取失败`, `coreLogInstanceName`, `last_log_at`,
 		`core_log_last_at`, `core_log_source`, `coreLogLastSeen`,
-		`date(state.lastAt || source.last_log_at || source.core_log_last_at)`, `state.key === "active"`,
+		`Date.parse(source.last_log_at || source.core_log_last_at)`, `state.key === "active"`,
 		`来源采集状态`, `ctx.dialog("来源采集状态"`, `row.detail && muted(row.detail)`,
 	} {
 		if !strings.Contains(content, required) {
@@ -174,7 +174,7 @@ func TestCoreLogStatusShowsReportedTransportAndLastDelivery(t *testing.T) {
 		}
 	}
 	view := frontendSources(t, "analytics/observability.js", "analytics/source-status.js")
-	for _, required := range []string{`transport: state.transport`, `lastSeen: date(state.lastAt || source.last_log_at || source.core_log_last_at)`, `row.transport ||`, `row.lastSeen === "—" ? "尚无日志"`} {
+	for _, required := range []string{`transport: state.transport`, `lastObserved.get(sourceKey(source))`, `row.transport ||`, `row.lastSeen === "—" ? "尚无日志"`} {
 		if !strings.Contains(view, required) {
 			t.Errorf("native collection dialog must show actual source metadata: missing %q", required)
 		}

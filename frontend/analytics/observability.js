@@ -115,16 +115,30 @@ export async function logsPage(ctx) {
     const available = sources.filter(source => !filters.agent_id || source.agent_id === filters.agent_id);
     options("instance_id", [["", "全部授权实例"], ...new Map(available.map(source => [source.instance_id, [source.instance_id, instanceLabel(source)]])).values()]);
     options("engine", [["", "全部内核"], ...engines.filter(engine => available.some(source => source.engine === engine && (!filters.instance_id || source.instance_id === filters.instance_id))).map(engine => [engine, engine])]);
-    const relevant = available.filter(source => !filters.instance_id || source.instance_id === filters.instance_id).filter(source => !filters.engine || source.engine === filters.engine);
+  }
+  const sourceKey = record => [record.agent_id, record.instance_id || "main", record.engine].join("\0");
+  let indexedWindow;
+  const lastObserved = new Map();
+  function updateSourceStatus(relevant) {
     if (sourceUnavailable) { collection.unavailable(sourceContext()); return; }
+    if (!sourcesKnown) { collection.pending(sourceContext()); return; }
+    if (indexedWindow !== entries) {
+      indexedWindow = entries; lastObserved.clear();
+      for (const entry of entries) {
+        const key = sourceKey(entry), at = Date.parse(entry.logged_at);
+        if (at > (lastObserved.get(key) || 0)) lastObserved.set(key, at);
+      }
+    }
     collection.update(relevant.map(source => {
       const state = coreLogSourceState(source);
       const attention = ["failed", "offline", "unsupported", "not-installed", "status-unavailable"].includes(source.status);
+      const reportedAt = state.lastAt || Date.parse(source.last_log_at || source.core_log_last_at) || 0;
+      const lastSeen = date(Math.max(reportedAt, lastObserved.get(sourceKey(source)) || 0));
       return { agentID: source.agent_id, agentName: agentLabels.get(source.agent_id),
         instanceID: source.instance_id, instance: instanceLabel(source), engine: engineName(source.engine),
         state: ({ active: "采集正常", ready: "就绪，等待日志", waiting: "就绪，等待日志", failed: "读取失败" })[state.key] || state.title,
         tone: source.status === "failed" ? "bad" : attention ? "warn" : state.key === "active" ? "ok" : "",
-        attention, transport: state.transport, detail: redactDiagnostic(state.detail), lastSeen: date(state.lastAt || source.last_log_at || source.core_log_last_at) };
+        attention, transport: state.transport, detail: redactDiagnostic(state.detail), lastSeen };
     }), sourceContext());
   }
 
@@ -148,6 +162,7 @@ export async function logsPage(ctx) {
     anchor = page ? records[0]?.id : null;
     const relevant = sources.filter(source => (!filters.agent_id || source.agent_id === filters.agent_id) &&
       (!filters.instance_id || source.instance_id === filters.instance_id) && (!filters.engine || source.engine === filters.engine));
+    updateSourceStatus(relevant);
     const collectionState = coreLogSourceStatus(relevant, { engineName, filtered: Boolean(filters.q || filters.level) });
     const today = date(Date.now()).split(" ")[0];
     view.update(records, record => {
@@ -160,9 +175,10 @@ export async function logsPage(ctx) {
       const tone = ["critical", "error"].includes(record.level) ? "bad" : record.level === "warning" ? "warn" : "";
       const levelBadge = () => badge(levelName(record.level), tone);
       const timestamp = date(record.logged_at);
-      const time = timestamp.startsWith(today + " ") ? timestamp.slice(today.length + 1) : timestamp;
+      const [absolute, relative] = timestamp.split(" · ");
+      const time = absolute.startsWith(today + " ") ? absolute.slice(today.length + 1) : absolute;
       return [
-        node("time", { datetime:record.logged_at, title:timestamp }, time),
+        node("time", { datetime:record.logged_at, title:timestamp }, time, relative && muted(relative)),
         levelBadge(), nodeName(ctx,agent), stack(node("strong", {}, engine), muted(instance)),
         node("pre", {className:"a-log-message", tabindex:"0", "aria-label":`${agentName} · ${engine} · 日志正文`}, message),
         button("详情", () => {
