@@ -76,11 +76,13 @@ export function loadingForm(labels, submit = '保存') {
 // Keep a single business dialog alive while its required baseline is read.
 // The builder receives a dialog-bound context; its first dialog() fills this
 // box, so closing during a read cannot open a second, late dialog.
-export function preparedDialog(ctx, title, labels, build, { wide = true, submit = '保存并部署', closeWhilePending = false } = {}) {
+export function preparedDialog(ctx, title, labels, build, { wide = true, submit = '保存并部署', closeWhilePending = false, ...presentation } = {}) {
   const content = stack(loadingForm(labels, submit));
   const body = stack(content);
-  const box = ctx.dialog(title, body, { wide, closeWhilePending });
-  box.setContent = element => content.replaceChildren(element);
+  body.classList.add("a-prepared-dialog");
+  content.classList.add("a-prepared-content");
+  const box = ctx.dialog(title, body, { wide, closeWhilePending, ...presentation });
+  box.setContent = element => { content.replaceChildren(element); box.prepareActions?.(element); };
   const local = dialogContext(ctx, box);
   let filled = false;
   local.dialog = (heading, element, options) => {
@@ -88,9 +90,10 @@ export function preparedDialog(ctx, title, labels, build, { wide = true, submit 
     if (filled) return ctx.dialog(heading, element, options);
     filled = true;
     box.closeWhilePending = false;
+    box.applyDialogOptions?.(options);
     if (box.setHeading) box.setHeading(heading);
     else box.querySelector('.a-dialog-head h2').textContent = heading;
-    content.replaceChildren(element);
+    box.setContent(element);
     return box;
   };
   const read = readRegion(local, title, () => { filled = false; return build(local); }, () => { if (!filled && box.open) box.close(); });

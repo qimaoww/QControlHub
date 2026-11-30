@@ -1,13 +1,14 @@
 import { nodeName } from './node-region.js';
 import { bindPreferenceFields } from './preferences.js';
 import { dialogContext, loadingTable } from "./loading.js";
-import { node, button, actions, stack, field, query, list, notice } from './ui.js';
+import { badge, node, button, actions, stack, field, query, list, muted, notice } from './ui.js';
 import { bytes, date, trafficDayColumns, trafficDayRows } from './operations.js';
 import { protocolName, cycleName, dateInputValue, trafficAccountingState } from '../modules/traffic-model.js';
 import { patch } from './live-dom.js';
 
 export function trafficDetails(ctx, policy, agent, options = {}) {
   const summary = stack(), management = actions();
+  const subject = actions(), more = node('details', {className:'a-disclosure'}, node('summary', {}, '统计与计量信息'), summary);
   let historyKey, lastSample, awaitingPeak = false;
   function update(nextPolicy = policy, nextAgent = agent) {
     // The page reconciles policies in place, so retain scalar values across polls.
@@ -19,17 +20,21 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
     lastSample = sampled;
     historyKey = nextKey;
     policy = nextPolicy; agent = nextAgent;
+    const used = bytes(policy.used_bytes);
+    const percent = policy.limit_bytes > 0 && policy.quota_enabled !== false ? (100 * policy.used_bytes / policy.limit_bytes).toFixed(1) + '% · ' : '';
+    patch(subject, actions(nodeName(ctx, agent || {id:policy.agent_id, name:policy.agent_id}), muted('端口 ' + policy.port), badge('已用 ' + percent + used)));
     patch(management, actions(...(options.canManage?.(policy) ? [
+      options.edit && button('调整端口配额', () => options.edit(policy)),
       button('清零', event => void options.change(policy, event.currentTarget, 'reset')),
       policy.quota_enabled !== false && button('取消配额', event => void options.change(policy, event.currentTarget, 'quota')),
       button('删除', event => void options.change(policy, event.currentTarget, 'monitoring'), { tone: 'danger' }),
-    ].filter(Boolean) : [])));
+    ].filter(Boolean) : []), button('关闭', () => box.querySelector('.a-dialog-head button').click())));
     const { accounting, dual, raw, title, hint, partialEgress } = trafficAccountingState(policy);
     const shared = policy.shared_quota;
     const source = { 'core-api': '内核计数', 'nft-dual': '网络层双链路', 'listener': '监听端口', 'nft-listener': '监听端口' }[accounting?.source] || accounting?.source || '监听端口';
     const facts = [
-      ['节点', nodeName(ctx, agent || {id:policy.agent_id, name:policy.agent_id})], ['内核 / 协议', `${policy.engine} / ${protocolName(policy.protocol)}`],
-      ['监听端口', String(policy.port)], ['所属用户', policy.owner_name || '当前用户'],
+      ['内核 / 协议', `${policy.engine} / ${protocolName(policy.protocol)}`],
+      ['所属用户', policy.owner_name || '当前用户'],
       ['统计周期', `${cycleName(policy.cycle)} · ${policy.period_start && policy.period_end ? `${dateInputValue(policy.period_start)} 至 ${dateInputValue(policy.period_end)}` : '等待周期确认'}`],
       ['接收 / 发送', `${bytes(policy.received_bytes)} / ${bytes(policy.sent_bytes)}`],
       ['已用 / 配额', `${bytes(policy.used_bytes)} / ${policy.quota_enabled === false ? '持续统计' : bytes(policy.limit_bytes)}`],
@@ -58,7 +63,7 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
   const input = month.querySelector('input');
   const days = loadingTable(trafficDayColumns, '每日流量', { emptyText: '此月暂无流量记录', rowKey: row => row[0] });
   const feedback = node('div', { hidden: true });
-  const box = ctx.dialog(`${policy.name || '端口流量'} · ${policy.port}`, stack(summary, month, days, feedback, management), { wide: true });
+  const box = ctx.dialog('流量明细', stack(month, days, feedback, more, management), {wide:true, subject, surface:'a-traffic-detail-dialog'});
   box.setAttribute('data-traffic-details', policy.id);
   const local = dialogContext(ctx, box);
   let request, pending = false;

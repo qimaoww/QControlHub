@@ -61,11 +61,11 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     [['enrollment','settings-node'],'节点'],
     [['settings-api-keys'],'API'],
     [['settings-engines','settings-basic','settings-runtime','settings-data','settings-cnip','settings-certificates','settings-deployment','settings-unknown'],'面板设置'],
-    [['settings-notify'],'通知'], [['preset-node','agents','agent-config','access-control','access-control-all'],'实时配置'],
+    [['settings-notify'],'通知'], [['preset-node','agents','agent-config'],'实时配置'], [['access-control','access-control-all'],'访问限制'],
     [['new-config','templates','archive'],'配置档案'], [['traffic-new','traffic-all'],'流量'],
   ]) for (const alias of aliases) {
     await evaluate(page, `location.hash=${JSON.stringify('#'+alias)}`);
-    await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !!document.querySelector('.a-main .a-card,.a-nodes-page [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
+    await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !!document.querySelector(${JSON.stringify(title === '访问限制' ? '.a-access-policies .a-panel-stats' : '.a-main .a-card,.a-nodes-page [data-agent-id]')}) && !document.querySelector('[aria-busy=true]')`);
     assert.ok(await evaluate(page, `![...document.querySelectorAll('.a-main [role=alert]')].some(el=>el.textContent.trim())`), `${alias}: legacy entry completes`);
   }
   await evaluate(page, `location.hash='#tasks'`);
@@ -178,9 +178,12 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     };
   })()`}, page);
   await call('Page.navigate', {url:`${base}/?structure=notification-recovery#notifications`}, page);
+  await wait(page, `!!document.querySelector('[data-panel-tab="rules"]')`);
+  await evaluate(page, `document.querySelector('[data-panel-tab="rules"]').click()`);
   const ruleRow = `[...document.querySelectorAll('.a-main tr')].find(row=>row.textContent.includes('延迟目标规则'))`;
-  await wait(page, `${ruleRow}?.querySelector('button')?.disabled === false && !!window.__releaseNotificationAgents`);
-  await evaluate(page, `${ruleRow}.querySelector('button').click()`);
+  const editRule = `[...(${ruleRow}?.querySelectorAll('button') || [])].find(button=>button.textContent==='编辑')`;
+  await wait(page, `${editRule}?.disabled === false && ${editRule}.checkVisibility() && !!window.__releaseNotificationAgents`);
+  await evaluate(page, `${editRule}.click()`);
   await wait(page, `!!document.querySelector('dialog[open] select[name=agent_id]')`);
   assert.ok(await evaluate(page, `document.querySelector('dialog[open] select[name=agent_id]').matches(':disabled')`), 'dependent target controls wait inside the immediately available rule dialog');
   assert.ok(await evaluate(page, `document.querySelector('dialog[open] button[type=submit]').disabled`), 'pending target options cannot be submitted as blank rule targets');
@@ -191,9 +194,11 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await wait(page, `document.querySelectorAll('dialog[open]').length===2`);
   await evaluate(page, `[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='关闭编辑').click()`);
   await wait(page, `!document.querySelector('dialog[open]')`);
+  await evaluate(page, `document.querySelector('[data-panel-tab="templates"]').click(); document.querySelector('.a-main details:has(input[name=title]) > summary').click()`);
   await evaluate(page, `window.__notificationTitle=document.querySelector('input[name=title]');window.__notificationTitle.value='选项晚到时保留的草稿';window.__notificationTitle.dispatchEvent(new Event('input',{bubbles:true}));window.__releaseNotificationAgents()`);
   await wait(page, `!${ruleRow}?.textContent.includes('正在读取节点')`);
   assert.ok(await evaluate(page, `!${ruleRow}.textContent.includes('节点已不可用') && window.__notificationTitle===document.querySelector('input[name=title]') && window.__notificationTitle.value==='选项晚到时保留的草稿'`), 'late targets update existing rule controls and labels without replacing the template draft');
+  await evaluate(page, `document.querySelector('[data-panel-tab="deliveries"]').click()`);
   await wait(page, `window.__notificationReads===2 && document.querySelector('.a-main').textContent.includes('隔离环境投递记录读取失败')`);
   assert.ok(await evaluate(page, `!!document.querySelector('[data-delivery-id="structure-delivery"]')`), 'failed poll preserves the pending record');
   await screenshot(page, 'structure-notification-poll-failure');

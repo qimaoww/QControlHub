@@ -1,3 +1,4 @@
+import { resourceField } from './resource-picker.js';
 import { segmentedField } from './preset-picker.js';
 import {
   node,
@@ -86,8 +87,8 @@ export function networkToolsPage(ctx) {
     snapshot = undefined;
     renderSnapshot();
   });
-  function f(label, name, value, attrs = {}) {
-    const el = field(label, name, value, attrs);
+  function f(label, name, value, attrs = {}, makeField = field) {
+    const el = makeField(label, name, value, attrs);
     controls.set(name, el.querySelector("input,select"));
     return el;
   }
@@ -103,8 +104,8 @@ export function networkToolsPage(ctx) {
   const protocol = f("协议", "protocol", "icmp", {
     options: [["icmp", "ICMP"]],
   });
-  const n1 = f("节点1", "node1", "", { options: [["", "请选择"]] }),
-    n2 = f("节点2", "node2", "", { options: [["", "请选择"]] });
+  const n1 = f("节点1", "node1", "", { options: [["", "请选择"]] }, resourceField),
+    n2 = f("节点2", "node2", "", { options: [["", "请选择"]] }, resourceField);
   const a1 = f("节点1地址", "address1", "", { options: [["", "请选择"]] }),
     a2 = f("节点2地址", "address2", "", { options: [["", "请选择"]] });
   const targetMode = f("目标类型", "target_mode", "", {
@@ -828,7 +829,7 @@ export function networkToolsPage(ctx) {
   if (requestedID) poll(ctx, loadPinned, 2000);
   const grantHost = node("div", { className: "a-stack" });
   if (ctx.can("agents.manage")) {
-    const management = field("授权节点", "grant_node", "", {
+    const management = resourceField("授权节点", "grant_node", "", {
         options: [["", "请选择"]],
       }),
       select = management.querySelector("select");

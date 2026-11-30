@@ -1,3 +1,4 @@
+import { resourceField } from './resource-picker.js';
 import { segmentedField } from './preset-picker.js';
 import { allEngines as engineIDs } from "../modules/runtime-defaults.js";
 import { submitConfigImport } from "../modules/config-import.js";
@@ -55,7 +56,7 @@ export async function liveConfigPage(ctx) {
   const params = new URLSearchParams(location.hash.split("?")[1]);
   const requested = selection.agentId || location.hash.match(/^#preset-node-(.+)$/)?.[1] || "";
   const selectedEngine = selection.engine || "";
-  const targetField = field('节点', 'agent', '', { options: [['', '正在读取节点…']], disabled: true });
+  const targetField = resourceField('节点', 'agent', '', { options: [['', '正在读取节点…']], disabled: true });
   const engineField = field('内核', 'engine', '', { options: [['', '正在读取内核…']], disabled: true });
   const modeField = field('配置来源', 'source', '', { options: [['', '正在读取配置来源…']], disabled: true });
   const sourceField = field('系统服务', 'source_id', '', { options: [['', '请选择服务']], disabled: true });
@@ -441,11 +442,14 @@ export async function liveConfigPage(ctx) {
     if (!saved) return;
     const records = list(await ctx.api(`/configs/${pathID(saved.id)}/revisions?limit=100&view=summary`));
     const preview = node("div", {}, muted("选择一份记录预览"));
+    let previewRead;
     const historyBox = ctx.dialog("节点配置历史", stack(table(["保存时间", "状态", "操作"], records.map(record => [
       date(record.updated_at), record.version === saved.version ? badge("当前") : "历史档案",
       button("预览", () => {
-        const previewRead = readRegion(dialogContext(ctx, historyBox), "配置预览", async () => {
-        const revision = await ctx.api(`/configs/${pathID(saved.id)}/revisions/${record.version}`);
+        previewRead?.stop();
+        preview.replaceChildren();
+        previewRead = readRegion(dialogContext(ctx, historyBox), "配置预览", signal =>
+          ctx.api(`/configs/${pathID(saved.id)}/revisions/${record.version}`, {signal}), revision => {
         if (!ctx.current() || !historyBox.isConnected) return;
         preview.replaceChildren(stack(sourcePreview(revision.content, engine), ctx.can("configs.restore") && record.version !== saved.version && button("恢复此档案", async event => {
           const control = event.currentTarget;
@@ -465,10 +469,11 @@ export async function liveConfigPage(ctx) {
             ctx.announce("配置已恢复，节点部署保持原状");
           });
         }, { tone: "primary" })));
-        }, () => {});
+        });
         preview.prepend(previewRead.element); void previewRead.load();
       }),
     ]), { label: "节点配置历史" }), preview), { wide: true });
+    historyBox.classList.add('a-revision-history');
   }));
   if (readHistory) readHistory.disabled = !saved;
   const sourceTools = actions();

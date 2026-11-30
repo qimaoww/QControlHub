@@ -1,3 +1,4 @@
+import { resourceField } from './resource-picker.js';
 import { bindPreferenceFields } from "./preferences.js";
 import { readRegion, loadingTable } from "./loading.js";
 import { trafficBatch } from './traffic-batch.js';
@@ -42,7 +43,7 @@ export async function trafficPage(ctx) {
   const search = field('搜索端口', 'search', initial.search || '', { type: 'search', placeholder: '节点、名称、内核或端口' });
   const scope = field('用户范围', 'scope', initial.scope || 'current', { options: [['current', '当前用户'], ['all', '全部获授权资源']] });
   let firstAgent = route.get('agent') || initial.agent || '';
-  const agentFilter = field('节点', 'agent', '', { options: [['', '全部节点']] });
+  const agentFilter = resourceField('节点', 'agent', '', { options: [['', '全部节点']] });
   const engineFilter = field('内核', 'engine', initial.engine || '', { options: [['', '全部内核'], ...['mihomo', 'xray', 'sing-box', 'ss-rust']] });
   const statusFilter = field('状态', 'status', initial.status || '', { options: [['', '全部状态'], ['active', '已设置配额'], ['metering', '持续统计'], ['blocked', '已封禁'], ['waiting', '等待同步'], ['stopped', '服务已停止'], ['offline', '节点离线'], ['error', '监控异常']] });
   const controls = [search, scope, agentFilter, engineFilter, statusFilter];
@@ -169,7 +170,7 @@ export async function trafficPage(ctx) {
     const target = policy || endpoint;
     const available = (policy ? [byID.get(policy.agent_id)].filter(Boolean) : eligibleAgents(agents)).filter(agent => ctx.can('traffic.manage', agent));
     if (policy && !trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can)) return;
-    const agentSelect = field('节点', 'agent_id', target?.agent_id || available[0]?.id || '', { options: available.map(agent => [agent.id, nodeName(ctx, agent)]), disabled: !!policy, required: true });
+    const agentSelect = resourceField('节点', 'agent_id', target?.agent_id || available[0]?.id || '', { options: available.map(agent => [agent.id, nodeName(ctx, agent)]), disabled: !!policy, required: true });
     for (const option of agentSelect.querySelectorAll('option')) { const state = byID.get(option.value)?.status; if (state) option.dataset.status = state; }
     const engineSelect = field('内核', 'engine', target?.engine || '', { options: [], required: true });
     function engines() {
@@ -188,7 +189,7 @@ export async function trafficPage(ctx) {
         field('周期', 'cycle', policy?.cycle || 'monthly', { options: [['monthly', '每月'], ['yearly', '每年']] }),
         field('周期起始日', 'cycle_anchor', dateInputValue(policy?.cycle_anchor || new Date()), { type: 'date', required: true, max: dateInputValue() }),
         field('配额（GiB）', 'limit_gb', policy?.quota_enabled === false ? 0 : (policy?.limit_bytes || 0) / 1024 ** 3, { type: 'number', min: 0, max: 8388607, step: 'any', hint: '填 0 则仅统计流量' })),
-      field('超额自动封禁', 'auto_block', policy?.auto_block ?? true, { type: 'checkbox' }),
+      field('超额自动封禁', 'auto_block', policy?.auto_block ?? true, { type:'checkbox', role:'switch' }),
     ], '保存配额', async (values, element) => {
       const limit = Math.round(Number(values.limit_gb) * 1024 ** 3);
       if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('请输入有效配额。');
@@ -230,7 +231,7 @@ export async function trafficPage(ctx) {
       const sampledAt = value.last_collected_at || value.last_reported_at;
       const rate = number => value.enforcement_available === false ? 0 : trafficRateForDisplay(number, sampledAt, agent?.status);
       const controls = () => actions(
-        item.policy && button('统计详情', () => { details = trafficDetails(ctx, value, agent, { canManage: policy => trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can), change }); }),
+        item.policy && button('统计详情', () => { details = trafficDetails(ctx, value, agent, { canManage: policy => trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can), change, edit }); }),
         writable && button(value.quota_enabled === false ? '设置配额' : '编辑配额', () => edit(value)),
         !item.policy && eligibleAgents([agent].filter(Boolean)).length > 0 && ctx.can('traffic.manage', agent) && button('设置配额', () => edit(null, value), { disabled: !policiesReady || !agentsReady }),
         dragHandle(item.key, `端口 ${value.port}`));
@@ -294,10 +295,10 @@ export async function trafficPage(ctx) {
       const control = event.currentTarget;
       if (control.disabled) return;
       control.disabled = true;
-      const box = trafficSync(ctx, { agentName: id => nodeName(ctx, byID.get(id) || {id, name:id}), matches: matchesFilter, onSaved: () => reload({ quiet: true }) });
+      const box = trafficSync(ctx, { agentByID: id => byID.get(id), matches: matchesFilter, onSaved: () => reload({ quiet: true }) });
       box.addEventListener('close', () => { control.disabled = false; }, { once: true });
     })] : []),
-    ...(ctx.can('traffic.manage') ? [button('批量操作', () => trafficBatch(ctx, policies.filter(policy => matchesFilter(policy) && trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can)), id => nodeName(ctx, byID.get(id) || {id, name:id}), () => reload({ quiet: true })))] : []));
+    ...(ctx.can('traffic.manage') ? [button('批量操作', () => trafficBatch(ctx, policies.filter(policy => matchesFilter(policy) && trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can)), id => byID.get(id), () => reload({ quiet: true })))] : []));
   const reset = [...toolbar.querySelectorAll('button')].find(button => button.textContent === '重置');
   reset?.replaceWith(button('重置', () => {
     const defaults = { search: '', scope: 'current', agent: '', engine: '', status: '' };

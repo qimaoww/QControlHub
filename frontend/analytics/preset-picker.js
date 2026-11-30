@@ -53,7 +53,7 @@ export function inboundPresetPicker(select, protocols) {
     node("div", { className: "a-protocol-step" }, node("h3", {}, "前置协议"), familyControls), presetSection);
   const lastSelection = new Map();
   const choose = key => {
-    if (select.value === key) return;
+    if (select.disabled || select.value === key) return;
     select.value = key;
     select.dispatchEvent(new Event("change", { bubbles: true }));
   };
@@ -87,7 +87,7 @@ export function inboundPresetPicker(select, protocols) {
   for (const family of names) {
     const presets = byFamily.get(family);
     familyControls.append(button([family, presets.length > 1 && node("small", {}, presets.length)],
-      () => choose(lastSelection.get(family) || presets[0].key), { "data-family": family }));
+      () => choose(lastSelection.get(family) || presets[0].key), { "data-family": family, 'aria-label':presets.length > 1 ? family+'（'+presets.length+' 个预设）' : family }));
   }
   sync();
   return { view, sync };

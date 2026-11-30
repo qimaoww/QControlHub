@@ -1,3 +1,4 @@
+import { resourceField } from './resource-picker.js';
 import { allEngines } from "../modules/runtime-defaults.js";
 import { bindPreferenceFields } from "./preferences.js";
 import { createConnectionCache, sameConnectionValue } from "../modules/client-connection-cache.js";
@@ -62,7 +63,7 @@ export async function connectionsPage(ctx) {
   const next = button("下一页", () => { if (nextCursor) void load({ target: nextCursor, history: [...cursors, cursor] }); });
   const page = muted("");
   const controls = node("form", { className: "a-stack a-filter-form" }, node("div", { className: "a-form-grid" },
-    field("节点", "agent_id", filters.agent_id, { options: [["", "全部节点"], ...(filters.agent_id ? [[filters.agent_id, "正在读取…"]] : [])] }),
+    resourceField("节点", "agent_id", filters.agent_id, { options: [["", "全部节点"], ...(filters.agent_id ? [[filters.agent_id, "正在读取…"]] : [])] }),
     field("日期", "date", filters.date, { type: "date", required: true }),
     field("查询范围", "period", filters.period, { options: [["day", "当天"], ["month", "所在月份"]] }),
     field("客户端来源 IP", "client_ip", filters.client_ip, { type: "search" }),

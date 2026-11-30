@@ -76,13 +76,18 @@ export async function usersPage(ctx) {
     };
   }
   function resetPassword(user) {
-    const form = ctx.form([field("新密码", "password", "", { type: "password", autocomplete: "new-password", required: true, minlength: 12, maxlength: 72 })],
-      "重置密码", async ({ password }) => {
+    const passwordField = field("新密码", "password", "", { type:"password", autocomplete:"new-password", required:true, minlength:12, maxlength:72 });
+    const repeatField = field("确认新密码", "password_repeat", "", { type:"password", autocomplete:"new-password", required:true });
+    const password = passwordField.querySelector("input"), repeat = repeatField.querySelector("input");
+    const validate = () => repeat.setCustomValidity(repeat.value && password.value !== repeat.value ? "两次输入的密码不一致。" : "");
+    for (const input of [password,repeat]) input.addEventListener("input",validate);
+    const form = ctx.form([passwordField,repeatField], "确认重置", async ({ password, password_repeat }) => {
+        if (password !== password_repeat) throw new Error("两次输入的密码不一致。");
         await ctx.api(`/users/${pathID(user.id)}`, { method: "PUT", body: { password } });
         if (!ctx.current()) return;
         form.reset(); box.close(); ctx.announce("密码已重置"); await refresh();
       });
-    const box = ctx.dialog(`重置密码 · ${user.username}`, form, { glyph: "shield" });
+    const box = ctx.dialog(`重置密码 · ${user.username}`, form, { glyph: "shield", surface:"a-password-reset" });
     form.dataset.sensitive = "";
     box.addEventListener("close", () => form.reset(), { once: true });
   }

@@ -28,7 +28,8 @@ export async function testDiagnosticNodeFlags(preview = false) {
   const control = name => host.querySelector(`[name=${name}]`);
   const choose = (name,value) => {const input=control(name);input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}));};
   const key = n => `${n.agent_id}/${n.instance_id}`;
-  const code = i => control(`node${i}`).querySelector('selectedcontent [data-region-code]')?.dataset.regionCode;
+  const trigger = i => control('node'+i).closest('.a-field').querySelector('.a-resource-trigger');
+  const code = i => trigger(i).querySelector('[data-region-code]')?.dataset.regionCode;
   try {
     await waitFor(()=>control('node1').options.length===3,'地区慢请求阻塞诊断节点');
     choose('node1',key(nodes[0]));choose('node2',key(nodes[1]));
@@ -36,14 +37,14 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.ok(!start.disabled,'未加载地区阻塞可用诊断');
     const address = control('address1').value;
     const nodeOption = control('node1').querySelector(`option[value="${key(nodes[0])}"]`);
-    control('node1').focus();
+    trigger(1).focus();
     releaseOrder();
     await waitFor(()=>control('node1').options[1]?.value===key(nodes[1]),'未采用账号保存的节点顺序');
     for (const i of [1,2]) assert.equal([...control(`node${i}`).options].slice(1).map(option=>option.value).join(','),[key(nodes[1]),key(nodes[0])].join(','),'两端排序不一致或显示了无权节点');
     assert.equal(control('node1').querySelector(`option[value="${key(nodes[0])}"]`),nodeOption,'排序重建节点选项');
     assert.equal(control('node1').value,key(nodes[0]),'排序重置节点选择');
     assert.equal(control('address1').value,address,'排序重置地址');
-    assert.equal(document.activeElement,control('node1'),'排序丢失焦点');
+    assert.equal(document.activeElement,trigger(1),'排序丢失焦点');
     const resultEndpoint = index => host.querySelector('[data-measurement-result="record-0"] .a-tools-endpoints')?.children[index];
     await waitFor(() => resultEndpoint(1), '地区慢请求阻塞诊断回执');
     assert.ok(!resultEndpoint(0).querySelector('[data-region-code]'), '地区清单到达前回执显示无依据的旗帜');
@@ -51,7 +52,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     await waitFor(()=>code(1)==='HK' && code(2)==='TW','两端已选旗帜未更新');
     await waitFor(()=>resultEndpoint(0)?.querySelector('[data-region-code="HK"]') && resultEndpoint(1)?.querySelector('[data-region-code="TW"]'), '地区清单到达后回执两端未更新');
     assert.equal([...control('grant_node').options].slice(1).map(option=>option.value).join(','),'host-b,host-a','授权节点未排序或包含无管理权限节点');
-    assert.ok(control('node2').querySelector('selectedcontent img[src$="/cn"]'),'未复用台湾旗帜规则');
+    assert.ok(trigger(2).querySelector('img[src$="/cn"]'),'未复用台湾旗帜规则');
     assert.equal(control('address1').value,address,'地区更新重置地址');
     await waitFor(()=>control('measurement').options.length===2,'测量记录未载入');
     const latest = control('measurement').options[0].textContent;
@@ -70,12 +71,12 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('measurement').options[1].textContent.split('192.0.2.99').length,2,'自定义目标地址重复');
     assert.ok(!calls.some(path=>path.includes('/region')),'诊断身份触发错误地区请求');
     const option = control('node1').querySelector(`option[value="${key(nodes[0])}"]`);
-    control('node1').focus();
+    trigger(1).focus();
     agents[0].region_code='US';regionGate=Promise.resolve();
     await refresh();
     await waitFor(()=>code(1)==='US','刷新未恢复地区');
     assert.equal(control('node1').querySelector(`option[value="${key(nodes[0])}"]`),option,'地区刷新重建选项');
-    assert.equal(document.activeElement,control('node1'),'地区刷新丢失焦点');
+    assert.equal(document.activeElement,trigger(1),'地区刷新丢失焦点');
     assert.equal(control('address1').value,address,'刷新重置参数');
     assert.equal(control('measurement').value,'record-1','刷新重置历史记录选择');
     assert.ok(control('measurement').querySelector('selectedcontent [data-region-code="US"]'),'地区刷新未更新已选记录旗帜');

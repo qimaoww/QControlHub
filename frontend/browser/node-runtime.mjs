@@ -1,10 +1,10 @@
-import { assert, delay, waitFor } from "./assertions.mjs";
+import { assert, delay, waitFor, rowAction } from "./assertions.mjs";
 import { startNativeClients } from "./client-layout.mjs";
 import { accountStorage } from "../modules/account-storage.js";
 
 export async function testPortNamesAndRuntimeRefresh({ testAPI }) {
   await startNativeClients();
-  const button=(text,root=document)=>[...root.querySelectorAll('button')].find(control=>control.textContent===text);
+  const button=(text,root=document)=>[...root.querySelectorAll('button')].find(control=>control.textContent===text) || (root.matches?.('tr') && rowAction(root,text));
   const dialog=()=>[...document.querySelectorAll('dialog[open]')].at(-1);
   const row=port=>[...document.querySelectorAll('[data-client-agent] tbody tr')].find(row=>row.cells[0].textContent.includes(`端口 ${port}`));
   const name=port=>row(port)?.cells[2].querySelector('.a-stack')?.firstChild.textContent;

@@ -23,6 +23,10 @@ export function bindJSONEditor(input, language = 'JSON', signal) {
   if (editors.has(input)) {
     const editor = editors.get(input); editor.update(language); return editor;
   }
+  input.dir = 'ltr';
+  input.spellcheck = false;
+  input.setAttribute('autocapitalize','off');
+  input.setAttribute('autocorrect','off');
   const host = document.createElement('div'); host.className = 'a-source-editor';
   const paint = document.createElement('pre'); paint.className = 'a-source-highlight';
   const gutter = document.createElement('pre'); gutter.className = 'a-source-lines';
@@ -83,7 +87,7 @@ export function bindJSONEditor(input, language = 'JSON', signal) {
 }
 
 export function sourcePreview(text, engine) {
-  const pre = document.createElement('pre'); pre.className = 'a-code'; pre.tabIndex = 0;
+  const pre = document.createElement('pre'); pre.className = 'a-code'; pre.tabIndex = 0; pre.dir = 'ltr';
   text = readableConfigSource(text, engine);
   if (engine === 'mihomo') pre.textContent = text;
   else {

@@ -15,7 +15,7 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
     const input = form.elements.namedItem(name);
     if (input.closest('[hidden]')) {
       const group = ['agent_heartbeat_interval_seconds','agent_offline_threshold_seconds'].includes(name) ? 'agents'
-        : name === 'client_connection_retention_days' ? 'retention' : 'basics';
+        : name === 'client_connection_retention_days' ? 'retention' : name === 'acme_email' || name.startsWith('cnip_') ? 'certificates' : 'basics';
       document.querySelector(`[data-panel-tab="${group}"]`).click();
     }
     input.value = value; input.dispatchEvent(new Event('input', { bubbles: true }));

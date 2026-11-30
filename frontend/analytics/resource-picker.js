@@ -1,22 +1,72 @@
-import { node, icon } from './ui.js';
+import { node, icon, field } from './ui.js';
 import { anchoredPopover } from './action-menu.js';
 
 let sequence = 0;
 
+// Keep the successful form control for FormData, validation, preferences and async option loads.
+export function resourceField(label, name, value, {searchLabel = '搜索节点', ...attrs}) {
+  const wrapper = field(label, name, value, attrs);
+  const select = wrapper.querySelector('select');
+  select.dataset.searchLabel = searchLabel;
+  select.hidden = true;
+  select.tabIndex = -1;
+  const current = node('span', {className:'a-resource-current'});
+  const trigger = node('button', {type:'button', id:select.id+'-picker', className:'a-resource-trigger',
+    'aria-haspopup':'listbox', 'aria-expanded':'false'}, current, icon('chevron'));
+  const caption = wrapper.querySelector('label');
+  caption.htmlFor = trigger.id;
+  caption.id = trigger.id+'-label';
+  current.id = trigger.id+'-value';
+  trigger.setAttribute('aria-labelledby',caption.id+' '+current.id);
+  select.after(trigger);
+  let rendered;
+  function sync() {
+    trigger.disabled = select.disabled;
+    for (const attribute of ['aria-invalid','aria-errormessage','aria-describedby']) {
+      if (select.hasAttribute(attribute)) trigger.setAttribute(attribute,select.getAttribute(attribute));
+      else trigger.removeAttribute(attribute);
+    }
+    const option = select.selectedOptions[0];
+    const signature = option?.innerHTML || '';
+    if (signature !== rendered) {
+      current.replaceChildren(...(option ? [...option.childNodes].map(child => child.cloneNode(true)) : ['—']));
+      rendered = signature;
+    }
+  }
+  // Application callers also restore select.value without emitting a change event.
+  for (const key of ['value','selectedIndex']) {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,key);
+    Object.defineProperty(select,key,{configurable:true,get:descriptor.get,set(next){ descriptor.set.call(this,next); sync(); }});
+  }
+  new MutationObserver(sync).observe(select,{subtree:true,childList:true,characterData:true,attributes:true});
+  select.addEventListener('change',sync);
+  select.addEventListener('resource-reset',sync);
+  select.addEventListener('invalid',()=>trigger.focus());
+  sync();
+  return wrapper;
+}
+
 export function bindResourcePickers(signal) {
   let open;
+  document.addEventListener('reset',event => queueMicrotask(() => {
+    for (const select of event.target.querySelectorAll('.a-field select[hidden]')) select.dispatchEvent(new Event('resource-reset'));
+  }),{signal});
   if (!CSS.supports('appearance', 'base-select')) bindSelectedFlags(signal);
   function target(event) {
+    const explicit = event.target.closest?.('.a-resource-trigger');
+    if (explicit && !explicit.matches(':disabled')) return explicit.previousElementSibling;
     const select = event.target.closest?.('select');
     return select && document.body.dataset.page !== 'node-settings' && !select.matches(':disabled') &&
       !select.multiple && select.querySelector('option .a-probe-name') ? select : null;
   }
   function show(select) {
     if (open?.select === select && open.panel.matches(':popover-open')) return;
+    const anchor = select.hidden ? select.nextElementSibling : select;
+    const searchLabel = select.dataset.searchLabel || '搜索节点';
     const id = 'a-resource-options-' + ++sequence;
-    const search = node('input', {type:'search', placeholder:'搜索节点', 'aria-label':'搜索节点', role:'combobox',
+    const search = node('input', {type:'search', placeholder:searchLabel, 'aria-label':searchLabel, role:'combobox',
       autocomplete:'off', 'aria-controls':id, 'aria-expanded':'true', 'aria-autocomplete':'list'});
-    const list = node('div', {className:'a-picker-options', role:'listbox', id, 'aria-label':select.labels?.[0]?.textContent || '节点'});
+    const list = node('div', {className:'a-picker-options', role:'listbox', id, 'aria-label':select.closest('.a-field')?.querySelector('label')?.textContent || '节点'});
     const panel = node('div', {className:'a-resource-picker'}, search, list);
     let visible = [], active = -1;
     function highlight(index) {
@@ -40,18 +90,18 @@ export function bindResourcePickers(signal) {
           name && node('span',{className:'a-picker-status','data-status':status,role:'img','aria-label':status==='online'?'在线':status==='offline'?'离线':'状态未知'}),
           option.selected && icon('check'));
       }));
-      if (!visible.length) list.append(node('p',{className:'a-empty'},'没有匹配的节点'));
+      if (!visible.length) list.append(node('p',{className:'a-empty'},'没有匹配项'));
       const selected = visible.findIndex(o=>o.selected && !o.matches(':disabled'));
       highlight(selected >= 0 ? selected : visible.findIndex(o=>!o.matches(':disabled')));
     }
     render();
-    panel.style.setProperty('--picker-width', Math.max(240,select.getBoundingClientRect().width)+'px');
-    const close = anchoredPopover(select,panel);
+    panel.style.setProperty('--picker-width', Math.max(240,anchor.getBoundingClientRect().width)+'px');
+    const close = anchoredPopover(anchor,panel);
     open = {select,panel};
     function choose(index) {
       const option = visible[index];
       if (!option || !select.contains(option) || option.matches(':disabled') || select.matches(':disabled')) return;
-      close(); select.focus({preventScroll:true});
+      close(); anchor.focus({preventScroll:true});
       if (select.value === option.value) return;
       select.value = option.value;
       select.dispatchEvent(new Event('input',{bubbles:true}));
@@ -71,10 +121,10 @@ export function bindResourcePickers(signal) {
     search.addEventListener('input', render);
     search.addEventListener('keydown', e => {
       if (e.isComposing) return;
-      if (e.key === 'Tab') { close(); select.focus(); return; }
+      if (e.key === 'Tab') { close(); anchor.focus(); return; }
       if (!['Escape','ArrowDown','ArrowUp','Enter'].includes(e.key)) return;
       e.preventDefault(); e.stopPropagation();
-      if (e.key === 'Escape') { close(); select.focus(); }
+      if (e.key === 'Escape') { close(); anchor.focus(); }
       else if (e.key === 'Enter') choose(active);
       else navigate(e.key === 'ArrowDown' ? 1 : -1);
     });

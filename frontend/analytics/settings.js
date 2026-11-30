@@ -42,8 +42,8 @@ export async function settingsPage(ctx) {
       input("time_display", "时间显示", { options: [["absolute-relative", "日期与相对时间"], ["absolute", "日期时间"]] }),
       input("ui_font_scale", "文字大小", { options: [[90, "较小"], [100, "标准"], [110, "较大"]] }),
       input("default_config_editor", "默认配置编辑器", { options: [["structured", "结构化编辑"], ["source", "源码编辑"]] }))),
-    section("默认内核能力", node("div", { className: "a-card-body a-actions" },
-      engineIDs.map(engine => field(engine, `engine:${engine}`, settings.default_agent_engines?.includes(engine), { type: "checkbox", disabled: !ready || !writable })))),
+    section("默认内核能力", node("div", { className: "a-card-body a-settings-engines" },
+      engineIDs.map(engine => field(engine, `engine:${engine}`, settings.default_agent_engines?.includes(engine), { type: "checkbox", role:"switch", disabled: !ready || !writable })))),
     section("节点上报", node("div", { className: "a-card-body a-stack" },
       muted("仅影响当前账号及自有节点，借用节点不受影响。"),
       node("div", { className: "a-form-grid a-settings-metrics" }, [2, 3, 4, 8].map(index => numeric[index])))),
@@ -159,16 +159,19 @@ export async function settingsPage(ctx) {
     for (const control of [...form.elements].filter(control => control.name)) { control.disabled = true; if (control.type === 'checkbox') control.checked = false; else control.value = ''; }
     sync();
   } });
-  const extra = stack(section("部署状态", node('div', { className: 'a-card-body' }, stack(deploymentRead.element, deploymentTable, updateResult, actions(check)))));
-  if (writable) extra.append(section("API", node("div", { className: "a-card-body" }, link("管理 API Key", "#api"))));
+  const deployment = section("部署状态", node('div', { className: 'a-card-body' }, stack(deploymentRead.element, deploymentTable, updateResult, actions(check))));
+  const api = writable ? section("API", node("div", { className: "a-card-body" }, link("管理 API Key", "#api"))) : null;
   const proxy = ctx.can("agents.read") ? settingsProxyPanel(ctx) : null;
-  const tabs = [["basics", "基础与品牌"], ["agents", "Agent 与心跳"], ["retention", "日志与保留策略"]];
-  if (proxy) tabs.push(["proxies", "代理入口"]);
+  const tabs = [
+    ["basics", "基础设置", "settings"], ["engines", "默认内核能力", "cpu"], ["agents", "节点上报", "activity"],
+    ["tasks", "任务", "clipboard"], ["retention", "日志", "terminal"], ["cleanup", "数据清理", "list"],
+    ["certificates", "证书与地址库", "shield"], ["proxies", "部署状态", "server"],
+  ];
+  if (api) tabs.push(["api", "API", "terminal"]);
   const groups = {
-    basics: [content[0], content[6], branding?.element, extra].filter(Boolean),
-    agents: [content[1], content[2], content[3]],
-    retention: [content[4], content[5]],
-    proxies: proxy ? [proxy.element] : [],
+    basics: [content[0], branding?.element].filter(Boolean), engines: [content[1]], agents: [content[2]],
+    tasks: [content[3]], retention: [content[4]], cleanup: [content[5]], certificates: [content[6]],
+    proxies: [deployment, proxy?.element].filter(Boolean), api: api ? [api] : [],
   };
   let selected = "basics", touched = false;
   const nav = panelNavigation("设置分区", tabs, id => {
@@ -180,8 +183,8 @@ export async function settingsPage(ctx) {
       for (const part of parts) part.hidden = group !== id;
     if (id === "proxies") void proxy?.load();
   }
-  const workspace = node("div", { className: "a-panel-split" }, nav.element,
-    stack(settingsRead.element, form, refreshState, branding?.element, extra, proxy?.element));
+  const workspace = node("div", { className: "a-panel-split a-settings-sections" }, nav.element,
+    stack(settingsRead.element, form, refreshState, branding?.element, deployment, api, proxy?.element));
   // Reveal invalid fields before the form's validator moves keyboard focus.
   workspace.addEventListener("invalid", event => {
     const target = Object.entries(groups).find(([,parts]) => parts.some(part => part.contains(event.target)));

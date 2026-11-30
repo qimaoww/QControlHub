@@ -28,7 +28,7 @@ func TestCoreLogsLabelFollowsAdvertisedFeature(t *testing.T) {
 func TestCoreLogsUseImmediateFiltersAndSidebarNodeScope(t *testing.T) {
 	view := frontendSources(t, "analytics/observability.js")
 	for _, required := range []string{
-		`field("节点", "agent_id"`, `field("使用用户 / 实例", "instance_id"`,
+		`resourceField("节点", "agent_id"`, `field("使用用户 / 实例", "instance_id"`,
 		`field("内核", "engine"`, `field("级别", "level"`, `field("关键词", "q"`,
 		`field("每内核上限", "limit"`, `coreLogFilterLimits.map`,
 		`controls.addEventListener("change", changed)`, `controls.elements.q.addEventListener("input"`,
@@ -42,7 +42,7 @@ func TestCoreLogsUseImmediateFiltersAndSidebarNodeScope(t *testing.T) {
 			t.Errorf("native immediate/scoped log filtering missing %q", required)
 		}
 	}
-	if strings.Count(view, `field("节点", "agent_id"`) != 1 {
+	if strings.Count(view, `resourceField("节点", "agent_id"`) != 1 {
 		t.Error("logs must expose one node selector")
 	}
 	if strings.Contains(view, `node("button", { type: "submit"`) {

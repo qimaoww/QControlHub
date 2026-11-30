@@ -33,6 +33,7 @@ const destinations = [
     ["tasks", "任务", "clipboard", "tasks.read"], ["core-logs", "日志", "terminal", "core-logs.read"],
     ["client-connections", "客户端连接", "connections", "core-logs.read"],
     ["traffic", "流量", "chart", "traffic.read"],
+    ["access-control", "访问限制", "shield", "agent-config.read"],
     ["notifications", "通知", "bell", "settings.read"],
     ["system-bbr", "TCP 调优", "tcp", "system-bbr.read"], ["ip-quality", "IP 质量", "globe-check", "agents.read"], ["network-tools", "工具", "tools", "tasks.execute"],
   ]],
@@ -48,6 +49,7 @@ const pageModules = {
   'my-quota': ['quota', 'quotaPage'], 'archive-config': ['archives', 'archivePage'], themes: ['themes', 'themePage'],
   certificates: ['certificates', 'certificatesPage'], 'ip-quality': ['ip-quality', 'ipQualityPage'], users: ['users', 'usersPage'],
   notifications: ['notifications', 'notificationsPage'], api: ['api-management', 'apiPage'],
+  'access-control': ['access-control', 'accessPoliciesPage'],
   traffic: ['traffic', 'trafficPage'], settings: ['settings', 'settingsPage'], 'substore-sync': ['substore-sync', 'substorePage'],
   'live-config': ['configs', 'liveConfigPage'], 'system-bbr': ['system-bbr', 'tcpPage'],
   'core-logs': ['core-logs', 'logsPage'], 'client-connections': ['client-connections', 'connectionsPage'], 'client-access': ['client-access', 'clientAccessPage'],
@@ -55,6 +57,7 @@ const pageModules = {
 const pageModuleName = route => pageModules[route]?.[0] || 'dashboard';
 const routeModules = createRouteModuleLoader({
  'network-tools': () => import('./network-tools.js'),
+  'access-control': () => import('./access-policies.js'),
   dashboard: () => import('./operations.js'), tasks: () => import('./operations.js'), quota: () => import('./operations.js'),
   agents: () => import('./nodes.js'), archives: () => import('./configs.js'), themes: () => import('./themes.js'),
   certificates: () => import('./certificates.js'), 'ip-quality': () => import('./ip-quality.js'), users: () => import('./users.js'),
@@ -190,7 +193,7 @@ export function startAnalytics({ app, session }) {
     showFailure(error);
   };
   function dialog(title, content, { wide = false, closeWhilePending = false, subject, subjectName, glyph, surface = "" } = {}) {
-    const active = document.activeElement;
+    const active = document.activeElement?.closest(".a-action-menu")?.returnFocus || document.activeElement;
     const closeButton = button("", () => {
       if (pending && !box.closeWhilePending) { announce("操作正在提交，请等待结果。", "warn"); return; }
       if (box.onRequestClose) void box.onRequestClose();
@@ -206,12 +209,32 @@ export function startAnalytics({ app, session }) {
     const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""} ${surface}`.trim(), "aria-labelledby": heading.id },
       node("div", { className: "a-dialog-head" }, glyph && icon(glyph), subject ? stack(heading,subject) : heading, closeButton),
       node("div", { className: "a-dialog-body" }, content));
-    if (route !== "node-settings" && content.tagName === "FORM") queueMicrotask(() => {
-      const footer = content.lastElementChild;
-      if (box.open && footer?.matches(".a-actions") && ![...footer.querySelectorAll("button")].some(b => /^(取消|关闭|返回)$/.test(b.textContent.trim()))) {
+    const workspace = document.body.dataset.page !== "node-settings";
+    function prepareActions(root) {
+      if (!workspace) return;
+      const form = root.tagName === "FORM" ? root : root.querySelector(":scope > form:only-of-type");
+      const footer = (form || root).lastElementChild;
+      if (!footer?.matches(".a-actions")) return;
+      footer.classList.add("a-dialog-footer");
+      if (form && ![...footer.querySelectorAll("button")].some(b => /^(取消|关闭|返回)$/.test(b.textContent.trim()))) {
         footer.prepend(button("取消", () => closeButton.click(), {className:"a-form-cancel"}));
       }
-    });
+    }
+    if (workspace) box.classList.add("a-workspace-dialog");
+    box.prepareActions = prepareActions;
+    // Editors can add secondary actions immediately after constructing the dialog.
+    queueMicrotask(() => { if (box.open) prepareActions(content); });
+    box.applyDialogOptions = options => {
+      if (!options) return;
+      if (options.wide !== undefined) box.classList.toggle("wide",options.wide);
+      if (options.surface) box.classList.add(...options.surface.split(/\s+/).filter(Boolean));
+      if (options.subject !== undefined || options.glyph !== undefined) {
+        subject = options.subject ?? subject;
+        subjectName = options.subjectName ?? subjectName;
+        glyph = options.glyph ?? glyph;
+        box.querySelector(".a-dialog-head").replaceChildren(...[glyph && icon(glyph),subject ? stack(heading,subject) : heading,closeButton].filter(Boolean));
+      }
+    };
     if (box.classList.contains('a-node-sheet')) {
       // Scroll a normal block. Chromium can position a fieldset's last control
       // under the footer when its anonymous content box is the scroll owner.
@@ -238,20 +261,27 @@ export function startAnalytics({ app, session }) {
   }
   async function confirm(message, label = "确认", options) {
     return new Promise(resolve => {
-      const inWorkspace = route !== "node-settings";
+      const inWorkspace = document.body.dataset.page !== "node-settings";
       const danger = options?.tone === "danger";
       const facts = [...(options?.facts || [])];
-      if (inWorkspace && options?.subject && !facts.some(([key]) => key === "目标节点")) facts.unshift(["目标节点", options.subject]);
+      let mirror;
+      if (inWorkspace && options?.subject && !facts.some(([key]) => key === "目标节点")) {
+        const copy = options.subject.cloneNode(true);
+        facts.unshift(["目标节点",copy]);
+        mirror = new MutationObserver(() => copy.replaceChildren(...[...options.subject.childNodes].map(child => child.cloneNode(true))));
+        mirror.observe(options.subject,{childList:true,subtree:true,attributes:true,characterData:true});
+      }
       const body = message instanceof Node ? message : node("p", {}, message);
-      const details = inWorkspace && (facts.length || danger && typeof message === "string")
+      const details = inWorkspace && (facts.length || danger)
         ? node("dl", {className:"a-confirm-facts"}, [...facts, ["影响说明",body]].map(([key,value]) =>
           node("div", {}, node("dt", {}, key), node("dd", {}, value))))
         : body;
       const box = dialog(options?.title || label, stack(details, actions(
         button("取消", () => box.close(), { autofocus: true }),
         button(label, () => { resolve(true); box.close(); }, { tone: options?.tone || "primary" }),
-      )), inWorkspace ? {...options, subject:facts.length ? null : options?.subject,
-        glyph:danger ? "shield" : options?.glyph, surface:[options?.surface,"a-workspace-confirm",danger && "a-danger-confirm"].filter(Boolean).join(" ")} : options);
+      )), inWorkspace ? {...options, subject:options?.subject,
+        glyph:danger ? "shield" : options?.glyph, surface:[options?.surface,"a-workspace-confirm",danger && "a-confirm-sheet a-danger-confirm"].filter(Boolean).join(" ")} : options);
+      if (mirror) box.addEventListener("close", () => mirror.disconnect(), { once:true });
       box.addEventListener("close", () => resolve(false), { once: true });
     });
   }
@@ -276,7 +306,7 @@ export function startAnalytics({ app, session }) {
   }
   function showFieldError(control, message) {
     const field = control.closest?.(".a-field");
-    if (!field || !control.id || route === "node-settings" || control.hasAttribute("aria-errormessage") && !field.querySelector(".a-field-error")) return false;
+    if (!field || !control.id || document.body.dataset.page === "node-settings" || control.hasAttribute("aria-errormessage") && !field.querySelector(".a-field-error")) return false;
     let error = field.querySelector(".a-field-error");
     if (!error) {
       error = node("span", {id:control.id+"-error", className:"a-field-error", role:"alert"});
@@ -348,11 +378,11 @@ export function startAnalytics({ app, session }) {
       node("a", { className: "a-brand", href: "#dashboard" }, bindSiteLogo(node("span", { className: "a-mark" }, icon("brand"))), "QControlHub"),
       mobile && button("", () => drawer.close(), { glyph: "close", title: "关闭导航", className: "a-icon-button a-drawer-close" }),
       node("nav", { "aria-label": "主导航" }, destinations.map(([group, entries]) => {
-        const allowed = entries.filter(([id, , , permission]) => id === "themes" || can(permission));
+        const allowed = entries.filter(([id, , , permission]) => id === "themes" || can(permission) || id === "archive-config" && can("templates.read"));
         if (!allowed.length) return null;
         return node("div", { className: "a-nav-group" }, node("p", { className: "a-nav-label" }, group),
           allowed.map(([id, title, glyph]) => node("a", {
-            className: "a-nav-link", href: `#${id}`, "aria-current": route === id ? "page" : null,
+            className: "a-nav-link", href: id === "archive-config" && !can("configs.read") ? "#templates" : `#${id}`, "aria-current": route === id ? "page" : null,
             onclick: () => drawer?.close(),
           }, icon(glyph), title)));
       })),
@@ -398,7 +428,7 @@ export function startAnalytics({ app, session }) {
     }
     shellTitle.textContent = title;
     layout.querySelectorAll('.a-nav-link').forEach(link => {
-      if (link.hash === `#${route}`) link.setAttribute("aria-current", "page");
+      if (routeForHash(link.hash) === route) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     });
     pageActions.replaceChildren();
@@ -487,7 +517,7 @@ export function startAnalytics({ app, session }) {
   }
   function focusTargetControl(name) {
     const select = main.querySelector(`.a-target-form select[name="${CSS.escape(name)}"]`);
-    const choice = select?.closest(".a-field")?.querySelector('[data-choice][aria-pressed=true]');
+    const choice = select?.closest(".a-field")?.querySelector('.a-resource-trigger,[data-choice][aria-pressed=true]');
     (choice || select)?.focus({preventScroll:true});
   }
   async function render({ targetControl = "" } = {}) {
@@ -499,12 +529,12 @@ export function startAnalytics({ app, session }) {
     const previousRoute = route;
     route = routeForHash(location.hash);
     if (route === "dashboard" && !can("overview.read")) route = "my-quota";
-    if (["agents", "agent-config", "access-control"].includes(route)) route = "live-config";
-    document.body.dataset.page = route;
+    if (["agents", "agent-config"].includes(route)) route = "live-config";
+    const instanceRoute = route === 'node-settings' && new URLSearchParams(location.hash.split('?')[1]).has('instance');
+    document.body.dataset.page = instanceRoute ? 'shared-instance' : route;
     const entry = destinations.flatMap(([, entries]) => entries).find(([id]) => id === route);
     const title = entry?.[1] || "控制台";
     shell(title);
-    const instanceRoute = route === 'node-settings' && new URLSearchParams(location.hash.split('?')[1]).has('instance');
     if (instanceRoute) shellTitle.replaceChildren(node('a', {href:'#node-settings'},title), icon('chevron'), '本人共享实例');
     refreshButton.hidden = false; refreshButton.disabled = false;
     document.title = `${instanceRoute ? "本人共享实例" : title} · QControlHub`;
@@ -543,7 +573,8 @@ export function startAnalytics({ app, session }) {
       if (typeof value === 'boolean') { layout.classList.toggle('a-collapsed', value); navigationToggle?.setAttribute('aria-expanded', String(!matchMedia('(max-width: 56rem)').matches && !value)); }
     });
     try {
-      if (entry && route !== "themes" && !can(entry[3])) { stage.replaceChildren(notice("没有访问此页面的权限。")); return; }
+      const permission = route === "archive-config" && location.hash.split("?")[0] === "#templates" ? "templates.read" : entry?.[3];
+      if (entry && route !== "themes" && !can(permission)) { stage.replaceChildren(notice("没有访问此页面的权限。")); return; }
       const descriptor = pageModules[route];
       if (!descriptor) {
         stage.replaceChildren(notice("页面不存在。"));

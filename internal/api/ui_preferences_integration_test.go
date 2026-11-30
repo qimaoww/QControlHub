@@ -39,16 +39,19 @@ func TestAccountUIPreferences(t *testing.T) {
 		t.Fatalf("default: %+v", p)
 	}
 	initial := map[string]map[string]any{
-		"logs":          {"q": "search", "automatic": false},
-		"traffic":       {"scope": "all"},
-		"live-config":   {"agent": "agt_0123456789abcdef"},
-		"tasks":         {"action": "network-diagnostic"},
-		"ip-quality":    {"mask_ip": true},
-		"api":           {"status": "revoked"},
-		"settings":      {"tab": "proxies"},
-		"themes":        {"motion": false},
-		"users":         {"role": "admin"},
-		"client-access": {"format": "sing-box"},
+		"logs":           {"q": "search", "automatic": false},
+		"traffic":        {"scope": "all"},
+		"live-config":    {"agent": "agt_0123456789abcdef"},
+		"tasks":          {"action": "network-diagnostic"},
+		"ip-quality":     {"mask_ip": true, "family": "6"},
+		"access-control": {"agent": "agt_0123456789abcdef", "search": "node", "scope": "source"},
+		"notifications":  {"tab": "templates"},
+		"certificates":   {"tab": "orders"},
+		"api":            {"status": "revoked"},
+		"settings":       {"tab": "engines"},
+		"themes":         {"motion": false},
+		"users":          {"role": "admin"},
+		"client-access":  {"format": "sing-box"},
 	}
 	p := patch(alice, initial, 0, 200)
 	if p.Revision != 1 || string(p.Values["logs"]["automatic"]) != "false" || string(p.Values["tasks"]["action"]) != `"network-diagnostic"` {
@@ -90,6 +93,11 @@ func TestAccountUIPreferences(t *testing.T) {
 		map[string]any{"connections": map[string]any{"date": ""}},
 		map[string]any{"connections": map[string]any{"client_ip": "invalid"}},
 		map[string]any{"connections": map[string]any{"country_code": "ZZ"}},
+		map[string]any{"settings": map[string]any{"tab": "unknown"}},
+		map[string]any{"notifications": map[string]any{"tab": "unknown"}},
+		map[string]any{"certificates": map[string]any{"tab": "unknown"}},
+		map[string]any{"ip-quality": map[string]any{"family": "5"}},
+		map[string]any{"access-control": map[string]any{"scope": "unknown"}},
 		map[string]any{"unknown": map[string]any{"search": "test"}},
 		map[string]any{},
 	} {

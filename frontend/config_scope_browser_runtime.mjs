@@ -141,7 +141,7 @@ async function subStoreFixture(manage = true) {
     if (path === "/substore-sync/run") {const target=targets.find(item=>item.id===input.target_id);target.last_synced_at="2026-11-06T00:00:00Z";return {node_count:(selections.get(target.id)||[]).reduce((n,p)=>n+(p.address_mode==="both"?2:1),0)};}
     if (path === "/agents/alpha/region") return { country_code: "SG" };
     if (path === "/agents/charlie/region") return { country_code: "US" };
-    if (path === "/substore-sync/remote-targets") return [];
+    if (path === "/substore-sync/remote-targets") return [{subscription_name:"Alice URL", node_count:2, imported:true}, {subscription_name:"Remote group", node_count:3, imported:false}];
     if (path === "/substore-sync/selections") {
       if(test.selectionGate)await test.selectionGate;
       if(test.selectionFailure)throw Object.assign(new Error("同步选择保存暂不可用"),{status:503});
@@ -267,8 +267,13 @@ export async function testSubStoreScopeRuntime(preview = false) {
   button("取消",document.querySelector('dialog[open]')).click();await settled();
   assert(fixture.calls.length===unlinkCalls&&target().value==="url-group","cancelling unlink changed the association");
   button("关联远端现有组").click();await settled();
-  const remote=document.querySelector('dialog[open] [name="subscription_name"]');
-  assert(remote&&remote.required&&button("更换关联组",document.querySelector('dialog[open]')),"existing remote group selector missing");
+  const remoteOption = 'dialog[open] input[name="subscription_name"][value="Remote group"]';
+  await waitFor(()=>document.querySelector(remoteOption),"remote group radio missing");
+  const remote=document.querySelector(remoteOption);
+  const remoteForm=remote.form;
+  assert(remote.required && button("更换关联组",remoteForm),"existing remote group selector missing");
+  remote.click();
+  assert(remote.checked && new FormData(remoteForm).get("subscription_name")==="Remote group","remote group selection did not reach the form");
   document.querySelector('dialog[open]').close();
   let form=await openSettings();
   assert(form.elements.sync_format.value==="url","URL format was not restored");

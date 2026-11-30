@@ -1,6 +1,6 @@
 import { readableConfigSource } from '../modules/code-format.js';
 import { startAnalytics } from "../analytics/app.js";
-import { assert, delay, waitFor } from "./assertions.mjs";
+import { rowAction, assert, delay, waitFor } from "./assertions.mjs";
 
 export async function testEditedRetryDialog(preview = false) {
   const nativeFetch = globalThis.fetch;
@@ -41,7 +41,8 @@ export async function testEditedRetryDialog(preview = false) {
   };
   const styles = Object.assign(document.createElement("link"), {rel:"stylesheet",href:"/assets/analytics/theme.css"});
   const loaded = new Promise((resolve,reject)=>{styles.onload=resolve;styles.onerror=reject;});document.head.append(styles);await loaded;
-  const button = (label,scope=document)=>[...scope.querySelectorAll("button")].find(control=>control.textContent===label);
+  const button = (label,scope=document) => [...scope.querySelectorAll('button')].find(control=>control.textContent===label) ||
+    (scope === document ? rowAction(document.querySelector('[aria-label="任务"] tbody tr'),label) : undefined);
   const box = title=>[...document.querySelectorAll("dialog[open]")].find(dialog=>dialog.querySelector("h2")?.textContent===title);
   const settled = async()=>{await waitFor(()=>!document.querySelector('#retry-test[aria-busy="true"]'),"retry stayed pending");await delay(15);};
   const mount = async(permissions=["tasks.read","tasks.execute","configs.write"])=>{

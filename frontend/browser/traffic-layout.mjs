@@ -43,7 +43,9 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
     button('统计详情').click();
     let detailDialog = await waitFor(() => active(), 'statistics dialog missing');
     assert.ok(!detailDialog.querySelector('h2').textContent.includes(':8443'), 'standalone port retains colon');
-    const diagnostic = detailDialog.querySelector('details');
+    const stats = detailDialog.querySelector('.a-disclosure');
+    stats.querySelector('summary').click();
+    const diagnostic = stats.querySelector('details');
     assert.ok(!diagnostic.open, 'diagnostics must start collapsed');
     diagnostic.querySelector('summary').click();
     assert.ok(diagnostic.open && diagnostic.textContent.includes('single-protocol'), 'original diagnostic inaccessible');
@@ -311,7 +313,12 @@ async function fitDialog(dialog) {
   assert.ok(dialog.scrollWidth<=dialog.clientWidth+1,'quota dialog overflows horizontally');
   const bounds=dialog.getBoundingClientRect();
   assert.ok(bounds.top>=-1&&bounds.bottom<=innerHeight+1,'quota dialog outside viewport');
+  for(const select of dialog.querySelectorAll('select[hidden]')) {
+    const trigger = select.nextElementSibling;
+    assert.ok(trigger?.matches('button.a-resource-trigger') && trigger.checkVisibility(), 'quota node selector missing its visible control');
+  }
   for(const control of dialog.querySelectorAll('input,select,button')) {
+    if (control.closest('select[hidden]')) continue;
     control.scrollIntoView({block:'nearest'});
     const box=control.getBoundingClientRect();
     assert.ok(box.left>=bounds.left-1&&box.right<=bounds.right+1&&box.top>=0&&box.bottom<=innerHeight+1,'quota control unreachable');

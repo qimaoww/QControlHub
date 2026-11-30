@@ -125,14 +125,15 @@ try {
   await open(a);
   assert.equal(await evaluate(a,"document.querySelectorAll('.cert-summary').length"),0);
   assert.equal(await evaluate(a,"document.querySelectorAll('.cert-card,.context-steps').length"),0);
-  await click(a,"[data-certificate-accounts-open]");await wait(a,"!!document.querySelector('[data-certificate-new-dns]')");await click(a,"[data-certificate-new-dns]");await wait(a,"!!document.querySelector('[data-certificate-account]')");
+  await click(a,'[data-panel-tab="accounts"]');await click(a,"[data-certificate-accounts-open]");await wait(a,"!!document.querySelector('[data-certificate-new-dns]')");await click(a,"[data-certificate-new-dns]");await wait(a,"!!document.querySelector('[data-certificate-account]')");
   assert.equal(await evaluate(a,"!!document.querySelector('[name=zone]')"),false);
   await screenshot(a,'dns-account-form');
   await set(a,'[name=name]','Alice DNS');await set(a,'[name=token]','local-browser-fixture-token');
   await evaluate(a,"document.querySelector('[data-certificate-account]').requestSubmit()");
   await wait(a,"!!document.querySelector('[data-certificate-new-dns]') && !document.querySelector('[data-certificate-account],[aria-busy=true]')");
   const cloudflare=(await api(a,alice,'GET','/certificate-accounts'))[0];
-  await evaluate(a,"[...document.querySelectorAll('dialog[open]:last-of-type button')].find(b=>b.textContent==='更新凭据').click()");
+  await click(a, 'dialog[data-certificate-accounts] tbody tr .a-row-more');
+  await evaluate(a,"[...document.querySelectorAll('[role=menuitem]')].find(b=>b.textContent==='更新凭据').click()");
   await wait(a,"!!document.querySelector('[data-certificate-account]')");
   assert.equal(await evaluate(a,"!!document.querySelector('[name=zone]')"),false);
   await set(a,'[name=token]','rotated-browser-fixture');
@@ -152,7 +153,7 @@ try {
   }
   assert.equal((await api(a,alice,'GET','/certificate-accounts')).length,3);
   assert.deepEqual(await api(b,bob,'GET','/certificate-accounts'),[]);
-  await click(a,'dialog[open]:last-of-type [aria-label=关闭]');await click(a,'[data-certificate-create=self-signed]');await wait(a,"!!document.querySelector('[name=days]')");
+  await click(a,'dialog[open]:last-of-type [aria-label=关闭]');await click(a,'[data-panel-tab=list]');await click(a,'[data-certificate-create=self-signed]');await wait(a,"!!document.querySelector('[name=days]')");
   await set(a,'[name=name]','边缘入口证书');await set(a,'[name=domains]','edge.example.test');await evaluate(a,"document.querySelector('[data-certificate-form]').requestSubmit()");
   await wait(a,"!!document.querySelector('[data-certificate-grant-open]')");
   const cert=(await api(a,alice,'GET','/certificates')).items[0];assert.equal(cert.version,1);assert.equal(cert.owner_id,alice.user_id);
@@ -305,7 +306,7 @@ try {
     const gate=new Promise(resolve=>{window.__certRelease=resolve});
     window.fetch=async(...args)=>{const response=await original(...args);if(String(args[0]).endsWith('/certificate-http-nodes')){window.__certBlocked=true;await gate}return response};
   })()`);
-  await click(c,'[data-certificate-create=acme]');await wait(c,'window.__certBlocked && !!document.querySelector("dialog.a-dialog[open]")');
+  await click(c,'[data-certificate-create=acme]');await click(c,'[data-choice=http]');await wait(c,'window.__certBlocked && !!document.querySelector("dialog.a-dialog[open]")');
   for(const type of ['keyDown','keyUp'])await call('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27},c);
   await wait(c,"!document.querySelector('dialog.a-dialog[open]:last-of-type')");
   await evaluate(c,'window.__certRestoreFetch();window.__certRelease()');await delay(500);
@@ -335,8 +336,11 @@ try {
   await api(b,bob,'GET','/certificates/'+nativeCert.id,undefined,404);
   await api(b,bob,'PUT','/certificate-managed-sources/'+fixture.owner_source,{action:'enroll'},404);
   assert.deepEqual(await api(a,alice,'GET','/agents/'+fixture.native+'/configs/mihomo'),nativeBefore);
-  await openSources();await wait(a,"!!document.querySelector("+JSON.stringify('[data-certificate-detail="'+nativeCert.id+'"]')+")");
-  await click(a,'[data-certificate-detail="'+nativeCert.id+'"]');await wait(a,"document.querySelector('dialog.a-dialog[open]:last-of-type')?.textContent.includes('原有方式续期')");
+  await openSources();
+  const sourceRow = 'dialog[data-certificate-sources] tr[data-refresh-key="'+fixture.owner_source+'"]';
+  await wait(a,"!!document.querySelector("+JSON.stringify(sourceRow+' .a-row-more')+")");
+  await click(a,sourceRow+' .a-row-more');
+  await click(a,'[role=menuitem][data-certificate-detail="'+nativeCert.id+'"]');await wait(a,"document.querySelector('dialog.a-dialog[open]:last-of-type')?.textContent.includes('原有方式续期')");
   assert.equal(await evaluate(a,"document.querySelector('dialog.a-dialog[open]:last-of-type').textContent.includes('Caddy 自动续期')"),false);
   await screenshot(a,'node-certificate-detail');
   await openSources();
@@ -373,7 +377,7 @@ try {
   const switched=await login(a,'bob');await open(a);
   assert.equal(await evaluate(a,"document.querySelector('[name=search]').value"),'');
   await wait(a,`!!document.querySelector('[data-certificate-detail="${cert.id}"]')`);
-  await click(a,'[data-certificate-accounts-open]');await wait(a,"!!document.querySelector('[data-certificate-new-dns]')");
+  await click(a,'[data-panel-tab="accounts"]');await click(a,'[data-certificate-accounts-open]');await wait(a,"!!document.querySelector('[data-certificate-new-dns]')");
   assert.equal(await evaluate(a,"document.querySelector('dialog.a-dialog[open]:last-of-type').textContent.includes('Alice DNS')"),false);
   assert.deepEqual(await api(a,switched,'GET','/certificate-accounts'),[]);
   record(`${mode}: same-browser logout/login clears private filters, dialogs and credential-account state`);

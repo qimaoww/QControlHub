@@ -1,6 +1,8 @@
 import { createServiceActionGuard } from '../modules/agent-service-state.js';
 import { coreInstallBlockReason } from '../modules/core-install-state.js';
 import { sharedConfigPresentation, sharedInstancePresentation } from '../modules/shared-instance-model.js';
+import { sharedAddresses } from './shared-addresses.js';
+import { sharedInstanceLogs, sharedInboundRows, sharedInboundTable } from './shared-instance-view.js';
 import { sharedPortsLabel } from '../modules/user-model.js';
 import { compactDate } from './appearance.js';
 import { nodeName } from './node-region.js';
@@ -20,6 +22,7 @@ export function sharedInstancePage(ctx, id) {
     busy = new Set();
   let current = null,
     owner = null;
+  const logs = ctx.can('core-logs.read') ? sharedInstanceLogs(ctx, id, () => current) : null;
   const engines = (agent) => list(agent.capabilities);
   const scope = (a, e) => JSON.stringify([a.id, a.shared_allocation.id, e, a.runtime?.[e]?.instance?.id]);
   const grantURL = (grant) => grant.id ? '#my-quota?share=' + pathID(grant.id) : '#my-quota';
@@ -27,28 +30,24 @@ export function sharedInstancePage(ctx, id) {
   function fact(title, value) {
     return node('div',{className:'nm-grant-fact'},muted(title), node('strong', {}, value));
   }
-  function allocation(grant) {
-    const used = grant.used_bytes ?? 0,
-      limit = grant.limit_bytes;
-    return section(
-      '本人授权',
-      node(
-        'div',
-        { className: 'a-card-body a-stack' },
-        muted('已用流量'),
-        node(
-          'p',
-          { className: 'a-quota-value' },
-          node('strong', {}, bytes(used)),
-          muted(' / ' + (limit ? bytes(limit) : '不限量')),
-        ),
-        limit > 0 &&
-          node('progress', { value: Math.min(limit, used), max: limit, 'aria-label': '共享流量用量' }),
-        fact('本人端口', sharedPortsLabel(grant.ports)),
-        fact('托管入口', proxyIngressLabel(grant)),
-        detail(),
-      ),
-    );
+  function allocation(agent) {
+    const grant = agent.shared_allocation, used = grant.used_bytes, limit = grant.limit_bytes;
+    const percentage = limit > 0 && Number.isFinite(used) ? Math.round(used / limit * 1000) / 10 : null;
+    const singleEngine = engines(agent).length === 1 ? engines(agent)[0] : null;
+    const state = singleEngine && sharedInstancePresentation(agent,singleEngine);
+    return node('header', {className:'a-card a-shared-instance-overview'},
+      node('div', {className:'a-card-head'}, actions(node('h2', {}, nodeName(ctx,agent), ' · 共享实例'),
+        state && badge(state.label + ' · ' + singleEngine, state.tone)),
+        singleEngine ? engineControls(agent,singleEngine) : detail()),
+      node('div', {className:'a-card-body a-instance-facts'},
+        sharedAddresses(agent),
+        node('div', {className:'a-stack'}, fact('本人端口', sharedPortsLabel(grant.ports)),
+          fact('托管入口', proxyIngressLabel(grant)),
+          fact('所有者', grant.owner_username || (owner && owner.grant === grant.id && owner.name) || '—'),
+          singleEngine && detail()),
+        node('div', {className:'a-stack'}, muted('已用 / 总额度'),
+          node('strong', {}, (Number.isFinite(used) ? bytes(used) : '—') + ' / ' + (limit ? bytes(limit) : '不限量') + (percentage == null ? '' : `（${percentage}%）`)),
+          percentage != null && node('progress', {value:Math.min(used,limit), max:limit, 'aria-label':'共享流量用量'}))));
   }
   function isBlocked(agent, engine, action) {
     if (!engines(agent).includes(engine)) return true;
@@ -106,11 +105,8 @@ export function sharedInstancePage(ctx, id) {
       if (ctx.current()) await read.load();
     }
   }
-  function engineCard(agent, engine) {
-    const runtime = agent.runtime?.[engine] || {},
-      instance = runtime.instance;
-    const state = sharedInstancePresentation(agent, engine),
-      config = sharedConfigPresentation(agent, engine);
+  function engineControls(agent, engine) {
+    const runtime = agent.runtime?.[engine] || {};
     const operateButton = (action) =>
       button(
         action === 'install' ? '准备内核' : action === 'status' ? '查询状态' : actionName(action),
@@ -120,10 +116,19 @@ export function sharedInstancePage(ctx, id) {
     const edit =
       ctx.can('agent-config.read') &&
       link(
-        ctx.can('agent-config.write') ? '编辑配置' : '查看配置',
+        '实时配置',
         `#live-config?agent=${pathID(agent.id)}&engine=${pathID(engine)}`,
         'primary',
       );
+    return node('div', {className:'a-instance-controls'}, actions(edit,
+      runtime.installed === false ? operateButton('install') : operateButton('status')),
+      runtime.installed !== false && actions(...['start','stop','restart'].map(operateButton)));
+  }
+  function engineCard(agent, engine) {
+    const runtime = agent.runtime?.[engine] || {},
+      instance = runtime.instance;
+    const state = sharedInstancePresentation(agent, engine),
+      config = sharedConfigPresentation(agent, engine);
     const record = saves.get(engine);
     const card = section(
       actions(icon('cpu'), engine),
@@ -157,14 +162,10 @@ export function sharedInstancePage(ctx, id) {
           ),
         runtime.installed !== false &&
           notice(state.reason || state.version, config.tone === 'pending' ? 'warn' : ''),
-        node(
-          'div',
-          { className: 'a-instance-controls' },
-          actions(edit, runtime.installed === false ? operateButton('install') : operateButton('status')),
-          runtime.installed !== false && actions(...['start', 'stop', 'restart'].map(operateButton)),
-        ),
+        ctx.can('agent-config.read') && sharedInboundTable(ctx, agent, engine, record),
+        engines(agent).length > 1 && engineControls(agent, engine),
       ),
-      badge(state.label, state.tone),
+      engines(agent).length > 1 && badge(state.label, state.tone),
     );
     card.dataset.refreshKey = engine;
     return card;
@@ -176,35 +177,8 @@ export function sharedInstancePage(ctx, id) {
       cores = engines(a);
     const recent = cores.map((engine) => a.runtime?.[engine]?.instance?.operation).filter(Boolean);
     const result = stack(
-      node(
-        'header',
-        { className: 'a-instance-head' },
-        node('h1', {}, nodeName(ctx, a)),
-        actions(
-          muted('本人共享实例'),
-          muted('所有者 · ' + (g.owner_username || (owner && owner.grant === g.id && owner.name) || '—')),
-        ),
-      ),
-      node(
-        'div',
-        { className: 'a-instance-layout' },
-        node(
-          'div',
-          { className: 'a-stack a-instance-engines' },
-          cores.length ? cores.map((engine) => engineCard(a, engine)) : notice('暂无可用内核'),
-        ),
-        allocation(g),
-        node(
-          'a',
-          { className: 'a-grant-strip', href: grantURL(g) },
-          fact('本人端口', sharedPortsLabel(g.ports)),
-          fact(
-            '已用 / 总额度',
-            bytes(g.used_bytes ?? 0) + ' / ' + (g.limit_bytes ? bytes(g.limit_bytes) : '不限量'),
-          ),
-          icon('chevron'),
-        ),
-      ),
+      node('div', {className:'a-instance-layout a-instance-workspace'}, allocation(a),
+        node('div', {className:'a-stack a-instance-engines'}, cores.length ? cores.map(engine => engineCard(a,engine)) : notice('暂无可用内核'))),
       recent.length > 0 &&
         section(
           '最近操作',
@@ -244,8 +218,8 @@ export function sharedInstancePage(ctx, id) {
     await Promise.all(
       engines(agent).map(async (engine) => {
         const inst = agent.runtime?.[engine]?.instance;
-        const key = JSON.stringify([scope(agent, engine), inst?.saved_config_id, inst?.saved_version]);
-        if (saves.get(engine)?.key === key) return;
+        const key = JSON.stringify([scope(agent, engine), agent.shared_allocation.revision, inst?.saved_config_id, inst?.saved_version]);
+        if (saves.get(engine)?.key === key && !saves.get(engine)?.error) return;
         const slot = { key };
         saves.set(engine, slot);
         try {
@@ -253,13 +227,14 @@ export function sharedInstancePage(ctx, id) {
           if (
             !ctx.current() ||
             saves.get(engine) !== slot ||
-            w.agent?.shared_allocation?.id !== agent.shared_allocation.id
+            current?.shared_allocation.id !== agent.shared_allocation.id || !engines(current).includes(engine) ||
+            w.agent?.id !== agent.id || w.agent?.can_manage !== false || w.agent?.shared_allocation?.id !== agent.shared_allocation.id
           )
             return;
-          Object.assign(slot, { verified: true, at: w.config?.updated_at, hasConfig: !!w.config });
+          Object.assign(slot, { verified: true, at: w.config?.updated_at, hasConfig: !!w.config, inbounds:sharedInboundRows(w) });
           draw();
-        } catch {
-          if (saves.get(engine) === slot) saves.delete(engine);
+        } catch (error) {
+          if (ctx.current() && saves.get(engine) === slot && error.name !== 'AbortError') { slot.error = error.message; draw(); }
         }
       }),
     );
@@ -269,16 +244,21 @@ export function sharedInstancePage(ctx, id) {
     '本人共享实例',
     loadAgent,
     (agent) => {
-      if (current?.shared_allocation.id !== agent.shared_allocation.id) saves.clear();
+      if (current?.shared_allocation.id !== agent.shared_allocation.id || current?.shared_allocation.revision !== agent.shared_allocation.revision ||
+          engines(agent).join() !== (current ? engines(current).join() : '')) {
+        saves.clear(); logs?.reset();
+      }
       current = agent;
       draw();
       void readOwner(agent.shared_allocation);
       void savedTimes(agent);
+      if (logs) { logs.element.hidden = !agent.shared_allocation.id; void logs.load(); }
     },
     {
       clear() {
         current = null;
         owner = null;
+        if (logs) { logs.reset(); logs.element.hidden = true; }
         saves.clear();
         host.replaceChildren();
       },
@@ -286,6 +266,7 @@ export function sharedInstancePage(ctx, id) {
     },
   );
   page.prepend(read.element);
+  if (logs) { logs.element.hidden = true; page.append(logs.element); }
   void read.load();
   ctx.onRefresh(read.load);
   poll(ctx, read.load, 5000);

@@ -108,7 +108,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     if(limited){
       for(const path of ["/agents","/tasks","/traffic-usage","/settings","/preferences/node-order"])assert(reads(path)===0,`overview-only user requested ${path}`);
       assert(!nodes()&&!activity()&&!traffic(),"inaccessible shortcuts exposed");
-      await waitFor(()=>document.querySelector(".a-main").textContent.includes("共 4 个节点"),"overview-only user lost allowed summary");
+      await waitFor(()=>document.querySelector('[data-refresh-key="在线节点"] .a-stat-total')?.textContent.trim() === "/ 4","overview-only user lost allowed summary");
     }else assert(traffic(),"readonly user lost own traffic");
     return;
   }

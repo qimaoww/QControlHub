@@ -8,7 +8,7 @@ import (
 func TestClientAccessUsesOneScopedNodeFilter(t *testing.T) {
 	content := frontendSources(t, "analytics/client-access.js", "modules/client-access-model.js")
 	for _, required := range []string{
-		`const agentFilter = field('节点', 'agent', ''`,
+		`const agentFilter = resourceField('节点', 'agent', ''`,
 		`const search = field('搜索接入配置'`, `normalizeClientAccessFilters`, `groupClientAccessEntries(entries, agents)`,
 		`orderNodesBySavedOrder(list(value), ordering.ids())`, `filterClientAccessEntries`,
 		`agentFilter.querySelector('select').value`,
@@ -37,7 +37,7 @@ func TestClientAccessUsesOneScopedNodeFilter(t *testing.T) {
 	if !strings.Contains(navigation, `["substore-sync", "订阅同步"`) {
 		t.Error("client users must retain the subscription sync navigation entry")
 	}
-	if strings.Count(content, `field('节点', 'agent'`) != 1 {
+	if strings.Count(content, `resourceField('节点', 'agent'`) != 1 {
 		t.Error("client access needs one node filter")
 	}
 	css := string(mustReadFrontendFile(t, "analytics/theme.css"))
@@ -62,7 +62,7 @@ func TestSubStoreSyncUsesCompactPanelPatterns(t *testing.T) {
 		`/substore-sync/targets/${pathID(target.id)}/remote`, `"/substore-sync/targets/import"`,
 		`field("同步模式", "sync_mode"`, `"incremental"`, `"managed"`, `增量更新`, `完全托管`,
 		`field("同步组名称", "display_name"`, `field("同步格式", "sync_format"`, `rename_remote`,
-		`field("搜索节点", "search"`, `field("节点", "agent"`, `subStoreAddressChoices(profile)`,
+		`field("搜索节点", "search"`, `resourceField('节点', 'agent'`, `subStoreAddressChoices(profile)`,
 		`writable && target && !blocked && profile.selected`, `filterSubStoreProfiles`,
 		`移除面板中的同步关系？Sub-Store 远端组会保留。`, `label: "同步节点"`,
 	} {

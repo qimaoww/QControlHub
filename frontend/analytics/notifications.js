@@ -23,10 +23,17 @@ export function createNotifications(scope) {
     const previous=[...entries.keys()].find(card=>card.dataset.message===String(message)&&card.dataset.tone===tone);
     if(previous)dismiss(previous);
     while(entries.size>=2)dismiss(entries.keys().next().value);
-    const card=node('div',{className:`a-notice a-toast ${tone}`,role:tone==='error'?'alert':'status','data-tone':tone,'data-message':String(message)},
+    const card=node('div',{className:`a-notice a-toast ${tone}`,role:tone==='error'?'alert':'status','data-tone':tone,'data-message':String(message),'aria-atomic':'true'},
       node('span',{className:'a-toast-message'},message));
     if(onDetails)card.querySelector('.a-toast-message').append(node('br'),button('查看详情',onDetails));
     card.append(button('',()=>dismiss(card,true),{glyph:'close',title:'关闭通知','aria-label':'关闭通知',className:'a-icon-button a-toast-close'}));
+    card.addEventListener('keydown',event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault(); event.stopPropagation();
+      const owner = region.closest('dialog');
+      dismiss(card,true);
+      owner?.querySelector('.a-dialog-head [aria-label="关闭"]')?.focus({preventScroll:true});
+    });
     const entry={timer:null};entries.set(card,entry);region.append(card);position();
     const arm=()=>{
       scope.clearTimer(entry.timer);

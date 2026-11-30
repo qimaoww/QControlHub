@@ -1,3 +1,4 @@
+import { resourceField } from './resource-picker.js';
 import { tcpBatch } from './tcp-batch.js';
 import { pageSizePreference, recordPages } from './page-size.js';
 import { readRegion, loadingTable } from "./loading.js";
@@ -245,7 +246,7 @@ export async function tcpPage(ctx) {
     submit:(id,settings,baseline) => submit(id,'configure-tcp',settings,baseline),
     detail:(task,agent) => taskDetail(ctx,task.id,{targetAgent:agent}),
   }), {disabled:true});
-  const filter = field('节点', 'agent_id', '', {options:[['','全部节点']]});
+  const filter = resourceField('节点', 'agent_id', '', {options:[['','全部节点']]});
   const picker = filter.querySelector('select');
   picker.addEventListener('change', () => { selectedID = picker.value; ctx.preferences?.patch('tcp', {agent:selectedID}); paging.setPage(1); draw(); });
   function draw() {
@@ -267,12 +268,13 @@ export async function tcpPage(ctx) {
     const rows = ordered.map(agent => {
       const current = systemBBRState(agent), metrics = agent.metrics?.bbr || {};
       const task = latest.get(agent.id);
+      const hasDraft = Object.keys(drafts.get(agent.id) || {}).length > 0;
       const drift = metrics.persistence === 'managed' && Object.entries(metrics.configured_parameters || {}).some(([key, value]) => String(metrics.parameters?.[key] || '').trim().replace(/\s+/g, ' ') !== value);
-      const row = [stack(nodeName(ctx, agent), muted([metrics.kernel_release, agent.os, agent.arch].filter(Boolean).join(' · '))), stack(actions(badge(current.text, current.tone)), metrics.error && muted('部分参数读取失败'), muted(date(metrics.collected_at))), metrics.congestion_control || '—', metrics.default_qdisc || '—', stack(actions(badge(metrics.persistence === 'managed' ? `托管 ${Object.keys(metrics.configured_parameters || {}).length} 项` : metrics.persistence === 'error' ? '配置冲突' : '未托管')), drift && notice('当前生效参数与已保存配置不一致')),
+      const row = [stack(nodeName(ctx, agent), muted([metrics.kernel_release, agent.os, agent.arch].filter(Boolean).join(' · '))), stack(actions(badge(current.text, current.tone)), metrics.error && muted('部分参数读取失败'), muted(date(metrics.collected_at))), metrics.congestion_control || '—', metrics.default_qdisc || '—', stack(actions(badge(metrics.persistence === 'managed' ? `托管 ${Object.keys(metrics.configured_parameters || {}).length} 项` : metrics.persistence === 'error' ? '配置冲突' : '未托管')), hasDraft && badge('有草稿'), drift && notice('当前生效参数与已保存配置不一致')),
         task ? stack(date(task.created_at), badge(taskLabel(task.status)), task.error && muted(diagnosticError(task.error))) : '—',
         actions(owned(agent) && ctx.can('tasks.execute') && button('启用 BBR', event => void ctx.mutate(event.currentTarget, () => action(agent.id, 'enable-bbr')), { disabled: !editable(agent) || !hasTCPParameter(metrics.parameters, 'net.core.default_qdisc') || !hasTCPParameter(metrics.parameters, 'net.ipv4.tcp_congestion_control') }),
           owned(agent) && ctx.can('tasks.execute') && button('切换 CUBIC', event => void ctx.mutate(event.currentTarget, () => action(agent.id, 'disable-bbr')), { disabled: !editable(agent) || !hasTCPParameter(metrics.parameters, 'net.core.default_qdisc') || !hasTCPParameter(metrics.parameters, 'net.ipv4.tcp_congestion_control') }),
-          owned(agent) && ctx.can('tasks.execute') && button(drafts.has(agent.id) && Object.keys(drafts.get(agent.id)).length ? '自定义参数 · 有草稿' : '自定义参数', () => editor(agent.id), { disabled: !editable(agent) || !rulesReady }),
+          owned(agent) && ctx.can('tasks.execute') && button('自定义参数', () => editor(agent.id), { disabled: !editable(agent) || !rulesReady }),
           button('查看参数', () => parameters(agent.id)),
           task && ctx.can('tasks.read') && button('任务详情', event => void ctx.mutate(event.currentTarget, () => taskDetail(ctx, task.id, {targetAgent:currentAgent(task.agent_id)}))))];
       row.refreshKey = agent.id; return row;

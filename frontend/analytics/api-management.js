@@ -1,9 +1,10 @@
+import { panelNavigation } from './panel-layout.js';
 import { actionMenu } from './action-menu.js';
 import { summaryStrip } from "./summary-strip.js";
 import { apiDocsPage } from "./api-docs.js";
 import { loadingTable } from "./loading.js";
 import { userPermissions } from "../modules/user-model.js";
-import { node, button, actions, stack, section, table, badge, field, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
+import { node, icon, button, actions, stack, section, table, badge, field, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
 import { date } from "./operations.js";
 import { patch } from "./live-dom.js";
 
@@ -78,15 +79,24 @@ function apiKeysPanel(ctx) {
       if (!key && saved.secret) {
         const secret = code(saved.secret); saved.secret = "";
         secret.setAttribute("data-sensitive", "");
-        const revealed = ctx.dialog("API Key 已创建", stack(muted("密钥仅显示一次，请妥善保存。"), secret,
-          actions(button("复制 Key", event => void ctx.mutate(event.currentTarget, async () => {
-            await copyText(secret.textContent);
-            if (ctx.current() && revealed.isConnected) ctx.announce("已复制");
-          })))));
+        const copy = button("复制 Key", event => void ctx.mutate(event.currentTarget, async () => {
+          await copyText(secret.textContent, () => ctx.current() && revealed.open);
+          if (ctx.current() && revealed.open) copy.replaceChildren(icon("check"), "已复制");
+        }), {glyph:"copy","aria-live":"polite"});
+        const revealed = ctx.dialog("API Key 已创建 · " + payload.name, stack(
+          notice("密钥仅显示一次，关闭后无法再次查看。", "warn"),
+          node("div", {className:"a-issued-key"}, secret, copy),
+          node("dl", {className:"a-panel-facts"}, [
+            ["授权模式", payload.mode === "read_only" ? "只读" : "读写"],
+            ["业务权限", payload.permissions.map(permission => labels[permission] || permission).join("、") || "未授予业务权限"],
+            ["来源 IP / CIDR", payload.ip_allowlist.join("、") || "不限制"],
+          ].map(([name,value]) => node("div", {}, node("dt", {}, name), node("dd", {}, value)))),
+          actions(button("我已保存", () => revealed.close(), {tone:"primary"}))));
+        revealed.classList.add("a-api-key-receipt");
         revealed.addEventListener("close", () => { secret.textContent = ""; }, { once: true });
       }
       await load();
-      ctx.announce(key ? "授权已保存" : "API Key 已创建");
+      if (key) ctx.announce("授权已保存");
     });
     function syncMode() {
       const readOnly = form.elements.mode.value === "read_only";
@@ -151,21 +161,26 @@ export function apiPage(ctx) {
   const content = node("div", {}), panels = new Map(), refreshes = new Map();
   const choices = [canManage && ["keys", "密钥"], ["docs", "接口规范"]].filter(Boolean);
   let tabTouched = false;
-  const controls = choices.map(([id, label]) => button(label, () => { tabTouched = true; ctx.preferences?.patch('api', { tab: id }); select(id); }, { "aria-pressed": selected === id }));
+  const navigation = panelNavigation('API', choices, id => {
+    tabTouched = true; ctx.preferences?.patch('api', {tab:id}); select(id);
+  });
+  const rail = node('aside', {className:'a-api-rail'}, navigation.element);
   function select(id) {
     selected = id;
-    ctx.pageActions(id === "docs" ? link("下载规范", "/api/v1/openapi.json") : link("下载管理 Skill", "/api/v1/management-skill"));
-    controls.forEach((control, index) => {
-      const active = choices[index][0] === id;
-      control.classList.toggle("primary", active);
-      control.setAttribute("aria-pressed", String(active));
-    });
+    const download = id === "docs" ? link("下载 openapi.json", "/api/v1/openapi.json") : link("下载管理 Skill", "/api/v1/management-skill");
+    if (id === "docs") download.download = 'openapi.json';
+    ctx.pageActions(download);
+    navigation.select(id);
     if (!panels.has(id)) {
       const child = { ...ctx, onRefresh(read) { refreshes.set(id, read); }, pageActions() {} };
       const panel = id === "keys" ? apiKeysPanel(child) : apiDocsPage(child);
       panels.set(id, panel); content.append(panel);
+      if (panel.groupNavigation) rail.append(panel.groupNavigation);
     }
-    for (const [name, panel] of panels) panel.hidden = name !== id;
+    for (const [name, panel] of panels) {
+      panel.hidden = name !== id;
+      if (panel.groupNavigation) panel.groupNavigation.hidden = name !== id;
+    }
     history.replaceState(null, "", id === "docs" ? "#api?tab=docs" : "#api");
   }
   content.addEventListener('input', () => { tabTouched = true; }, { signal: ctx.signal });
@@ -176,5 +191,5 @@ export function apiPage(ctx) {
     const saved = ctx.preferences.get('api').tab;
     if (choices.some(([id]) => id === saved)) select(saved);
   });
-  return stack(node("div", { className: "a-segments", "aria-label": "API" }, controls), content);
+  return node("div", {className:"a-panel-split a-api-workspace"}, rail, content);
 }

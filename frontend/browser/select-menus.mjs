@@ -1,3 +1,4 @@
+import { bindResourcePickers, resourceField } from '../analytics/resource-picker.js';
 import { bindAnalyticsCertificateSelector } from '../analytics/certificate-selector.js';
 import { patch } from '../analytics/live-dom.js';
 import { node, field, button, stack, openDialog } from '../analytics/ui.js';
@@ -94,7 +95,33 @@ export async function testSelectMenusRuntime() {
   assert.equal(domain.value,'','Escape changed domain text');outside.focus();
   assert.equal(domain.getAttribute('list'),listID,'blur lost native datalist association');
   assert.ok(!domain.hasAttribute('role'),'blur leaked authored combobox attributes');
+  await testResourceField();
   await testCertificateSelectorStates();
+}
+
+async function testResourceField() {
+  const controller = new AbortController();
+  bindResourcePickers(controller.signal);
+  const label = node('span',{className:'a-probe-name','data-status':'online'},
+    node('span',{className:'a-probe-flag','data-region-code':'JP'}),node('strong',{},'东京'));
+  const container = resourceField('节点','agent','',{options:[['','全部节点'],['tokyo',label]]});
+  const holder = node('form',{},container);
+  document.body.append(holder);
+  try {
+    const select = holder.elements.agent, trigger = holder.querySelector('.a-resource-trigger');
+    trigger.click();
+    const popup = document.querySelector('.a-resource-picker:popover-open');
+    const search = popup.querySelector('input');
+    assert.equal(document.activeElement,search,'节点搜索没有获得焦点');
+    search.value='JP';search.dispatchEvent(new Event('input'));
+    const option=popup.querySelector('[role=option]');
+    assert.ok(option.querySelector('[data-region-code=JP]') && option.querySelector('[data-status=online]'),'节点选项缺少旗帜或状态');
+    option.click();
+    assert.equal(new FormData(holder).get('agent'),'tokyo','选择器没有提交真实资源 ID');
+    assert.equal(document.activeElement,trigger,'选择后未回到选择器');
+    select.value='';assert.ok(!trigger.querySelector('.a-probe-flag'),'恢复筛选时仍显示上一个节点');
+    select.disabled=true;await paint();assert.ok(trigger.disabled,'加载期间选择器未禁用');
+  } finally { controller.abort();holder.remove(); }
 }
 
 async function testCertificateSelectorStates() {

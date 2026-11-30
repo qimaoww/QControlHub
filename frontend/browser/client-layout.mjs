@@ -107,7 +107,16 @@ export async function testClientLayoutRuntime({ testAPI }) {
     }
   }
   await startNativeClients();
-  const button=(text,root=document)=>[...root.querySelectorAll('button')].find(control=>control.textContent===text);
+  const findButton = (text, root) => [...root.querySelectorAll('button')].find(control => control.textContent === text);
+  function button(text, root = document) {
+    const control = findButton(text, root);
+    if (control || !root.matches?.('tr')) return control;
+    const more = root.querySelector('.a-row-more');
+    if (!more) return;
+    if (more.getAttribute('aria-expanded') !== 'true' || !document.querySelector('.a-action-menu:popover-open')) more.click();
+    const menu = document.querySelector('.a-action-menu:popover-open');
+    return menu && findButton(text, menu);
+  }
   const dialog=()=>[...document.querySelectorAll('dialog[open]')].at(-1);
   const close=async()=>{button('',dialog())?.click(); await waitFor(()=>!dialog(),'client dialog did not close');};
   const rows=()=>[...document.querySelectorAll('[data-client-agent] tbody tr')];
@@ -182,14 +191,14 @@ export async function testClientLayoutRuntime({ testAPI }) {
   assert.equal([...document.querySelectorAll('.a-main a')].some(link=>link.textContent==='服务端配置'),false,'server shortcut remains');
   assert.equal(document.querySelectorAll('[data-client-agent=sg-04]').length,1,'engines still split a node');
   assert.equal(document.querySelector('[data-client-agent=sg-04]').querySelectorAll('tbody tr').length,4,'merged node lost a protocol');
-  const picker=document.querySelector('select[name=agent]');picker.focus();await refresh();assert.equal(document.activeElement,picker,'refresh lost filter focus');
+  const picker=document.querySelector('select[name=agent]').closest('.a-field').querySelector('.a-resource-trigger');picker.focus();await refresh();assert.equal(document.activeElement,picker,'refresh lost filter focus');
   const resource=testAPI.clientAccessEntries[0],profile=resource.profiles[0];
   resource.profiles=Array.from({length:26},(_,index)=>({...structuredClone(profile),tag:`阅读中的入站-${index}`,port:22000+index}));
   await refresh();
   const card=document.querySelector(`[data-client-agent="${resource.agent_id}"]`),table=card.querySelector('table'),next=button('下一页',card);
   assert.ok(next,'长客户端列表缺少分页');next.click();
   await waitFor(()=>card.textContent.includes('第 2 / 3 页'),'客户端分页未切换');
-  const row=table.querySelector('tbody tr'),control=button('参数详情',row);control.focus();
+  const row=table.querySelector('tbody tr'),control=row.querySelector('.a-row-more');control.focus();
   const range=document.createRange();range.selectNodeContents(row.cells[0].querySelector('.a-stack').firstChild);getSelection().removeAllRanges();getSelection().addRange(range);const selection=getSelection().toString();
   await waitFor(()=>!document.getAnimations().some(a=>a.id.startsWith('analytics-')),'分页动效未结束');
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const top=scrollY;

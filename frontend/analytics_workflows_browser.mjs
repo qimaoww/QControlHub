@@ -297,7 +297,8 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.ok(!removedExit.managed_objects.some(item=>item.tag==='unused-exit'));
   await navigate('#client-access');
   await evaluate(page,`(()=>{const select=document.querySelector('.a-filterbar [name=agent]');select.value=${JSON.stringify(agentID)};select.dispatchEvent(new Event('change',{bubbles:true}))})()`);
-  await click('修改显示参数','.a-main');
+  await evaluate(page, "document.querySelector('[data-client-agent] tbody .a-row-more').click()");
+  await click('修改显示参数','.a-action-menu:popover-open');
   await wait(page,"!!document.querySelector('dialog[open] [name=name]')");
   await evaluate(page,"(()=>{const form=document.querySelector('dialog[open] [name=name]').form;form.elements.name.value='主题接入名称';form.requestSubmit()})()");
   await wait(page,"!document.querySelector('[aria-busy=true]') && document.querySelector('.a-main').textContent.includes('主题接入名称')");
@@ -312,7 +313,8 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   const allClipboard=await readClipboard();
   for(const entry of authorizedClients)for(const item of entry.profiles)assert.ok(allClipboard.includes(item.profile.uri),'real API all batch was narrowed by filters');
   await evaluate(page,"(() => {const input=document.querySelector('input[name=search]');input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
-  await click('参数详情','.a-main');await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent.includes('参数详情'))");await screenshot(page,'analytics-client-details');await close();
+  await evaluate(page, "document.querySelector('[data-client-agent] tbody .a-row-more').click()");
+  await click('参数详情','.a-action-menu:popover-open');await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent.includes('参数详情'))");await screenshot(page,'analytics-client-details');await close();
   const policies=(await api(page,identity,'GET','/traffic-policies')).filter(policy=>policy.agent_id===agentID);assert.ok(policies.length);
   await navigate('#traffic');await click('批量操作','.a-main');
   await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent==='流量批量操作')");

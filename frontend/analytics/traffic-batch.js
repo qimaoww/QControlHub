@@ -1,8 +1,10 @@
 import { node, button, actions, stack, table, field, notice } from './ui.js';
+import { nodeName } from './node-region.js';
 import { requestID } from './request-id.js';
 
 const labels={reset:'清零当前周期',quota:'设置配额','remove-quota':'取消配额',delete:'删除流量记录'};
-export function trafficBatch(ctx, policies, agentName, onSaved) {
+export function trafficBatch(ctx, policies, resolveAgent, onSaved) {
+  const agentName = id => nodeName(ctx, resolveAgent(id) || {id,name:id});
   const selected=new Set(), results=node('div'), feedback=notice('');
   let uncertain=null,last=null;
   const choices=policies.map(policy=>field([agentName(policy.agent_id), ` · ${policy.engine} · ${policy.port}`],policy.id,false,{type:'checkbox',onchange:event=>{event.target.checked?selected.add(policy.id):selected.delete(policy.id);syncSelection();}}));
@@ -31,7 +33,9 @@ export function trafficBatch(ctx, policies, agentName, onSaved) {
       const response=await ctx.api('/traffic-policies/batch',{method:'POST',body:input});
       if(!ctx.current()||!box.open)return;
       uncertain=null;last={input,results:response.results};
-      results.replaceChildren(table(['记录','状态','结果'],response.results.map(item=>[policies.find(policy=>policy.id===item.id)?.name||item.id,({succeeded:'成功',failed:'失败',not_executed:'未执行'})[item.status]||item.status,item.message||'已完成']),{label:'批量操作结果'}));
+      results.replaceChildren(table(['记录','状态','结果'],response.results.map(item=>{
+        const policy = policies.find(policy=>policy.id===item.id);
+        return [policy ? stack(agentName(policy.agent_id),policy.name || policy.port) : item.id,({succeeded:'成功',failed:'失败',not_executed:'未执行'})[item.status]||item.status,item.message||'已完成'];}),{label:'批量操作结果'}));
       feedback.textContent='';retry.hidden=!response.results.some(item=>item.status!=='succeeded');
       const succeeded=response.results.filter(item=>item.status==='succeeded');
       succeeded.forEach(item=>selected.delete(item.id));
@@ -49,7 +53,7 @@ export function trafficBatch(ctx, policies, agentName, onSaved) {
     const input=uncertain||{...last.input,request_id:requestID(),ids:last.results.filter(item=>item.status!=='succeeded').map(item=>item.id)};
     if(input.ids.length)await execute(input);
   }));retry.hidden=true;
-  const form=ctx.form([operation,all,node('div',{className:'a-stack'},choices),quota,results,feedback,actions(retry)],'执行批量操作',async(values,form)=>{
+  const form=ctx.form([operation,all,node('div',{className:'a-stack a-batch-node-list'},choices),quota,results,feedback,actions(retry)],'执行批量操作',async(values,form)=>{
     if(uncertain)throw new Error('请先重试未完成项，确认上次操作结果');
     if(!selected.size)throw new Error('请选择流量记录');
     const patch={};
@@ -69,7 +73,7 @@ export function trafficBatch(ctx, policies, agentName, onSaved) {
   });
   const sync=()=>{const enabled=form.elements.action.value==='quota';ctx.visible(quota,enabled);for(const key of ['limit_bytes','cycle','cycle_anchor','auto_block']){const toggle=form.elements.namedItem(`patch:${key}`),control=toggle.parentElement.parentElement.querySelector('.a-field input,.a-field select');control.disabled=!enabled||!toggle.checked;control.required=!control.disabled;}};
   operation.querySelector('select').addEventListener('change',sync);sync();
-  const box=ctx.dialog('流量批量操作',form,{wide:true});
+  const box=ctx.dialog('流量批量操作',form,{wide:true,surface:'a-batch-sheet'});
   const close=()=>box.close();
   ctx.signal.addEventListener('abort',close,{once:true});
   box.addEventListener('close',()=>ctx.signal.removeEventListener('abort',close),{once:true});

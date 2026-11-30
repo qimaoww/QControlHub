@@ -1,4 +1,5 @@
-import { nodeName } from './node-region.js';
+import { resourceField } from './resource-picker.js';
+import { nodeName, nodeDialogContext } from './node-region.js';
 import { summaryStrip } from './summary-strip.js';
 import { allEngines as engines } from "../modules/runtime-defaults.js";
 import { patch } from "./live-dom.js";
@@ -19,7 +20,7 @@ const initial = engine => configDefaults[engine];
 export async function archivePage(ctx) {
   let items = [], templates = [], agents = [], agentsReady = !ctx.can('agents.read');
   const search = field('搜索档案', 'search', '', {type:'search', placeholder:'档案名、节点或备注'});
-  const nodeFilter = field('所属节点', 'agent', '', {options:[['','全部节点']]});
+  const nodeFilter = resourceField('所属节点', 'agent', '', {options:[['','全部节点']]});
   const options = nodeFilter.querySelector('select');
   let activeEngine = 'all';
   const stats = summaryStrip([['all','全部档案'], ...engines.map(id => [id,id])], id => { activeEngine = id; draw(); });
@@ -161,7 +162,8 @@ export async function archivePage(ctx) {
       if (changed) { ctx.announce("存在未保存修改，请先保存后再校验或部署。", "error"); return; }
       deliver(config);
     }));
-    const box = ctx.dialog(config?.name || "新建配置", form, { wide: true });
+    const local = config?.agent_id ? nodeDialogContext(ctx,agentFor(config)) : ctx;
+    const box = local.dialog(config?.name || "新建配置", form, { wide: true });
     box.onRequestClose = requestClose;
     async function requestClose() {
       capture();
@@ -177,7 +179,9 @@ export async function archivePage(ctx) {
     const recordsView = loadingTable(['保存时间', '名称', '状态', '操作'], '配置保存历史');
     const preview = node('div', {}, muted('选择一份记录预览'));
     const content = stack(recordsView, preview);
-    const box = ctx.dialog(`${config.name} · 保存历史`, content, { wide: true });
+    const owner = config.agent_id ? nodeDialogContext(ctx,agentFor(config)) : ctx;
+    const box = owner.dialog(`${config.name} · 保存历史`, content, { wide: true });
+    box.classList.add('a-revision-history');
     const local = dialogContext(ctx, box);
     let previewRead;
     const recordsRead = readRegion(local, '配置历史', signal => local.api(`/configs/${pathID(config.id)}/revisions?limit=100&view=summary`, { signal }), records => {
@@ -211,7 +215,7 @@ export async function archivePage(ctx) {
     const form = ctx.form([
       muted(`${config.name} · ${config.engine} · 保存于 ${date(config.updated_at)}`),
       muted(`配置归属：${ctx.session?.username || "当前账号"}`),
-      field("目标节点与实例", "agent_id", config.agent_id || "", { required: true, options: [["", "选择节点与实例"], ...eligible.map(agent => [agent.id, targetLabel(agent)])] }),
+      resourceField("目标节点与实例", "agent_id", config.agent_id || "", { required: true, options: [["", "选择节点与实例"], ...eligible.map(agent => [agent.id, targetLabel(agent)])] }),
       field("执行方式", "action", "validate", { options: [["validate", "仅校验"], ["deploy", "部署并重启"]] }),
     ], "提交任务", async values => {
       const target = eligible.find(agent => agent.id === values.agent_id);
@@ -235,17 +239,29 @@ export async function archivePage(ctx) {
       ctx.announce("任务已提交");
       if (ctx.can("tasks.read")) await taskDetail(ctx, task.id);
     });
-    const box = ctx.dialog(`${config.name} · 校验与部署`, eligible.length ? form : muted("没有当前账号可用且支持此内核的节点"));
+    const intent = form.elements.action;
+    intent.closest('.a-field').hidden = true;
+    const footer = form.querySelector(':scope > .a-actions');
+    const deploy = footer.querySelector('button[type=submit]');
+    deploy.textContent = '部署并重启';
+    deploy.addEventListener('click', () => { intent.value = 'deploy'; });
+    footer.prepend(button('仅远程校验', () => {
+      if (form.getAttribute('aria-busy') === 'true') return;
+      intent.value = 'validate'; form.requestSubmit();
+    }));
+    const owner = config.agent_id ? nodeDialogContext(ctx,agentFor(config)) : ctx;
+    const box = owner.dialog(`${config.name} · 校验与部署`, eligible.length ? form : muted("没有当前账号可用且支持此内核的节点"));
+    box.classList.add('a-archive-deploy-dialog');
   }
   function drawTemplates() {
-    patch(templateResults, node("div", {}, table(["名称", "内核", "保存时间", "操作"], list(templates).map(template => [
-      template.name, template.engine, date(template.updated_at),
-      actions(button("预览", () => ctx.dialog(template.name, code(template.content), { wide: true })),
+    patch(templateResults, node("div", { className:'a-template-inventory' }, table(["名称", "内核", "保存时间", "操作"], list(templates).map(template => [
+      node('strong',{},template.name), badge(template.engine), muted('更新于 ' + date(template.updated_at)),
+      actions(button("预览", () => ctx.dialog(template.name, sourcePreview(template.content,template.engine), { wide: true })),
         ctx.can("templates.write") && ctx.can("agent-config.write") && button("应用到节点", () => {
           const eligible = list(agents).filter(agent => agent.status === "online" && agent.runtime?.[template.engine]?.installed &&
             (agent.capabilities || []).includes(template.engine));
           const form = ctx.form([
-            field("目标节点", "agent_id", "", { required: true, options: [["", "选择节点"], ...eligible.map(agent => [agent.id, nodeName(ctx,agent)])] }),
+            resourceField("目标节点", "agent_id", "", { required: true, options: [["", "选择节点"], ...eligible.map(agent => [agent.id, nodeName(ctx,agent)])] }),
           ], "应用模板", async values => {
             await ctx.api(`/templates/${pathID(template.id)}/apply`, { method: "POST", body: values });
             box.close();
@@ -304,18 +320,22 @@ export async function archivePage(ctx) {
       ctx.setDirty(false); box.close();
     };
   });
-  ctx.pageActions(...(ctx.can("configs.write") ? [button("新建配置", () => edit(), { tone: "primary" })] : []));
+  const templatesOnly = location.hash.split('?')[0] === '#templates' && ctx.can('templates.read');
+  ctx.pageActions(...(!templatesOnly && ctx.can("configs.write") ? [button("新建配置", () => edit(), { tone: "primary" })] : []));
   let configsReady = false, templatesReady = false;
   const configRead = readRegion(ctx, '配置档案', signal => ctx.api('/configs', { signal }), value => { items = list(value); updateNodeOptions(); configsReady = true; draw(); }, { view: results, clear: () => { items = []; updateNodeOptions(); draw(); } });
   const templateRead = readRegion(ctx, '配置模板', signal => ctx.api('/templates', { signal }), value => { templates = list(value); templatesReady = true; drawTemplates(); }, { view: templateResults, clear: () => { templates = []; drawTemplates(); } });
   const agentRead = readRegion(ctx, '节点选项', () => readOrderedNodes(ctx.api), value => {
     agents = list(value); agentsReady = true; updateNodeOptions(); if (configsReady) draw(); if (templatesReady) drawTemplates();
   }, { clear: () => { agents = []; agentsReady = false; updateNodeOptions(); if (configsReady) draw(); if (templatesReady) drawTemplates(); } });
-  void configRead.load();
+  if (!templatesOnly) void configRead.load();
   if (ctx.can('templates.read')) void templateRead.load();
   if (ctx.can('agents.read')) void agentRead.load();
-  ctx.onRefresh(() => Promise.all([configRead.load(), ctx.can('templates.read') && templateRead.load(), ctx.can('agents.read') && agentRead.load()]));
+  ctx.onRefresh(() => Promise.all([!templatesOnly && configRead.load(), ctx.can('templates.read') && templateRead.load(), ctx.can('agents.read') && agentRead.load()]));
   search.querySelector('input').addEventListener('input',draw); options.addEventListener('change',draw);
-  return stack(stats.element, filterbar(actions(search,nodeFilter)), configRead.element, ctx.can('agents.read') && agentRead.element, section(null, results),
-    ctx.can('templates.read') && section('配置模板', stack(templateRead.element, templateResults), addTemplate));
+  const templateTitle = templatesOnly ? '配置模板' : node('a',{href:'#templates'},'配置模板');
+  const templateSection = ctx.can('templates.read') && section(templateTitle, stack(templateRead.element, templateResults), addTemplate);
+  if (templateSection) templateSection.classList.add('a-template-section');
+  if (templatesOnly) return stack(ctx.can('agents.read') && agentRead.element, templateSection);
+  return stack(stats.element, filterbar(actions(search,nodeFilter)), configRead.element, ctx.can('agents.read') && agentRead.element, section(null, results), templateSection);
 }

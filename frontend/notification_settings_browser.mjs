@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 // and delivery progress are injected; configuration and preview use the server.
 export async function checkNotificationSettings({page, mode, evaluate, wait, screenshot, api, identity, call, record}) {
   const click = (text, root = '.a-main') => evaluate(page, `[...document.querySelectorAll(${JSON.stringify(root)}+' button')].find(b=>b.textContent===${JSON.stringify(text)}).click()`);
+  const tab = id => evaluate(page, `document.querySelector('[data-panel-tab="${id}"]').click()`);
   const loaded = () => wait(page, `!document.querySelector('[aria-busy=true]')`);
   await evaluate(page, `document.querySelectorAll('.a-toast-close').forEach(button=>button.click())`);
   const baseline = (await api(page, identity, 'GET', '/settings/notifications')).configuration;
@@ -25,7 +26,13 @@ export async function checkNotificationSettings({page, mode, evaluate, wait, scr
     const result = await evaluate(page, `(() => {
       const box=document.querySelector('dialog[open]');
       const controls=[...(box||document.querySelector('.a-main')).querySelectorAll('button,input,select,textarea')].filter(e=>e.getClientRects().length);
-      const overflowing=controls.filter(e=>{const r=e.getBoundingClientRect();return r.left < -1 || r.right > innerWidth+1;});
+      const overflowing=controls.filter(e=>{
+        const nav=e.closest('.a-panel-segments'), left=nav?.scrollLeft;
+        if(nav)e.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+        const r=e.getBoundingClientRect();
+        if(nav)nav.scrollLeft=left;
+        return r.left < -1 || r.right > innerWidth+1;
+      });
       return {viewport:[innerWidth,innerHeight,devicePixelRatio,visualViewport.scale],
         page:document.documentElement.scrollWidth<=innerWidth,
         tables:[...document.querySelectorAll('.a-main .a-table-scroll')].filter(e=>e.clientWidth).every(e=>e.scrollWidth<=e.clientWidth+1),
@@ -58,7 +65,7 @@ export async function checkNotificationSettings({page, mode, evaluate, wait, scr
   assert.equal(await evaluate(page, `document.querySelector('dialog[open] [name=url]').value`),'https://example.invalid/draft');
   await evaluate(page, `document.querySelector('dialog[open] [aria-label="关闭"]').click()`);
   await click('关闭编辑','dialog[open]:last-of-type');
-  await click('添加规则');
+  await tab('rules'); await click('添加规则');
   for (const event of Object.keys((await api(page,identity,'GET','/settings/notifications')).events).filter(e=>e!=='speed.recovered')) {
     await change('event',event); await measure(`rule ${event}`);
   }
@@ -68,6 +75,7 @@ export async function checkNotificationSettings({page, mode, evaluate, wait, scr
   await screenshot(page,'notification-rule-dialog');
   await evaluate(page, `document.querySelector('dialog[open] [aria-label="关闭"]').click()`);
   await click('关闭编辑','dialog[open]:last-of-type');
+  await tab('templates');
   await evaluate(page, `(()=>{const d=[...document.querySelectorAll('summary')].find(s=>s.textContent==='编辑事件模板').parentElement;d.open=true})()`);
   // A late preview must not overwrite a changed draft or lock navigation.
   await evaluate(page, `window.__layoutFetch=window.fetch;window.fetch=async (...args)=>{if(String(args[0]).endsWith('/notifications/preview'))await new Promise(resolve=>window.__releaseLayoutPreview=resolve);return window.__layoutFetch(...args)};`);
@@ -89,12 +97,14 @@ export async function checkNotificationSettings({page, mode, evaluate, wait, scr
     window.__layoutDeliveryReads++;
     return new Response(JSON.stringify(Array.from({length:18},(_,i)=>({id:i+1,channel_id:'layout-${mode}-0',event:{type:'agent.offline'},created_at:'2026-11-01T01:02:03Z',updated_at:'2026-11-01T01:03:03Z',next_at:'2026-11-01T01:04:03Z',attempts:i%6,status:['pending','sending','accepted','failed','canceled','pending'][i%6],error:i%6===3?'投递错误 '+ 'abcdefghij'.repeat(80):''}))),{headers:{'Content-Type':'application/json'}})
   }`);
-  await click('刷新记录'); await loaded();
+  await tab('deliveries'); await click('刷新记录'); await loaded();
   await click('下一页','.a-main section:nth-of-type(4)');
+  await tab('templates');
   await evaluate(page, `window.__layoutRecord=document.querySelector('[data-delivery-id]');const body=document.querySelector('textarea[name=body]');body.focus();body.setSelectionRange(2,7);window.__layoutBody=body;window.__layoutY=scrollY`);
-  // Use click() to avoid moving focus just to invoke the read.
-  await click('刷新记录'); await loaded();
+  // The global refresh also reads deliveries while the template editor stays active.
+  await click('刷新', '.a-top'); await loaded();
   assert.ok(await evaluate(page, `window.__layoutRecord===document.querySelector('[data-delivery-id]')&&document.activeElement===window.__layoutBody&&window.__layoutBody.selectionStart===2&&scrollY===window.__layoutY&&document.querySelector('.a-main section:nth-of-type(4) .a-pagination').textContent.includes('第 2 /')`),'delivery refresh retains row, page, focus, selection and scrolling');
+  await tab('deliveries');
   await measure('all delivery statuses and long error');
   await evaluate(page, `document.querySelector('.a-main section:nth-of-type(4)').scrollIntoView()`);
   await screenshot(page,'notification-delivery-states');

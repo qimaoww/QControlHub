@@ -29,6 +29,7 @@ function maskedReportIP(address) {
 }
 
 export function ipQualityPage(ctx) {
+  let family = "all", familyTouched = false;
   let nodeOrder = savedNodeOrder(), lastSnapshot;
   const orderReady = ctx.api('/preferences/node-order').then(order => {
     if (ctx.current() && Array.isArray(order?.ids)) { nodeOrder = order.ids; if (lastSnapshot) draw(lastSnapshot); }
@@ -36,7 +37,7 @@ export function ipQualityPage(ctx) {
   const navigation = node("nav", { className: "a-ipq-nodes", "aria-label": "检测节点" });
   const pendingReport = () => section('检测报告', node('div', {className:'a-card-body a-stack'},
     node('dl', {className:'a-traffic-facts'}, ['节点', '检测时间', '状态'].map(label => node('div', {}, node('dt', {}, label), node('dd', {}, '正在读取…')))),
-    grid(section('IPv4 报告', node('div', {className:'a-card-body'}, muted('正在读取检测记录…'))), section('IPv6 报告', node('div', {className:'a-card-body'}, muted('正在读取检测记录…'))))),
+    node('div', {className:'a-report-placeholder', 'aria-hidden':'true'})),
     actions(button('立即检测', () => {}, {disabled:true}), button('启用定时检测', () => {}, {disabled:true})));
   const results = node("div", { className: "a-ipq-detail a-stack" }, pendingReport());
   let nodeTouched = false, maskTouched = false, rawReport;
@@ -146,6 +147,7 @@ export function ipQualityPage(ctx) {
         node("a", { href: preview, target: "_blank", rel: "noopener noreferrer", "aria-label": `查看 IPv${archive.family} 报告原图`, title: "查看原图" }, image),
         notice(state.failed ? "报告图片加载失败，请重试。" : "", "error"), retry)),
         node("a", { className: "a-button", href: `${link}?download=1${maskQuery}`, download: "" }, "下载报告"));
+      view.dataset.family = String(archive.family);
       view.dataset.refreshKey = key;
       return view;
     });
@@ -164,15 +166,16 @@ export function ipQualityPage(ctx) {
         if (rawReport.output.textContent !== text) rawReport.output.textContent = text;
       }
     }
-    const facts = (title, pairs) => section(title, node('dl', {className:'a-traffic-facts a-card-body'}, pairs.map(([label, value]) =>
-      node('div', {}, node('dt', {}, label), node('dd', {}, value)))));
+    const facts = (title, pairs) => node('section', {className:'a-ipq-facts'},
+      node('h3', {}, title), node('dl', {className:'a-traffic-facts'}, pairs.map(([label,value]) =>
+        node('div', {}, node('dt', {}, label), node('dd', {}, value)))));
     const summaries = reports.map((item,index) => {
       const address = String(item.Head?.IP || '');
       const maskedAddress = maskedReportIP(address);
       const family = maskedAddress.includes('*.*') ? 'IPv4' : address.includes(':') ? 'IPv6' : 'IPv4';
       const heading = node('header', {className:'a-card-head'}, node('h2', {}, family),
         node('code', {}, mask.checked ? maskedAddress : address));
-      const attrs = {className:'a-card a-ipq-report','data-refresh-key':reportKey + '-' + index};
+      const attrs = {className:'a-card a-ipq-report','data-family':family.slice(-1),'data-refresh-key':reportKey + '-' + index};
       const media = ipQualityEntries(item.Media), scores = ipQualityEntries(item.Score);
       // Only renderer-owned labels, numeric counts and the validated prefix
       // enter the masked card. Free-form provider data stays in the archive.
@@ -202,8 +205,17 @@ export function ipQualityPage(ctx) {
         !archives.length && node("p", { className: "a-empty" }, report ? "该记录没有报告图片" : !history ? reading ? "正在读取检测记录…" : "检测记录读取失败，可刷新重试" : snapshot.recordsRemoved?.has(agent.id) ? "检测记录已移除" : record?.status === "succeeded" ? "检测已完成，暂无可用报告" : ["pending", "running"].includes(record?.status) ? "检测进行中，可在任务详情查看状态" : "暂无报告，可运行检测或切换日期查看记录"),
       )), tools);
     summary.dataset.ipQualityPanel = agent.id;
-    patch(results, node("div", { className: "a-ipq-detail a-stack" }, summary,
-      summaries, archives.length > 1 ? grid(archives) : archives));
+    const families = [...new Set([...summaries,...archives].map(panel => panel.dataset.family))].sort();
+    const active = families.includes(family) ? family : 'all';
+    const switcher = families.length > 1 && node('div', {className:'a-view-control', role:'group','aria-label':'报告协议'},
+      ['all', ...families].map(key => button(key === 'all' ? '双栈总览' : 'IPv'+key, () => {
+        familyTouched = true; family = key;
+        ctx.preferences?.patch('ip-quality',{family:key}); draw(lastSnapshot);
+      }, {'aria-pressed':String(key === active)})));
+    const visible = panels => panels.filter(panel => active === 'all' || panel.dataset.family === active);
+    const shownArchives = visible(archives);
+    patch(results, node("div", { className: "a-ipq-detail a-stack" }, summary, switcher,
+      visible(summaries), shownArchives.length > 1 ? grid(shownArchives) : shownArchives));
   }
   ctx.signal.addEventListener("abort", () => { rawReport?.box.close(); controller.dispose(); archiveStates.clear(); }, { once: true });
   ctx.onRefresh(() => controller.load());
@@ -211,6 +223,7 @@ export function ipQualityPage(ctx) {
   void ctx.preferences?.ready().then(loaded => {
     if (!ctx.current()) return;
     const saved = ctx.preferences.get('ip-quality');
+    if (!familyTouched && loaded) family = saved.family || 'all';
     if (!maskTouched && loaded) mask.checked = saved.mask_ip === true;
     if (!nodeTouched && Object.hasOwn(saved, 'agent')) state.data.ipQualityAgent = saved.agent;
     if (lastSnapshot) draw(lastSnapshot);

@@ -1,8 +1,9 @@
+import { resourceField } from './resource-picker.js';
 import { managedCoreBlockReason } from "../modules/managed-core-state.js";
 import { outboundFallbackPicker } from './outbound-fallbacks.js';
 import { bindJSONEditor } from './json-editor.js';
 import { readableConfigSource } from '../modules/code-format.js';
-import { preparedDialog, loadingForm } from "./loading.js";
+import { preparedDialog, loadingForm, dialogContext, readRegion } from "./loading.js";
 import { recoverConfigInstance } from "./config-status-recovery.js";
 import { labels, numeric, booleans, multiline } from "./inbound-fields.js";
 import { bindAnalyticsCertificateSelector } from "./certificate-selector.js";
@@ -209,7 +210,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     }
   }
   function restrictions(target, selection) {
-    return preparedDialog(ctx, '访问限制', ['访问策略', '允许的 IP / CIDR', '允许的域名'], local => restrictionsLoaded(local, target, selection));
+    return preparedDialog(ctx, '访问限制', ['禁止访问大陆目标', '禁止大陆来源连接'], local => restrictionsLoaded(local, target, selection));
   }
   async function restrictionsLoaded(ctx, target, selection) {
     if (current.snapshot_task_id) throw new Error('读取的节点配置尚未保存，请先保存并部署，再设置访问限制。');
@@ -222,13 +223,25 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     if (!entry) throw new Error('入站或配置已变化，请重新读取后再设置访问限制。');
     editInboundAccess(ctx, { agent, engine, entry, siblings: entries, beforeDeploy, onSaved: committed });
   }
-  async function copyInbound(input, selection, peerKey) {
+  function clientPeers(input) {
+    return [[input.wireguard_client_public_key,input.wireguard_client_address],
+      ...list(input.wireguard_additional_clients).map(peer => [peer.public_key,peer.address])];
+  }
+  async function readClientExport(readCtx, input, selection, peerKey, signal) {
     requireSelection(selection);
     const workspace = current, draft = getDraft();
-    const active = () => ctx.current() && current === workspace && draft === getDraft();
-    if (!workspace.client_source) throw new Error('请重新读取配置后复制入站连接');
+    if (!workspace.client_source) throw new Error('请重新读取配置后导出入站连接');
+    const query = new URLSearchParams({source:workspace.client_source,tag:input.tag,port:input.port,protocol:input.protocol});
+    if (peerKey) query.set('wireguard_client',peerKey);
+    if (workspace.snapshot_task_id) query.set('snapshot',workspace.snapshot_task_id);
+    const result = await readCtx.api(`${base}/client-access?${query}`,{signal});
+    if (!readCtx.current() || current !== workspace || draft !== getDraft()) throw new DOMException('配置目标已变化','AbortError');
+    if (!result.content?.trim()) throw new Error('暂无可用客户端配置');
+    return result;
+  }
+  async function copyInbound(input, selection, peerKey) {
     if (input.wireguard_additional_clients?.length && !peerKey) {
-      const peers = [[input.wireguard_client_public_key, input.wireguard_client_address], ...input.wireguard_additional_clients.map(peer => [peer.public_key, peer.address])];
+      const peers = clientPeers(input);
       const form = ctx.form([field('客户端地址', 'peer', peers[0][0], { options: peers })], '复制', async values => {
         await copyInbound(input, selection, values.peer);
         box.close();
@@ -236,14 +249,37 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       const box = ctx.dialog('复制 WireGuard 客户端配置', form);
       return;
     }
-    const query = new URLSearchParams({ source: workspace.client_source, tag: input.tag, port: input.port, protocol: input.protocol });
-    if (peerKey) query.set('wireguard_client', peerKey);
-    if (workspace.snapshot_task_id) query.set('snapshot', workspace.snapshot_task_id);
-    const result = await ctx.api(`${base}/client-access?${query}`);
-    if (!active()) throw new DOMException('配置目标已变化', 'AbortError');
-    if (!result.content?.trim()) throw new Error('暂无可用客户端连接');
+    const workspace = current, draft = getDraft();
+    const active = () => ctx.current() && current === workspace && draft === getDraft();
+    const result = await readClientExport(ctx,input,selection,peerKey);
     await copyText(result.content, active);
     if (active()) ctx.announce(result.source === 'snapshot' ? '已复制读取快照的连接' : '已复制面板保存的配置连接');
+  }
+  function wireGuardExport(input, selection) {
+    const peers = clientPeers(input), multiple = peers.length > 1;
+    const picker = multiple && field('客户端地址','peer',peers[0][0],{options:peers});
+    const host = stack(), output = code('');
+    const copy = button('复制 .conf', async event => ctx.mutate(event.currentTarget, async () => {
+      requireSelection(selection);
+      await copyText(output.textContent,local.current);
+      if (local.current()) ctx.announce('已复制 WireGuard 客户端配置');
+    }));
+    const footer = actions(button('关闭', () => box.close()),copy);
+    footer.classList.add('a-dialog-footer');
+    const box = ctx.dialog(`WireGuard 客户端配置 · ${input.tag}`,stack(picker,host,footer),{wide:true});
+    const local = dialogContext(ctx,box);
+    let reader;
+    function load() {
+      reader?.stop();
+      output.textContent = ''; output.hidden = true; copy.disabled = true;
+      const peer = multiple ? picker.querySelector('select').value : undefined;
+      reader = readRegion(local,'WireGuard 客户端配置',signal => readClientExport(local,input,selection,peer,signal), result => {
+        output.textContent = result.content; output.hidden = false; copy.disabled = false;
+      });
+      host.replaceChildren(reader.element,output); void reader.load();
+    }
+    if (multiple) picker.addEventListener('change',load);
+    load();
   }
   function inboundEdit(row, operation = 'modify', selection) {
     const title = operation === 'add' ? '新增入站' : row.tag ? `修改入站 · ${row.tag}` : '修改入站';
@@ -297,7 +333,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         }
       });
     });
-    const native = input && operation === 'modify' && button('完整入站配置',async event=>{
+    const native = input && operation === 'modify' && button('原生源码',async event=>{
       if (ctx.current()) await ctx.mutate(event.currentTarget,()=>inboundSource(input,box,chosen,()=>ctx.setDirty(JSON.stringify(read())!==JSON.stringify(baseline))));
     });
     const form = ctx.form([protocolSelect,picker.view,area,protocolHint,intents(),feedback],'保存并部署',async values=>{
@@ -590,6 +626,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   }
   async function outboundObjectLoaded(ctx,object,operation='modify',inbound,loaded=false) {
     const box=ctx.dialog(operation==='add'?'添加出站':operation==='bind'?'绑定已有出站':operation==='delete'?'删除出站':`${object.tag} · 出站`,loadingForm(['出站类型', '名称', '出站配置', '绑定目标']),{wide:true});
+    box.classList.add('a-outbound-dialog');
     let preset;
     box.addEventListener('close',()=>preset?.dispose(),{once:true});
     try {
@@ -616,7 +653,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         : null;
       const form=ctx.form([
         inbound&&muted(`${engine} · ${agent.shared_allocation?'当前共享实例':'主实例'} · 入站 ${inbound.tag} · 端口 ${inbound.port}`),
-        selecting?field('主出口','tag',primary,{options:[['','请选择出站'],...entries.map(item=>[item.tag,item.tag === 'DIRECT' && engine === 'mihomo' ? '直连出口 · DIRECT' : item.tag])],required:true}):deleting?stack(muted(`删除 ${object.tag}？`),replacementField(object)):field('配置区域','section',sectionName,{options:sections,disabled:Boolean(object)}),
+        selecting?resourceField('主出口','tag',primary,{searchLabel:'搜索出站',options:[['','请选择出站'],...entries.map(item=>[item.tag,item.tag === 'DIRECT' && engine === 'mihomo' ? '直连出口 · DIRECT' : item.tag])],required:true}):deleting?stack(muted(`删除 ${object.tag}？`),replacementField(object)):field('配置区域','section',sectionName,{options:sections,disabled:Boolean(object)}),
         fallbackPicker?.element,
         group('出站配置',field(engine==='mihomo'?'出站 YAML':'出站 JSON','fragment',readableConfigSource(content,engine),{multiline:12,spellcheck:false,readonly:selecting||deleting}), deleting||sectionName==='proxy-groups'),
         object&&operation==='modify'&&muted('保存会更新所有引用此出站的入站。'),intents(),
@@ -699,7 +736,9 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       }, box);
       await committed(result, box);
     });
-    const box = ctx.dialog('删除入站', form); box.classList.add('a-danger-confirm');form.querySelector('[type=submit]').classList.add('danger');track(form, box);
+    const box = ctx.dialog('删除入站', form, {surface:'a-workspace-confirm a-confirm-sheet a-danger-confirm',glyph:'shield'});
+    form.querySelector('[type=submit]').classList.add('danger');
+    track(form,box);
   }
   function replacementField(object) {
     const choices=list(current.managed_objects).filter(item=>!item.inbound&&item.enabled&&item.tag!==object.tag);
@@ -766,6 +805,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         writable&&button('修改',()=>row.preset_editable&&protocol?inboundEdit(row,'modify',selection):files(selection)),[
         saved&&target&&ctx.can('agent-config.read')&&button('访问限制',()=>restrictions(target,selection)),
         writable&&saved&&target&&object&&toggle(object),
+        ctx.can('client-access.read')&&row.client_export&&input?.protocol==='wireguard'&&button('查看 WireGuard 配置',()=>wireGuardExport(input,selection)),
         ctx.can('client-access.read')&&row.client_export&&input&&button('复制入站连接',event=>void ctx.mutate(event.currentTarget,()=>copyInbound(input,selection))),
         writable&&row.target_tag&&button('删除',()=>removeInbound({tag:row.target_tag,port:row.port},selection),{tone:'danger'}),
         writable&&target&&['xray','sing-box','mihomo'].includes(engine)&&button('出站',()=>{
@@ -782,9 +822,32 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       columnWidths:['11%','25%','16%','16%','32%']});
     const inboundSection=section('入站配置',stack(deployment.feedback,portTable),controls,current.snapshot_task_id?'读取的节点配置':null);
     inboundSection.querySelector('.a-card-head > div').append(status);
-    surface.replaceChildren(...[receipt,inboundSection,
-      ['xray','sing-box','mihomo'].includes(engine)&&section('出站配置',table(['名称','类型','目标状态','操作'],outboundObjects.map(object=>[object.tag,object.kind||object.section,badge(object.enabled?'启用':'停用'),writable&&rowActions(button('修改',()=>outboundObject(object)),[toggle(object),button('删除',()=>outboundObject(object,'delete'),{tone:'danger'})],`出站操作 · ${object.tag}`)]),{label:'出站配置'}),writable&&button('添加出站',()=>outboundObject(null,'add'))),
-    ].filter(Boolean));
+    let outboundSection;
+    if (['xray','sing-box','mihomo'].includes(engine)) {
+      const bindings = new Map();
+      for (const inbound of targets) {
+        const tag = current.outbound_bindings?.[inbound.tag];
+        if (!tag) continue;
+        const group = bindings.get(tag) || [];
+        group.push(inbound);
+        bindings.set(tag, group);
+      }
+      const outboundRows = outboundObjects.map(object => {
+        const references = (bindings.get(object.tag) || []).map(inbound => {
+          const fallbacks = list(current.outbound_fallbacks?.[inbound.tag]);
+          return node('div', {className:'a-outbound-binding'},
+            node('span',{}, inbound.tag), fallbacks.length > 0 && muted([object.tag, ...fallbacks].join(' → ')),
+            writable && ['mihomo','xray'].includes(engine) && button('回落', () => outbound(inbound,'bind',selection), {'aria-label':inbound.tag + ' · 回落顺序'}));
+        });
+        return [stack(node('strong',{},object.tag), ...references), badge(object.kind || object.section),
+          badge(object.enabled ? '启用' : '停用',object.enabled ? 'ok' : ''),
+          writable && rowActions(button('修改',()=>outboundObject(object)),[toggle(object),button('删除',()=>outboundObject(object,'delete'),{tone:'danger'})],`出站操作 · ${object.tag}`)];
+      });
+      outboundSection = section('出站配置', table(['名称','类型','目标状态','操作'],outboundRows,{label:'出站配置'}),
+        writable && button('添加出站', () => outboundObject(null,'add')));
+      outboundSection.classList.add('a-outbound-inventory');
+    }
+    surface.replaceChildren(...[receipt,inboundSection,outboundSection].filter(Boolean));
     sourceTools?.replaceChildren(...(current.config?[
       button('展开源码',()=>files()),
       writable&&button('通用配置项',()=>fieldChooser()),
@@ -793,5 +856,21 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   function fieldChooser(inbound) {
     return commonEditor(inbound);
   }
-  draw();return surface;
+  draw();
+  const url = new URL(location.href);
+  const [route, query] = url.hash.split('?');
+  const params = new URLSearchParams(query);
+  if (route === '#live-config' && params.has('inbound') && params.get('agent') === agent.id && params.get('engine') === engine) {
+    const tag = params.get('inbound'), port = params.get('port');
+    const instance = params.get('instance');
+    params.delete('inbound'); params.delete('port'); params.delete('instance');
+    history.replaceState(history.state, '', route + '?' + params);
+    const matches = inventoryRows().filter(row => row.target_tag === tag && String(row.port) === port);
+    if (writable && (!instance || instance === agent.shared_allocation?.id || instance === agent.runtime?.[engine]?.instance?.id) && matches.length === 1) {
+      const row = matches[0];
+      if (row.preset_editable) inboundEdit(row,'modify',current);
+      else inboundSource({tag:row.target_tag,port:row.port},null,current);
+    } else ctx.announce('此入站已变化或当前账号无法编辑。','error');
+  }
+  return surface;
 }

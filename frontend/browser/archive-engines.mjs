@@ -56,7 +56,15 @@ export async function testArchiveEnginesRuntime(preview = false) {
   };
   const styles = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/assets/analytics/theme.css" });
   const loaded = new Promise((resolve, reject) => { styles.onload = resolve; styles.onerror = reject; }); document.head.append(styles); await loaded;
-  const button = (label, scope = document) => [...scope.querySelectorAll("button")].find(control => control.textContent === label);
+  const button = (label, scope = document) => {
+    const find = root => [...root.querySelectorAll('button')].find(control => control.textContent === label);
+    const direct = find(scope);
+    if (direct || !scope.matches?.('tr')) return direct;
+    const more = scope.querySelector('.a-row-more');
+    if (!more) return;
+    more.click();
+    return find(document.querySelector('.a-action-menu:popover-open'));
+  };
   const settled = async () => { await waitFor(() => !document.querySelector('#archive-test[aria-busy="true"]'), "archive operation remained pending"); await delay(15); };
   const openDialog = title => [...document.querySelectorAll("dialog[open]")].find(box => box.querySelector("h2")?.textContent === title);
   const formOf = box => box.querySelector("form");

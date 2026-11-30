@@ -8,7 +8,7 @@ import (
 func TestTrafficUsesOneNodeFilterSurface(t *testing.T) {
 	traffic := frontendSources(t, "analytics/traffic.js")
 	for _, required := range []string{
-		`route.get('agent')`, `const agentFilter = field('节点', 'agent'`,
+		`route.get('agent')`, `const agentFilter = resourceField('节点', 'agent'`,
 		`['', '全部节点']`, `filterbar(node('div'`, `agentFilter, search`,
 		`ctx.state.data.analyticsTrafficFilters = currentFilters()`,
 		`const defaults = { search: '', scope: 'current', agent: '', engine: '', status: '' }`,
@@ -22,7 +22,7 @@ func TestTrafficUsesOneNodeFilterSurface(t *testing.T) {
 			t.Errorf("native traffic scope/ownership/configured port flow missing %q", required)
 		}
 	}
-	if strings.Count(traffic, `const agentFilter = field(`) != 1 {
+	if strings.Count(traffic, `const agentFilter = resourceField(`) != 1 {
 		t.Error("traffic must have one page-level node filter")
 	}
 	if strings.Contains(traffic, "`:${value.port}`") {

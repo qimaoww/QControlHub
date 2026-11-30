@@ -106,6 +106,12 @@ export function normalizeClientAccessFilters(entries, agents, filters = {}) {
   };
 }
 
+export function sharedClientAccessEntries(entries, target) {
+  return entries.filter(entry => entry.agent_id === target.agent && entry.instance_id === target.instance && entry.engine === target.engine)
+    .map(entry => ({...entry, profiles:(entry.profiles || []).filter(item => item.tag === target.inbound && String(item.port) === target.port)}))
+    .filter(entry => entry.profiles.length);
+}
+
 export function filterClientAccessEntries(entries, filters = {}) {
   const query = String(filters.query || "").trim().toLowerCase();
   return (entries || []).flatMap((entry) => {

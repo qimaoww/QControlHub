@@ -87,7 +87,7 @@ func TestLegacyPresetLinksAndRendererKeepScopedNodeSelection(t *testing.T) {
 		`此节点不可用，或当前账号无权访问。`, `available.find(agent => agent.id === preferred)`,
 		`engines.includes(workspaceEngine) ? workspaceEngine`,
 		`/agents/${pathID(target.id)}/configs/${pathID(engine)}`,
-		`const targetField = field('节点', 'agent', ''`,
+		`const targetField = resourceField('节点', 'agent', ''`,
 	} {
 		if !strings.Contains(app, marker) {
 			t.Errorf("native scoped preset routing missing %q", marker)

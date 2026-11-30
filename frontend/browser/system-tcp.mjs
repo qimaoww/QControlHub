@@ -36,7 +36,7 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   assert.equal(card().offsetHeight, beforeHeight, '详情撑开节点行');
   assert.match(details().textContent, /网卡实际队列/); assert.match(details().textContent, /reno · cubic · bbr/);
   await assertTCPDialogLayout(details()); tcpClose(details()); await delay(50);
-  assert.equal(document.activeElement, detailsButton, '关闭详情未恢复入口焦点');
+  assert.equal(document.activeElement, card().querySelector('.a-row-more') || detailsButton, '关闭详情未恢复入口焦点');
   if (mode === 'bbr-readonly') {
     assert.equal(tcpButton(card(), '自定义参数'), undefined, '只读用户看到了编辑入口');
     assert.equal(tcpButton(card(), '启用 BBR'), undefined, '只读用户看到了写操作');
@@ -78,7 +78,7 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   testAPI.agents[0].metrics.bbr.error = 'temporary collection warning'; await refresh(); delete testAPI.agents[0].metrics.bbr.error; await refresh();
   testAPI.agents.reverse(); await refresh(); testAPI.agents.reverse(); await refresh();
   assert.ok(editor().matches(':modal'), '重排或移除提示打断模态'); assert.equal(document.activeElement, field()); assert.equal(field().selectionStart, 5);
-  tcpClose(editor()); await delay(50); assert.equal(document.activeElement, tcpButton(card(), '自定义参数'), '重排后关闭未恢复焦点'); openEditor();
+  tcpClose(editor()); await delay(50); assert.equal(document.activeElement, card().querySelector('.a-row-more') || tcpButton(card(), '自定义参数'), '重排后关闭未恢复焦点'); openEditor();
   testAPI.agents[0].metrics.bbr.parameters['net.ipv4.tcp_ecn'] = '2'; await refresh();
   assert.equal(tcpField(editor(), 'net.ipv4.tcp_ecn').value, '2', '未选参数未跟随实际值');
   editor().querySelector('form').requestSubmit();

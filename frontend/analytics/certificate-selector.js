@@ -1,3 +1,4 @@
+import { nodeName } from './node-region.js';
 import { node, field, button, notice, muted, actions, list } from './ui.js';
 
 const prefix = '/etc/qcontrolhub/panel-certificates/';
@@ -17,7 +18,8 @@ export function bindAnalyticsCertificateSelector(ctx, { form, protocol, plan = {
   wrapper.dataset.analyticsCertificateSelector = '';
   const summary = notice('', 'info');
   const retry = button('重试', () => void refresh());
-  const feedback = node('div', { className: 'a-stack' }, summary, actions(retry));
+  const sourceNode = node('div', {className:'a-actions', hidden:true});
+  const feedback = node('div', { className: 'a-stack' }, sourceNode, summary, actions(retry));
   wrapper.after(feedback);
   const sniField = !input('tls_server_name') && field('TLS SNI / 证书域名', 'tls_server_name', plan.tls_server_name || '', { placeholder: '例如 edge.example.com' });
   if (sniField) feedback.append(sniField);
@@ -66,6 +68,14 @@ export function bindAnalyticsCertificateSelector(ctx, { form, protocol, plan = {
     summary.className = `a-notice ${failed || reason ? 'error' : 'info'}`;
     summary.setAttribute('role', failed || reason ? 'alert' : 'status');
     if (summary.textContent !== text) summary.textContent = text;
+    const sourceName = cert?.agent_name || cert?.source_agent || cert?.agent_id;
+    const identity = JSON.stringify([cert?.agent_id, sourceName]);
+    if (sourceNode.dataset.identity !== identity) {
+      sourceNode.dataset.identity = identity;
+      sourceNode.hidden = !sourceName;
+      sourceNode.replaceChildren(...(sourceName ? [muted('来源节点'), nodeName(ctx, {id:cert.agent_id || '', name:sourceName,
+        ...(!cert.agent_id ? {region_code:''} : {})})] : []));
+    }
     select.title = cert ? `${cert.name || list(cert.domains).join('、')} · ${description(cert)}` : text;
     retry.hidden = !failed;
     if (refreshOnly) return;

@@ -20,8 +20,9 @@ export async function testPresetsRuntime(preview = false) {
     window.presetFixture = test;
     if (query.has("exports")) {
       location.hash = "#client-access";
-      await waitFor(()=>[...document.querySelectorAll('.a-main button')].some(control=>control.textContent==='参数详情'),"native client export preview missing");
-      test.clickButton("参数详情");
+      const more = await waitFor(() => document.querySelector('[data-client-agent] tbody .a-row-more'), 'native client export preview missing');
+      more.click();
+      test.clickButton("参数详情", document.querySelector('.a-action-menu:popover-open'));
     } else test.click("modify");
     return;
   }

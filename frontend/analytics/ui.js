@@ -1,3 +1,4 @@
+import { actionMenu } from "./action-menu.js";
 import { listen, patch } from "./live-dom.js";
 import { currentTheme } from "../modules/theme-lifecycle.js";
 let fieldID = 0;
@@ -207,6 +208,12 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
       const record = node("tr", attrs, cells.map(cell => {
         const td = cell instanceof HTMLTableCellElement ? cell : node("td", {}, cell ?? "—");
         td.dataset.column = columns[column];
+        const controls = td.firstElementChild;
+        if (columns[column] === "操作" && controls?.matches(".a-actions") && controls.children.length > 2 &&
+            document.body.dataset.page !== "node-settings" && [...controls.children].every(el => el.matches("button,a")) &&
+            !controls.querySelector(".a-row-more")) {
+          controls.replaceChildren(actionMenu(label+"操作", [...controls.children]));
+        }
         if (portList) { td.setAttribute("role","cell"); td.dataset.label = columns[column]; }
         column += td.colSpan;
         return td;

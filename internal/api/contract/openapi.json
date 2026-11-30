@@ -23062,6 +23062,11 @@
               "example": {
                 "revision": 1,
                 "values": {
+                  "access-control": {
+                    "agent": "example",
+                    "scope": "all",
+                    "search": "example"
+                  },
                   "api": {
                     "api-filter": "example",
                     "api-group": "",
@@ -23069,7 +23074,8 @@
                     "tab": "keys"
                   },
                   "certificates": {
-                    "search": "example"
+                    "search": "example",
+                    "tab": "list"
                   },
                   "client-access": {
                     "agent": "example",
@@ -23092,6 +23098,7 @@
                   "ip-quality": {
                     "agent": "example",
                     "date": "example",
+                    "family": "all",
                     "mask_ip": false
                   },
                   "live-config": {
@@ -23113,6 +23120,7 @@
                     "search": "example"
                   },
                   "notifications": {
+                    "tab": "channels",
                     "template_event": "task.failed"
                   },
                   "settings": {
@@ -23164,9 +23172,34 @@
                   },
                   "values": {
                     "additionalProperties": false,
-                    "maxProperties": 19,
+                    "maxProperties": 20,
                     "minProperties": 1,
                     "properties": {
+                      "access-control": {
+                        "additionalProperties": false,
+                        "maxProperties": 3,
+                        "minProperties": 1,
+                        "properties": {
+                          "agent": {
+                            "maxLength": 20,
+                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "scope": {
+                            "enum": [
+                              "all",
+                              "limited",
+                              "source"
+                            ],
+                            "type": "string"
+                          },
+                          "search": {
+                            "maxLength": 200,
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
                       "api": {
                         "additionalProperties": false,
                         "maxProperties": 4,
@@ -23210,11 +23243,20 @@
                       },
                       "certificates": {
                         "additionalProperties": false,
-                        "maxProperties": 1,
+                        "maxProperties": 2,
                         "minProperties": 1,
                         "properties": {
                           "search": {
                             "maxLength": 200,
+                            "type": "string"
+                          },
+                          "tab": {
+                            "enum": [
+                              "list",
+                              "orders",
+                              "accounts",
+                              "bindings"
+                            ],
                             "type": "string"
                           }
                         },
@@ -23318,7 +23360,7 @@
                       },
                       "ip-quality": {
                         "additionalProperties": false,
-                        "maxProperties": 3,
+                        "maxProperties": 4,
                         "minProperties": 1,
                         "properties": {
                           "agent": {
@@ -23329,6 +23371,14 @@
                           "date": {
                             "maxLength": 10,
                             "pattern": "^(?:\\d{4}-\\d{2}-\\d{2}|)$",
+                            "type": "string"
+                          },
+                          "family": {
+                            "enum": [
+                              "all",
+                              "4",
+                              "6"
+                            ],
                             "type": "string"
                           },
                           "mask_ip": {
@@ -23430,9 +23480,19 @@
                       },
                       "notifications": {
                         "additionalProperties": false,
-                        "maxProperties": 1,
+                        "maxProperties": 2,
                         "minProperties": 1,
                         "properties": {
+                          "tab": {
+                            "enum": [
+                              "channels",
+                              "rules",
+                              "templates",
+                              "deliveries",
+                              "service"
+                            ],
+                            "type": "string"
+                          },
                           "template_event": {
                             "enum": [
                               "task.failed",
@@ -23458,9 +23518,14 @@
                           "tab": {
                             "enum": [
                               "basics",
+                              "engines",
                               "agents",
+                              "tasks",
                               "retention",
-                              "proxies"
+                              "cleanup",
+                              "certificates",
+                              "proxies",
+                              "api"
                             ],
                             "type": "string"
                           }

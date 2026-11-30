@@ -1,3 +1,4 @@
+import { resourceField } from './resource-picker.js';
 import { binaryBytes } from "./node-telemetry.js";
 import { nodeName, nodeDialogContext } from './node-region.js';
 import { panelDefaults, panelSettingOptions, taskFilterActions } from "../modules/runtime-defaults.js";
@@ -266,7 +267,7 @@ export async function dashboardPage(ctx) {
     const fleet = summarizeDashboardNodes(agents);
     const knownRuntime = readings.has('agents');
     patch(overviewGrid, node('div', { className: overviewGrid.className },
-      stat('在线节点', online, `共 ${count} 个节点${knownNodes ? ` · 离线 ${Math.max(0, count - online)}` : ''}`),
+      stat('在线节点', [online, node('small', {className:'a-stat-total'}, ' / '+count)], knownNodes ? `离线 ${Math.max(0,count-online)}` : '正在读取节点状态'),
       can('agents.read') ? stat('运行内核', knownRuntime ? fleet.running : '—', knownRuntime ? `共 ${fleet.installed} 个已安装实例` : '正在读取实例状态') : stat('节点配置', overview.node_configs ?? '—', '当前获授权的节点配置'),
       can('traffic.read') && stat(month === utcMonth() ? '本月累计流量' : '所选月累计流量', trafficTotals.querySelector('strong')?.textContent || '—', trafficPeriod.textContent),
       stat('进行中任务', overview.tasks_pending ?? '—', `排队 ${overview.tasks_queued ?? '—'} · 执行中 ${overview.tasks_running ?? '—'}`)));
@@ -578,7 +579,7 @@ export async function tasksPage(ctx) {
   };
   let readSequence = 0, filtering = false, tasksLoaded = false;
   let agents = [], agentsLoadedAt = -Infinity, lastTasks = [], agentsPending, agentsVerified = false;
-  const agentField = field('节点', 'agent_id', filters.agent_id || '', { options: [['', '全部节点'], ...(filters.agent_id ? [[filters.agent_id, filters.agent_id]] : [])] });
+  const agentField = resourceField('节点', 'agent_id', filters.agent_id || '', { options: [['', '全部节点'], ...(filters.agent_id ? [[filters.agent_id, filters.agent_id]] : [])] });
   const agentPicker = agentField.querySelector('select');
   let agentSignature;
   function syncAgents() {

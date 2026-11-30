@@ -72,5 +72,5 @@ export function siteBrandingSettings(ctx, setDirty) {
   sync();
   const loading = readRegion(ctx, '全站 Logo', refresh, () => {}, { clear() { ready = false; saved = {}; draft = ''; sync(); } });
   void loading.load();
-  return { element: section('全站 Logo', node('div', { className: 'a-card-body a-stack' }, muted('登录页与所有账号统一使用。'), loading.element, form)), refresh: loading.load };
+  return { element: section('全站 Logo', node('div', { className: 'a-card-body a-stack' }, loading.element, form)), refresh: loading.load };
 }

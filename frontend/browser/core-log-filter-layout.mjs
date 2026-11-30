@@ -44,7 +44,7 @@ export async function testCoreLogFilterLayout({ testAPI }) {
       const container = form.getBoundingClientRect();
       for (const field of fields) {
         const label = field.querySelector('label').getBoundingClientRect();
-        const control = field.querySelector('input,select').getBoundingClientRect();
+        const control = field.querySelector('.a-resource-trigger, input:not([hidden]), select:not([hidden])').getBoundingClientRect();
         assert.ok(control.left >= container.left - 1 && control.right <= container.right + 1, `筛选控件超出容器：${value}`);
         assert.ok(Math.abs(control.left - label.left) < 1 && control.top >= label.bottom, '字段标签与控件未对齐');
         assert.ok(field.scrollWidth <= field.clientWidth + 1, '字段文字或控件溢出');

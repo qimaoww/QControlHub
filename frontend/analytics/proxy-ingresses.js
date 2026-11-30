@@ -1,7 +1,7 @@
 import { nodeName, nodeDialogContext } from './node-region.js';
 import { nodeProxyManager } from './node-proxies.js';
 import { readRegion } from './loading.js';
-import { node, field, stack, actions, button, table, section, muted, list } from './ui.js';
+import { node, field, stack, actions, button, table, badge, section, muted, list } from './ui.js';
 
 export function proxyIngressLabel(share) {
   const modes = [...new Set(list(share.proxy_ingresses).map(g => g.mode))].filter(mode => ['nginx', 'caddy'].includes(mode));
@@ -40,7 +40,7 @@ export function settingsProxyPanel(ctx) {
   rows.setLoading(true);
   const read = readRegion(ctx, '代理入口', signal => ctx.api('/agents', { signal }), agents => {
     rows.updateRows(list(agents).filter(agent => agent.can_manage !== false).map(agent => Object.assign([
-      nodeName(ctx, agent), agent.status === 'online' ? '在线' : '离线',
+      nodeName(ctx, agent), badge(agent.status === 'online' ? '在线' : agent.status === 'offline' ? '离线' : '未知', agent.status === 'online' ? 'ok' : ''),
       ['nginx','caddy'].filter(mode => agent.managed_proxies?.[mode]?.managed).join(' / ') || '暂无托管组件',
       button('管理组件', () => open(agent)),
     ], { id: agent.id })));

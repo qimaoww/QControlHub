@@ -1,6 +1,7 @@
+import { resourceField } from './resource-picker.js';
 import { bindPreferenceFields } from "./preferences.js";
 import { readRegion, loadingTable } from "./loading.js";
-import { groupClientAccessEntries, clientAccessAddressChoices, clientAccessExport, clientAccessBatchExport, clientAccessRecordKey, filterClientAccessEntries, normalizeClientAccessFilters } from '../modules/client-access-model.js';
+import { groupClientAccessEntries, clientAccessAddressChoices, clientAccessExport, clientAccessBatchExport, clientAccessRecordKey, sharedClientAccessEntries, filterClientAccessEntries, normalizeClientAccessFilters } from '../modules/client-access-model.js';
 import { createNodeOrderSync, orderNodesBySavedOrder } from '../modules/node-order.js';
 import { accountStorage } from '../modules/account-storage.js';
 import { segmentedField } from './preset-picker.js';
@@ -11,6 +12,9 @@ import { filterbar, copyText, node, button, actions, stack, section, table, fiel
 export async function clientAccessPage(ctx) {
   const ordering = createNodeOrderSync((path, options = {}) => ctx.api(path, { ...options, body: options.body ? JSON.parse(options.body) : undefined }), accountStorage, ctx.current);
   let entries = [], agents = [], loaded = false;
+  const target = Object.fromEntries(new URLSearchParams(location.hash.split('?')[1]));
+  let linked = ['agent','instance','engine','inbound','port'].every(name => target[name]);
+  const linkedEntries = records => linked ? sharedClientAccessEntries(records, target) : records;
   const search = field('搜索接入配置', 'search', '', { type: 'search', placeholder: '节点、协议、入站或地址' });
   const groupAgent = group => agents.find(agent => agent.id === group.agent_id) || { id: group.agent_id, name: group.entries[0].agent_name || group.agent_id, region_code: group.entries[0].region_code || '' };
   const agentOptions = () => [['', '全部节点'], ...groupClientAccessEntries(entries, agents).map(group => {
@@ -18,7 +22,7 @@ export async function clientAccessPage(ctx) {
     if (agent.status) label.dataset.status = agent.status;
     return [group.agent_id,label];
   })];
-  const agentFilter = field('节点', 'agent', '', { options: agentOptions() });
+  const agentFilter = resourceField('节点', 'agent', '', { options: agentOptions() });
   const format = field('导出格式', 'format', 'url', { options: [['mihomo','Mihomo YAML'], ['sing-box','sing-box JSON'], ['xray','Xray JSON'], ['url','分享 URI / 原生']] });
   const segment = segmentedField(format, '导出格式');
   const agentFor = entry => groupAgent({agent_id:entry.agent_id,entries:[entry]});
@@ -94,7 +98,7 @@ export async function clientAccessPage(ctx) {
     return ctx.mutate(control, async () => {
       const requestedFormat = selectedFormat();
       const received = await authorizedEntries();
-      const groups = groupClientAccessEntries(received, agents).filter(group => !agentID || group.agent_id === agentID);
+      const groups = groupClientAccessEntries(linkedEntries(received), agents).filter(group => !agentID || group.agent_id === agentID);
       const exported = clientAccessBatchExport(groups, requestedFormat);
       if (!exported.value) throw new Error(exported.errors.join('；') || '暂无可复制的接入配置');
       await copyText(exported.value, current);
@@ -218,13 +222,17 @@ export async function clientAccessPage(ctx) {
     segment.sync();
     if (!loaded) return;
     updateOptions(agentFilter, agentOptions());
+    if (linked) {
+      search.querySelector('input').value = target.inbound;
+      agentFilter.querySelector('select').value = target.agent;
+    }
     // Export-only accounts group the authorized response without /agents.
     const available = groupClientAccessEntries(entries, agents).map(group => ({ id: group.agent_id }));
     const filters = normalizeClientAccessFilters(entries, available, {
       query: search.querySelector('input').value, agent: agentFilter.querySelector('select').value,
     });
     agentFilter.querySelector('select').value = filters.agent;
-    const groups = groupClientAccessEntries(filterClientAccessEntries(entries, filters), agents);
+    const groups = groupClientAccessEntries(filterClientAccessEntries(linkedEntries(entries), filters), agents);
     if (previewing && (previewing.format !== selectedFormat() || !groups.some(group => group.entries.some(entry => matching([entry],previewing.entry,previewing.item))))) clearPreview();
     const cards = groups.map(group => {
       const agent = groupAgent(group);
@@ -257,9 +265,15 @@ export async function clientAccessPage(ctx) {
       !entries.length && ctx.can('agents.read') && actions(link('前往节点设置', '#node-settings')))];
     patch(result, node('div', { className: 'a-stack' }, content));
   }
-  search.querySelector('input').addEventListener('input', draw);
+  function leaveLinked() {
+    if (!linked) return;
+    linked = false;
+    history.replaceState(null, '', '#client-access');
+  }
+  search.querySelector('input').addEventListener('input', () => { leaveLinked(); draw(); });
+  agentFilter.querySelector('select').addEventListener('change', leaveLinked);
   for (const control of [agentFilter, format]) control.querySelector('select').addEventListener('change', () => { draw(); });
-  bindPreferenceFields(ctx, 'client-access', [search, agentFilter, format], { restore: () => { if (loaded) draw(); } });
+  bindPreferenceFields(ctx, 'client-access', [search, agentFilter, format], { explicit:linked ? ['search','agent'] : [], restore: () => { if (loaded) draw(); } });
   const entryRead = readRegion(ctx, '接入配置', reload, () => {}, { view: result, clear() { loaded = true; entries = []; batchCopy.disabled = true; clearPreview(); scopes.forEach((_, box) => box.close()); draw(); } });
   const nodeRead = readRegion(ctx, '节点名称', signal => ctx.api('/agents', { signal }), value => { agents = orderNodesBySavedOrder(list(value), ordering.ids()); draw(); }, { clear() { agents = []; draw(); } });
   const orderRead = readRegion(ctx, '节点排序', () => ordering.load(), () => { agents = orderNodesBySavedOrder(agents, ordering.ids()); draw(); });

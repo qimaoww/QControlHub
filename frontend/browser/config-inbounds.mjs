@@ -416,7 +416,7 @@ export async function testInboundProtocolChanges() {
     form.elements.credential.value=password;form.elements.credential.dispatchEvent(new Event('input',{bubbles:true}));
     choose(original);await loaded(original);assert(form.elements.credential.value===credential,'original protocol draft lost its credential');
     choose(target);await loaded(target);assert(form.elements.credential.value===password,'new protocol draft was regenerated on return');
-    test.confirm=false;test.clickButton('完整入站配置',test.topDialog());
+    test.confirm=false;test.clickButton('原生源码',test.topDialog());
     await waitFor(()=>editor()?.elements.fragment,'native editor did not open');
     assert(form.isConnected&&selector.value===target&&!test.writes.length,'opening native source discarded protocol draft');
     close(test);await pause();

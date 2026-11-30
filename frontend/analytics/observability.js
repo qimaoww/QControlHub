@@ -1,3 +1,4 @@
+import { resourceField } from './resource-picker.js';
 import { allEngines as engines } from "../modules/runtime-defaults.js";
 import { bindPreferenceFields } from "./preferences.js";
 import { sourceStatus } from "./source-status.js";
@@ -61,7 +62,7 @@ export async function logsPage(ctx) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, {disabled:true});
   const controls = node("form", { className: "a-stack a-filter-form a-auto-filter", "data-log-filters": "" }, node("div", { className: "a-form-grid" },
-    field("节点", "agent_id", filters.agent_id, { options: [["", "全部获授权节点"], ...(filters.agent_id ? [[filters.agent_id, '所选节点']] : [])] }),
+    resourceField("节点", "agent_id", filters.agent_id, { options: [["", "全部获授权节点"], ...(filters.agent_id ? [[filters.agent_id, '所选节点']] : [])] }),
     field("使用用户 / 实例", "instance_id", filters.instance_id, { options: [["", "全部授权实例"], ...(filters.instance_id ? [[filters.instance_id, '所选实例']] : [])] }),
     field("内核", "engine", filters.engine, { options: [["", "全部内核"], ...engines] }),
     field("级别", "level", filters.level, { options: [["", "全部级别"], ["info", "信息"], ["warning", "警告"], ["error", "错误"]] }),
@@ -81,7 +82,7 @@ export async function logsPage(ctx) {
     const select = controls.elements[name], value = filters[name] || "";
     const key = JSON.stringify(values);
     if (select.dataset.options !== key) {
-      select.replaceChildren(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")), ...values.map(([id, text]) => node("option", { value: id }, name === "agent_id" && id ? nodeName(ctx, {id, name:text}) : text)));
+      select.replaceChildren(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")), ...values.map(([id,text,state]) => node("option", { value:id, "data-status":state }, name === "agent_id" && id ? nodeName(ctx, {id,name:text}) : text)));
       select.dataset.options = key;
     }
     if (select.value !== value) select.value = value;
@@ -90,7 +91,7 @@ export async function logsPage(ctx) {
     if (!sourcesKnown) return;
     const agents = orderNodesBySavedOrder(coreLogSourceAgents(sources), nodeOrder);
     agentLabels = new Map(agents.map(agent => [agent.id, agent.label]));
-    options("agent_id", [["", "全部获授权节点"], ...agentLabels]);
+    options("agent_id", [["", "全部获授权节点"], ...agents.map(agent => [agent.id,agent.label,agent.status])]);
     const available = sources.filter(source => !filters.agent_id || source.agent_id === filters.agent_id);
     options("instance_id", [["", "全部授权实例"], ...new Map(available.map(source => [source.instance_id, [source.instance_id, instanceLabel(source)]])).values()]);
     options("engine", [["", "全部内核"], ...engines.filter(engine => available.some(source => source.engine === engine && (!filters.instance_id || source.instance_id === filters.instance_id))).map(engine => [engine, engine])]);

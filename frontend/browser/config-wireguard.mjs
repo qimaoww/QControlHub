@@ -53,6 +53,16 @@ export async function testWireGuardConfigRuntime(){
       await waitFor(()=>copies === 1 && !test.topDialog(), 'per-device copy did not finish');
       const request = test.calls.findLast(call=>call.path.includes('/client-access?'));
       assert(new URLSearchParams(request.path.split('?')[1]).get('wireguard_client') === peer.public_key, 'copy requested another device');
+      test.click('查看 WireGuard 配置');
+      await waitFor(()=>test.topDialog()?.querySelector('pre.a-code:not([hidden])'), 'WireGuard export preview missing');
+      const preview = test.topDialog(), device = preview.querySelector('[name=peer]');
+      device.value = peer.public_key; device.dispatchEvent(new Event('change',{bubbles:true}));
+      await waitFor(()=>preview.querySelector('pre.a-code:not([hidden])'), 'selected device preview missing');
+      const selected = test.calls.findLast(call=>call.path.includes('/client-access?'));
+      assert(new URLSearchParams(selected.path.split('?')[1]).get('wireguard_client') === peer.public_key, 'preview requested another device');
+      test.clickButton('复制 .conf',preview);
+      await waitFor(()=>copies === 2, 'selected device configuration not copied');
+      preview.querySelector('[aria-label=关闭]').click();
     } finally {
       if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard); else delete navigator.clipboard;
     }

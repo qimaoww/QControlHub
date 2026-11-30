@@ -5,6 +5,7 @@ export function anchoredPopover(anchor, panel, { alignEnd = false } = {}) {
   const lifetime = new AbortController();
   const owner = anchor.closest('dialog') || document.body;
   panel.setAttribute('popover', 'auto');
+  panel.returnFocus = anchor;
   owner.append(panel);
   function position() {
     if (!anchor.isConnected || !anchor.getClientRects().length) { panel.hidePopover(); return; }

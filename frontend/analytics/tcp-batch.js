@@ -1,15 +1,25 @@
+import { segmentedField } from './preset-picker.js';
 import { nodeName } from './node-region.js';
 import { prepareTCPPreset, systemTCPPresets } from '../modules/system-bbr-presets.js';
 import { actions, badge, button, field, muted, node, section, stack, table } from './ui.js';
 
 export function tcpBatch(ctx, {agents, rules, editable, submit, detail}) {
   const presetField = field('调优预设','preset',systemTCPPresets[0].id,{options:systemTCPPresets.map(p=>[p.id,p.name])});
+  segmentedField(presetField,'调优预设');
   const picker = presetField.querySelector('select');
   const choices = stack(), results = stack(), processed = new Set();
+  choices.classList.add('a-batch-node-list');
   const rows = [];
   let pending = false;
   const available = () => agents().filter(editable);
   const project = agent => prepareTCPPreset(picker.value,rules(),agent.metrics?.bbr?.parameters || {});
+  function selectionCount() {
+    const count = choices.querySelectorAll('input:checked:not(:disabled)').length;
+    box.setHeading(count ? '批量 TCP 调优 · 已选 '+count+' 台' : '批量 TCP 调优');
+    const submitButton = form.querySelector('button[type=submit]');
+    submitButton.textContent = count ? '批量下发 ('+count+')' : '批量下发';
+    submitButton.disabled = !count || pending;
+  }
   function draw() {
     const selected = new Set([...choices.querySelectorAll('input:checked')].map(input => input.value));
     const list = available().map(agent => {
@@ -19,6 +29,7 @@ export function tcpBatch(ctx, {agents, rules, editable, submit, detail}) {
         type:'checkbox', value:agent.id, disabled:Boolean(reason) || processed.has(agent.id)});
     });
     choices.replaceChildren(...(list.length ? list : [muted('没有可下发的在线节点')]));
+    selectionCount();
   }
   const form = ctx.form([presetField,choices,results],'批量下发',async () => {
     if (pending) return;
@@ -51,6 +62,7 @@ export function tcpBatch(ctx, {agents, rules, editable, submit, detail}) {
       }
     } finally { pending = false; if (ctx.current() && box.open) draw(); }
   });
+  choices.addEventListener('change',selectionCount);
   picker.addEventListener('change',draw);
   const box = ctx.dialog('批量 TCP 调优',form,{wide:true,surface:'a-batch-sheet'});
   draw();

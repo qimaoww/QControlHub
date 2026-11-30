@@ -1,5 +1,5 @@
 import { startAnalytics } from '../analytics/app.js';
-import { assert, waitFor, delay } from './assertions.mjs';
+import { rowAction, assert, waitFor, delay } from './assertions.mjs';
 
 export async function testLiveTaskRuntime(preview = false) {
   const nativeFetch = globalThis.fetch, nativeNow = Date.now, nativeTimeout = window.setTimeout, nativeClearTimeout = window.clearTimeout;
@@ -49,7 +49,7 @@ export async function testLiveTaskRuntime(preview = false) {
   };
   const styles = Object.assign(document.createElement('link'), { rel:'stylesheet', href:'/assets/analytics/theme.css' });
   document.head.append(styles); await new Promise((resolve,reject)=>{styles.onload=resolve;styles.onerror=reject;});
-  const button = (text, root=document)=>[...root.querySelectorAll('button')].find(item=>item.textContent===text);
+  const button = (text, root=document)=>[...root.querySelectorAll('button')].find(item=>item.textContent===text) || (root.matches?.('tr') && rowAction(root,text));
   const table = ()=>document.querySelector('[aria-label=任务]');
   const row = id=>document.querySelector(`[data-task-id="${id}"]`)?.closest('tr');
   const refresh = async predicate => { const before=reads; button('刷新',document.querySelector('.a-top')).click(); await waitFor(()=>reads>before,'任务刷新未读取'); if(predicate) await waitFor(predicate,'任务刷新结果未呈现'); await delay(20); };
@@ -62,6 +62,7 @@ export async function testLiveTaskRuntime(preview = false) {
     assert.ok(row('live-0').textContent.replace(/\s/g,'').includes('已运行1分'), '运行任务缺少真实耗时');
     assert.equal(settingsReads, 0, '任务只读账号读取了面板设置');
     const filter=document.querySelector('.a-main select[name=agent_id]');
+    const filterButton=filter.closest('.a-field').querySelector('.a-resource-trigger');
     assert.equal(agentReads,0,'任务只读账号读取了节点目录');
     assert.equal(orderReads,0,'任务只读账号读取了节点顺序');
     assert.equal(filter.options.length,3,'任务只读账号没有按已有任务提供节点选项');
@@ -69,12 +70,12 @@ export async function testLiveTaskRuntime(preview = false) {
     await waitFor(()=>!document.getAnimations().some(animation=>animation.id.startsWith('analytics-')), '任务列表入场未结束');
     const stable=row('live-12'), stableTable=table();
     const pageLabel=[...document.querySelectorAll('.a-pagination')].find(item=>item.textContent.includes('第 2 / 3 页'));
-    filter.focus();window.scrollTo({top:100,behavior:'instant'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const scroll=scrollY;
+    filterButton.focus();window.scrollTo({top:100,behavior:'instant'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const scroll=scrollY;
     tasks[12].status='succeeded';
     await refresh(()=>stable.textContent.includes('成功'));
     assert.equal(row('live-12'),stable,'刷新重建任务行');assert.equal(table(),stableTable,'刷新重建任务表格');
     assert.ok(pageLabel.textContent.includes('第 2 / 3 页'),'刷新重置任务分页');
-    assert.equal(document.activeElement,filter,'刷新丢失筛选焦点');assert.equal(scrollY,scroll,'刷新改变任务页面滚动');
+    assert.equal(document.activeElement,filterButton,'刷新丢失筛选焦点');assert.equal(scrollY,scroll,'刷新改变任务页面滚动');
     const range=document.createRange();range.selectNodeContents(stable.cells[1]);getSelection().removeAllRanges();getSelection().addRange(range);const selected=getSelection().toString();
     await refresh();assert.equal(getSelection().toString(),selected,'无变化刷新丢失任务文本选择');
     tasks.reverse(); await refresh(()=>row('live-13')===stableTable.querySelector('tbody tr'));
