@@ -167,16 +167,7 @@ export async function nodesPage(context) {
   ctx.signal.addEventListener('abort',()=>clearTimeout(copyTimer),{once:true});
 
   const selectedFamily = new Map();
-  function ipv6Text(address) {
-    // Break after complete groups without adding characters to selection or copy.
-    const fragment = document.createDocumentFragment();
-    for (const group of address.match(/[^:.]+[:.]*|:+/g)) {
-      if (fragment.hasChildNodes()) fragment.append(node('wbr'));
-      fragment.append(group);
-    }
-    return fragment;
-  }
-  function addresses(agent) {
+  function addresses(agent, {wrap = false} = {}) {
     const rows = addressRows(agent).filter(row => row.ok);
     const row = rows.find(item => item.cls === selectedFamily.get(agent.id)) || rows[0];
     const note = manualConnectionAddressNote(agent.labels);
@@ -206,8 +197,18 @@ export async function nodesPage(context) {
         renderSignature = undefined; draw(true);
       },{'data-family':item.cls,'aria-pressed':String(active),'data-selected':active ? '' : undefined});
     }));
-    const value = node('span',{className:'nm-ip-value',dir:'ltr'},
-      ipv6 && !hideAddresses ? ipv6Text(visible) : visible);
+    const value = node('span',{className:'nm-ip-value',dir:'ltr','data-overflow-title':visible,title:visible});
+    if (ipv6 && !hideAddresses) {
+      // The inline flex layout needs one text run that can wrap between complete groups.
+      const text = wrap ? value : node('span');
+      for (const group of visible.match(/[^:.]+[:.]*|:+/g)) {
+        if (text.hasChildNodes()) text.append(node('wbr'));
+        text.append(group);
+      }
+      if (!wrap) value.append(text);
+    } else {
+      value.append(node('span',{className:'nm-ip-prefix','data-overflow-text':''},visible));
+    }
     const copy = async event => {
       event.stopPropagation();
       if (dragging.active() || window.getSelection()?.toString().trim() || pendingCopies.has(key)) return;
@@ -700,11 +701,8 @@ export async function nodesPage(context) {
       patch(headerName,node('span',{className:'ns-heading'},nodeName(ctx,agent),status(agent.status)));
       const endpoints=addressRows(agent).filter(row=>row.ok);
       const endpoint=endpoints.find(row=>row.cls===selectedFamily.get(agent.id)) || endpoints[0];
-      const arch = agent.arch || agent.reported_arch || agent.platform_arch;
-      const address = endpoint ? (hideAddresses ? '公网地址已隐藏' : endpoint.value) : agent.id;
-      const prefix = arch ? arch + ' · ' : '';
-      if (metadata.textContent !== prefix + address)
-        metadata.replaceChildren(prefix, endpoint?.cls === 'v6' && !hideAddresses ? ipv6Text(address) : address);
+      const value=[agent.arch || agent.reported_arch || agent.platform_arch,endpoint ? hideAddresses?'公网地址已隐藏':endpoint.value : agent.id].filter(Boolean).join(' · ');
+      if(metadata.textContent!==value)metadata.textContent=value;
     }
     function updateFooter(){
       if(!box.open)return;

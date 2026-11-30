@@ -76,8 +76,9 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
     const agent = agents.find(item => item.id === agentID);
     assert.equal(agent.region_code, 'JP');
     const row = `.a-node-card[data-agent-id="${agentID}"], .nm-row[data-refresh-key="${agentID}"]`;
-    const visibleEndpoint = `document.querySelector(${JSON.stringify(row)}).querySelector('.nm-endpoint')`;
-    assert.ok(await evaluate(page, `(${visibleEndpoint}).checkVisibility()`), 'selected address must be visible before expanding the node');
+    const detail = `tr[data-refresh-key="detail-${agentID}"] .nm-mobile-ip .nm-endpoint`;
+    const visibleEndpoint = `[...document.querySelectorAll('${row.split(', ').map(selector=>selector+' .nm-endpoint').join(', ')}, ${detail}')].find(el=>el.getClientRects().length && el.offsetWidth)`;
+    await evaluate(page, `(() => {const target=document.querySelector(${JSON.stringify(row)}); if(target.matches('tr') && !(${visibleEndpoint})) target.querySelector('.nm-expand').click()})()`);
     assert.ok(await evaluate(page, `(() => {
       const target=document.querySelector(${JSON.stringify(row)});
       return target.querySelector('.a-probe-flag').getAttribute('aria-label')==='日本' &&

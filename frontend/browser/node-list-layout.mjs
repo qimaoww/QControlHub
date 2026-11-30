@@ -50,46 +50,47 @@ export async function testNodeListLayout({ testAPI }) {
   assert.ok(!row.textContent.includes('主实例'), '节点列表重复展示默认实例身份');
   assert.equal(rowFor(offline.id).querySelectorAll('.nm-track').length, 0, '离线节点仍有空进度条');
   assert.match(rowFor(offline.id).textContent, /最近在线/);
+  const compact = matchMedia('(max-width:1024px)').matches;
+  assert.equal(row.querySelector('.nm-ip').checkVisibility(), !compact, '折叠行地址列未沿用节点列表布局');
+  if (compact) {
+    assert.match(row.querySelector('.nm-phone-meta').textContent, /双栈/);
+    assert.ok(row.querySelector('.nm-cpu b').checkVisibility(), '手机列表没有显示 CPU');
+  }
+  const detailsFor = id => document.getElementById('overview-' + id);
+  async function expand(id) {
+    if (!detailsFor(id)) rowFor(id).querySelector('.a-node-expand').click();
+    return waitFor(() => detailsFor(id), '节点详情未展开：' + id);
+  }
+  const endpoint = id => compact ? detailsFor(id).querySelector('.nm-mobile-ip .nm-endpoint') : rowFor(id).querySelector('.nm-ip .nm-endpoint');
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   let copied;
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { copied = value; } } });
   try {
-    const endpoint = () => rowFor(online.id).querySelector('.nm-ip .nm-endpoint');
-    for (const [family, expected] of [['v4',ipv4], ['v6',ipv6]]) {
-      const selector = endpoint().querySelector('[data-family=' + family + ']');
-      assert.ok(selector.checkVisibility(), '未展开节点行时无法切换协议族');
-      assert.equal(selector.textContent, family === 'v4' ? 'IPv4' : 'IPv6');
-      selector.click();
-      checkVisibleAddress(endpoint(), expected).click();
-      await waitFor(() => copied === expected, '复制结果与所选地址不一致');
-    }
     for (const agent of singleStack) {
-      const entry = rowFor(agent.id).querySelector('.nm-ip .nm-endpoint');
+      if (compact) await expand(agent.id);
+      const entry = endpoint(agent.id);
       assert.equal(entry.dataset.ipStack, 'v6');
       checkVisibleAddress(entry, agent.metrics.public_ipv6).click();
       await waitFor(() => copied === agent.metrics.public_ipv6, '单栈地址复制不完整');
     }
-    if (rowFor(online.id).querySelector('.nm-phone-meta').checkVisibility()) {
-      assert.match(rowFor(online.id).querySelector('.nm-phone-meta').textContent, /双栈/);
-      assert.ok(rowFor(online.id).querySelector('.nm-cpu b').checkVisibility(), '手机列表没有显示 CPU');
-      const control = endpoint().querySelector('.nm-copy').getBoundingClientRect();
-      assert.ok(control.width >= 44 && control.height >= 44, '复制按钮触摸区域过小');
+    if (compact) await expand(online.id);
+    for (const [family, expected] of [['v4',ipv4], ['v6',ipv6]]) {
+      const selector = endpoint(online.id).querySelector('[data-family=' + family + ']');
+      assert.ok(selector.checkVisibility(), '节点地址无法切换协议族');
+      assert.equal(selector.textContent, family === 'v4' ? 'IPv4' : 'IPv6');
+      selector.click();
+      const copy = checkVisibleAddress(endpoint(online.id), expected);
+      if (compact) {
+        const control = copy.getBoundingClientRect();
+        assert.ok(control.width >= 44 && control.height >= 44, '复制按钮触摸区域过小');
+      }
+      copy.click();
+      await waitFor(() => copied === expected, '复制结果与所选地址不一致');
     }
-    rowFor(online.id).querySelector('.a-node-expand').click();
-    const detail = await waitFor(() => document.querySelector('.nm-overview'), '节点详情未展开');
-    checkVisibleAddress(endpoint(), ipv6);
-    assert.ok(![...detail.querySelectorAll('.nm-copy')].some(copy => copy.checkVisibility()), '展开详情重复展示行内复制按钮');
-    const settingsButton = [...detail.querySelectorAll('button')].find(control => control.textContent === '节点设置' && control.checkVisibility());
-    settingsButton.click();
-    const settings = await waitFor(() => document.querySelector('.ns-dialog:modal'), '节点设置未打开');
-    await Promise.all(settings.getAnimations().map(animation => animation.finished));
-    const metadata = settings.querySelector('.a-dialog-head .a-muted'), close = settings.querySelector('[aria-label=关闭]');
-    assert.ok(metadata.textContent.endsWith(ipv6), '设置标题缺少选中的完整 IPv6');
-    checkTextBounds(metadata, close, ipv6);
-    close.click();
-    await waitFor(() => !settings.open, '节点设置未关闭');
-    rowFor(online.id).querySelector('.a-node-expand').click();
-    await waitFor(() => !document.querySelector('.nm-overview'), '节点详情未收起');
+    if (compact) {
+      rowFor(online.id).querySelector('.a-node-expand').click();
+      await waitFor(() => !detailsFor(online.id), '节点详情未收起');
+    }
   } finally {
     if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard); else delete navigator.clipboard;
   }

@@ -98,7 +98,7 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
     const throughput=(label,value)=>node('div',{},muted(label),node('strong',{},rate(value)),
       Number.isFinite(value) && node('small',{},'MiB/s'));
     return node('section',{className:'a-list-detail nm-overview',id:'overview-'+a.id,'aria-label':a.name+' 运行概况'},
-      node('header',{},node('h3',{},'运行概况'),tools(a)),
+      node('header',{},node('h3',{},'运行概况'),tools(a)),node('div',{className:'nm-mobile-ip'},addresses(a,{wrap:true})),
       node('div',{className:'nm-panels'},
         node('section',{className:'nm-plot-card'},node('div',{className:'nm-chart-header'},node('h4',{},'网络吞吐'),
           node('span',{className:'nm-live'+(online && hasSamples?' on':'')},!online?'离线':hasSamples?'实时':'暂无采样')),
