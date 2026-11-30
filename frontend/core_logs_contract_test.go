@@ -33,8 +33,8 @@ func TestCoreLogsUseImmediateFiltersAndSidebarNodeScope(t *testing.T) {
 		`field("每内核上限", "limit"`, `coreLogFilterLimits.map`,
 		`controls.addEventListener("change", changed)`, `controls.elements.q.addEventListener("input"`,
 		`compositionend`, `!event.isComposing`, `requestAnimationFrame(changed)`,
-		`button("清除筛选"`, `button(automatic ? "暂停更新" : "自动更新"`,
-		`filterCoreLogEntries(entries, filters)`, `page * 200`,
+		`button("重置"`, `toggle.textContent = automatic ? "暂停" : "恢复"`,
+		`filterCoreLogEntries(entries, filters)`, `page * pageSize`,
 		`record.agent_id`, `source ? instanceLabel(source)`, `engineName(record.engine)`,
 		`date(record.logged_at)`, `redactDiagnostic(record.message)`,
 	} {
@@ -81,14 +81,14 @@ func TestCoreLogsUseReadableAlignedDesktopGrid(t *testing.T) {
 	for _, required := range []string{
 		`.a-code, .a-editor textarea`, `font-size: var(--text-label)`, `line-height: 1.75`,
 		`.a-code { max-height: 55dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere`,
-		`.a-log-message { white-space: pre-wrap`, `.a-filter-form > .a-form-fields > .a-form-grid { display: contents; }`,
+		`.a-log-message { white-space: pre-wrap`, `.a-log-toolbar { display:grid`,
 	} {
 		if !strings.Contains(stylesheet, required) {
 			t.Errorf("native log typography/alignment missing %q", required)
 		}
 	}
 	view := frontendSources(t, "analytics/observability.js", "analytics/observability-table.js")
-	for _, required := range []string{`observationStream("内核日志")`, `data-log-entry`, `observationTable(['时间','级别','节点','来源','日志内容','操作']`, `a-code a-log-message`, `node("time"`, `a-muted`} {
+	for _, required := range []string{`observationStream("内核日志")`, `data-log-entry`, `observationTable(['时间','级别','节点','内核 / 实例','日志正文','详情']`, `a-log-message`, `node("time"`, `a-log-full`} {
 		if !strings.Contains(view, required) {
 			t.Errorf("mixed log stream attribution missing %q", required)
 		}
@@ -101,10 +101,9 @@ func TestCoreLogsUseReadableAlignedDesktopGrid(t *testing.T) {
 func TestCoreLogsResizeWithinTheirWorkspace(t *testing.T) {
 	styles := frontendSources(t, "analytics/theme-source.css")
 	for _, required := range []string{
-		`.a-filter-form { display: flex; align-items: flex-end; flex-wrap: wrap`,
-		`.a-filter-form .a-field, .a-filter-fields > .a-field`, `min-width: 0`,
-		`.a-filter-form .a-field:has([name=q])`, `.a-filter-form .a-field:has([name=limit])`,
-		`grid-template-columns: minmax(0,1fr)`, `overflow-wrap: anywhere`,
+		`.a-log-toolbar { display:grid`, `@container core-logs (max-width:900px)`,
+		`@container core-logs (max-width:660px)`, `.a-log-list.nm-list table tbody tr`,
+		`overflow-wrap:anywhere`,
 	} {
 		if !strings.Contains(styles, required) {
 			t.Errorf("native responsive log workspace missing %q", required)
@@ -125,8 +124,8 @@ func TestCoreLogSourceStatesNameTheBrokenSource(t *testing.T) {
 		`部署后自动采集`, `采集已就绪，尚未收到日志`, `采集正常，最近日志 `,
 		`部分来源采集失败`, `读取失败`, `coreLogInstanceName`, `last_log_at`,
 		`core_log_last_at`, `core_log_source`, `coreLogLastSeen`,
-		`state.lastAt ? date(state.lastAt)`, `state.key === "active"`,
-		`来源采集状态`, `ctx.dialog("来源采集状态"`, `row.detail && button("详情"`,
+		`date(state.lastAt || source.last_log_at || source.core_log_last_at)`, `state.key === "active"`,
+		`来源采集状态`, `ctx.dialog("来源采集状态"`, `row.detail && muted(row.detail)`,
 	} {
 		if !strings.Contains(content, required) {
 			t.Errorf("scoped native source status missing %q", required)
@@ -175,7 +174,7 @@ func TestCoreLogStatusShowsReportedTransportAndLastDelivery(t *testing.T) {
 		}
 	}
 	view := frontendSources(t, "analytics/observability.js", "analytics/source-status.js")
-	for _, required := range []string{`transport: state.transport`, `lastSeen: state.lastAt ? date(state.lastAt)`, `row.transport && muted(row.transport)`, `row.lastSeen || lastSeenEmpty`} {
+	for _, required := range []string{`transport: state.transport`, `lastSeen: date(state.lastAt || source.last_log_at || source.core_log_last_at)`, `row.transport ||`, `row.lastSeen === "—" ? "尚无日志"`} {
 		if !strings.Contains(view, required) {
 			t.Errorf("native collection dialog must show actual source metadata: missing %q", required)
 		}

@@ -12,12 +12,13 @@ import { createCoreLogCache } from "../modules/core-log-cache.js";
 import { filterCoreLogEntries, coreLogFilterCounts, levelName, coreLogStoragePolicy } from "../modules/core-log-model.js";
 import { coreLogInstanceName, coreLogSourceState, coreLogSourceStatus } from "../modules/core-log-source-status.js";
 import { createPoller } from "../modules/poller.js";
-import { node, button, actions, stack, section, filterbar, field, muted, notice, formData, badge } from "./ui.js";
+import { node, button, actions, stack, copyText, field, muted, notice, formData, badge } from "./ui.js";
+import { summaryStrip } from "./summary-strip.js";
 import { observationStream } from "./observability-table.js";
-import { nodeName, nodeDialogContext } from "./node-region.js";
+import { nodeName } from "./node-region.js";
 import { date } from "./operations.js";
 export { connectionsPage } from "./connections.js";
-const engineName = engine => ({ mihomo: "Mihomo", xray: "Xray", "sing-box": "sing-box", "ss-rust": "Shadowsocks Rust" })[engine] || engine;
+const engineName = engine => ({ mihomo: "Mihomo", xray: "Xray", "sing-box": "sing-box", "ss-rust": "SS-Rust" })[engine] || engine;
 const instanceLabel = source => source?.username && source.instance_id !== "main" ? `${source.username} · 共享实例` : coreLogInstanceName(source);
 
 export async function logsPage(ctx) {
@@ -38,20 +39,36 @@ export async function logsPage(ctx) {
   let agentLabels = new Map(), sourcesKnown = false;
   const status = muted("正在读取日志…"); status.setAttribute("data-log-refresh-label", "");
   const error = notice("");
-  const collection = sourceStatus(ctx, { marker: "data-log-sources", lastSeenLabel: "最近日志", lastSeenEmpty: "尚无日志" });
-  const sourceHeading = collection.trigger;
-  sourceHeading.dataset.logSourceStatus = "";
+  const collection = sourceStatus(ctx);
   const view = observationStream("内核日志");
-  const count = muted("");
-  const previous = button("上一页", () => { page--; anchor = null; draw(); });
-  const next = button("下一页", () => { page++; anchor = null; draw(); });
-  const pageTools = actions(previous, next);
+  const count = muted(""), pageLabel = muted("");
+  const pageSize = 200;
+  const previous = button("上一页", () => turnPage(-1));
+  const next = button("下一页", () => turnPage(1));
+  function turnPage(direction) {
+    page += direction; anchor = null; draw();
+    view.root.querySelector(".a-table-scroll").scrollTop = 0;
+  }
+  const summary = summaryStrip([["", "全部日志"], ["info", "信息"], ["warning", "警告"], ["error", "错误"]], level => {
+    controls.elements.level.value = level;
+    controls.elements.level.dispatchEvent(new Event("change", { bubbles: true }));
+  });
   let automaticTouched = false;
-  const toggle = button(automatic ? "暂停更新" : "自动更新", () => {
-    automaticTouched = true; automatic = !automatic; ctx.preferences?.patch('logs', { automatic }); remember(); toggle.textContent = automatic ? "暂停更新" : "自动更新";
+  const live = button("", toggleAutomatic, { className: "a-log-live", "aria-label": "实时更新", role: "switch" });
+  const toggle = button("", toggleAutomatic);
+  function reflectAutomatic() {
+    live.textContent = automatic ? "实时更新中" : "已暂停";
+    live.setAttribute("aria-checked", String(automatic));
+    toggle.textContent = automatic ? "暂停" : "恢复";
+    status.dataset.automatic = String(automatic);
+  }
+  function toggleAutomatic() {
+    automaticTouched = true; automatic = !automatic;
+    ctx.preferences?.patch('logs', { automatic }); remember(); reflectAutomatic();
     if (automatic) void poller.trigger(); else poller.stop();
     if (!status.hasAttribute("aria-busy") && !failures) status.textContent = automatic ? "正在实时更新" : "自动更新已暂停";
-  });
+  }
+  reflectAutomatic();
   const exportLogs = button('导出日志', () => {
     const records = filterCoreLogEntries(entries, filters);
     if (!records.length) return;
@@ -60,23 +77,22 @@ export async function logsPage(ctx) {
     const url = URL.createObjectURL(new Blob([lines.join('\n')], {type:'text/plain;charset=utf-8'}));
     const download = node('a', {href:url, download:'core-logs.txt'}); download.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, {disabled:true});
-  const controls = node("form", { className: "a-stack a-filter-form a-auto-filter", "data-log-filters": "" }, node("div", { className: "a-form-grid" },
+  }, {disabled:true,className:"a-log-export"});
+  const controls = node("form", { className: "a-log-toolbar", "data-log-filters": "" },
+    field("关键词", "q", filters.q, { type: "search", maxlength: 120, placeholder: "搜索日志关键词…" }),
     resourceField("节点", "agent_id", filters.agent_id, { options: [["", "全部获授权节点"], ...(filters.agent_id ? [[filters.agent_id, '所选节点']] : [])] }),
     field("使用用户 / 实例", "instance_id", filters.instance_id, { options: [["", "全部授权实例"], ...(filters.instance_id ? [[filters.instance_id, '所选实例']] : [])] }),
     field("内核", "engine", filters.engine, { options: [["", "全部内核"], ...engines] }),
     field("级别", "level", filters.level, { options: [["", "全部级别"], ["info", "信息"], ["warning", "警告"], ["error", "错误"]] }),
-    field("关键词", "q", filters.q, { type: "search", maxlength: 120 }),
-    field("每内核上限", "limit", filters.limit, { options: coreLogFilterLimits.map(value => [String(value), `${value} 条`]) })),
-    actions(button("清除筛选", () => {
+    field("每内核上限", "limit", filters.limit, { options: coreLogFilterLimits.map(value => [String(value), `每核 ${value} 条`]) }),
+    button("重置", () => {
       for (const name of ["engine", "level", "q"]) controls.elements[name].value = "";
       preferenceFields.save({ engine: '', level: '', q: '' }); changed();
-    }), toggle, exportLogs, button("刷新", () => { void ctx.preferences?.flush(); void ctx.preferences?.ready(); if (automatic) void poller.trigger(); else void load(); })));
-  controls.prepend(node("fieldset", { className: "a-form-fields a-stack" }, controls.firstElementChild));
+    }), toggle);
+  collection.pending(sourceContext());
   function remember() {
     if (!ctx.current()) return;
     data.coreLogFilters = { ...filters }; data.coreLogAutoRefresh = automatic;
-
   }
   function options(name, values) {
     const select = controls.elements[name], value = filters[name] || "";
@@ -87,6 +103,10 @@ export async function logsPage(ctx) {
     }
     if (select.value !== value) select.value = value;
   }
+  function sourceContext() {
+    const scope = [controls.elements.instance_id.selectedOptions[0]?.textContent, filters.engine ? engineName(filters.engine) : "全部内核"].filter(Boolean).join(" · ");
+    return {scope, policy:coreLogStoragePolicy(data.settings, ctx.can('settings.read'))};
+  }
   function sourceOptions() {
     if (!sourcesKnown) return;
     const agents = orderNodesBySavedOrder(coreLogSourceAgents(sources), nodeOrder);
@@ -96,23 +116,23 @@ export async function logsPage(ctx) {
     options("instance_id", [["", "全部授权实例"], ...new Map(available.map(source => [source.instance_id, [source.instance_id, instanceLabel(source)]])).values()]);
     options("engine", [["", "全部内核"], ...engines.filter(engine => available.some(source => source.engine === engine && (!filters.instance_id || source.instance_id === filters.instance_id))).map(engine => [engine, engine])]);
     const relevant = available.filter(source => !filters.instance_id || source.instance_id === filters.instance_id).filter(source => !filters.engine || source.engine === filters.engine);
-    if (sourceUnavailable) { collection.unavailable(); return; }
+    if (sourceUnavailable) { collection.unavailable(sourceContext()); return; }
     collection.update(relevant.map(source => {
       const state = coreLogSourceState(source);
       const attention = ["failed", "offline", "unsupported", "not-installed", "status-unavailable"].includes(source.status);
       return { agentID: source.agent_id, agentName: agentLabels.get(source.agent_id),
         instanceID: source.instance_id, instance: instanceLabel(source), engine: engineName(source.engine),
-        state: state.key === "active" ? "采集正常" : state.key === "ready" ? "就绪，等待日志" : state.title,
+        state: ({ active: "采集正常", ready: "就绪，等待日志", waiting: "就绪，等待日志", failed: "读取失败" })[state.key] || state.title,
         tone: source.status === "failed" ? "bad" : attention ? "warn" : state.key === "active" ? "ok" : "",
-        attention, transport: state.transport, detail: redactDiagnostic(state.detail), lastSeen: state.lastAt ? date(state.lastAt) : "" };
-    }), { scope: [controls.elements.instance_id.selectedOptions[0]?.textContent,
-      filters.engine ? engineName(filters.engine) : "全部内核"].filter(Boolean).join(" · "),
-      policy: coreLogStoragePolicy(data.settings, ctx.can('settings.read')) });
+        attention, transport: state.transport, detail: redactDiagnostic(state.detail), lastSeen: date(state.lastAt || source.last_log_at || source.core_log_last_at) };
+    }), sourceContext());
   }
 
   let displayedLog;
   function draw() {
     const counts = coreLogFilterCounts(entries, engines);
+    const hasWindow = entries.length > 0 || readState === "ready";
+    summary.update(hasWindow ? { "": counts.total, ...counts.level } : {}, filters.level || "");
     for (const option of controls.elements.engine.options) {
       const label = option.value ? `${engineName(option.value)} · ${counts.engine[option.value] || 0}` : `全部内核 · ${counts.total}`;
       if (option.textContent !== label) option.textContent = label;
@@ -120,31 +140,48 @@ export async function logsPage(ctx) {
     const visible = filterCoreLogEntries(entries, filters);
     exportLogs.disabled = !visible.length;
     if (displayedLog?.box.open && !visible.some(record => record.id === displayedLog.id)) displayedLog.box.close();
-    if (page && anchor) { const position = visible.findIndex(record => record.id === anchor); if (position >= 0) page = Math.floor(position / 200); }
-    page = Math.max(0, Math.min(page, Math.ceil(visible.length / 200) - 1));
-    let start = page * 200;
+    if (page && anchor) { const position = visible.findIndex(record => record.id === anchor); if (position >= 0) page = Math.floor(position / pageSize); }
+    page = Math.max(0, Math.min(page, Math.ceil(visible.length / pageSize) - 1));
+    let start = page * pageSize;
     if (page && anchor) { const position = visible.findIndex(record => record.id === anchor); if (position >= 0) start = position; }
-    const records = visible.slice(start, start + 200);
+    const records = visible.slice(start, start + pageSize);
     anchor = page ? records[0]?.id : null;
     const relevant = sources.filter(source => (!filters.agent_id || source.agent_id === filters.agent_id) &&
       (!filters.instance_id || source.instance_id === filters.instance_id) && (!filters.engine || source.engine === filters.engine));
     const collectionState = coreLogSourceStatus(relevant, { engineName, filtered: Boolean(filters.q || filters.level) });
+    const today = date(Date.now()).split(" ")[0];
     view.update(records, record => {
       const source = sources.find(source => source.agent_id === record.agent_id && source.engine === record.engine && source.instance_id === record.instance_id);
       const engine = engineName(record.engine);
       const agentName = agentLabels.get(record.agent_id) || record.agent_id;
       const agent = {id:record.agent_id, name:agentName};
+      const instance = source ? instanceLabel(source) : coreLogInstanceName(record);
+      const message = redactDiagnostic(record.message);
+      const tone = ["critical", "error"].includes(record.level) ? "bad" : record.level === "warning" ? "warn" : "";
+      const levelBadge = () => badge(levelName(record.level), tone);
+      const timestamp = date(record.logged_at);
+      const time = timestamp.startsWith(today + " ") ? timestamp.slice(today.length + 1) : timestamp;
       return [
-        node("time", {className:"a-muted", datetime:record.logged_at}, date(record.logged_at)),
-        badge(levelName(record.level), ["error","critical"].includes(record.level) ? "bad" : record.level === "warning" ? "warn" : ""),
-        nodeName(ctx,agent), stack(engine, muted(source ? instanceLabel(source) : coreLogInstanceName(record))),
-        node("pre", {className:"a-code a-log-message", tabindex:"0", "aria-label":`${agentName} · ${engine} · 日志正文`}, redactDiagnostic(record.message)),
-        button('详情', () => {
-          const box = nodeDialogContext(ctx,agent).dialog('日志详情',stack(
-            muted([date(record.logged_at),engine,levelName(record.level)].join(' · ')),
-            node('pre', {className:'a-code'}, redactDiagnostic(record.message))), {wide:true});
+        node("time", { datetime:record.logged_at, title:timestamp }, time),
+        levelBadge(), nodeName(ctx,agent), stack(node("strong", {}, engine), muted(instance)),
+        node("pre", {className:"a-log-message", tabindex:"0", "aria-label":`${agentName} · ${engine} · 日志正文`}, message),
+        button("详情", () => {
+          const meta = [["记录时间", timestamp], ["内核", engine], ["实例", instance]];
+          const copyLabel = node("span", {"aria-live":"polite"}, "复制日志");
+          const copy = button(copyLabel, async () => {
+            try {
+              await copyText(message, () => ctx.current() && box.open);
+              if (box.open) copyLabel.textContent = "已复制";
+            } catch (failure) { if (box.open) { copyLabel.textContent = "复制失败，重试"; copy.title = failure.message; } }
+          }, { glyph:"copy" });
+          const box = ctx.dialog("日志详情", stack(node("div", {className:"a-log-dialog-content"},
+            node("dl", { className:"a-log-meta" }, meta.map(([key,value]) => node("div", {}, node("dt", {}, key), node("dd", {}, value)))),
+            node("div", { className:"a-log-body" }, node("h3", {}, "完整日志正文（已脱敏）"),
+              node("pre", {className:"a-code a-log-full", tabindex:"0", "data-tone":tone}, message))),
+            actions(copy, button("关闭", () => box.close(), {tone:"primary"}))
+          ), { subject:actions(nodeName(ctx,agent), levelBadge()), surface:"a-log-detail-dialog" });
           displayedLog = {id:record.id, box};
-          box.addEventListener('close', () => { if (displayedLog?.box === box) displayedLog = null; }, {once:true});
+          box.addEventListener("close", () => { if (displayedLog?.box === box) displayedLog = null; }, {once:true});
         }),
       ];
     }, !entries.length && readState === "loading" ? "正在读取日志…" : !entries.length && readState === "failed" ? "日志读取失败" :
@@ -153,8 +190,10 @@ export async function logsPage(ctx) {
       sources.find(source => source.agent_id === record.agent_id && source.engine === record.engine && source.instance_id === record.instance_id)?.username,
       data.settings?.time_display, date(record.logged_at),
     ].join('\0'));
-    count.textContent = `${visible.length} 条日志${visible.length !== entries.length ? ` · 已加载 ${entries.length} 条` : ""}${visible.length > 200 ? ` · 第 ${page + 1} / ${Math.ceil(visible.length / 200)} 页` : ""} · 信息 ${counts.level.info} · 警告 ${counts.level.warning} · 错误 ${counts.level.error}`;
-    previous.disabled = page === 0; next.disabled = start + 200 >= visible.length; pageTools.hidden = visible.length <= 200;
+    pageLabel.textContent = `第 ${page + 1} / ${Math.max(1, Math.ceil(visible.length / pageSize))} 页 · 每页 ${pageSize} 条`;
+    count.textContent = hasWindow ? `${visible.length} 条日志${visible.length !== entries.length ? ` · 已加载 ${entries.length} 条` : ""} · 信息 ${counts.level.info} · 警告 ${counts.level.warning} · 错误 ${counts.level.error}` : "—";
+    previous.disabled = page === 0; next.disabled = start + pageSize >= visible.length;
+
   }
   function load() {
     // Initial, manual and scheduled refreshes share the current read. A target
@@ -268,7 +307,7 @@ export async function logsPage(ctx) {
           denied = failure; abortWindow();
           if (windowComplete) showReadFailure(failure);
         } else {
-          collection.unavailable();
+          collection.unavailable(sourceContext());
           if (windowComplete) {
             failures++; error.textContent = `来源状态读取失败，请刷新重试。${failure.message}`;
             status.textContent = automatic ? "正在实时更新" : "自动更新已暂停";
@@ -327,13 +366,13 @@ export async function logsPage(ctx) {
     }
   }
   const poller = createPoller({ run: load, isActive: () => ctx.current() && automatic && !document.hidden, delay: () => Math.min(60000, 10000 * 2 ** failures) });
-  ctx.onRefresh(() => automatic ? poller.trigger() : load(), { local: true });
+  ctx.onRefresh(() => automatic ? poller.trigger() : load());
   function changed(restoring = false) {
     if (restoring !== true) initializing = false;
     const before = coreLogScopeKey(filters);
     filters = { ...formData(controls), limit: Number(controls.elements.limit.value) };
     page = 0; anchor = null; remember();
-    if (before !== coreLogScopeKey(filters)) { controller?.abort(); serial++; pendingRead = null; scope = ""; entries = []; incomplete = false; readState = "loading"; draw(); if (!initializing) void load(); }
+    if (before !== coreLogScopeKey(filters)) { sourceOptions(); controller?.abort(); serial++; pendingRead = null; scope = ""; entries = []; incomplete = false; readState = "loading"; draw(); if (!initializing) void load(); }
     else { sourceOptions(); draw(); }
   }
   controls.addEventListener("submit", event => { event.preventDefault(); changed(); });
@@ -345,7 +384,7 @@ export async function logsPage(ctx) {
   controls.elements.q.addEventListener("compositionstart", () => cancelAnimationFrame(queryFrame));
   controls.elements.q.addEventListener("compositionend", () => { cancelAnimationFrame(queryFrame); changed(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) poller.stop(); else if (automatic) void poller.trigger(); }, { signal: ctx.signal });
-  ctx.signal.addEventListener("abort", () => { cancelAnimationFrame(queryFrame); controller?.abort(); poller.stop(); }, { once: true });
+  ctx.signal.addEventListener("abort", () => { cancelAnimationFrame(queryFrame); controller?.abort(); poller.stop(); displayedLog?.box.close(); }, { once: true });
   const preferenceFields = bindPreferenceFields(ctx, 'logs', [controls], {
     explicit: target.has('agent') ? ['agent_id', 'instance_id', 'engine'] : [],
     restore: () => changed(true),
@@ -354,7 +393,7 @@ export async function logsPage(ctx) {
     if (!ctx.current() || automaticTouched) return;
     const saved = ctx.preferences.get('logs');
     if (Object.hasOwn(saved, 'automatic')) {
-      automatic = saved.automatic; remember(); toggle.textContent = automatic ? '暂停更新' : '自动更新';
+      automatic = saved.automatic; remember(); reflectAutomatic();
       if (automatic && !initializing) poller.start(); else poller.stop();
     }
   });
@@ -363,6 +402,10 @@ export async function logsPage(ctx) {
     initializing = false;
     return load().then(() => { if (ctx.current() && automatic) poller.start(); });
   });
-  return stack(filterbar(controls), error,
-    section("日志记录", stack(node("div", { className: "a-card-body" }, actions(status, count)), view.root), actions(sourceHeading, pageTools)));
+  view.root.classList.add("nm-list", "a-log-list");
+  view.root.append(node("div", { className:"a-log-pagination" }, count, actions(previous, next)));
+  draw();
+  return node("div", {className:"a-stack a-log-page"},
+    node("div", {className:"a-log-overview"}, summary.element, actions(collection.trigger, live, exportLogs)),
+    controls, node("div", {className:"a-log-sync"}, status, pageLabel), error, view.root);
 }

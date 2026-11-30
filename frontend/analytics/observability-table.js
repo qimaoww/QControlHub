@@ -51,5 +51,5 @@ export function observationTable(columns, label, rowAttribute = '', { keepHeader
 
 // The history window keeps its rows and the selected message across polls.
 export function observationStream(label) {
-  return observationTable(['时间','级别','节点','来源','日志内容','操作'], label, 'data-log-entry');
+  return observationTable(['时间','级别','节点','内核 / 实例','日志正文','详情'], label, 'data-log-entry', { keepHeader: true });
 }

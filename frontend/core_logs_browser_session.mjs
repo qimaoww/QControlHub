@@ -195,10 +195,10 @@ try {
   })()`);
   await wait(a,"window.__historyRead>0");
   assert.ok(await evaluate(a,"document.querySelector('.a-main').textContent.includes('第 2 / 2 页') && window.__historyRow===document.querySelector('[data-log-entry]') && window.__historyScroll===document.querySelector('[aria-label=内核日志]') && Math.abs(window.scrollY-window.__historyY)<1 && getSelection().toString()==='alice' && document.activeElement===document.querySelector('[data-log-filters] [name=q]')"),`continuous log poll preserves history page, row identity, scroll, reading selection and focus: ${JSON.stringify(await evaluate(a,"({page:document.querySelector('.a-main').textContent.includes('第 2 / 2 页'),row:window.__historyRow===document.querySelector('[data-log-entry]'),scroll:window.__historyScroll.scrollLeft,oldScroll:window.__historyX,selection:getSelection().toString(),focus:document.activeElement?.name})"))}`);
-  await evaluate(a,"getSelection().removeAllRanges();window.__failedLogOnce=false;window.fetch=(...args)=>String(args[0]).includes('/core-logs?')&&!window.__failedLogOnce?(window.__failedLogOnce=true,Promise.resolve(new Response(JSON.stringify({error:'log read fixture failure'}),{status:503,headers:{'Content-Type':'application/json'}}))):window.__historyFetch(...args);[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='刷新').click()");
+  await evaluate(a,"getSelection().removeAllRanges();window.__failedLogOnce=false;window.fetch=(...args)=>String(args[0]).includes('/core-logs?')&&!window.__failedLogOnce?(window.__failedLogOnce=true,Promise.resolve(new Response(JSON.stringify({error:'log read fixture failure'}),{status:503,headers:{'Content-Type':'application/json'}}))):window.__historyFetch(...args);[...document.querySelectorAll('.a-top button')].find(button=>button.textContent==='刷新').click()");
   await wait(a,"document.querySelector('[data-log-refresh-label]').textContent.includes('刷新失败')");
   assert.ok(await evaluate(a,"window.__historyRow===document.querySelector('[data-log-entry]') && document.querySelector('.a-main').textContent.includes('第 2 / 2 页')"),"failed update retains the history window");
-  await evaluate(a,"window.fetch=window.__historyFetch;[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='刷新').click()");
+  await evaluate(a,"window.fetch=window.__historyFetch;[...document.querySelectorAll('.a-top button')].find(button=>button.textContent==='刷新').click()");
   await wait(a,"document.querySelector('[data-log-refresh-label]').textContent==='正在实时更新'");
   record(`${mode}: continuous refresh preserves history, selection, focus and scroll; failed read retains content and retry recovers`);
   await choose(a,"instance_id",shareA);
@@ -229,7 +229,7 @@ try {
   }
   const [layoutWidth,layoutHeight] = mode.endsWith("mobile") ? [390,844] : [1920,1080];
   await call("Emulation.setDeviceMetricsOverride", {width:layoutWidth,height:layoutHeight,deviceScaleFactor:1,mobile:mode==="mobile"}, manager);
-  await evaluate(manager,"[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='暂停更新').click();window.scrollTo(0,0)");
+  await evaluate(manager,"[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='暂停').click();window.scrollTo(0,0)");
   await screenshot(manager,"stream-paused");
   await evaluate(manager,"(()=>{const q=document.querySelector('[data-log-filters] [name=q]');q.value='unmatched layout fixture';q.dispatchEvent(new Event('input',{bubbles:true}))})()");
   await wait(manager,"!document.querySelector('[data-log-entry]')");
@@ -238,14 +238,14 @@ try {
   await wait(manager,"document.querySelectorAll('[data-log-entry]').length>0");
   const readFailureTasks = await api(manager,admin,"GET","/tasks?action=panel-failure&limit=500");
   await evaluate(manager,"window.__readBackfills=0;window.__readFetch=window.fetch;window.fetch=(...args)=>{if(String(args[0]).endsWith('/tasks/failures'))window.__readBackfills++;return window.__readFetch(...args);};");
-  await evaluate(manager,"window.__layoutFetch=window.fetch;window.fetch=(...args)=>String(args[0]).includes('/core-logs?')?Promise.resolve(new Response(JSON.stringify({error:'日志读取失败，请重试'}),{status:503,headers:{'Content-Type':'application/json'}})):window.__layoutFetch(...args);[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='自动更新').click()");
+  await evaluate(manager,"window.__layoutFetch=window.fetch;window.fetch=(...args)=>String(args[0]).includes('/core-logs?')?Promise.resolve(new Response(JSON.stringify({error:'日志读取失败，请重试'}),{status:503,headers:{'Content-Type':'application/json'}})):window.__layoutFetch(...args);[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='恢复').click()");
   await wait(manager,"document.querySelector('[data-log-refresh-label]').textContent.includes('刷新失败')");
   assert.ok(await evaluate(manager,"document.querySelectorAll('[data-log-entry]').length>0"));
   assert.equal(await evaluate(manager,"document.querySelectorAll('.a-toast.error').length"),0,"a local read failure produced a global operation notification");
   assert.equal(await evaluate(manager,"window.__readBackfills"),0,"reading source state or a failed window backfilled a task");
   assert.equal((await api(manager,admin,"GET","/tasks?action=panel-failure&limit=500")).length,readFailureTasks.length,"read failure created a task");
   await screenshot(manager,"stream-error-retained");
-  await evaluate(manager,"window.fetch=async(...args)=>{const result=await window.__layoutFetch(...args);if(String(args[0]).includes('/core-logs?'))await new Promise(resolve=>setTimeout(resolve,1200));return result;};[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='刷新').click()");
+  await evaluate(manager,"window.fetch=async(...args)=>{const result=await window.__layoutFetch(...args);if(String(args[0]).includes('/core-logs?'))await new Promise(resolve=>setTimeout(resolve,1200));return result;};[...document.querySelectorAll('.a-top button')].find(button=>button.textContent==='刷新').click()");
   await wait(manager,"document.querySelector('[data-log-refresh-label]').getAttribute('aria-busy')==='true'");
   assert.ok(await evaluate(manager,"document.querySelectorAll('[data-log-entry]').length>0"),"refresh keeps readable logs while the response is pending");
   await screenshot(manager,"stream-loading-retained");
@@ -255,7 +255,7 @@ try {
   assert.equal(await evaluate(manager,"document.querySelectorAll('.a-toast.error').length"),0,"read recovery left stale notifications");
   await choose(manager,"instance_id","");
   await wait(manager,"document.querySelector('[data-log-refresh-label]').textContent==='正在实时更新'");
-  await evaluate(manager,"document.querySelector('[data-log-source-status]').click();document.querySelectorAll('dialog[data-log-sources] [data-source-expand][aria-expanded=false]').forEach(item=>item.click());window.scrollTo(0,0)");
+  await evaluate(manager,"document.querySelector('[data-log-source-status]').click();window.scrollTo(0,0)");
   await screenshot(manager,"stream-source-states");
   await evaluate(manager,"document.querySelector('dialog[data-log-sources] [aria-label=关闭]').click()");
   assert.ok(await evaluate(manager,"document.documentElement.scrollWidth<=innerWidth+1"));

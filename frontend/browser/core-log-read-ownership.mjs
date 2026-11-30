@@ -54,7 +54,7 @@ export async function testLogReadOwnership() {
     history.replaceState(null, '', hash);
     startAnalytics({ app: document.querySelector('#native-log-read-test'), session });
   };
-  const refresh = () => [...document.querySelectorAll('[data-log-filters] button')].find(button => button.textContent === '刷新').click();
+  const refresh = () => [...document.querySelectorAll('.a-top button')].find(button => button.textContent === '刷新').click();
   const choose = agent => {
     const control = document.querySelector('[data-log-filters] [name=agent_id]');
     control.value = agent; control.dispatchEvent(new Event('change', { bubbles: true }));
@@ -100,14 +100,14 @@ export async function testLogReadOwnership() {
     windows.get('alpha:2000').resolve(entries('alpha', 2000)); windows.clear(); await waitFor(ready, 'cached refresh did not settle');
     assert.equal(document.querySelector('[name=limit]').value, '2000', 'stored preferences replaced the current session window');
     assert.equal(document.querySelector('[name=agent_id]').value, 'alpha', 'stored preferences replaced the current node');
-    assert.ok([...document.querySelectorAll('[data-log-filters] button')].some(button => button.textContent === '自动更新'), 'stored preferences resumed a paused session');
+    assert.ok([...document.querySelectorAll('[data-log-filters] button')].some(button => button.textContent === '恢复'), 'stored preferences resumed a paused session');
     const search = document.querySelector('[data-log-filters] [name=q]');
     search.value = 'alpha'; search.dispatchEvent(new Event('input', { bubbles: true }));
     await waitFor(() => accountPreferences.values.logs.q === 'alpha', 'keyword edits were not remembered');
     const engine = document.querySelector('[data-log-filters] [name=engine]');
     engine.value = 'xray'; engine.dispatchEvent(new Event('change', { bubbles: true }));
     await waitFor(() => accountPreferences.values.logs.engine === 'xray', 'engine edits were not remembered');
-    [...document.querySelectorAll('[data-log-filters] button')].find(button => button.textContent === '清除筛选').click();
+    [...document.querySelectorAll('[data-log-filters] button')].find(button => button.textContent === '重置').click();
     await waitFor(() => accountPreferences.values.logs.q === '' && accountPreferences.values.logs.engine === '', 'cleared filters were not saved');
     const cleared = accountPreferences.values.logs;
     assert.ok(cleared.agent_id === 'alpha' && cleared.limit === '2000' && cleared.automatic === false && !cleared.engine && !cleared.q, 'clearing local filters lost the session scope/window/pause');

@@ -42,7 +42,7 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await wait(a, "document.querySelector('[name=status]')?.value==='failed' && document.querySelector('[name=action]')?.value==='deploy' && document.querySelector('[name=limit]')?.value==='50'");
   await route(a, 'core-logs', '[data-log-filters]');
   await choose(a, '[name=q]', 'account log filter'); await choose(a, '[name=level]', 'error');
-  await evaluate(a, "[...document.querySelectorAll('.a-main button')].find(x=>x.textContent==='暂停更新').click()");
+  await evaluate(a, "[...document.querySelectorAll('.a-main button')].find(x=>x.textContent==='暂停').click()");
   await saved(a, alice, 'logs', {q:'account log filter',level:'error',automatic:false});
   await route(device, 'core-logs', '[data-log-filters]');
   await wait(device, "document.querySelector('[name=q]').value==='account log filter' && document.querySelector('[name=level]').value==='error' && document.querySelector('[data-log-refresh-label]').textContent.includes('暂停')");
