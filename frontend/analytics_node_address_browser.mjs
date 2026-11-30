@@ -44,7 +44,7 @@ export async function checkNodeAddress({ page, fixture, evaluate, wait, screensh
   };
   await capture('node-address-manual');
   await evaluate(page, "document.querySelector('dialog[open]').close();location.hash='#traffic'");
-  await wait(page, "!document.querySelector('[aria-busy=true]') && document.querySelector('.a-top h1')?.textContent==='流量'");
+  await wait(page, "!document.querySelector('[aria-busy=true]') && document.querySelector('.a-top h1')?.textContent==='流量统计'");
   await evaluate(page, `location.hash='#settings-node-${id}'`);
   await wait(page, `document.querySelector('[data-node-address="${id}"] [name=node_address]')?.value==='manual.example.test'`);
   await openBasics();

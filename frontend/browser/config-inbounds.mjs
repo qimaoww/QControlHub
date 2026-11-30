@@ -35,7 +35,7 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   const expectRows = labels => until(`${names}===${JSON.stringify(labels)}`);
   const load = async () => {
     await run("location.hash='#themes'");
-    await until("document.querySelector('.a-top h1')?.textContent==='主题' && !document.querySelector('[aria-busy=true]')");
+    await until("document.querySelector('.a-top h1')?.textContent==='外观主题' && !document.querySelector('[aria-busy=true]')");
     await run(`location.hash=${JSON.stringify(route)}`);
   };
   const source = async () => {

@@ -48,15 +48,15 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
       const nav=window.__stableRail.querySelector('nav'),link=nav.querySelector('[href="#tasks"]');
       link.focus();nav.scrollTop=100;link.click();window.__railScroll=nav.scrollTop;
     })()`);
-    await wait(page, "document.querySelector('.a-top h1')?.textContent==='任务' && !document.querySelector('[aria-busy=true]')");
+    await wait(page, "document.querySelector('.a-top h1')?.textContent==='任务记录' && !document.querySelector('[aria-busy=true]')");
     assert.ok(await evaluate(page, `window.__stableRail===document.querySelector('.a-rail') && window.__stableTop===document.querySelector('.a-top') && Math.abs(document.querySelector('.a-rail nav').scrollTop-window.__railScroll)<1 && document.activeElement.matches('[href="#tasks"]')`), "route changes preserve rail identity, scroll and keyboard focus");
-    await evaluate(page, "document.querySelector('.a-top [aria-label=切换导航]').click();location.hash='#archive-config'");
+    await evaluate(page, "document.querySelector('.a-nav-toggle').click();location.hash='#archive-config'");
     await wait(page, "document.querySelector('.a-top h1')?.textContent==='配置档案' && !document.querySelector('[aria-busy=true]')");
     assert.ok(await evaluate(page, "document.querySelector('.a-layout').classList.contains('a-collapsed')"));
     await evaluate(page, "[...document.querySelectorAll('.a-top button')].find(item=>item.textContent.includes('刷新')).click()");
     await wait(page, "!document.querySelector('[aria-busy=true]')");
     assert.ok(await evaluate(page, "window.__stableTop===document.querySelector('.a-top') && document.querySelector('.a-layout').classList.contains('a-collapsed')"));
-    await evaluate(page, "document.querySelector('.a-top [aria-label=切换导航]').click();location.hash='#dashboard'");
+    await evaluate(page, "document.querySelector('.a-nav-toggle').click();location.hash='#dashboard'");
     await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !document.querySelector('[aria-busy=true]')");
   }
   const widths = mode === "mobile" ? [[390, 844], [844, 390], [768, 1024]] : [[1920, 1080], [3840, 2160], [1280, 900], [960, 800]];
@@ -74,7 +74,7 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     if (width === 1920 || width === 3840 || width === 844) await screenshot(page, `analytics-dashboard-${width}x${height}`);
   }
   await call("Emulation.setDeviceMetricsOverride", { width: mode === "mobile" ? 390 : 1440, height: mode === "mobile" ? 844 : 1000, deviceScaleFactor: 1, mobile: mode === "mobile" }, page);
-  for (const [route, title] of [["settings", "面板设置"], ["users", "用户管理"], ["traffic", "流量"], ["ip-quality", "IP 质量"], ["certificates", "证书"], ["node-settings", "节点"], ["live-config", "实时配置"], ["access-control", "实时配置"], ["system-bbr", "TCP 调优"], ["substore-sync", "订阅同步"], ["tasks", "任务"], ["core-logs", "日志"], ["client-connections", "客户端连接"], ["client-access", "客户端接入"], ["my-quota", "共享与额度"], ["themes", "主题"], ["archive-config", "配置档案"]]) {
+  for (const [route, title] of [["settings", "面板设置"], ["users", "用户管理"], ["traffic", "流量统计"], ["ip-quality", "IP 质量"], ["certificates", "证书管理"], ["node-settings", "节点"], ["live-config", "实时配置"], ["access-control", "实时配置"], ["system-bbr", "TCP 调优"], ["substore-sync", "订阅同步"], ["tasks", "任务记录"], ["core-logs", "核心日志"], ["client-connections", "客户端连接"], ["client-access", "客户端接入"], ["my-quota", "共享与额度"], ["themes", "外观主题"], ["archive-config", "配置档案"]]) {
     await evaluate(page, `location.hash=${JSON.stringify("#" + route)}`);
     await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !document.querySelector('[aria-busy=true]')`);
     assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-main [role=alert]')].map(item=>item.textContent.trim()).filter(Boolean)"), [], `${route}: real API did not fail`);
@@ -193,7 +193,7 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   await api(page, identity, "DELETE", `/configs/${saved.id}`, undefined, 204);
   await evaluate(page, "Element.prototype.animate=window.__animationBeforeFailure");
   if (mode === "mobile") {
-    await evaluate(page, "document.querySelector('.a-top [aria-label=切换导航]').click()");
+    await evaluate(page, "document.querySelector('.a-nav-toggle').click()");
     await wait(page, "document.getAnimations().some(a=>a.id==='analytics-menu')");
     await wait(page, "!!document.querySelector('dialog.a-drawer[open]')");
     assert.ok(await evaluate(page, `document.querySelector('dialog.a-drawer a[href="#themes"]').getBoundingClientRect().height>=44`));

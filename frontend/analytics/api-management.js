@@ -15,9 +15,9 @@ function apiKeysPanel(ctx) {
     touched = true; statusFilter = status; ctx.preferences?.patch("api", { status });
     if (!create.disabled) draw(); else stats.update({}, statusFilter);
   });
-  const results = node("div", {}, loadingTable(["名称", "前缀", "状态", "授权范围", "到期时间", "最近使用", "操作"], "API Key"));
-  const feedback = notice("正在读取 API Key…", "");
-  const create = button("创建 Key", () => edit(), { tone: "primary", disabled: true });
+  const results = node("div", {}, loadingTable(["名称", "前缀", "状态", "授权范围", "到期时间", "最近使用", "操作"], "API 密钥"));
+  const feedback = notice("正在读取 API 密钥…", "");
+  const create = button("创建密钥", () => edit(), { tone: "primary", disabled: true });
   const retry = button("重新读取", () => void load());
   const recovery = node("div", { className: "a-card-body a-stack" }, feedback, actions(retry)); recovery.hidden = false;
   const labels = { ...Object.fromEntries(userPermissions),
@@ -35,7 +35,7 @@ function apiKeysPanel(ctx) {
       feedback.textContent = ""; recovery.hidden = true; create.disabled = false;
     } catch (error) {
       if (!ctx.current() || request !== sequence || error.name === "AbortError") return;
-      feedback.textContent = `无法读取 API Key：${error.message}`; recovery.hidden = false;
+      feedback.textContent = `无法读取 API 密钥：${error.message}`; recovery.hidden = false;
       results.firstElementChild?.setReadError?.();
       if (error.status === 401 || error.status === 403) { scopeView?.box.close(); results.replaceChildren(); results.hidden = true; resource = { items: [], read_permissions: [], permissions: [] }; create.disabled = true; stats.update({}, statusFilter); }
     } finally { if (request === sequence) results.removeAttribute("aria-busy"); }
@@ -67,7 +67,7 @@ function apiKeysPanel(ctx) {
       field("到期时间", "expires_at", localTime, { type: "datetime-local", hint: "留空为永不过期" }),
       field("来源 IP / CIDR", "ip_allowlist", key?.ip_allowlist?.join("\n") || "", { multiline: 3, hint: "每行一个，留空不限制" }),
       section("业务权限", node("div", { className: "a-card-body a-grid" }, controls)),
-    ], key ? "保存授权" : "创建 Key", async (values, element) => {
+    ], key ? "保存授权" : "创建密钥", async (values, element) => {
       const payload = { name: values.name, mode: values.mode, expires_at: values.expires_at === localTime ? key?.expires_at || null : values.expires_at ? new Date(values.expires_at).toISOString() : null,
         ip_allowlist: values.ip_allowlist.split(/[\s,，]+/).filter(Boolean),
         permissions: available.filter(permission => { const control = element.elements.namedItem(`permission:${permission}`); return !control.disabled && control.checked; }),
@@ -79,11 +79,11 @@ function apiKeysPanel(ctx) {
       if (!key && saved.secret) {
         const secret = code(saved.secret); saved.secret = "";
         secret.setAttribute("data-sensitive", "");
-        const copy = button("复制 Key", event => void ctx.mutate(event.currentTarget, async () => {
+        const copy = button("复制密钥", event => void ctx.mutate(event.currentTarget, async () => {
           await copyText(secret.textContent, () => ctx.current() && revealed.open);
           if (ctx.current() && revealed.open) copy.replaceChildren(icon("check"), "已复制");
         }), {glyph:"copy","aria-live":"polite"});
-        const revealed = ctx.dialog("API Key 已创建 · " + payload.name, stack(
+        const revealed = ctx.dialog("API 密钥 已创建 · " + payload.name, stack(
           notice("密钥仅显示一次，关闭后无法再次查看。", "warn"),
           node("div", {className:"a-issued-key"}, secret, copy),
           node("dl", {className:"a-panel-facts"}, [
@@ -106,7 +106,7 @@ function apiKeysPanel(ctx) {
       }
     }
     form.elements.mode.addEventListener("change", syncMode); syncMode();
-    const box = ctx.dialog(key ? "编辑 API Key" : "创建 API Key", form, { wide: true });
+    const box = ctx.dialog(key ? "编辑 API 密钥" : "创建 API 密钥", form, { wide: true });
   }
   function draw() {
     results.hidden = false;
@@ -126,13 +126,13 @@ function apiKeysPanel(ctx) {
         })),
         button("撤销", async event => {
           const control = event.currentTarget;
-          if (!await ctx.confirm(`撤销“${key.name}”后无法恢复，确定撤销？`, "撤销 API Key", { tone: "danger", facts: [["名称", key.name], ["密钥前缀", key.prefix], ["授权模式", key.mode === "read_write" ? "读写" : "只读"]] }) || !ctx.current()) return;
+          if (!await ctx.confirm(`撤销后，使用“${key.name}”的请求将失去授权。`, "撤销 API 密钥", { tone: "danger", facts: [["名称", key.name], ["密钥前缀", key.prefix], ["授权模式", key.mode === "read_write" ? "读写" : "只读"]] }) || !ctx.current()) return;
           await ctx.mutate(control, async () => {
             await ctx.api(`/settings/api-keys/${pathID(key.id)}`, { method: "DELETE" });
             await load();
           });
         }, { tone: "danger" })])),
-    ]), { label: "API Key", rowKey: (_, index) => items[index].id });
+    ]), { label: "API 密钥", rowKey: (_, index) => items[index].id });
     if (!results.firstElementChild?.reconcileTable?.(fresh)) results.replaceChildren(fresh);
     if (scopeView) {
       const key = all.find(item => item.id === scopeView.id);
@@ -146,7 +146,7 @@ function apiKeysPanel(ctx) {
     if (!ctx.current() || touched) return;
     statusFilter = ctx.preferences.get("api").status || ""; if (!create.disabled) draw();
   });
-  return stack(stats.element, section("API Key", stack(recovery, results), create));
+  return stack(stats.element, section("API 密钥", stack(recovery, results), create));
 }
 
 export function apiPage(ctx) {

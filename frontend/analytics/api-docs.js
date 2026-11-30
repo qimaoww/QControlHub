@@ -13,7 +13,7 @@ const groups = [
   ['设置与用户', /\/(?:settings|preferences|users|audit)/],
 ];
 const groupOf = path => groups.find(([, pattern]) => pattern.test(path))?.[0] || '认证与接入';
-const authentication = { public: '公开', session: '会话 / 环境令牌', session_or_api_key: '会话 / API Key', agent_signature: 'Agent 签名' };
+const authentication = { public: '公开', session: '会话 / 环境令牌', session_or_api_key: '会话 / API 密钥', agent_signature: 'Agent 签名' };
 
 export function apiDocsPage(ctx) {
   const results = stack();

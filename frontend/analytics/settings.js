@@ -161,7 +161,7 @@ export async function settingsPage(ctx) {
     sync();
   } });
   const deployment = section("部署状态", node('div', { className: 'a-card-body' }, stack(deploymentRead.element, deploymentTable, updateResult, actions(check))));
-  const api = writable ? section("API", node("div", { className: "a-card-body" }, link("管理 API Key", "#api"))) : null;
+  const api = writable ? section("API", node("div", { className: "a-card-body" }, link("管理 API 密钥", "#api"))) : null;
   const proxy = ctx.can("agents.read") ? settingsProxyPanel(ctx) : null;
   const tabs = [
     ["basics", "基础设置", "settings"], ["engines", "默认内核能力", "cpu"], ["agents", "节点上报", "activity"],

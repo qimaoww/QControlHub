@@ -128,7 +128,7 @@ async function editAgentSharingLoaded(ctx, agent) {
   markChanged();
   const box = ctx.dialog('共享设置', stack(sharedAddresses(agent), !supported && notice('请先升级 Agent，再启用共享'), form), { wide: true });
   box.onRequestClose = () => {
-    if (saving) { ctx.announce('操作正在提交，请等待结果。', 'warn'); return; }
+    if (saving) { ctx.announce('正在提交，请稍候。', 'warn'); return; }
     markChanged(); ctx.setDirty(false); box.close();
   };
   box.addEventListener('close', () => { if (current()) ctx.setDirty(false); }, { once: true });

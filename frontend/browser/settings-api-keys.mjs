@@ -41,7 +41,7 @@ export async function testSettingsAPIKeysRuntime() {
     return response(item);
   };
   const button = (name, root = document) => [...root.querySelectorAll('button')].find(control => control.textContent === name) || (root.matches('tr') ? rowAction(root,name) : undefined);
-  const section = () => [...document.querySelectorAll('.a-main section')].find(item => item.querySelector('h2')?.textContent === 'API Key');
+  const section = () => [...document.querySelectorAll('.a-main section')].find(item => item.querySelector('h2')?.textContent === 'API 密钥');
   const row = id => [...section().querySelectorAll('tbody tr')].find(item => item.cells[0].textContent.includes(keys.find(key => key.id === id).name));
   const dialog = () => [...document.querySelectorAll('dialog[open]')].at(-1);
   const form = () => dialog()?.querySelector('form');
@@ -57,7 +57,7 @@ export async function testSettingsAPIKeysRuntime() {
   try {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { copied = value; } } });
     await mount();
-    assert.ok(section().textContent.includes('无法读取 API Key') && button('创建 Key', section()).disabled, 'initial key failure has no scoped recovery');
+    assert.ok(section().textContent.includes('无法读取 API 密钥') && button('创建密钥', section()).disabled, 'initial key failure has no scoped recovery');
     readError = 0; button('重新读取', section()).click(); await waitFor(() => row('first'), 'API Key retry failed'); await settled();
     assert.equal(document.querySelector('#panel-settings-form'), null, 'API page duplicated panel settings');
     assert.ok(row('first').cells[3].textContent.includes('18 项权限') && row('first').cells[3].textContent.includes('2 个来源') && row('first').textContent.includes('只读'), 'API Key scope summary missing');
@@ -95,7 +95,7 @@ export async function testSettingsAPIKeysRuntime() {
     dialog().querySelector('[aria-label=关闭]').click(); await waitFor(() => !dialog(), 'empty scope did not close');
     button('18 项权限', row('revoked')).click(); await waitFor(() => dialog()?.textContent.includes('不限制'), 'revoked scope not readable');
     dialog().querySelector('[aria-label=关闭]').click(); await waitFor(() => !dialog(), 'revoked scope did not close');
-    button('创建 Key', section()).click(); await waitFor(() => form(), 'API Key create form missing');
+    button('创建密钥', section()).click(); await waitFor(() => form(), 'API Key create form missing');
     input('name', '新建密钥'); input('ip_allowlist', '192.0.2.11\n2001:db8::/32');
     form().elements.namedItem('permission:tasks.read').checked = false;
     form().elements.namedItem('permission:agents.read').checked = true;
@@ -109,7 +109,7 @@ export async function testSettingsAPIKeysRuntime() {
     release(); gate = null; await waitFor(() => dialog()?.textContent.includes('密钥仅显示一次'), 'one-time key result missing'); await settled();
     assert.equal(writes.length, before + 1, 'duplicate key create request');
     assert.equal(writes.at(-1).body.permissions.join(','), 'agents.read'); assert.equal(writes.at(-1).body.ip_allowlist.join(','), '192.0.2.11,2001:db8::/32');
-    const secret = dialog().querySelector('pre'); button('复制 Key', dialog()).click(); await waitFor(() => copied, 'key copy failed'); await settled();
+    const secret = dialog().querySelector('pre'); button('复制密钥', dialog()).click(); await waitFor(() => copied, 'key copy failed'); await settled();
     assert.equal(copied, 'synthetic-one-time-key');
     dialog().querySelector('[aria-label=关闭]').click(); await waitFor(() => secret.textContent === '', 'closed key result retains secret');
     assert.ok(!document.body.textContent.includes(copied), 'key secret leaked into listing');
@@ -118,23 +118,23 @@ export async function testSettingsAPIKeysRuntime() {
     assert.equal(writes.at(-1).body.expires_at, '2027-01-01T12:34:56.123Z', 'unchanged expiry lost seconds');
     assert.equal(writes.at(-1).body.revision, 3, 'key edit lost revision');
     assert.equal(writes.at(-1).body.ip_allowlist.join(','), '192.0.2.10,2001:db8:1234::/48', 'key edit lost allowlist');
-    readError = 503; button('停用', row('first')).click(); await waitFor(() => section().textContent.includes('无法读取 API Key'), 'key readback failure missing'); await settled();
+    readError = 503; button('停用', row('first')).click(); await waitFor(() => section().textContent.includes('无法读取 API 密钥'), 'key readback failure missing'); await settled();
     assert.ok(row('first') && section().textContent.includes('已更新排查密钥'), 'transient read failure cleared valid keys');
     assert.equal(writes.at(-1).body.disabled, true); assert.equal(writes.at(-1).body.expires_at, key.expires_at);
     readError = 0; button('重新读取', section()).click(); await waitFor(() => button('启用', row('first')), 'key state retry did not refresh'); await settled();
     const count = writes.length; button('撤销', row('first')).click(); await waitFor(() => dialog(), 'key revoke confirmation missing');
     dialog().dispatchEvent(new Event('cancel', { cancelable: true })); dialog().close(); await delay(20);
     assert.equal(writes.length, count, 'canceling revoke mutated key');
-    button('撤销', row('first')).click(); await waitFor(() => dialog(), 'key revoke did not reopen'); button('撤销 API Key', dialog()).click();
+    button('撤销', row('first')).click(); await waitFor(() => dialog(), 'key revoke did not reopen'); button('撤销 API 密钥', dialog()).click();
     await waitFor(() => !row('first').cells[6].querySelector('button'), 'revoked key actions remain'); await settled();
     assert.equal(writes.at(-1).method, 'DELETE');
     // A denied read clears protected cached metadata; transient errors retain it.
-    readError = 503; button('停用', row('created')).click(); await waitFor(() => section().textContent.includes('无法读取 API Key'), 'key readback recovery missing'); await settled();
+    readError = 503; button('停用', row('created')).click(); await waitFor(() => section().textContent.includes('无法读取 API 密钥'), 'key readback recovery missing'); await settled();
     readError = 403; gate = new Promise(resolve => { release = resolve; });
     const deniedReads = reads; button('重新读取', section()).click(); await waitFor(() => reads > deniedReads, 'denied key refresh did not start');
     button('18 项权限', row('first')).click(); await waitFor(() => dialog()?.textContent.includes('future.scope.read'), 'scope did not reopen');
     release(); gate = null;
-    await waitFor(() => button('创建 Key', section()).disabled && !dialog(), 'denied key read retained protected details'); await settled();
+    await waitFor(() => button('创建密钥', section()).disabled && !dialog(), 'denied key read retained protected details'); await settled();
     assert.equal(section().querySelector('tbody'), null, 'denied key read retained metadata');
     readError = 0; const beforeUser = reads;
     await mount({ ...session, user_id: 'shared-user', role: 'user', permissions: ['settings.read'] });

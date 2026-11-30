@@ -55,8 +55,8 @@ export async function testConfigLayoutRuntime({ testAPI }) {
   const input = (control, value) => { control.value = value; control.dispatchEvent(new Event("input", { bubbles: true })); };
   const confirm = async label => { const dialog = await waitFor(() => [...document.querySelectorAll("dialog[open]")].find(box => box.querySelector("h2")?.textContent === label && !box.querySelector('[aria-busy=true]')), `缺少确认：${label}`); return dialog; };
   const close = async dialog => { dialog.querySelector('[aria-label="关闭"]').click(); await waitFor(() => !dialog.open, "弹窗未关闭"); await delay(30); };
-  const cancel = async label => { const box = await confirm(label); button("取消", box).click(); await waitFor(() => !box.open, "确认未取消"); await delay(30); };
-  const accepts = async label => { const box = await confirm(label); button(label, box).click(); await waitFor(() => !box.open, "确认未接受"); await settled(); };
+  const cancel = async (label, action = "取消") => { const box = await confirm(label); button(action, box).click(); await waitFor(() => !box.open, "确认未取消"); await delay(30); };
+  const accepts = async (label, action = label) => { const box = await confirm(label); button(action, box).click(); await waitFor(() => !box.open, "确认未接受"); await settled(); };
   await settled();
   assert.equal(target().elements.engine.options.length, 4, "缺少已安装内核");
   assert.equal(document.querySelectorAll('.a-rail a[href="#agents"]').length, 0, "仍存在重复预设导航");
@@ -97,11 +97,11 @@ export async function testConfigLayoutRuntime({ testAPI }) {
     button("重置修改").click(); assert.equal(source.value, original); assert.ok(button("重置修改").disabled, "重置后仍显示待重置");
     input(source, draft); input(source, original); assert.ok(button("重置修改").disabled, "回到原值仍标记未保存");
     input(source, draft);
-    change(target().elements.agent, "bravo"); await cancel("离开页面");
+    change(target().elements.agent, "bravo"); await cancel("离开页面", "继续编辑");
     assert.equal(editor(), source); assert.equal(source.value, draft); assert.equal(target().elements.agent.value, "alpha", "取消节点切换显示错误目标");
-    change(target().elements.engine, "mihomo"); await cancel("离开页面");
+    change(target().elements.engine, "mihomo"); await cancel("离开页面", "继续编辑");
     assert.equal(target().elements.engine.value, "sing-box"); assert.equal(source.value, draft, "取消内核切换丢失草稿");
-    change(target().elements.engine, "mihomo"); await accepts("离开页面");
+    change(target().elements.engine, "mihomo"); await accepts("离开页面", "放弃并离开");
     assert.equal(target().elements.engine.value, "mihomo"); assert.equal(editor().value, testAPI.layoutConfigs.get("alpha-mihomo").content);
     change(target().elements.engine, "xray"); await settled(); await waitFor(() => target().elements.engine.value === "xray", "无法返回 Xray");
     button("配置源码").click(); button("通用配置项").focus(); button("通用配置项").click();

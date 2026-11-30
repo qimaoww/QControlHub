@@ -11,11 +11,11 @@ export async function runAPIManagementBrowser({ base, mode, createPage, login, c
   };
   const identity = await login(page, 'browser-admin');
   await call('Page.navigate', { url: `${base}/#settings-api-keys` }, page);
-  await wait(page, "document.querySelector('.a-top h1')?.textContent==='API' && [...document.querySelectorAll('.a-main button')].some(b=>b.textContent==='创建 Key'&&!b.disabled)");
+  await wait(page, "document.querySelector('.a-top h1')?.textContent==='API 密钥' && [...document.querySelectorAll('.a-main button')].some(b=>b.textContent==='创建密钥'&&!b.disabled)");
   assert.equal(await evaluate(page, "document.querySelectorAll('#panel-settings-form').length"), 0);
   assert.ok(await evaluate(page, "!!document.querySelector('.a-nav-link[href=\"#api\"]')"));
   await screenshot(page, 'api-empty');
-  await evaluate(page, "[...document.querySelectorAll('.a-main button')].find(b=>b.textContent==='创建 Key').click()");
+  await evaluate(page, "[...document.querySelectorAll('.a-main button')].find(b=>b.textContent==='创建密钥').click()");
   await wait(page, "!!document.querySelector('dialog[open] form')");
   await evaluate(page, `(() => {const form=document.querySelector('dialog[open] form'); form.elements.name.value='集成测试 API 管理'; form.elements.mode.value='read_write'; form.elements.mode.dispatchEvent(new Event('change',{bubbles:true}));form.elements.ip_allowlist.value='127.0.0.1\\n2001:db8:1234::/48';for(const control of form.elements)if(control.name?.startsWith('permission:'))control.checked=(control.name.endsWith('.read')&&control.name!=='permission:secrets.read')||['permission:overview.read','permission:configs.write'].includes(control.name);})()`);
   await screenshot(page, 'api-create');
@@ -70,11 +70,11 @@ export async function runAPIManagementBrowser({ base, mode, createPage, login, c
   await screenshot(page, 'api-edit');
   await evaluate(page, "document.querySelector('dialog[open] [aria-label=关闭]').click()");
   await call('Page.navigate', { url: `${base}/#api-docs` }, page);
-  await wait(page, "document.querySelector('.a-top h1')?.textContent==='API' && document.querySelectorAll('[data-operation]').length>100");
+  await wait(page, "document.querySelector('.a-top h1')?.textContent==='API 密钥' && document.querySelectorAll('[data-operation]').length>100");
   assert.equal(await evaluate(page, `document.querySelectorAll('.a-nav-link[href="#api-docs"]').length`), 0);
   assert.equal(await evaluate(page, `document.querySelector('.a-nav-link[href="#api"]').getAttribute("aria-current")`), 'page');
   await evaluate(page, "[...document.querySelectorAll('.a-main button')].find(b=>b.textContent==='密钥').click()");
-  assert.ok(await evaluate(page, "[...document.querySelectorAll('.a-main button')].some(b=>b.textContent==='创建 Key')"));
+  assert.ok(await evaluate(page, "[...document.querySelectorAll('.a-main button')].some(b=>b.textContent==='创建密钥')"));
   await evaluate(page, "[...document.querySelectorAll('.a-main button')].find(b=>b.textContent==='接口规范').click()");
   await screenshot(page, 'api-docs-list');
   await evaluate(page, "document.querySelector('[name=api-filter]').value='/configs';document.querySelector('[name=api-filter]').dispatchEvent(new Event('input',{bubbles:true}))");

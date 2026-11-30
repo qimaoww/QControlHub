@@ -3,7 +3,8 @@ import { assert } from "./assertions.mjs";
 import { clientLayoutFixture } from "./client-layout.mjs";
 
 export function installAgentFixture(mode) {
-if (mode === "navigation-preview") mode = "tasks-preview";
+const navigationUser = mode === "navigation-preview-user" || new URLSearchParams(location.search).get("role") === "user";
+if (mode === "navigation-preview" || mode === "navigation-preview-user") mode = "tasks-preview";
 const initialAnchor = location.hash;
 const readPermissions = ["overview.read", "agents.read", "deployments.read", "client-access.read", "catalogs.read", "agent-config.read", "configs.read", "tasks.read", "settings.read", "audit.read", "metrics.read", "traffic.read", "templates.read", "core-logs.read"];
 const tcpRules = [
@@ -497,8 +498,8 @@ window.fetch = async (input, options = {}) => {
       `mutation ${method} ${path} 缺少 CSRF 头`,
     );
   if (method === "GET" && path === "/auth/session")
-    return json(mode === "tasks-preview" && new URLSearchParams(location.search).get("role") === "user"
-      ? { role: "user", user_id: "navigation-user", permissions: ["overview.read", "agents.read", "agent-config.read", "core-logs.read", "tasks.read", "agent-access.read"], csrf_token: "browser-test-csrf" }
+    return json(mode === "tasks-preview" && navigationUser
+      ? { role: "user", user_id: "navigation-user", username:"operator-with-a-very-long-account-name-for-navigation", permissions: ["overview.read", "agents.read", "agent-config.read", "core-logs.read", "tasks.read", "agent-access.read"], csrf_token: "browser-test-csrf" }
       : mode === "uninstall-writeonly"
       ? { role: "user", permissions: ["agents.read", "tasks.execute", "metrics.read"], csrf_token: "browser-test-csrf" }
       : mode === "bbr-writeonly"

@@ -136,7 +136,7 @@ export async function checkAnalyticsTraffic({ page, mode, fixture, evaluate, wai
   await act('window.fetch=window.__trafficFetch;delete window.__trafficBatchBodies;delete window.__trafficLoseReceipt');
 
   await act( `const input=document.querySelector('.a-traffic-filters [name=agent]');input.value=${JSON.stringify(agentID)};input.dispatchEvent(new Event('change',{bubbles:true}));location.hash='#tasks'`);
-  await wait(page, "document.querySelector('.a-top h1')?.textContent==='任务' && !document.querySelector('[aria-busy=true]')");
+  await wait(page, "document.querySelector('.a-top h1')?.textContent==='任务记录' && !document.querySelector('[aria-busy=true]')");
   await navigate('#traffic');
   assert.equal(await evaluate(page, "document.querySelector('.a-traffic-filters [name=agent]').value"), agentID, 'filters survive remount in the same account state');
   await click('重置', '.a-filterbar');

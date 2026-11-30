@@ -5,7 +5,7 @@ import { checkNodeAddress } from './analytics_node_address_browser.mjs';
 export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, wait, screenshot, api, identity, record, call }) {
   await checkAnalyticsTraffic({ page, mode, fixture, evaluate, wait, screenshot, api, identity, record });
   const agentID=fixture.analyticsAgent;
-  const navigate=async hash=>{await evaluate(page,`location.hash=${JSON.stringify(hash)}`);await wait(page,`location.hash===${JSON.stringify(hash)} && document.querySelector('.a-top h1')?.textContent===${JSON.stringify(hash.startsWith('#live-config')?'实时配置':hash==='#node-settings'?'节点':hash==='#client-access'?'客户端接入':hash==='#traffic'?'流量':hash==='#my-quota'?'共享与额度':'配置档案')} && !document.querySelector('[aria-busy=true]')`);};
+  const navigate=async hash=>{await evaluate(page,`location.hash=${JSON.stringify(hash)}`);await wait(page,`location.hash===${JSON.stringify(hash)} && document.querySelector('.a-top h1')?.textContent===${JSON.stringify(hash.startsWith('#live-config')?'实时配置':hash==='#node-settings'?'节点':hash==='#client-access'?'客户端接入':hash==='#traffic'?'流量统计':hash==='#my-quota'?'共享与额度':'配置档案')} && !document.querySelector('[aria-busy=true]')`);};
   const click=async(label,selector='dialog[open]')=>evaluate(page,`[...document.querySelectorAll(${JSON.stringify(selector+' button')})].find(button=>!button.closest('select')&&button.textContent===${JSON.stringify(label)}).click()`);
   const close=async()=>{await evaluate(page,"document.querySelectorAll('dialog[open]').forEach(box=>box.close())");try { await wait(page,"!document.querySelector('dialog[open],.a-motion-tail')"); }
     catch(error) { throw new Error(`${error.message}; dialog diagnostics: ${JSON.stringify(await evaluate(page, "({dialogs:[...document.querySelectorAll('dialog[open] h2')].map(el=>el.textContent),tails:document.querySelectorAll('.a-motion-tail').length,animations:document.getAnimations().map(animation=>({id:animation.id,state:animation.playState}))})"))}`); }
@@ -345,7 +345,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   // Filters query real endpoints without a confirmation button. Delay an old
   // response to exercise rapid changes and navigation during a pending query.
   await evaluate(page,"location.hash='#tasks'");
-  await wait(page,"document.querySelector('.a-top h1')?.textContent==='任务' && !!document.querySelector('.a-auto-filter') && !document.querySelector('[aria-busy=true]')");
+  await wait(page,"document.querySelector('.a-top h1')?.textContent==='任务记录' && !!document.querySelector('.a-auto-filter') && !document.querySelector('[aria-busy=true]')");
   assert.equal(await evaluate(page,"document.querySelectorAll('.a-auto-filter button[type=submit]').length"),0);
   await evaluate(page,`(() => {
     window.__queryFetch=window.fetch;window.__queryCalls=[];window.__oldQueryFinished=false;window.__oldQueryReady=false;
@@ -376,7 +376,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.equal(await evaluate(page,"document.querySelector('.a-auto-filter [name=limit]').value"),'100');
   await screenshot(page,'analytics-automatic-task-filter');
   await evaluate(page,"location.hash='#core-logs'");
-  await wait(page,"document.querySelector('.a-top h1')?.textContent==='日志' && !!document.querySelector('.a-auto-filter') && !document.querySelector('[aria-busy=true]')");
+  await wait(page,"document.querySelector('.a-top h1')?.textContent==='核心日志' && !!document.querySelector('.a-auto-filter') && !document.querySelector('[aria-busy=true]')");
   assert.equal(await evaluate(page,"document.querySelectorAll('.a-auto-filter button[type=submit]').length"),0);
   await evaluate(page,"const input=document.querySelector('.a-auto-filter [name=q]');input.value='automatic filter';input.dispatchEvent(new Event('input',{bubbles:true}));location.hash='#archive-config'");
   await wait(page,"document.querySelector('.a-top h1')?.textContent==='配置档案' && !document.querySelector('[aria-busy=true]')");
@@ -387,7 +387,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.ok(!await evaluate(page,"[...document.querySelectorAll('button')].some(b=>b.textContent==='添加渠道')"),'panel settings do not contain notifications');
   assert.ok(!await evaluate(page,"/Webhook|通知渠道|通知规则|通知模板|投递记录/.test(document.querySelector('.a-main').textContent)"),'panel settings contain no notification configuration or status');
   await evaluate(page,"location.hash='#notifications'");
-  await wait(page,"document.querySelector('.a-top h1')?.textContent==='通知' && [...document.querySelectorAll('button')].some(b=>b.textContent==='添加渠道') && !document.querySelector('[aria-busy=true]')");
+  await wait(page,"document.querySelector('.a-top h1')?.textContent==='通知中心' && [...document.querySelectorAll('button')].some(b=>b.textContent==='添加渠道') && !document.querySelector('[aria-busy=true]')");
   assert.ok(await evaluate(page,"document.querySelector('.a-main').textContent.includes('原有 Webhook 默认签名')"),'notification signing status belongs to the notification page');
   await click('添加渠道','.a-main');
   await wait(page,"!!document.querySelector('dialog[open] select[name=type]')");

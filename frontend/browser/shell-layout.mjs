@@ -7,7 +7,7 @@ export async function testShellLayoutRuntime({ mode }) {
   assert.ok(innerWidth <= 820, '外壳回归没有窄窗口');
   await startNativeNodes();
   const layout = document.querySelector('.a-layout'), main = document.querySelector('.a-main'), top = document.querySelector('.a-top');
-  const toggle = document.querySelector('[aria-label=切换导航]');
+  const toggle = document.querySelector('.a-nav-toggle');
   toggle.focus(); toggle.click();
   const drawer = await waitFor(() => document.querySelector('dialog.a-drawer[open]'), '窄窗口导航未打开');
   assert.ok(drawer.matches(':modal'), '窄窗口导航不是原生模态');

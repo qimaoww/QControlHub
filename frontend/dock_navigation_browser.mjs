@@ -124,6 +124,7 @@ try {
     {name:'desktop-4k-admin',width:3840,height:2160,touch:false,role:'admin'},
     {name:'tablet-admin',width:1120,height:680,touch:true,role:'admin'},
     {name:'tablet-user-reduced',width:1024,height:768,touch:true,role:'user',reduced:true},
+    {name:'landscape-user',width:844,height:390,touch:true,role:'user'},
     {name:'phone-admin',width:390,height:844,touch:true,role:'admin'},
     {name:'phone-user',width:375,height:667,touch:true,role:'user'},
   ]) {
@@ -139,12 +140,43 @@ try {
     await wait(page,'document.querySelector("[data-task-id]")');
     const drawer=async()=>{
       if(await evaluate(page,"matchMedia('(max-width:56rem)').matches && !document.querySelector('dialog.a-drawer[open]')")) {
-        await tap(page,'button[aria-label="切换导航"]',scenario.touch);
+        await tap(page,'.a-nav-toggle',scenario.touch);
         await wait(page,"document.querySelector('dialog.a-drawer[open]')");
       }
     };
     await drawer();
     await check(page,'tasks','initial selection');
+    const rail = scenario.width > 896 ? '.a-layout > .a-rail' : 'dialog.a-drawer[open] .a-rail';
+    const shell = await evaluate(page, `(() => {
+      const rail=document.querySelector(${JSON.stringify(rail)}),links=[...rail.querySelectorAll('.a-nav-link')];
+      const user=rail.querySelector('.a-user strong'),exit=rail.querySelector('[title="退出登录"]');
+      const rect=rail.getBoundingClientRect(),foot=rail.querySelector('.a-user-footer').getBoundingClientRect();
+      return { names:links.map(link=>link.textContent),groups:[...rail.querySelectorAll('.a-nav-group')].every(group=>group.querySelector('a')),width:rect.width,height:rect.height,footer:foot.bottom,
+        navBottom:rail.querySelector('nav').getBoundingClientRect().bottom,footerTop:foot.top, minLink:Math.min(...links.map(link=>link.getBoundingClientRect().height)),
+        fits:user.getBoundingClientRect().right<=exit.getBoundingClientRect().left,clipped:user.scrollWidth>user.clientWidth, toggle:document.querySelector('.a-nav-toggle').getAttribute('aria-label')};
+    })()`);
+    assert.ok(shell.groups && shell.fits && shell.navBottom<=shell.footerTop+1);
+    assert.equal(shell.toggle,'收起侧栏');
+    assert.equal(shell.names.includes('用户管理'),scenario.role==='admin');
+    if (scenario.role === 'admin') {
+      assert.equal(shell.names.length, 20);
+    } else {
+      assert.deepEqual(shell.names, ['仪表盘','节点','实时配置','证书管理','任务记录','核心日志','客户端连接',
+        'TCP 调优','IP 质量','API 密钥','共享与额度','外观主题']);
+      assert.ok(shell.clipped, 'long user name should be ellipsized');
+    }
+    if(scenario.width>896) assert.equal(shell.width,232);
+    else {
+      assert.ok(shell.width<scenario.width && shell.minLink>=44);
+      assert.equal(shell.height,scenario.height);
+      await tap(page,'dialog.a-drawer[open] button[title="关闭导航"]',scenario.touch);
+      await wait(page,"document.activeElement.matches('.a-nav-toggle[aria-label=展开侧栏]')");
+      await drawer();
+      await call('Input.dispatchMouseEvent',{type:'mousePressed',x:scenario.width-5,y:70,button:'left',clickCount:1},page);
+      await call('Input.dispatchMouseEvent',{type:'mouseReleased',x:scenario.width-5,y:70,button:'left',clickCount:1},page);
+      await wait(page,"!document.querySelector('dialog.a-drawer[open]') && document.activeElement.matches('.a-nav-toggle[aria-label=展开侧栏]')");
+      await drawer();
+    }
     // The native shell retains both the rail and nav across route changes.
     await evaluate(page,"window.originalRail=document.querySelector('.a-layout>.a-rail');window.originalNav=originalRail.querySelector('nav')");
     if(scenario.width>896) {
@@ -154,10 +186,10 @@ try {
       else await call('Input.dispatchMouseEvent',{type:'mouseWheel',x:30,y:300,deltaX:0,deltaY:180},page);
       await wait(page,"document.querySelector('.a-layout>.a-rail nav').scrollTop>0");
       await check(page,'tasks','real navigation scroll');
-      await tap(page,'button[aria-label="切换导航"]',scenario.touch);
+      await tap(page,'.a-nav-toggle',scenario.touch);
       await wait(page,"document.querySelector('.a-layout').classList.contains('a-collapsed')");
       assert.equal(await evaluate(page,"document.querySelector('.a-layout').classList.contains('a-collapsed')"),true);
-      await tap(page,'button[aria-label="切换导航"]',scenario.touch);
+      await tap(page,'.a-nav-toggle',scenario.touch);
       await wait(page,"!document.querySelector('.a-layout').classList.contains('a-collapsed')");
       assert.equal(await evaluate(page,"document.querySelector('.a-layout').classList.contains('a-collapsed')"),false);
       await check(page,'tasks','collapse and restore');
@@ -166,13 +198,13 @@ try {
       await call('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27},page);
       await call('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27},page);
       await wait(page,"!document.querySelector('dialog.a-drawer')");
-      assert.equal(await evaluate(page,"document.activeElement.getAttribute('aria-label')"),'切换导航','Escape must restore toggle focus');
+      assert.equal(await evaluate(page,"document.activeElement.getAttribute('aria-label')"),'展开侧栏','Escape must restore toggle focus');
     }
     for(const route of ['node-settings','core-logs','tasks']) {
       await drawer();
       const prefix=await evaluate(page,"document.querySelector('dialog.a-drawer[open]')?'dialog.a-drawer[open] ':'.a-layout>.a-rail '");
       await tap(page,`${prefix}.a-nav-link[href="#${route}"]`,scenario.touch);
-      await wait(page,`location.hash==='#${route}' && document.querySelector('.a-top-title')?.textContent===${JSON.stringify({'node-settings':'节点','core-logs':'日志',tasks:'任务'}[route])}`);
+      await wait(page,`location.hash==='#${route}' && document.querySelector('.a-top-title')?.textContent===${JSON.stringify({'node-settings':'节点','core-logs':'核心日志',tasks:'任务记录'}[route])}`);
       if(scenario.width<=896) await wait(page,"!document.querySelector('dialog.a-drawer')");
       assert.equal(await evaluate(page,"window.originalRail===document.querySelector('.a-layout>.a-rail')&&window.originalNav===originalRail.querySelector('nav')"),true,'route switch replaced stable shell');
       await drawer();await check(page,route,'tap after scrolling');
@@ -192,7 +224,7 @@ try {
     await delay(2300);
     assert.ok(await evaluate(page,"window.__agentsBrowserTestAPI.calls.filter(c=>c.path==='/tasks').length")>manual,'automatic task refresh did not reach API');
     await evaluate(page,"location.hash='#core-logs';setTimeout(()=>location.hash='#tasks',25);setTimeout(()=>location.hash='#dashboard',50);setTimeout(()=>location.hash='#tasks',75)");
-    await wait(page,"location.hash==='#tasks'&&document.querySelector('.a-top-title')?.textContent==='任务'&&document.querySelector('[data-task-id]')");
+    await wait(page,"location.hash==='#tasks'&&document.querySelector('.a-top-title')?.textContent==='任务记录'&&document.querySelector('[data-task-id]')");
     await drawer();await check(page,'tasks','rapid route changes');
     if(scenario.width<=896) {
       await tap(page,'dialog.a-drawer[open] button[title="关闭导航"]',scenario.touch);

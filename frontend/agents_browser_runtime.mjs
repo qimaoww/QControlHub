@@ -144,7 +144,7 @@ try {
     await testPopupRuntime(scenario, new URLSearchParams(location.search).has('preview'));
   } else if (mode.startsWith('motion')) {
     await testMotionRuntime(scenario, new URLSearchParams(location.search).has('preview'));
-  } else if (mode === 'navigation-preview') {
+  } else if (mode === 'navigation-preview' || mode === 'navigation-preview-user') {
     const session = await (await fetch('/api/v1/auth/session')).json();
     const { startAnalytics } = await import('./analytics/app.js');
     startAnalytics({ app: document.querySelector('#app'), session });

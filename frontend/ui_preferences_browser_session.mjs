@@ -15,7 +15,7 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   };
   const route = async (page, hash, selector) => {
     await evaluate(page, `location.hash=${JSON.stringify('#'+hash)}`);
-    const titles = { 'archive-config':'配置档案', 'network-tools':'工具', traffic:'流量', tasks:'任务', 'core-logs':'日志', 'client-connections':'客户端连接', 'live-config':'实时配置', api:'API', 'node-settings':'节点', dashboard:'仪表盘', users:'用户管理', certificates:'证书', notifications:'通知', 'client-access':'客户端接入', 'substore-sync':'订阅同步', 'ip-quality':'IP 质量', 'system-bbr':'TCP 调优' };
+    const titles = { 'archive-config':'配置档案', 'network-tools':'网络工具', traffic:'流量统计', tasks:'任务记录', 'core-logs':'核心日志', 'client-connections':'客户端连接', 'live-config':'实时配置', api:'API 密钥', 'node-settings':'节点', dashboard:'仪表盘', users:'用户管理', certificates:'证书管理', notifications:'通知中心', 'client-access':'客户端接入', 'substore-sync':'订阅同步', 'ip-quality':'IP 质量', 'system-bbr':'TCP 调优' };
     const title = hash.startsWith('system-bbr-agent-') ? 'TCP 调优' : titles[hash.split('?')[0]];
     await wait(page, `document.title.startsWith(${JSON.stringify(title)}+' ·') && !!document.querySelector(${JSON.stringify(selector)}) && !!document.querySelector('.a-main > .a-stack:not([aria-busy])') && !document.querySelector('#app[aria-busy]')`);
   };
@@ -96,13 +96,13 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await choose(a, 'textarea[name=content]', 'unsaved preference regression draft');
   await choose(a, '.a-target-form [name=agent]', fixture.owned);
   await wait(a, "!!document.querySelector('dialog[open]')");
-  await evaluate(a, "[...document.querySelectorAll('dialog[open] button')].find(x=>x.textContent==='取消').click()");
+  await evaluate(a, "[...document.querySelectorAll('dialog[open] button')].find(x=>x.textContent==='继续编辑').click()");
   await wait(a, `!document.querySelector('dialog[open]') && new URLSearchParams(location.hash.split('?')[1]).get('agent')===${JSON.stringify(fixture.shared)}`);
   assert.equal((await read(a, alice)).values['live-config'].agent, fixture.shared);
   assert.equal(await evaluate(a, "document.querySelector('textarea[name=content]').value"), 'unsaved preference regression draft');
   await choose(a, '.a-target-form [name=agent]', fixture.owned);
   await wait(a, "!!document.querySelector('dialog[open]')");
-  await evaluate(a, "[...document.querySelectorAll('dialog[open] button')].find(x=>x.textContent==='离开页面').click()");
+  await evaluate(a, "[...document.querySelectorAll('dialog[open] button')].find(x=>x.textContent==='放弃并离开').click()");
   await saved(a, alice, 'live-config', {agent:fixture.owned});
   await route(a, `live-config?agent=${fixture.shared}&engine=mihomo`, 'textarea[name=content]');
   await wait(a, `document.querySelector('.a-target-form [name=agent]').value===${JSON.stringify(fixture.shared)}`);
@@ -165,10 +165,10 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await saved(a, alice, 'traffic', {search:'recovered'});
   record(`${mode}: failed persistence reports truthfully, retains the current control and recovers on the next operation`);
   if (!mode.endsWith('mobile')) {
-    await evaluate(a, "document.querySelector('[aria-label=切换导航]').click()");
+    await evaluate(a, "document.querySelector('.a-nav-toggle').click()");
     await saved(a, alice, 'shell', {collapsed:true});
     await reload(a); await wait(a, "!!document.querySelector('.a-layout.a-collapsed')");
-    await evaluate(a, "document.querySelector('[aria-label=切换导航]').click()");
+    await evaluate(a, "document.querySelector('.a-nav-toggle').click()");
     await saved(a, alice, 'shell', {collapsed:false});
   }
 

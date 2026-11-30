@@ -27,19 +27,19 @@ const destinations = [
     ["archive-config", "配置档案", "config-archive", "configs.read"],
     ["client-access", "客户端接入", "plug", "client-access.read"],
     ["substore-sync", "订阅同步", "sync", "client-access.read"],
-    ["certificates", "证书", "shield", "certificates.read"],
+    ["certificates", "证书管理", "shield", "certificates.read"],
   ]],
-  ["运维", [
-    ["tasks", "任务", "clipboard", "tasks.read"], ["core-logs", "日志", "terminal", "core-logs.read"],
+  ["运维观测", [
+    ["tasks", "任务记录", "clipboard", "tasks.read"], ["core-logs", "核心日志", "terminal", "core-logs.read"],
     ["client-connections", "客户端连接", "connections", "core-logs.read"],
-    ["traffic", "流量", "chart", "traffic.read"],
-    ["notifications", "通知", "bell", "settings.read"],
-    ["system-bbr", "TCP 调优", "tcp", "system-bbr.read"], ["ip-quality", "IP 质量", "globe-check", "agents.read"], ["network-tools", "工具", "tools", "tasks.execute"],
+    ["traffic", "流量统计", "chart", "traffic.read"],
+    ["notifications", "通知中心", "bell", "settings.read"],
+    ["system-bbr", "TCP 调优", "tcp", "system-bbr.read"], ["ip-quality", "IP 质量", "globe-check", "agents.read"], ["network-tools", "网络工具", "tools", "tasks.execute"],
   ]],
-  ["面板", [
-    ["api", "API", "braces", "agent-access.read"],
+  ["系统与面板", [
+    ["api", "API 密钥", "braces", "agent-access.read"],
     ["settings", "面板设置", "cog", "settings.read"], ["users", "用户管理", "user-shield", "users.manage"],
-    ["my-quota", "共享与额度", "quota", "agent-access.read"], ["themes", "主题", "palette", "agent-access.read"],
+    ["my-quota", "共享与额度", "quota", "agent-access.read"], ["themes", "外观主题", "palette", "agent-access.read"],
   ]],
 ];
 const pageModules = {
@@ -102,6 +102,11 @@ export function startAnalytics({ app, session }) {
   }
   const shownFailures = new Map();
   let navigationTouched = false;
+  const narrowNavigation = matchMedia("(max-width: 56rem)");
+  narrowNavigation.addEventListener("change", () => {
+    if (!narrowNavigation.matches && drawer?.open) drawer.close();
+    syncNavigation();
+  }, { signal: lifetime.signal });
   let drawer, shellTitle, navigationToggle, pageActions, refreshButton, pageRefresh;
   document.body.className = "analytics";
   app.replaceChildren(layout);
@@ -134,6 +139,7 @@ export function startAnalytics({ app, session }) {
       .finally(() => { if (writing) invalidate(); });
     if (path === "/settings" && state.session === bound && !lifetime.signal.aborted) {
       state.data.settings = result;
+      for (const name of document.querySelectorAll(".a-site-name")) name.textContent = result.panel_name || "QControlHub";
       applyAppearance(result);
     }
     return result;
@@ -151,6 +157,8 @@ export function startAnalytics({ app, session }) {
     applyAppearance();
     presentation.setEnabled(true);
     dirty = false;
+    navigationTouched = false;
+    layout.classList.remove("a-collapsed");
     shellTitle = null;
     void render();
   } });
@@ -192,7 +200,7 @@ export function startAnalytics({ app, session }) {
   function dialog(title, content, { wide = false, closeWhilePending = false, subject, subjectName, glyph, surface = "" } = {}) {
     const active = document.activeElement?.closest(".a-action-menu")?.returnFocus || document.activeElement;
     const closeButton = button("", () => {
-      if (pending && !box.closeWhilePending) { announce("操作正在提交，请等待结果。", "warn"); return; }
+      if (pending && !box.closeWhilePending) { announce("正在提交，请稍候。", "warn"); return; }
       if (box.onRequestClose) void box.onRequestClose();
       else box.close();
     }, { glyph: "close", title: "关闭", className: "a-icon-button" });
@@ -274,7 +282,7 @@ export function startAnalytics({ app, session }) {
           node("div", {}, node("dt", {}, key), node("dd", {}, value))))
         : body;
       const box = dialog(options?.title || label, stack(details, actions(
-        button("取消", () => box.close(), { autofocus: true }),
+        button(options?.cancelLabel || "取消", () => box.close(), { autofocus: true }),
         button(label, () => { resolve(true); box.close(); }, { tone: options?.tone || "primary" }),
       )), inWorkspace ? {...options, subject:options?.subject,
         glyph:danger ? "shield" : options?.glyph, surface:[options?.surface,"a-workspace-confirm",danger && "a-confirm-sheet a-danger-confirm"].filter(Boolean).join(" ")} : options);
@@ -283,7 +291,7 @@ export function startAnalytics({ app, session }) {
     });
   }
   async function mutate(control, run) {
-    if (pending) { announce("操作正在提交，请等待结果。", "warn"); return; }
+    if (pending) { announce("正在提交，请稍候。", "warn"); return; }
     if (control?.disabled) return;
     const disabled = control?.disabled;
     const operationSession = state.session, operationEpoch = routeEpoch;
@@ -371,9 +379,14 @@ export function startAnalytics({ app, session }) {
     return element;
   }
   function rail(mobile = false) {
-    return node("aside", { className: "a-rail" },
-      node("a", { className: "a-brand", href: "#dashboard" }, bindSiteLogo(node("span", { className: "a-mark" }, icon("brand"))), "QControlHub"),
-      mobile && button("", () => drawer.close(), { glyph: "close", title: "关闭导航", className: "a-icon-button a-drawer-close" }),
+    const role = state.session?.role === "admin" ? "管理员" : "普通用户";
+    const username = state.session?.username || role;
+    return node("aside", { className: "a-rail", id: mobile ? "a-drawer-rail" : "a-desktop-rail" },
+      node("div", { className: "a-rail-head" },
+        node("a", { className: "a-brand", href: "#dashboard", onclick: () => drawer?.close() },
+          bindSiteLogo(node("span", { className: "a-mark" }, icon("brand"))),
+          node("span", { className: "a-site-name" }, state.data.settings?.panel_name || "QControlHub")),
+        mobile && button("", () => drawer.close(), { glyph: "close", title: "关闭导航", "aria-label": "关闭导航", className: "a-icon-button a-drawer-close" })),
       node("nav", { "aria-label": "主导航" }, destinations.map(([group, entries]) => {
         const allowed = entries.filter(([id, , , permission]) => id === "themes" || can(permission) || id === "archive-config" && can("templates.read"));
         if (!allowed.length) return null;
@@ -383,37 +396,58 @@ export function startAnalytics({ app, session }) {
             onclick: () => drawer?.close(),
           }, icon(glyph), title)));
       })),
-      node("div", { className: "a-user-footer" }, node("div", { className: "a-user" }, node("span", { className: "a-avatar" }, (state.session?.username || "Q").slice(0, 2).toUpperCase()),
-        node("div", {}, node("strong", {}, state.session?.username || "管理员"), node("span", { className: "a-muted" }, state.session?.role === "admin" ? "管理员" : "用户")),
+      node("div", { className: "a-user-footer" }, node("div", { className: "a-user" }, node("span", { className: "a-avatar" }, Array.from(username).slice(0, 2).join("").toUpperCase()),
+        node("div", {}, node("strong", { title: username }, username), node("span", { className: "a-muted" }, role)),
         button("", () => void logout(), { glyph: "logout", title: "退出登录", className: "a-icon-button" }))));
+  }
+  function syncNavigation() {
+    if (!navigationToggle || !state.session) return;
+    const mobile = narrowNavigation.matches;
+    const expanded = mobile ? Boolean(drawer?.open) : !layout.classList.contains("a-collapsed");
+    const inRail = !mobile && expanded;
+    const host = layout.querySelector(inRail ? ".a-rail-head" : ".a-top-inner");
+    if (host && host !== navigationToggle.parentNode) {
+      const before = inRail ? null : host.firstChild;
+      if (host.moveBefore) host.moveBefore(navigationToggle, before);
+      else host.insertBefore(navigationToggle, before);
+    }
+    const label = expanded ? "收起侧栏" : "展开侧栏";
+    navigationToggle.title = label;
+    navigationToggle.setAttribute("aria-label", label);
+    navigationToggle.setAttribute("aria-expanded", String(expanded));
+    if (mobile && !expanded) navigationToggle.removeAttribute("aria-controls");
+    else navigationToggle.setAttribute("aria-controls", mobile ? "a-drawer-rail" : "a-desktop-rail");
   }
   function shell(title) {
     // Keep navigation and header nodes alive across routes and refreshes.
     // Scroll, keyboard focus and collapse state belong to this session's shell.
     if (!shellTitle) {
       navigationToggle = button("", () => {
-        if (matchMedia("(max-width: 56rem)").matches) {
+        if (narrowNavigation.matches) {
           drawer = node("dialog", { className: "a-dialog a-drawer", "aria-label": "导航" }, rail(true));
           const opened = drawer;
           opened.addEventListener("close", () => {
             notifications.position();
             opened.remove();
-            if (drawer === opened) { drawer = null; navigationToggle?.setAttribute("aria-expanded", "false"); }
+            if (drawer === opened) {
+              drawer = null;
+              syncNavigation();
+              if (document.activeElement === document.body) navigationToggle?.focus({ preventScroll: true });
+            }
           }, { once: true });
           document.body.append(opened);
           navigationToggle.focus({ preventScroll: true });
           openDialog(opened);
           notifications.position();
-          navigationToggle.setAttribute("aria-expanded", "true");
+          syncNavigation();
         } else {
           layout.classList.toggle("a-collapsed");
           navigationTouched = true; accountPreferences().patch("shell", { collapsed: layout.classList.contains("a-collapsed") });
           motion?.navigation(layout);
-          navigationToggle.setAttribute("aria-expanded", String(!layout.classList.contains("a-collapsed")));
+          syncNavigation();
+          navigationToggle.focus({ preventScroll: true });
         }
-      }, { glyph: "menu", title: "切换导航", className: "a-icon-button" });
-      navigationToggle.setAttribute("aria-label", "切换导航");
-      navigationToggle.setAttribute("aria-expanded", String(!matchMedia("(max-width: 56rem)").matches && !layout.classList.contains("a-collapsed")));
+      }, { glyph: "menu", className: "a-icon-button a-nav-toggle" });
       shellTitle = node("h1", { className: "a-top-title" }, title);
       const top = node("header", { className: "a-top" }, node("div", { className: "a-top-inner" },
         navigationToggle, shellTitle, actions(pageActions = actions(), refreshButton = button("刷新", () => void refresh(), { glyph: "refresh" }))));
@@ -421,7 +455,8 @@ export function startAnalytics({ app, session }) {
       layout.replaceChildren(node("a", {
         href: "#content", className: "a-button a-skip",
         onclick(event) { event.preventDefault(); main.focus(); main.scrollIntoView(); },
-      }, "跳到内容"), rail(), work);
+      }, "跳转至正文"), rail(), work);
+      syncNavigation();
     }
     shellTitle.textContent = title;
     layout.querySelectorAll('.a-nav-link').forEach(link => {
@@ -432,8 +467,8 @@ export function startAnalytics({ app, session }) {
     main.replaceChildren();
   }
   async function leave() {
-    if (pending) { announce("操作正在提交，请等待结果。", "warn"); return false; }
-    if (dirty && !await confirm("存在未保存的更改，确定离开？", "离开页面")) return false;
+    if (pending) { announce("正在提交，请稍候。", "warn"); return false; }
+    if (dirty && !await confirm("当前修改尚未保存，确定离开？", "放弃并离开", { title: "离开页面", cancelLabel: "继续编辑" })) return false;
     dirty = false;
     return true;
   }
@@ -572,7 +607,10 @@ export function startAnalytics({ app, session }) {
     void context.preferences.refresh().then(() => {
       if (!context.current() || navigationTouched) return;
       const value = context.preferences.get('shell').collapsed;
-      if (typeof value === 'boolean') { layout.classList.toggle('a-collapsed', value); navigationToggle?.setAttribute('aria-expanded', String(!matchMedia('(max-width: 56rem)').matches && !value)); }
+      if (typeof value === 'boolean') {
+        layout.classList.toggle('a-collapsed', value);
+        syncNavigation();
+      }
     });
     try {
       const permission = route === "archive-config" && location.hash.split("?")[0] === "#templates" ? "templates.read" : entry?.[3];
