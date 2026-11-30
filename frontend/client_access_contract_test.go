@@ -21,7 +21,7 @@ func TestClientAccessUsesOneScopedNodeFilter(t *testing.T) {
 		`config_id: entry.config_id, config_version: entry.config_version`,
 		`/agents/${pathID(entry.agent_id)}/client-address`, `address: '', profile: selector`,
 		`clientAccessRecordKey(entry, item)`, `clientAccessBatchExport(groups, requestedFormat)`, `button('复制全部节点'`, `button('复制全部协议'`,
-		`if (!ctx.current() || sequence !== readSequence) return`, `patch(result, node('div', { className: 'a-stack' }, content))`,
+		`if (!ctx.current() || sequence !== readSequence) return`, `patch(result, node('div', {className:'a-stack a-access-results'}, cards))`,
 		`agent && ctx.can('agents.manage', agent)`, `ctx.signal.addEventListener('abort'`,
 	} {
 		if !strings.Contains(content, required) {

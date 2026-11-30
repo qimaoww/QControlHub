@@ -63,7 +63,7 @@ func TestCoreLogStoragePolicyNavigationAndVisibility(t *testing.T) {
 			t.Errorf("panel settings still contains notification concern %q", notification)
 		}
 	}
-	for _, required := range []string{`["notifications", "通知", "bell", "settings.read"]`, `notifications: ['notifications', 'notificationsPage']`, `"settings-notify": "notifications"`} {
+	for _, required := range []string{`["notifications", "通知中心", "bell", "settings.read"]`, `notifications: ['notifications', 'notificationsPage']`, `"settings-notify": "notifications"`} {
 		if !strings.Contains(appContent, required) {
 			t.Errorf("independent notification route missing %q", required)
 		}

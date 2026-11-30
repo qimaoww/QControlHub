@@ -54,19 +54,8 @@ func TestMotionSystemCoversWorkspaceInteractions(t *testing.T) {
 
 func TestNativeConsoleStylesRemainExact(t *testing.T) {
 	styles := mustReadFrontendFile(t, "analytics/theme.css")
-	// Preserve the reviewed native surface, including the requested compact
-	// card-selection header, node network column, settings section selection
-	// proportional raster logo containment in the existing brand mark, and
-	// unavailable public-IP placeholders aligned with normal address rows, and
-	// readable connection country/node columns within their scroll container,
-	// and a complete source-service selector row on mobile import forms,
-	// and responsive notification records with wrapped dates and reachable actions,
-	// and source indentation, line numbers and JSON syntax highlighting, and
-	// the approved open tools layout, metric strips and readable route columns,
-	// plus wrapped record endpoints with independently centered direction markers,
-	// readable inbound port values at narrow desktop widths, and the responsive node proxy version rows with aligned retry feedback.
-	// Includes the reviewed node monitoring, shared controls, full-length IP layouts and responsive API and diagnostic tables.
-	const expected = "6d6e50ee9976d254ad261fceb94c50c15eabd075547cfc015614842c4c2d9cbf"
+	// Pin the generated surface after browser review of the desktop rail and mobile drawer.
+	const expected = "579576fe20b06cc9a66a3e93dd4d9f72a7d789906a31b10d86b7e83a9a9552a5"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(styles)); actual != expected {
 		t.Fatalf("native theme hash = %s, want approved surface %s", actual, expected)
 	}
