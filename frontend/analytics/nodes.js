@@ -167,7 +167,16 @@ export async function nodesPage(context) {
   ctx.signal.addEventListener('abort',()=>clearTimeout(copyTimer),{once:true});
 
   const selectedFamily = new Map();
-  function addresses(agent, {wrap = false} = {}) {
+  function ipv6Text(address) {
+    // Break after complete groups without adding characters to selection or copy.
+    const fragment = document.createDocumentFragment();
+    for (const group of address.match(/[^:.]+[:.]*|:+/g)) {
+      if (fragment.hasChildNodes()) fragment.append(node('wbr'));
+      fragment.append(group);
+    }
+    return fragment;
+  }
+  function addresses(agent) {
     const rows = addressRows(agent).filter(row => row.ok);
     const row = rows.find(item => item.cls === selectedFamily.get(agent.id)) || rows[0];
     const note = manualConnectionAddressNote(agent.labels);
@@ -197,19 +206,8 @@ export async function nodesPage(context) {
         renderSignature = undefined; draw(true);
       },{'data-family':item.cls,'aria-pressed':String(active),'data-selected':active ? '' : undefined});
     }));
-    const value = node('span',{className:'nm-ip-value',dir:'ltr','data-overflow-title':visible,title:visible});
-    if (wrap && ipv6 && !hideAddresses) {
-      // Allow whole hextets or decimal octets to wrap without changing the copied address.
-      for (const group of visible.match(/[^:.]+[:.]*|:+/g)) {
-        if (value.hasChildNodes()) value.append(node('wbr'));
-        value.append(group);
-      }
-    } else {
-      const separator = visible.includes('.') ? '.' : ':';
-      const split = ipv6 && !hideAddresses ? visible.lastIndexOf(separator,visible.lastIndexOf(separator)-1) : -1;
-      value.append(node('span',{className:'nm-ip-prefix','data-overflow-text':''},split<0 ? visible : visible.slice(0,split)));
-      if (split>=0) value.append(node('span',{className:'nm-ip-suffix'},visible.slice(split)));
-    }
+    const value = node('span',{className:'nm-ip-value',dir:'ltr'},
+      ipv6 && !hideAddresses ? ipv6Text(visible) : visible);
     const copy = async event => {
       event.stopPropagation();
       if (dragging.active() || window.getSelection()?.toString().trim() || pendingCopies.has(key)) return;
@@ -702,8 +700,11 @@ export async function nodesPage(context) {
       patch(headerName,node('span',{className:'ns-heading'},nodeName(ctx,agent),status(agent.status)));
       const endpoints=addressRows(agent).filter(row=>row.ok);
       const endpoint=endpoints.find(row=>row.cls===selectedFamily.get(agent.id)) || endpoints[0];
-      const value=[agent.arch || agent.reported_arch || agent.platform_arch,endpoint ? hideAddresses?'公网地址已隐藏':endpoint.value : agent.id].filter(Boolean).join(' · ');
-      if(metadata.textContent!==value)metadata.textContent=value;
+      const arch = agent.arch || agent.reported_arch || agent.platform_arch;
+      const address = endpoint ? (hideAddresses ? '公网地址已隐藏' : endpoint.value) : agent.id;
+      const prefix = arch ? arch + ' · ' : '';
+      if (metadata.textContent !== prefix + address)
+        metadata.replaceChildren(prefix, endpoint?.cls === 'v6' && !hideAddresses ? ipv6Text(address) : address);
     }
     function updateFooter(){
       if(!box.open)return;

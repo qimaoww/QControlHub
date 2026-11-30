@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { clientAccessExport } from "../modules/client-access-model.js";
 export async function run() {
 // The selected protocol owns both the visible text and its copy action. Long
-// IPv6 keeps its suffix on desktop and wraps inside the expanded mobile row.
+// The browser list-layout test measures the visible IPv6 text at narrow widths.
 {
   const css = readFileSync(new URL("../analytics/theme.css", import.meta.url), "utf8");
   const nodes = readFileSync(new URL("../analytics/nodes.js", import.meta.url), "utf8");
@@ -12,11 +12,9 @@ export async function run() {
   assert.match(nodes, /copyText\(row.value,ctx.current\)/);
   assert.match(css, /\.nm-family :is\(span,\.a-button\) \{[^}]*font:[^}]*var\(--font-ui\)/);
   assert.match(css, /\.nm-endpoint-value \.nm-ip-value \{[^}]*font:[^}]*var\(--font-ui\)/);
-  assert.match(css, /\.nm-ip-prefix \{[^}]*text-overflow:ellipsis/);
-  assert.match(css, /\.nm-ip-suffix \{[^}]*flex:none/);
+  assert.match(css, /\.nm-ip-value \{[^}]*white-space:normal[^}]*overflow-wrap:anywhere/);
   assert.match(css, /\.nm-endpoint-value \.nm-copy \{[^}]*flex:0 0 24px/);
-  assert.match(css, /\.nm-mobile-ip \.nm-copy \{[^}]*min-height:44px/);
-  assert.match(css, /\.nm-mobile-ip \.nm-ip-value \{[^}]*overflow-wrap:anywhere/);
+  assert.match(css, /\.nm-list \.nm-ip \.nm-copy \{[^}]*min-height:44px/);
 }
 
 // Native exports consume server-produced URIs. IPv6 brackets, hostname/IPv4
