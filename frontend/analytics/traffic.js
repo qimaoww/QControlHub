@@ -49,8 +49,7 @@ export async function trafficPage(ctx) {
   const controls = [search, scope, agentFilter, engineFilter, statusFilter];
   const refreshStatus = muted('');
   let readSequence = 0, readController, lastError = false;
-  const monthly = trafficMonth(ctx, id => byID.get(id));
-  let monthScope;
+  const monthly = trafficMonth(ctx);
   const allItems = () => orderTrafficItems(mergeTrafficPorts(policies, endpoints), savedTrafficCardOrder(), ordering.ids());
   const dragging = bindNodeOrdering(ctx, results.root, {
     enabled: () => !document.querySelector('dialog.a-dialog[open]'),
@@ -91,6 +90,7 @@ export async function trafficPage(ctx) {
       }
       if (!select.matches(':open')) {
         select.value = ordered.some(agent => agent.id === selected) ? selected : '';
+        monthly.filter(select.value);
         if (selected && !select.value) ctx.preferences?.patch('traffic', { agent: '' });
       }
   }
@@ -133,8 +133,6 @@ export async function trafficPage(ctx) {
         agents: structuredClone(agents), policies: structuredClone(policies), endpoints: structuredClone(endpoints) };
       updateAgentFilter();
       refreshStatus.textContent = ''; lastError = false;
-      const visibleNames = JSON.stringify([agentFilter.querySelector('select').value, ...agents.map(agent => [agent.id,agent.name,agent.region_code])]);
-      if (visibleNames !== monthScope) { monthScope = visibleNames; monthly.filter(agentFilter.querySelector('select').value); }
       if (details?.box.open) {
         const policy = policies.find(value => value.id === details.policyID);
         if (policy) details.update(policy, byID.get(policy.agent_id));
@@ -147,7 +145,7 @@ export async function trafficPage(ctx) {
       if ([401, 403, 404].includes(error.status)) {
         delete data.analyticsTrafficSnapshot;
         readSequence++; readController.abort();
-        agents.length = policies.length = endpoints.length = 0; byID.clear(); monthly.clear(); monthScope = undefined;
+        agents.length = policies.length = endpoints.length = 0; byID.clear(); monthly.clear();
         details?.box.close(); draw();
       }
       if (!quiet) throw error;

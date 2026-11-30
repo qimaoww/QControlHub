@@ -5,6 +5,11 @@ import { accountStorage } from "../modules/account-storage.js";
 export async function testTrafficLayoutRuntime({ testAPI }) {
     await startTrafficTheme();
     await testTrafficScopeAndFormContracts(testAPI);
+    const page = document.querySelector('.a-traffic-page');
+    assert.ok(page.querySelector('.a-panel-stats') && page.querySelector('input[name=month]'), '流量页缺少月度汇总或月份选择');
+    for (const title of ['节点月度流量','每日流量趋势']) {
+      assert.ok(![...page.querySelectorAll('h2')].some(heading => heading.textContent === title), '流量页仍显示'+title);
+    }
     const trafficReads = () => testAPI.calls.filter(call => call.path.startsWith('/traffic-policies') || call.path === '/traffic-endpoints').length;
     const revisit = async () => {
       location.hash = '#themes';
