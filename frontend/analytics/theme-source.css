@@ -2256,6 +2256,34 @@ body.analytics:not([data-page="node-settings"]) .a-table-scroll:not(.a-card .a-t
 .a-substore-groups .a-check { display:flex; align-items:center; gap:10px; border:1px solid #e3e6eb; border-radius:8px; padding:8px 12px; }
 .a-substore-groups .a-check strong { overflow-wrap:anywhere; }
 .a-substore-groups .a-check .a-muted { margin-inline-start:auto; }
+.a-cert-detail .a-dialog-head h2 { min-width:0; overflow-wrap:anywhere; }
+.a-cert-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px 16px; }
+.a-cert-tools { min-width:0; }
+.a-cert-summary {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px 22px; margin:0;
+  padding:14px 16px; border:1px solid var(--border); border-radius:10px; background:var(--canvas);
+}
+.a-cert-summary dt { margin-bottom:3px; color:var(--soft-ink); font-size:var(--text-caption); }
+.a-cert-summary dd { margin:0; overflow-wrap:anywhere; }
+.a-cert-domain { display:block; }
+.a-cert-summary > div:has(code) { grid-column:1/-1; }
+.a-cert-records { min-width:0; display:grid; gap:10px; }
+.a-cert-tabs { justify-self:start; }
+.a-cert-tabs .a-button:focus-visible { outline-offset:-2px; }
+.a-cert-records [data-cert-records] { min-width:0; }
+.a-cert-records .a-empty { text-align:center; padding:18px 12px; }
+.a-cert-records [data-cert-records] > .a-stack > .a-actions { justify-content:flex-end; }
+@media (min-width:768px) {
+  dialog.a-cert-detail[open] { width:min(54rem,calc(100% - 32px)); }
+}
+@media (max-width:767px) {
+  .a-cert-summary { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+  .a-cert-tools > .a-button { min-height:44px; }
+}
+@media (max-width:520px) {
+  .a-cert-detail .a-cert-tabs.a-view-control.a-panel-segments { display:grid; justify-self:stretch; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .a-cert-tabs .a-button { min-height:44px; padding-inline:4px; }
+}
 .a-certificate-section { padding:14px 18px; }
 @media(min-width:1025px) { .a-settings-sections { grid-template-columns:200px minmax(0,1fr); } }
 @media(max-width:767px) {

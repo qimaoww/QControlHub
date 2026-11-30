@@ -38,6 +38,28 @@ export async function testCertificateOrderPresentation() {
     assert.ok(text.includes('等待自动重试'), 'queued retry was presented as a terminal failure');
     assert.ok(text.includes('暂无法确认具体资源或原因'), 'not found was attributed to an unconfirmed missing resource');
     assert.ok(text.includes('已执行 2 次') && text.includes('后台将自动继续申请'), 'retry attempt and continuation information disappeared');
+    const tab = key => box.querySelector(`[data-panel-tab="${key}"]`);
+    const panel = () => box.querySelector('[data-cert-records]');
+    assert.equal(panel().dataset.certRecords, 'orders');
+    tab('bindings').click();
+    assert.equal(panel().getAttribute('aria-label'), '部署绑定');
+    assert.ok(panel().textContent.includes(formatDate(scheduled)), 'binding date missing');
+    tab('history').click();
+    assert.ok(panel().textContent.includes('当前'), 'current certificate history missing');
+    tab('grants').click();
+    assert.ok(panel().querySelector('[data-certificate-grant-open]'), 'owner cannot grant access');
+    box.querySelector('[data-certificate-refresh]').click();
+    await waitFor(() => !box.querySelector('[data-certificate-refresh]').disabled, 'certificate refresh did not finish');
+    assert.equal(tab('grants').getAttribute('aria-pressed'), 'true', 'refresh changed the active section');
+    box.querySelector('[aria-haspopup=menu]').click();
+    const menu = box.querySelector('[role=menu]:popover-open');
+    assert.ok(menu.querySelector('.danger').textContent.includes('删除证书'), 'delete not in the danger group');
+    menu.hidePopover();
+    certificate.owned = false;
+    box.querySelector('[data-certificate-refresh]').click();
+    await waitFor(() => !tab('grants'), 'recipient retained the grant section');
+    assert.equal(panel().dataset.certRecords, 'orders', 'recipient retained owner data');
+    assert.equal(box.querySelector('[aria-haspopup=menu]'), null, 'recipient retained management controls');
     assert.equal(box.querySelector('img'), null, 'certificate name became executable markup in detail');
     box.close();
   } finally {

@@ -1,6 +1,7 @@
 import { resourceField } from './resource-picker.js';
 import { segmentedField } from './preset-picker.js';
-import { panelSections } from './panel-layout.js';
+import { actionMenu } from './action-menu.js';
+import { panelNavigation, panelSections } from './panel-layout.js';
 import { certificateViews } from './certificate-views.js';
 import { nodeName } from './node-region.js';
 import { summaryStrip } from './summary-strip.js';
@@ -134,14 +135,10 @@ export async function certificatesPage(ctx) {
     drawMode();
   }
   function detail(id) {
-    let data;
-    const detailView = stack(
-      table(['项目', '内容'], ['域名', '密钥类型', '有效期开始', '有效期截止', '保存时间', '指纹'].map(label => [label, '正在读取…'])),
-      section('申请与续期记录', loadingTable(['创建时间', '状态', '阶段', '错误', '操作'], '签发订单')),
-      section('部署绑定', loadingTable(['节点', '配置', '用户', '内核', '状态', '保存时间'], '证书绑定')),
-      section('证书历史', loadingTable(['保存时间', '有效期截止', '状态'], '证书历史')));
+    let data, active = 'orders';
+    const detailView = stack();
     const body = stack(detailView);
-    const box = ctx.dialog('证书详情', body, { wide: true });
+    const box = ctx.dialog('证书详情', body, { wide:true, surface:'a-cert-detail' });
     box.dataset.certificateId = id;
     const controller = new AbortController();
     const signal = AbortSignal.any([ctx.signal, controller.signal]);
@@ -150,8 +147,13 @@ export async function certificatesPage(ctx) {
       try {
         const next = await ctx.api(`/certificates/${pathID(id)}`, { signal });
         if (!ctx.current() || !box.open || sequence !== modalRead) return;
+        const previous = data?.certificate;
+        const cert = next.certificate;
+        if (previous && ['owned','source','method','auto_renew'].some(key => previous[key] !== cert[key])) {
+          box.querySelector('.a-action-menu:popover-open')?.hidePopover();
+        }
         data = next;
-        box.querySelector("h2").textContent = data.certificate.name;
+        box.querySelector('h2').textContent = cert.name || '证书详情';
         drawDetail();
       } catch (error) {
         if (ctx.current() && box.open && [403, 404].includes(error.status)) {
@@ -182,12 +184,12 @@ export async function certificatesPage(ctx) {
             controls.forEach((control, index) => { if (control.isConnected) control.disabled = disabled[index]; });
           }
         });
-      }, { "data-certificate-action": suffix || "delete" });
-      const tools = actions(
-        button("刷新", event => void readOnly(event.currentTarget, read), { "data-certificate-refresh": id }),
-        owned && certificate.source === "acme" && control("立即续期", "/renew", "POST", undefined, "提交证书续期申请？"),
-        owned && certificate.source === "acme" && certificate.method !== "dns-manual" && control(certificate.auto_renew ? "关闭自动续期" : "启用自动续期", "/auto-renew", "PUT", { enabled: !certificate.auto_renew }),
-        owned && button("替换证书", () => {
+      }, { 'data-certificate-action':suffix || 'delete', tone:method === 'DELETE' ? 'danger' : suffix === '/renew' ? 'primary' : '' });
+      const acme = owned && certificate.source === 'acme';
+      const automatic = acme && certificate.method !== 'dns-manual';
+      const more = owned && actionMenu('更多证书操作', [
+        automatic && control(certificate.auto_renew ? '关闭自动续期' : '启用自动续期', '/auto-renew', 'PUT', { enabled:!certificate.auto_renew }),
+        button('替换证书', () => {
           const form = ctx.form(pairFields(), "保存替换", async values => {
             await ctx.api(`/certificates/${pathID(id)}/replace`, { method: "POST", body: values });
             replace.close();
@@ -197,15 +199,21 @@ export async function certificatesPage(ctx) {
           });
           const replace = ctx.dialog("替换证书", form, { wide: true });
         }),
-        certificate.version > 0 && node("a", {
-          className: "a-button", href: `/api/v1/certificates/${pathID(id)}/public-chain`, download: "",
-        }, "下载公开证书链"),
-        owned && control("删除证书", "", "DELETE", undefined, "删除此证书及其历史记录？正在使用的证书可能无法删除。"));
+        control('删除证书', '', 'DELETE', undefined, '删除此证书及其历史记录？正在使用的证书可能无法删除。'),
+      ]);
+      if (more && box.querySelector('.a-cert-tools [aria-expanded=true]') && box.querySelector('.a-action-menu:popover-open')) {
+        more.setAttribute('aria-expanded', 'true');
+      }
+      const tools = actions(
+        button('刷新', event => void readOnly(event.currentTarget, read), { 'data-certificate-refresh':id }),
+        certificate.version > 0 && node('a', {className:'a-button', href:`/api/v1/certificates/${pathID(id)}/public-chain`, download:''}, '下载公开证书链'),
+        acme && control('立即续期', '/renew', 'POST', undefined, '提交证书续期申请？'), more);
+      tools.classList.add('a-cert-tools');
       const challengeDetails = order => stack(...list(order.challenges).map(challenge => section(challenge.domain, node("div", { className: "a-card-body" }, stack(
         actions(badge(challenge.type), challenge.status === "pending" ? badge("等待验证") : certStatus(challenge.status)),
         stack(muted("记录名称"), code(challenge.name)), stack(muted("记录值"), code(challenge.value)),
       )))));
-      const orders = section("申请与续期记录", stack(table(["创建时间", "状态", "阶段", "错误", "操作"], list(data.orders).map(order => [
+      const orders = () => stack(table(["创建时间", "状态", "阶段", "错误", "操作"], list(data.orders).map(order => [
         date(order.created_at), badge(certificateOrderPresentation(order, date).label, certificateOrderPresentation(order, date).tone),
         certificateOrderPresentation(order, date).info, stack(
           certificateOrderPresentation(order, date).error && notice(certificateOrderPresentation(order, date).error),
@@ -213,15 +221,15 @@ export async function certificatesPage(ctx) {
         actions(list(order.challenges).length > 0 && order.status !== "waiting_dns" && button("查看认证记录", () => ctx.dialog("域名认证记录", challengeDetails(order), { wide: true })),
         owned && order.status === "waiting_dns" && control("继续认证", `/orders/${pathID(order.id)}/continue`, "POST"),
         owned && !["succeeded", "failed", "canceled"].includes(order.status) && control("取消订单", `/orders/${pathID(order.id)}`, "DELETE", undefined, "取消此签发订单？")),
-      ]), { label: "签发订单" }), ...list(data.orders).filter(order => order.status === "waiting_dns").map(challengeDetails)));
-      const bindings = section("部署绑定", table(["节点", "配置", "用户", "内核", "状态", "保存时间"], list(data.bindings).map(binding => [
+      ]), { label: "签发订单" }), ...list(data.orders).filter(order => order.status === "waiting_dns").map(challengeDetails));
+      const bindings = () => table(["节点", "配置", "用户", "内核", "状态", "保存时间"], list(data.bindings).map(binding => [
         nameFor(binding.agent_id,binding.agent_name), binding.config_name || binding.config_id, binding.username || "管理员",
         binding.engine, certStatus(binding.status), date(binding.saved_at),
-      ]), { label: "证书绑定" }));
-      const shares = owned && section("证书使用授权", stack(
+      ]), { label: "证书绑定" });
+      const grants = () => stack(
         table(["用户名", "操作"], list(data.grants).map(grant => [grant.username,
           control("撤销", "/grants", "DELETE", { username: grant.username }, "撤销后停止分发与同步，现有部署保留。确定撤销？")])),
-        node("div", { className: "a-card-body" }, button("授权使用", () => {
+        actions(button("授权使用", () => {
           const form = ctx.form([field("用户名", "username", "", { required: true })], "保存授权", async values => {
             await ctx.api(`/certificates/${pathID(id)}/grants`, { method: "POST", body: values });
             grantDialog.close();
@@ -230,23 +238,40 @@ export async function certificatesPage(ctx) {
           });
           form.dataset.certificateGrant = id;
           const grantDialog = ctx.dialog("证书使用授权", form);
-        }, { "data-certificate-grant-open": id }))));
+        }, { "data-certificate-grant-open": id })));
+      const history = () => table(['保存时间', '有效期截止', '状态'], list(data.versions).map(version => [
+        date(version.saved_at || version.created_at), date(version.not_after), version.version === certificate.version ? badge('当前') : '历史证书',
+      ]), {label:'证书历史'});
+      const sections = [
+        ['orders', '申请与续期记录', orders], ['bindings', '部署绑定', bindings],
+        ...(owned ? [['grants', '证书使用授权', grants]] : []), ['history', '证书历史', history],
+      ];
+      const [key, title, records] = sections.find(([key]) => key === active) || sections[0];
+      active = key;
+      const tabs = panelNavigation('证书详情分区', sections.map(([key, label]) => [key, label]), next => {
+        if (active !== next) { active = next; drawDetail(); }
+      });
+      tabs.element.className = 'a-view-control a-panel-segments a-cert-tabs';
+      tabs.select(active);
+      const domains = list(certificate.domains);
+      const facts = [
+        ['域名', domains.length && domains.map(domain => node('span', {className:'a-cert-domain'}, domain))], ['密钥类型', certificate.key_type],
+        ...(certificate.not_before ? [['有效期开始', date(certificate.not_before)]] : []),
+        ['有效期截止', date(certificate.not_after)], ['保存时间', date(certificate.saved_at || certificate.created_at)],
+        ...(automatic ? [['自动续期', certificate.auto_renew ? '已开启' : '已关闭']] : []),
+      ];
+      if (['caddy','node'].includes(certificate.source)) facts.push(
+        ['来源节点', nameFor(certificate.agent_id, certificate.source_agent)], ['续期管理方', certificate.source === 'node' ? '原有方式续期' : 'Caddy 自动续期'],
+        ['同步状态', certStatus(certificate.sync_status)], ['最近成功同步', date(certificate.last_synced)],
+        ['信任来源', ({'system-trusted':'受信任 CA','self-signed':'自签来源',untrusted:'未受信任 / 测试 CA'})[certificate.environment] || '待核验']);
+      if (certificate.fingerprint) facts.push(['指纹', node('code', {}, certificate.fingerprint)]);
       const fresh = stack(
-        actions(certStatus(certificate.status), badge(sourceName(certificate.source)), badge(owned ? "自有证书" : "获授权使用")),
-        table(["项目", "内容"], [["域名", certificate.domains.join(" · ")], ["密钥类型", certificate.key_type],
-          ["有效期开始", date(certificate.not_before)], ["有效期截止", date(certificate.not_after)],
-          ["保存时间", date(certificate.saved_at || certificate.created_at)], ["指纹", certificate.fingerprint || "—"]]),
-        notice(certificate.error ? certificateOrderDiagnostic(certificate.error) : ''), tools,
-        ["caddy", "node"].includes(certificate.source) && section('来源与证书同步', table(['项目', '内容'], [
-          ['来源节点', nameFor(certificate.agent_id,certificate.source_agent)],
-          ['续期管理方', certificate.source === 'node' ? '原有方式续期' : 'Caddy 自动续期'],
-          ['同步状态', certStatus(certificate.sync_status)],
-          ['最近成功同步', date(certificate.last_synced)],
-          ['信任来源', ({'system-trusted':'受信任 CA','self-signed':'自签来源',untrusted:'未受信任 / 测试 CA'})[certificate.environment] || '待核验'],
-        ])), orders, bindings, shares,
-        section("证书历史", table(["保存时间", "有效期截止", "状态"], list(data.versions).map(version => [
-          date(version.saved_at || version.created_at), date(version.not_after), version.version === certificate.version ? badge("当前") : "历史证书",
-        ]))));
+        node('div', {className:'a-cert-toolbar'}, actions(certStatus(certificate.status), badge(sourceName(certificate.source)), badge(owned ? '自有证书' : '获授权使用')), tools),
+        certificate.error && notice(certificateOrderDiagnostic(certificate.error)),
+        node('dl', {className:'a-cert-summary'}, facts.map(([label, value]) => node('div', {}, node('dt', {}, label), node('dd', {}, value || '—')))),
+        node('section', {className:'a-cert-records'}, tabs.element,
+          node('div', {role:'region', 'aria-label':title, 'data-cert-records':active, 'data-refresh-key':active}, records())),
+      );
       patch(detailView, fresh);
     }
     const initialRead = readRegion(dialogContext(ctx, box), '证书详情', read, () => {}, {view:detailView});
