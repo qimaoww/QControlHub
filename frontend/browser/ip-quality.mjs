@@ -168,6 +168,19 @@ export async function testIPQualityRuntime(mode, preview = false) {
   assert.equal(sidebarLink("quality-shared"), undefined, "shared host was exposed");
   assert.equal(sidebarLink("quality-a").getAttribute("aria-pressed"), "true", "selected node is not highlighted");
   assert.equal(document.querySelectorAll("[data-ip-quality-panel]").length, 1, "multiple nodes rendered");
+  const assertReportLayout = families => {
+    const panels = [...card().querySelectorAll("section[data-family]")];
+    assert.equal(panels.map(panel => panel.dataset.family).join(","), families.join(","), "each visible family should have exactly one archive");
+    assert.ok(panels.every(panel => panel.querySelector("img.a-report-image")), "an extra report panel is visible");
+    assert.ok(!card().textContent.includes("流媒体与 AI 解锁") && !card().textContent.includes("风控数据库评分"), "duplicate report summary is visible");
+  };
+  const familyOptions = [...card().querySelectorAll('[aria-label="报告协议"] button')];
+  for (const family of ["4", "6"]) {
+    familyOptions.find(button => button.textContent === "IPv" + family).click();
+    assertReportLayout([family]);
+  }
+  familyOptions.find(button => button.textContent === "双栈总览").click();
+  assertReportLayout(["4", "6"]);
   const images = [...card().querySelectorAll("img.a-report-image")];
   for (const image of images) image.scrollIntoView({ block: "center", behavior: "instant" });
   await waitFor(() => images.every(image => image.complete && image.naturalWidth > 0), "inline archives did not load");
@@ -177,10 +190,8 @@ export async function testIPQualityRuntime(mode, preview = false) {
   const maskSwitch = main().querySelector('[role="switch"][name="mask_ip"]');
   assert.equal(maskSwitch.checked, false, "new account should see the original report");
   maskSwitch.click();
-  const maskedCard = card().querySelector('.a-ipq-report');
-  assert.ok(maskedCard.textContent.includes('203.0.*.*'), 'IPv4 summary leaked its suffix');
-  assert.ok(card().textContent.includes('2001:db8:1234:*:*:*:*:*'), 'IPv6 summary lost its /48 mask');
-  assert.ok(!card().innerHTML.includes('203.0.113.1') && !card().innerHTML.includes('2001:0db8:1234:5678:90ab:cdef:1234:5678'), 'summary attributes retained the original address');
+  assertReportLayout(["4", "6"]);
+  assert.ok(!card().innerHTML.includes('203.0.113.1') && !card().innerHTML.includes('2001:0db8:1234:5678:90ab:cdef:1234:5678'), 'masked page retained the original address');
   const rawButton = () => [...card().querySelectorAll('button')].find(button => button.textContent === '原始报告');
   assert.ok(rawButton().disabled, 'masked mode exposes raw JSON');
   rawButton().click();
