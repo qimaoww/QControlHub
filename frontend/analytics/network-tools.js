@@ -5,7 +5,6 @@ import {
   button,
   actions,
   stack,
-  section,
   field,
   muted,
   badge,
@@ -37,7 +36,7 @@ const labels = {
 };
 const terminal = (state) => ["succeeded", "failed", "canceled"].includes(state);
 const number = (value) =>
-  Number.isFinite(Number(value))
+  value != null && value !== "" && Number.isFinite(Number(value))
     ? Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 3 })
     : "—";
 const providers = [
@@ -55,9 +54,10 @@ const providers = [
 
 export function networkToolsPage(ctx) {
   let renderManagementOrder = () => {};
+  let shownRecord, direction = "forward", showParameters = false;
   const ordering = createNodeOrderSync(ctx.api, accountStorage, ctx.current, false);
   const orderRead = readRegion(ctx, "节点排序", () => ordering.load(), () => { renderNodes(); renderManagementOrder(); });
-  let regionAgents = [], readingRegions = false, readingNodes = false;
+  let regionAgents = [], regionError = "", readingRegions = false, readingNodes = false;
   let nodes,
     nodesSnapshot,
     reading = false,
@@ -66,7 +66,8 @@ export function networkToolsPage(ctx) {
     pending,
     grantEpoch = 0;
   const feedback = notice(""),
-    results = node("div", { className: "a-stack" }),
+    results = node("div", { className: "a-tools-results-body" }),
+    recordState = actions(), recordActions = actions(),
     capability = muted("正在读取节点能力…");
   const requestedID = new URLSearchParams(
     location.hash.split("?")[1] || "",
@@ -77,8 +78,9 @@ export function networkToolsPage(ctx) {
     readingPinned = false;
   const controls = new Map(), recordChoices = new Map();
   let recordOptions = "", pinnedOpened = false;
-  const recordPicker = field("测量时间", "measurement", "", { options: [] }),
+  const recordPicker = field("测量记录", "measurement", "", { options: [] }),
     recordSelect = recordPicker.querySelector("select");
+  recordSelect.dataset.searchLabel = "搜索测量记录";
   recordSelect.addEventListener("change", () => {
     const content = recordSelect.querySelector("selectedcontent");
     if (content) delete content.dataset.recordLabel;
@@ -104,23 +106,25 @@ export function networkToolsPage(ctx) {
   const protocol = f("协议", "protocol", "icmp", {
     options: [["icmp", "ICMP"]],
   });
-  const n1 = f("节点1", "node1", "", { options: [["", "请选择"]] }, resourceField),
-    n2 = f("节点2", "node2", "", { options: [["", "请选择"]] }, resourceField);
-  const a1 = f("节点1地址", "address1", "", { options: [["", "请选择"]] }),
-    a2 = f("节点2地址", "address2", "", { options: [["", "请选择"]] });
+  const n1 = f("来源节点", "node1", "", { options: [["", "请选择"]] }, resourceField),
+    n2 = f("目标节点", "node2", "", { options: [["", "请选择"]] }, resourceField);
+  const a1 = f("来源地址", "address1", "", { options: [["", "请选择"]] }),
+    a2 = f("目标地址", "address2", "", { options: [["", "请选择"]] });
   const targetMode = f("目标类型", "target_mode", "", {
     options: [
       ["", "面板节点"],
       ["ip", "自定义 IP"],
     ],
   });
+  const protocolSegments = segmentedField(protocol, "诊断协议");
+  segmentedField(targetMode, "目标类型");
   const customIP = f("目标 IP", "target_ip", "", {
     placeholder: "IPv4 或 IPv6",
     maxlength: 45,
   });
   const externalHint = muted("连接已有 iperf3 服务端；面板仅停止本次客户端。");
-  const targetColumn = stack(n2, a2, customIP, externalHint);
-  const provider = f("IP 查询提供方", "provider", "NextTrace-API", {
+
+  const provider = f("IP 查询", "provider", "NextTrace-API", {
     options: providers,
   });
   const count = f("次数 / 轮数", "count", 5, {
@@ -148,7 +152,7 @@ export function networkToolsPage(ctx) {
     min: 0,
     max: 1400,
   });
-  const port = f("目标端口", "port", 5201, {
+  const port = f("端口", "port", 5201, {
     type: "number",
     min: 1,
     max: 65535,
@@ -165,7 +169,7 @@ export function networkToolsPage(ctx) {
     }),
     both = button("双向追踪", () => void submit(true), { disabled: true });
   const swap = button(
-    "交换两端",
+    "⇄",
     () => {
       const previous = [value("address1"), value("address2")];
       const a = value("node1");
@@ -180,33 +184,29 @@ export function networkToolsPage(ctx) {
       syncSelectedNodeLabels([controls.get("node1"), controls.get("node2")]);
       update();
     },
-    { glyph: "sync" },
+    { className:"a-tools-swap", "aria-label":"交换两端", title:"交换两端" },
   );
-  const parameterGrid = node(
-    "div",
-    { className: "a-form-grid" },
-    count,
-    duration,
-    port,
-    provider,
-    size,
-    interval,
-    timeout,
-    hops,
-    streams,
-  );
-  const form = node(
-    "form",
-    { className: "a-stack a-tools-form", onsubmit: (e) => e.preventDefault() },
-    node("div", { className: "a-form-grid a-tools-choices" }, tool, protocol, targetMode),
-    actions(node("h3", {}, "测试两端"), swap),
-    node("div", {className:"a-tools-endpoints a-tools-endpoint-form"}, stack(n1, a1), targetColumn),
-    capability,
-    node("h3", {}, "测试参数"),
-    parameterGrid,
-    actions(forward, both),
-    feedback,
-  );
+  const toolbar = node("div", {className:"a-tools-toolbar"}, tool, protocol, targetMode);
+  const endpoint = (label, ...fields) => node("div", {className:"a-tools-endpoint"},
+    node("h3", {}, label), node("div", {className:"a-tools-addresses"}, fields));
+  const extra = node("div", {className:"a-tools-extra",id:"diagnostic-extra",hidden:true}, interval, timeout, size);
+  const advanced = button("高级参数", () => setAdvanced(extra.hidden), {"aria-expanded":"false","aria-controls":extra.id});
+  function setAdvanced(open) {
+    extra.hidden = !open;
+    advanced.setAttribute("aria-expanded", String(open));
+  }
+  const target = endpoint("节点 2（目标端）", n2, a2, customIP);
+  target.append(externalHint);
+  const form = node("form", {className:"a-tools-form", onsubmit:e => e.preventDefault()},
+    toolbar,
+    node("section", {className:"nm-list a-tools-test", "aria-label":"测试两端"},
+      node("div", {className:"a-tools-pair"}, endpoint("节点 1（来源端）", n1, a1), swap, target),
+      node("div", {className:"a-tools-parameters"}, duration, streams, port, count, hops, provider, advanced,
+        actions(both, forward)), extra, capability, feedback));
+  const resultTitle = node("h2", {}, "测量记录");
+  const resultCard = node("section", {className:"nm-list a-tools-results","aria-label":"测量记录"},
+    node("header", {className:"a-tools-result-head"}, resultTitle, recordPicker, recordState, recordActions), results);
+  recordPicker.hidden = true;
   function value(name) {
     return controls.get(name).value;
   }
@@ -226,16 +226,20 @@ export function networkToolsPage(ctx) {
     for (const option of [...select.options]) if (!desired.includes(option)) option.remove();
     desired.forEach((option, index) => { if (select.options[index] !== option) select.insertBefore(option, select.options[index] || null); });
   }
+  function regionOf(id) {
+    const agent = regionAgents.find(agent => agent.id === id);
+    return agent?.labels?.region_code || agent?.region_code || "";
+  }
   function nodeLabel(n) {
-    const agent = regionAgents.find(agent => agent.id === n.agent_id);
+    const region = regionOf(n.agent_id);
     // The diagnostic identity remains agent_id/instance_id. Only the shared
     // name component receives the host ID used by the existing region API.
     const label = nodeName(ctx, { id: n.agent_id,
       name: `${n.name}${n.instance_id ? " · 共享实例" : ""}${n.online ? "" : " · 离线"}`,
-      region_code: agent?.region_code || "" });
+      region_code: region });
     if (typeof n.online === 'boolean') label.dataset.status = n.online ? 'online' : 'offline';
     label.dataset.diagnosticNode = key(n);
-    label.dataset.regionCode = agent?.region_code || "";
+    label.dataset.regionCode = region;
     return label;
   }
   async function loadRegions() {
@@ -244,13 +248,17 @@ export function networkToolsPage(ctx) {
     try {
       const agents = await ctx.api("/agents");
       if (!ctx.current()) return;
+      regionError = "";
       regionAgents = agents;
+      renderManagementOrder();
       refreshRegionLabels();
     } catch (error) {
+      if (ctx.current()) regionError = networkDiagnosticError(error);
       if (ctx.current() && [401, 403].includes(error.status)) {
         regionAgents = [];
         refreshRegionLabels();
       }
+      if (ctx.current()) renderManagementOrder();
     } finally { readingRegions = false; }
   }
   function refreshRegionLabels() {
@@ -286,7 +294,7 @@ export function networkToolsPage(ctx) {
       ips = n?.capabilities?.addresses || [];
     options(select, [
       ["", "请选择"],
-      ...ips.map((ip) => [ip, ip]),
+      ...ips.map(ip => [ip, node("span", {className:"a-tools-ip"}, badge(ip.includes(":") ? "IPv6" : "IPv4"), node("code", {}, ip))]),
     ]);
     select.value = old && ips.includes(old)
       ? old
@@ -303,11 +311,11 @@ export function networkToolsPage(ctx) {
     const t = value("tool"),
       p = value("protocol"),
       trace = ["traceroute", "mtr"].includes(t);
-    parameterGrid.className = "a-tools-parameters";
+    protocolSegments.sync();
     count
       .querySelector(".a-field-label")
       ?.replaceChildren(
-        t === "mtr" ? "轮数" : t === "traceroute" ? "每跳探测次数" : "次数",
+        t === "mtr" ? "轮数" : t === "traceroute" ? "每跳探测" : "次数",
       );
     if (t === "mtr") controls.get("count").removeAttribute("max");
     else controls.get("count").max = "100";
@@ -349,7 +357,7 @@ export function networkToolsPage(ctx) {
         reasons.push(`请选择节点${i + 1}`);
         continue;
       }
-      const labeled = text => node('span', {}, nodeName(ctx, {id:n.agent_id, name:n.name, region_code:regionAgents.find(agent => agent.id === n.agent_id)?.region_code || ''}), ' · ', text);
+      const labeled = text => node('span', {}, nodeName(ctx, {id:n.agent_id, name:n.name, region_code:regionOf(n.agent_id)}), ' · ', text);
       if (!n.online) reasons.push(labeled('离线'));
       const name = trace ? "nexttrace" : t,
         tool = n.capabilities?.tools?.[name];
@@ -402,6 +410,7 @@ export function networkToolsPage(ctx) {
           : ["icmp", "tcp", "udp"]
       ).map((p) => [p, p.toUpperCase()]),
     );
+    protocolSegments.rebuild();
     controls.get("count").value = t === "traceroute" ? 3 : t === "mtr" ? 100 : 5;
     controls.get("size").value = t === "iperf3" ? 131072 : t === "traceroute" ? 28 : 64;
     controls.get("port").value = t === "iperf3" ? 5201 : 80;
@@ -432,6 +441,7 @@ export function networkToolsPage(ctx) {
       controls.get("size").value = Math.max(Number(value("size")), Number(controls.get("size").min));
   });
   form.addEventListener("change", update);
+  customIP.addEventListener("input", update);
   function renderNodes() {
     if (!nodes) return;
     for (const i of [1, 2]) {
@@ -523,7 +533,12 @@ export function networkToolsPage(ctx) {
         signature,
         body: { ...body, request_id: requestID() },
       };
-    if (!form.reportValidity()) return;
+    const invalid = [...form.elements].find(control => control.willValidate && !control.closest(".a-field[hidden]") && !control.validity.valid);
+    if (invalid) {
+      if (extra.contains(invalid)) setAdvanced(true);
+      invalid.reportValidity();
+      return;
+    }
     creating = true;
     update();
     feedback.textContent = "";
@@ -545,166 +560,103 @@ export function networkToolsPage(ctx) {
       if (ctx.current()) update();
     }
   }
-  function render(items) {
-    const fresh = node(
-      "div",
-      { className: "a-stack" },
-      items.length
-        ? items.map((d) => {
-            const req = d.request,
-              tool = req.parameters.tool,
-              params = req.parameters;
-            const name = {
-              ping: "Ping",
-              traceroute: "NextTrace",
-              mtr: "NextTrace MTR",
-              iperf3: "iperf3",
-            }[tool];
-            const measurements = Object.values(d.results || {}).filter(
-              (r) => !r.id.endsWith("-server"),
-            );
-            const server = d.results?.[d.id + "-server"];
-            const summary = actions(
-              node("h3", {}, name),
-              badge(params.protocol.toUpperCase()),
-              badge(labels[d.state] || d.state),
-              req.bidirectional && badge("双向"),
-              tool === "iperf3" && server && badge(server.cleaned ? "服务端已回收" : server.state === "ready" ? "服务端就绪" : "服务端准备中"),
-            );
-            const stop =
-              !terminal(d.state) &&
-              button(
-                "停止测试",
-                async () => {
-                  try {
-                    await ctx.api(
-                      `/network-diagnostics/${encodeURIComponent(d.id)}/stop`,
-                      { method: "POST" },
-                    );
-                    await loadResults();
-                  } catch (e) {
-                    feedback.textContent = networkDiagnosticError(e);
-                  }
-                },
-                { disabled: d.state === "stopping" },
-              );
-            const retry =
-              ["failed", "canceled"].includes(d.state) &&
-              button("重试", async (event) => {
-                const control = event.currentTarget;
-                control.disabled = true;
-                try {
-                  await ctx.api(`/tasks/${encodeURIComponent(d.id)}/retry`, {
-                    method: "POST",
-                    body: {},
-                  });
-                  feedback.textContent = "";
-                  recordChoices.delete(tool);
-                  await Promise.allSettled([loadNodes(), loadResults()]);
-                } catch (e) {
-                  feedback.textContent = networkDiagnosticError(e);
-                  await loadResults();
-                } finally {
-                  if (control.isConnected) control.disabled = false;
-                }
-              });
-            const details = node(
-              "div",
-              {
-                className: "a-stack",
-                "data-refresh-key": d.id,
-              },
-              summary,
-              node(
-                "div",
-                { className: "a-stack" },
-                actions(stop, retry,
-                  button("导出图片", async (event) => {
-                    const control=event.currentTarget;
-                    const record=control.closest("[data-refresh-key]");
-                    if (exportingImages.has(d.id)) return;
-                    exportingImages.add(d.id);
-                    const hidden=record.querySelector('input[name="export-sensitive"]').checked;
-                    control.disabled=true;
-                    try { await downloadMeasurementImage(d, record, hidden, () => ctx.current()); }
-                    catch(e) { feedback.textContent=networkDiagnosticError(e); }
-                    finally { exportingImages.delete(d.id); if(control.isConnected) control.disabled=false; }
-                  }, {disabled:exportingImages.has(d.id)}),
-                  field("隐藏敏感信息", "export-sensitive", true, {type:"checkbox", title:"隐藏节点名称、IP、主机名及诊断原文"}),
-                ),
-                node("details", {className:"a-query-options"},
-                  node("summary", {}, "测试参数"),
-                  table(["参数", "设置"], [
-                    ...(tool === "iperf3" ? [["时长", `${params.duration} s`], ["并发流", params.streams], ["目标端口", params.port], ["数据长度", `${params.size} 字节`]] : [[tool === "mtr" ? "轮数" : "探测次数", params.count], ["间隔", `${params.interval_ms} ms`], ["单次超时", `${params.timeout_ms} ms`], ["包大小", `${params.size} 字节`], ...(["mtr", "traceroute"].includes(tool) ? [["最大跳数", params.max_hops], ["IP 查询提供方", params.provider]] : [])]),
-                    ...(d.byte_limit>0 ? [["共享流量预算", `${number(d.byte_limit/1048576)} MiB`]] : []),
-                  ], {paginate:false}),
-                ),
-                server?.error &&
-                  server.error !== "测量已停止" &&
-                  notice(server.error, "error"),
-                server?.stderr &&
-                  node(
-                    "details",
-                    { className: "a-query-options" },
-                    node("summary", {}, "服务端诊断"),
-                    code(server.stderr),
-                  ),
-                tool === "iperf3" &&
-                  req.target_mode !== "ip" &&
-                  d.state === "failed" &&
-                  !measurements.length &&
-                  !server?.error &&
-                  notice("接收端已结束，客户端未完成连接。", "error"),
-                measurements.length
-                  ? measurements.map((r) => {
-                      const reverse = r.id.endsWith("-reverse");
-                      const from = reverse ? req.node2 : req.node1,
-                        to = reverse ? req.node1 : req.node2;
-                      return node("section", {className:"a-tools-measurement"},
-                        node("div", { className: "a-stack", "data-measurement-result": r.id },
-                        actions(
-                          node(
-                            "h3",
-                            {},
-                            tool === "iperf3"
-                              ? (r.state === "running" ? "测速中" : "测速结果")
-                              : reverse
-                                ? "回程"
-                                : "去程",
-                          ),
-                          badge(r.stage === "installing" ? "正在安装诊断工具" : labels[r.state] || r.state),
-                        ),
-                        node("dl", {className:"a-tools-endpoints"},
-                          endpointView(ctx, "来源", from, regionAgents), endpointView(ctx, "目标", to, regionAgents),
-                        ),
-                        (r.error || r.output?.error) &&
-                          r.error !== "测量已停止" &&
-                          notice(r.error || r.output.error, "error"),
-                        node("div", {className:"a-stack", "data-export-output":"", "data-tool":tool},renderOutput(tool, r.output, r.state, params.count)),
-                        (tool === "traceroute" || tool === "mtr") &&
-                          params.provider !== "disable-geoip" &&
-                          r.output &&
-                          muted(querySummary(tool, r.output, params.provider)),
-                        r.stderr &&
-                          node(
-                            "details",
-                            { className: "a-query-options" },
-                            node("summary", {}, "工具诊断"),
-                            code(r.stderr),
-                          ),
-                        ),
-                      );
-                    })
-                  : muted(
-                      terminal(d.state) ? "未产生探测结果" : "等待 Agent 执行",
-                    ),
-              ),
-            );
-            return details;
-          })
-        : historyError ? notice(historyError, "error") : muted(historyTool === value("tool") ? "暂无测量记录" : "正在读取测量记录…"),
-    );
-    patch(results, fresh);
+  function render(d) {
+    resultTitle.hidden = Boolean(d);
+    if (d?.id !== shownRecord) {
+      shownRecord = d?.id;
+      direction = "forward";
+      showParameters = false;
+    }
+    if (!d) {
+      recordState.replaceChildren();
+      recordActions.replaceChildren();
+      results.replaceChildren(historyError ? notice(historyError, "error") : muted(historyTool === value("tool") ? "暂无测量记录" : "正在读取测量记录…"));
+      return;
+    }
+    const req = d.request, params = req.parameters, tool = params.tool;
+    const measurements = Object.values(d.results || {}).filter(r => !r.id.endsWith("-server"));
+    const server = d.results?.[d.id + "-server"];
+    patch(recordState, actions(
+      badge(labels[d.state] || d.state, stateTone(d.state)),
+      req.bidirectional && badge("双向"),
+      server && badge(server.cleaned ? "服务端已回收" : server.state === "ready" ? "服务端就绪" :
+        terminal(d.state) || d.state === "cleanup_pending" ? "等待确认资源回收" : "服务端准备中", server.cleaned ? "ok" : "")));
+    const directions = req.bidirectional && node("div", {className:"a-view-control",role:"group","aria-label":"测量方向"},
+      [["forward","去程"],["reverse","回程"]].map(([key,label]) => button(label, () => {
+        direction = key;
+        render(d);
+      }, {"aria-pressed":String(direction === key)})));
+    const stop = !terminal(d.state) && button("停止测试", async () => {
+      try {
+        await ctx.api(`/network-diagnostics/${encodeURIComponent(d.id)}/stop`, {method:"POST"});
+        await loadResults();
+      } catch (e) { feedback.textContent = networkDiagnosticError(e); }
+    }, {disabled:d.state === "stopping" || !ctx.can("tasks.execute")});
+    const retry = ["failed","canceled"].includes(d.state) && button("重试", async event => {
+      const control = event.currentTarget;
+      control.disabled = true;
+      try {
+        await ctx.api(`/tasks/${encodeURIComponent(d.id)}/retry`, {method:"POST",body:{}});
+        feedback.textContent = "";
+        recordChoices.delete(tool);
+        await Promise.allSettled([loadNodes(), loadResults()]);
+      } catch (e) { feedback.textContent = networkDiagnosticError(e); }
+      finally { if (control.isConnected) control.disabled = false; }
+    }, {disabled:!ctx.can("tasks.execute")});
+    patch(recordActions, actions(directions,
+      field("隐藏敏感信息", "export-sensitive", true, {type:"checkbox",role:"switch",title:"导出时隐藏节点名称、IP、主机名及诊断原文"}),
+      button("导出图片", async event => {
+        const control = event.currentTarget;
+        if (exportingImages.has(d.id)) return;
+        exportingImages.add(d.id);
+        control.disabled = true;
+        try {
+          await downloadMeasurementImage(d, results, recordActions.querySelector('[name="export-sensitive"]').checked, ctx.current);
+        } catch (e) { feedback.textContent = networkDiagnosticError(e); }
+        finally { exportingImages.delete(d.id); if (control.isConnected) control.disabled = false; }
+      }, {disabled:exportingImages.has(d.id)}),
+      button("参数", () => { showParameters = !showParameters; render(d); },
+        {"aria-expanded":String(showParameters),"aria-controls":"diagnostic-params"}),
+      stop, retry));
+    const reversing = direction === "reverse" && req.bidirectional;
+    const selectedResult = measurements.find(r => r.id.endsWith("-reverse") === reversing);
+    const parameters = showParameters && node("div", {id:"diagnostic-params"},
+      table(["参数","设置"], [
+        ...(tool === "iperf3" ? [["时长", `${params.duration} s`], ["并发流",params.streams]] :
+          [[tool === "mtr" ? "轮数" : "探测次数",params.count], ["间隔",`${params.interval_ms} ms`], ["单次超时",`${params.timeout_ms} ms`]]),
+        ...(params.protocol !== "icmp" ? [["目标端口",params.port]] : []),
+        ["数据长度",`${params.size} 字节`],
+        ...(["traceroute","mtr"].includes(tool) ? [["最大跳数",params.max_hops],["IP 查询",params.provider]] : []),
+        ...(d.byte_limit > 0 ? [["共享流量预算",`${number(d.byte_limit / 1048576)} MiB`]] : []),
+      ], {paginate:false}));
+    function summaryLine(reverse, r) {
+      const out = r?.output;
+      const path = tool === "traceroute" ? out?.StopReason : tool === "mtr" ? out?.path_end : null;
+      const tags = node("div", {className:"a-tools-path-status"},
+        r?.stage === "installing" && badge("正在安装诊断工具"),
+        path && traceEnd(path.reason, r.state === "running"),
+        tool === "ping" && out?.reached && badge("目标已响应","ok"),
+        tool === "mtr" && Number.isInteger(out?.iteration) && badge(`轮次 ${out.iteration} / ${params.count}`));
+      return node("div", {className:"a-tools-route"}, node("dl", {className:"a-tools-endpoints"},
+        endpointView(ctx,"来源",reverse ? req.node2 : req.node1,regionAgents),
+        endpointView(ctx,"目标",reverse ? req.node1 : req.node2,regionAgents)), tags);
+    }
+    const views = measurements.map(r => {
+      const reverse = r.id.endsWith("-reverse");
+      const diagnostic = r.stderr && node("details", {className:"a-query-options"}, node("summary", {}, "工具诊断"), code(r.stderr));
+      const lookup = ["traceroute","mtr"].includes(tool) && params.provider !== "disable-geoip" && r.output;
+      return node("section", {className:"a-tools-measurement",hidden:reverse !== reversing,"data-refresh-key":r.id,"data-measurement-result":r.id},
+        summaryLine(reverse,r),
+        (r.error || r.output?.error) && r.error !== "测量已停止" && notice(r.error || r.output.error,"error"),
+        node("div", {"data-export-output":"","data-tool":tool}, renderOutput(tool,r.output,r.state)),
+        (lookup || diagnostic) && node("footer", {className:"a-tools-foot"}, lookup && muted(querySummary(tool,r.output,params.provider)), diagnostic));
+    });
+    patch(results, node("div", {className:"a-tools-results-body"}, node("div", {"data-refresh-key":d.id},
+      parameters, server?.error && server.error !== "测量已停止" && notice(server.error,"error"),
+      server?.stderr && node("details", {className:"a-query-options"}, node("summary", {}, "服务端诊断"), code(server.stderr)),
+      tool === "iperf3" && req.target_mode !== "ip" && d.state === "failed" && !measurements.length &&
+        !server?.error && notice("接收端已结束，客户端未完成连接。","error"), views,
+      !selectedResult && stack(summaryLine(reversing), muted(terminal(d.state) ? "未产生探测结果" : "等待 Agent 执行")))));
   }
   async function loadResults() {
     if (reading) return;
@@ -747,10 +699,7 @@ export function networkToolsPage(ctx) {
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     const choice = recordChoices.get(t), selected = data.find(item => item.id === choice) || data[0];
     if (choice && !data.some(item => item.id === choice)) recordChoices.delete(t);
-    const regions = item => [item.request.node1, item.request.node2].map(endpoint => {
-      const agent = regionAgents.find(agent => agent.id === endpoint.agent_id);
-      return agent?.labels?.region_code || agent?.region_code || "";
-    });
+    const regions = item => [regionOf(item.request.node1.agent_id), regionOf(item.request.node2.agent_id)];
     const signature = JSON.stringify([t, data.map(item => [item.id, item.created_at, item.request, regions(item)])]);
     if (signature !== recordOptions) {
       const choices = data.map(item => [item.id, recordLabel(item)]);
@@ -764,27 +713,20 @@ export function networkToolsPage(ctx) {
       content.replaceChildren(recordLabel(selected));
       content.dataset.recordLabel = labelSignature;
     }
-    const visible = selected ? [selected] : [];
-    const next = JSON.stringify([t, visible, selected && regions(selected), historyTool, historyError]);
+    const next = JSON.stringify([t, selected, selected && regions(selected), historyTool, historyError]);
     if (next !== snapshot) {
       snapshot = next;
-      render(visible);
+      render(selected);
     }
   }
   function recordLabel(item) {
-    const endpoint = (value) => {
-      const name = value.name && value.name !== value.address ? value.name : value.agent_id ? "节点" : "目标 IP";
-      const label = value.agent_id ? nodeName(ctx, {id:value.agent_id, name,
-        region_code:regionAgents.find(agent => agent.id === value.agent_id)?.region_code || ""}) : name;
-      return node("div", {}, label, node("div", {}, muted(value.address)));
-    };
-    return node("div", {},
-      muted(`${new Date(item.created_at).toLocaleString("zh-CN")} · ${item.request.parameters.protocol.toUpperCase()}`),
-      node("div", {className:"a-tools-endpoints", "data-record-endpoints":""},
-        endpoint(item.request.node1),
-        node("span", {className:"a-muted", role:"img", "aria-label":item.request.bidirectional ? "双向" : "单向"}, item.request.bidirectional ? "↔" : "→"),
-        endpoint(item.request.node2)),
-    );
+    const endpoint = ep => ep.agent_id ? nodeName(ctx, {
+      id:ep.agent_id, name:ep.name || ep.address,
+      region_code:regionOf(ep.agent_id),
+    }) : node("code", {}, ep.address);
+    return node("span", {className:"a-tools-record","data-record-endpoints":""},
+      endpoint(item.request.node1), node("span", {}, item.request.bidirectional ? "↔" : "→"), endpoint(item.request.node2),
+      muted(item.request.parameters.protocol.toUpperCase() + " · " + new Date(item.created_at).toLocaleTimeString("zh-CN", {hour12:false})));
   }
   async function loadPinned() {
     if (!requestedID || readingPinned) return;
@@ -827,132 +769,92 @@ export function networkToolsPage(ctx) {
   poll(ctx, () => Promise.allSettled([loadNodes(), orderRead.load()]), 10000);
   poll(ctx, loadRegions, 10000);
   if (requestedID) poll(ctx, loadPinned, 2000);
-  const grantHost = node("div", { className: "a-stack" });
-  if (ctx.can("agents.manage")) {
-    const management = resourceField("授权节点", "grant_node", "", {
-        options: [["", "请选择"]],
-      }),
-      select = management.querySelector("select");
-    let managedAgents = [];
-    renderManagementOrder = () => {
+  function openGrants() {
+    const management = resourceField("授权节点", "grant_node", "", {options:[["","请选择"]]});
+    const select = management.querySelector("select");
+    const list = node("div", {className:"a-tools-grant-list","aria-live":"polite"});
+    const error = notice("", "error");
+    const box = ctx.dialog("共享诊断授权", stack(management, list, error,
+      muted("授权使用宿主机网络；iperf3 测速流量上限计入共享额度。"),
+      actions(button("完成", () => box.close(), {tone:"primary"}))), {surface:"ns-dialog a-tools-grants"});
+    const updateNodes = () => {
+      if (!box.open) return;
       const old = select.value;
-      options(select, [
-        ["", "请选择"],
-        ...orderNodesBySavedOrder(managedAgents, ordering.ids())
-          .filter(a => a.can_manage !== false && ctx.can("agents.manage", a))
-          .map(a => { const name = nodeName(ctx,a); if (a.status) name.dataset.status = a.status; return [a.id,name]; }),
-      ]);
-      if (select.value !== old) select.value = old;
+      options(select, [["","请选择"], ...orderNodesBySavedOrder(regionAgents,ordering.ids())
+        .filter(a => a.can_manage !== false && ctx.can("agents.manage",a))
+        .map(a => { const label = nodeName(ctx,a); label.dataset.status = a.status || ""; return [a.id,label]; })]);
+      if (old && select.value !== old) {
+        select.value = old;
+        if (!select.value) { grantEpoch++; list.replaceChildren(); }
+      }
+      if (!select.value) error.textContent = regionError;
     };
-    void ctx
-      .api("/agents")
-      .then((items) => {
-        if (!ctx.current()) return;
-        managedAgents = items;
-        renderManagementOrder();
-      })
-      .catch((e) => {
-        if (ctx.current()) grantHost.textContent = networkDiagnosticError(e);
-      });
+    renderManagementOrder = updateNodes;
+    updateNodes();
+    void loadRegions();
     select.addEventListener("change", async () => {
-      const epoch = ++grantEpoch,
-        id = select.value;
-      grantHost.replaceChildren();
+      const id = select.value, epoch = ++grantEpoch;
+      const current = () => ctx.current() && box.open && epoch === grantEpoch && select.value === id;
+      error.textContent = "";
+      list.replaceChildren();
       if (!id) return;
+      list.append(muted("正在读取共享用户…"));
+      const base = "/agents/" + encodeURIComponent(id);
       try {
-        const [shares, grants] = await Promise.all([
-          ctx.api(`/agents/${encodeURIComponent(id)}/sharing`),
-          ctx.api(`/agents/${encodeURIComponent(id)}/diagnostic-grants`),
-        ]);
-        if (!ctx.current() || epoch !== grantEpoch) return;
-        grantHost.replaceChildren(
-          ...(shares.shares || []).map((sh) => {
-            const checked = field(
-                `${sh.display_name || sh.username} · 节点网络诊断`,
-                "grant",
-                Boolean(grants[sh.id]?.enabled),
-                { type: "checkbox" },
-              ),
-              input = checked.querySelector("input");
-            input.addEventListener("change", async () => {
-              input.disabled = true;
-              try {
-                await ctx.api(
-                  `/agents/${encodeURIComponent(id)}/diagnostic-grants/${encodeURIComponent(sh.id)}`,
-                  {
-                    method: "PUT",
-                    body: {
-                      enabled: input.checked,
-                      revision: grants[sh.id]?.revision || 0,
-                    },
-                  },
-                );
-                grants[sh.id] = {
-                  enabled: input.checked,
-                  revision: (grants[sh.id]?.revision || 0) + 1,
-                };
-                await loadNodes();
-              } catch (e) {
-                input.checked = !input.checked;
-                feedback.textContent = networkDiagnosticError(e);
-              } finally {
-                input.disabled = false;
+        const [shares, grants] = await Promise.all([ctx.api(base+"/sharing"), ctx.api(base+"/diagnostic-grants")]);
+        if (!current()) return;
+        const users = shares.shares || [];
+        list.replaceChildren(...users.map(user => {
+          const row = field((user.display_name || user.username) + " · 节点网络诊断", "grant", Boolean(grants[user.id]?.enabled), {type:"checkbox",role:"switch"});
+          const input = row.querySelector("input");
+          input.addEventListener("change", async () => {
+            const enabled = input.checked, revision = grants[user.id]?.revision || 0;
+            input.disabled = true;
+            error.textContent = "";
+            try {
+              await ctx.api(base + "/diagnostic-grants/" + encodeURIComponent(user.id), {method:"PUT",body:{enabled,revision}});
+              grants[user.id] = {enabled,revision:revision + 1};
+              if (ctx.current()) await loadNodes();
+            } catch (e) {
+              if (current()) {
+                input.checked = !enabled;
+                error.textContent = networkDiagnosticError(e);
               }
-            });
-            return checked;
-          }),
-        );
+            } finally { if (current()) input.disabled = false; }
+          });
+          return row;
+        }));
+        if (!users.length) list.append(muted("此节点暂无共享用户"));
       } catch (e) {
-        if (ctx.current() && epoch === grantEpoch)
-          grantHost.textContent = networkDiagnosticError(e);
+        if (current()) { list.replaceChildren(); error.textContent = networkDiagnosticError(e); }
       }
     });
-    return node("div", {className:"a-stack a-tools-page"},
-      toolPanel("新建测量", stack(orderRead.element, form)),
-      toolPanel("测量记录", node("div", { className: "a-stack" }, recordPicker, results)),
-      node(
-        "details",
-        {},
-        node("summary", {}, "共享诊断授权"),
-        section(
-          "",
-          node(
-            "div",
-            { className: "a-card-body a-stack" },
-            management,
-            muted(
-              "授权使用宿主机网络；不代表隔离实例专属路径。测速预留的流量上限计入共享额度。",
-            ),
-            grantHost,
-          ),
-        ),
-      ),
-    );
+    box.addEventListener("close", () => {
+      if (renderManagementOrder === updateNodes) { grantEpoch++; renderManagementOrder = () => {}; }
+    }, {once:true});
   }
-  return node("div", {className:"a-stack a-tools-page"},
-    toolPanel("新建测量", stack(orderRead.element, form)),
-    toolPanel("测量记录", node("div", { className: "a-stack" }, recordPicker, results)),
-  );
+  if (ctx.can("agents.manage")) toolbar.append(button("共享诊断授权", openGrants, {glyph:"shield","data-tools-grants":""}));
+  return node("div", {className:"a-stack a-tools-page"}, form, orderRead.element, resultCard);
 }
 
-function toolPanel(title, content) {
-  return node("section", {className:"a-tools-panel"}, node("h2", {}, title), content);
-}
 function endpointView(ctx, label, endpoint, agents) {
   const agent = agents.find(agent => agent.id === endpoint.agent_id) || { region_code: "" };
   return node("div", {}, node("dt", {}, label), node("dd", {},
     endpoint.agent_id ? nodeName(ctx, {...agent, id:endpoint.agent_id, name:endpoint.name || endpoint.address}) : node("strong", {}, endpoint.name || endpoint.address),
-    endpoint.name && endpoint.name !== endpoint.address && muted(endpoint.address),
+    endpoint.agent_id && endpoint.name && endpoint.name !== endpoint.address && node("code", {},endpoint.address),
   ));
 }
+function stateTone(state) {
+  return state === "succeeded" ? "ok" : state === "failed" ? "bad" : terminal(state) ? "" : "warn";
+}
 function metricStrip(label, items) {
-  return node("dl", {className:"a-tools-metrics", "aria-label":label},
-    ...items.map(([name,value,unit]) => node("div", {}, node("dt",{},name),
+  return node("dl", {className:"a-tools-metrics a-panel-stats", "aria-label":label},
+    ...items.map(([name,value,unit]) => node("div", {className:"nm-stat"}, node("dt",{className:"a-muted"},name),
       node("dd",{},node("span",{className:"a-tools-metric-value"},value),
         node("span",{className:"a-tools-metric-unit"},unit)))));
 }
 
-function renderOutput(tool, out, state, rounds) {
+function renderOutput(tool, out, state) {
   const running = state === "running";
   if (!out) return muted("尚无结果");
   if (tool === "ping")
@@ -970,10 +872,6 @@ function renderOutput(tool, out, state, rounds) {
     );
   if (tool === "mtr")
     return stack(
-      node("div", {className:"a-tools-path-status"},
-        traceEnd(out.path_end?.reason, running),
-        Number.isInteger(out.iteration) && muted(`轮次 ${out.iteration} / ${rounds}`),
-      ),
       table(
         ["跳数", "响应主机", "ASN", "网络", "丢包", "发送 / 接收", "最近（ms）", "平均（ms）", "最佳（ms）", "最差（ms）", "标准差（ms）"],
         (out.stats || []).filter(Boolean).map((h) => [
@@ -1005,7 +903,6 @@ function renderOutput(tool, out, state, rounds) {
       if (!hop.geo && h.Geo) hop.geo = h.Geo;
     }
     return stack(
-      node("div", {className:"a-tools-path-status"}, traceEnd(out.StopReason?.reason, running)),
       table(
         ["跳数", "响应地址", "ASN", "网络", "归属", "延迟（ms）"],
         [...hops.values()].map(h => [
@@ -1039,12 +936,16 @@ function renderOutput(tool, out, state, rounds) {
       ]);
   const intervals = (out.intervals || []).filter(item => item?.sum).map(item => item.sum);
   const current = intervals.at(-1);
+  const aggregate = end.sum_received || end.sum_sent || end.sum;
+  const bytes = intervals.length ? intervals.reduce((total,item) => total + item.bytes,0) : aggregate?.bytes;
+  const seconds = current?.end ?? aggregate?.seconds;
+  const mean = current && seconds > 0 ? bytes * 8 / seconds : aggregate?.bits_per_second;
   return stack(
-    current && metricStrip("测速概况", [
-      [running ? "当前吞吐" : "最后一秒吞吐", number(current.bits_per_second/1000000), "Mbit/s"],
-      ["平均吞吐", number(intervals.reduce((sum,item)=>sum+(item.bytes || 0),0)*8/Math.max(current.end,0.001)/1000000), "Mbit/s"],
-      ["累计传输", number(intervals.reduce((sum,item)=>sum+(item.bytes || 0),0)/1048576), "MiB"],
-      ["已测时长", number(current.end), "s"],
+    metricStrip("测速概况", [
+      [running ? "当前吞吐" : "末秒吞吐", number(current?.bits_per_second / 1e6), "Mbit/s"],
+      ["平均吞吐", number(mean / 1e6), "Mbit/s"],
+      ["累计传输", number(bytes / 1048576), "MiB"],
+      ["已测时长", number(seconds), "s"],
     ]),
     intervals.length>0 && stack(
       node("h3",{},"测速过程"),
@@ -1066,14 +967,14 @@ function locationName(g) {
   return [...new Set([g?.country || (/^(RFC|DOD)/.test(g?.whois || "") ? g.whois : ""), g?.prov, g?.city, g?.district, g?.owner, g?.domain, g?.isp].filter(Boolean))].join(" · ") || "—";
 }
 function traceValue(kind, value) {
-  return node("span", { className: `a-trace-${kind}` }, value);
+  return node("span", { className: `a-trace-${value === "—" || value === "*" ? "timeout" : kind}` }, value);
 }
 function traceHops(out) {
   return (Array.isArray(out?.Hops) ? out.Hops : []).flat().filter((hop) => hop && typeof hop === "object" && hop.TTL > 0);
 }
 function traceEnd(reason, running) {
-  if (running) return traceValue("timeout", "正在探测");
-  return traceValue(reason === "destination_reached" ? "asn" : "timeout", pathReason(reason));
+  if (running) return badge("正在探测");
+  return badge(pathReason(reason), reason === "destination_reached" ? "ok" : "");
 }
 function pathReason(reason) {
   return (

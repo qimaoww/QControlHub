@@ -36,8 +36,8 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
     const host=rendered.querySelector(`[data-measurement-result="${CSS.escape(r.id)}"] [data-export-output]`);
     // Read all DOM data and semantic colors before any asynchronous font work.
     // Refreshing the measurement cannot alter this fixed export snapshot.
-    const pathStatus=host?.querySelector(".a-tools-path-status");
-    if(pathStatus) blocks.push({type:"note",parts:[...pathStatus.children].map(el=>({text:clean(el.innerText.trim()),color:getComputedStyle(el).color}))});
+    const pathStatus=host?.closest("[data-measurement-result]")?.querySelector(".a-tools-path-status");
+    if(pathStatus?.childElementCount) blocks.push({type:"note",parts:[...pathStatus.children].map(el=>({text:clean(el.textContent.trim()),color:getComputedStyle(el).color}))});
     const metrics=[...host?.querySelectorAll(".a-tools-metrics > div") || []].map(el=>({
       label:el.querySelector("dt").textContent.trim(), value:el.querySelector(".a-tools-metric-value").textContent.trim(), unit:el.querySelector(".a-tools-metric-unit").textContent.trim(),
     }));
