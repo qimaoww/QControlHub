@@ -113,28 +113,27 @@ export async function liveConfigPage(ctx) {
     const input = root.querySelector('select'); input.replaceChildren(input.querySelector('button'), ...options.map(([id, label]) => node('option', { value: id }, label))); input.value = value; input.disabled = disabled;
   };
   const engineChoices = segmentedField(engineField,'内核');
-  const initialRead = readRegion(ctx, '节点配置', initialize, () => ctx.restoreTargetFocus?.(), {view:studioHost});
-  page.prepend(initialRead.element);
+  const initialRead = readRegion(ctx, '节点配置', initialize, () => ctx.restoreTargetFocus?.(), {view:studioHost, showInitial:false});
+  let agents = [];
+  const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => {
+    agents = orderNodesBySavedOrder(agents, value.ids);
+    if (!targetField.querySelector('select').matches(':open')) {
+      setOptions(targetField, agents.filter(agent => agent.capabilities?.length).map(agentOption), selectedAgentID);
+    }
+  }, {showInitial:false});
+  page.prepend(initialRead.element, orderRead.element);
   // The shell confirms unsaved edits and disposes the old route before rebuilding it.
   void initialRead.load();
   return page;
   async function initialize() {
   const preferenceRead = ctx.preferences?.ready();
-  let agents = ctx.can('agents.read') ? orderNodesBySavedOrder(list(await ctx.api('/agents')), savedNodeOrder()) : [];
+  agents = ctx.can('agents.read') ? orderNodesBySavedOrder(list(await ctx.api('/agents')), savedNodeOrder()) : [];
   await preferenceRead;
   if (!ctx.current()) return page;
   const choices = ctx.preferences?.get('live-config') || {};
   if (!paneTouched && !params.has('source') && params.get('view') !== 'objects' && choices.view) showPane(choices.view);
   const remembered = choices.agent || '';
   const preferred = requested || remembered;
-  const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => {
-    if (!agents.length || !selectedAgentID) return;
-    agents = orderNodesBySavedOrder(agents, value.ids);
-    const input = targetField.querySelector('select');
-    if (input.matches(':open')) return;
-    setOptions(targetField, agents.filter(agent => agent.capabilities?.length).map(agentOption), selectedAgentID);
-  });
-  page.prepend(orderRead.element); void orderRead.load();
   let workspace;
   let workspaceEngine = selectedEngine || (preferred === remembered ? choices.engine : "");
   if (!ctx.can('agents.read') && preferred) {
@@ -160,6 +159,7 @@ export async function liveConfigPage(ctx) {
   if (ctx.can("tasks.read")) void mutations.recover(target.id, engine, target.shared_allocation?.id || "");
   selectedAgentID = target.id; selectedEngineID = engine;
   setOptions(targetField, available.map(agentOption), target.id);
+  void orderRead.load();
   targetField.querySelector('select').title = target.name;
   setOptions(engineField, engines.map(id => [id, id]), engine);engineChoices.rebuild();
   workspace ||= await ctx.api(`${base}/workspace`);

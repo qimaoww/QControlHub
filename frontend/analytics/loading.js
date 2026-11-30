@@ -2,7 +2,7 @@ import { node, notice, actions, button, table, stack, field } from './ui.js';
 
 // A read owns only its region. Navigation and dialog closing never acquire the
 // write lock, and a superseded or closed view cannot accept a late response.
-export function readRegion(ctx, label, read, apply, { active = () => true, clear = () => {}, view, retry: allowRetry = true, showRefresh = false } = {}) {
+export function readRegion(ctx, label, read, apply, { active = () => true, clear = () => {}, view, retry: allowRetry = true, showInitial = true, showRefresh = false } = {}) {
   const message = notice('', '');
   message.removeAttribute('role');
   const retry = button('重新读取', () => void load());
@@ -21,7 +21,7 @@ export function readRegion(ctx, label, read, apply, { active = () => true, clear
     controller = new AbortController();
     const expected = ++generation;
     const signal = AbortSignal.any([ctx.signal, controller.signal]);
-    retry.remove(); retry.hidden = true; element.hidden = ready && !showRefresh;
+    retry.remove(); retry.hidden = true; element.hidden = !(ready ? showRefresh : showInitial);
     element.setAttribute('aria-busy', 'true');
     if (!message.isConnected) element.prepend(message);
     message.className = 'a-notice'; message.removeAttribute('role');

@@ -2,6 +2,44 @@ import { readableConfigSource } from '../modules/code-format.js';
 import { testJSONEditor } from './json-editor.mjs';
 import { assert, delay, waitFor } from "./assertions.mjs";
 
+async function checkPendingRefresh() {
+  const fetchFixture = window.fetch;
+  const workspace = Promise.withResolvers(), order = Promise.withResolvers();
+  let workspaceRequested = false, orderRequested = false;
+  window.fetch = async (url, options) => {
+    const path = new URL(url, location.href).pathname;
+    if (path.endsWith('/workspace') && !workspaceRequested) {
+      workspaceRequested = true;
+      return workspace.promise;
+    }
+    if (path.endsWith('/preferences/node-order')) {
+      orderRequested = true;
+      await order.promise;
+    }
+    return fetchFixture(url, options);
+  };
+  const page = () => document.querySelector('.a-live-page');
+  const checkToolbar = () => assert.ok(Math.abs(page().querySelector('.a-live-target').getBoundingClientRect().top -
+    page().getBoundingClientRect().top) <= 1, '读取提示挤占节点工具栏');
+  try {
+    [...document.querySelectorAll('.a-top button')].find(b => b.textContent === '刷新').click();
+    await waitFor(() => workspaceRequested && orderRequested, '刷新未发起配置和排序读取');
+    checkToolbar();
+    workspace.resolve(Response.json({error:'节点配置暂时不可用'}, {status:503}));
+    const retry = await waitFor(() => [...page().querySelectorAll('button')].find(b => b.textContent === '重新读取' && b.checkVisibility()), '读取失败缺少重试');
+    assert.ok(page().querySelector('[role=alert]').checkVisibility(), '读取失败提示被隐藏');
+    retry.click();
+    await waitFor(() => page().querySelector('textarea[name=content]:not(:disabled)') && page().querySelector('.a-save-state'), '重试未恢复工作区');
+    checkToolbar();
+    order.resolve();
+    await waitFor(() => !page().querySelector('[aria-busy=true]'), '排序读取未结束');
+    checkToolbar();
+  } finally {
+    order.resolve();
+    window.fetch = fetchFixture;
+  }
+}
+
 export async function testConfigLayoutRuntime({ testAPI }) {
   const styles = document.createElement("link"); styles.rel = "stylesheet"; styles.href = "/assets/analytics/theme.css";
   const styled = new Promise((resolve, reject) => { styles.onload = resolve; styles.onerror = reject; }); document.head.append(styles); await styled;
@@ -23,6 +61,7 @@ export async function testConfigLayoutRuntime({ testAPI }) {
   assert.equal(target().elements.engine.options.length, 4, "缺少已安装内核");
   assert.equal(document.querySelectorAll('.a-rail a[href="#agents"]').length, 0, "仍存在重复预设导航");
   if (!new URLSearchParams(location.search).has("preview")) {
+    await checkPendingRefresh();
     for (const [hash, agent, engine] of [
       ["#agents", "alpha", "xray"], ["#preset-node-bravo", "bravo", "xray"],
       ["#agent-config?agent=charlie&engine=sing-box", "charlie", "sing-box"],
