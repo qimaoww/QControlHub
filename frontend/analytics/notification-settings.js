@@ -391,7 +391,6 @@ export function notificationsPage(ctx) {
   paging.setSize(12);
   ruleHost.replaceChildren(ruleList);
   templateHost.replaceChildren(node("details", { className: "a-disclosure" }, node("summary", {}, "编辑事件模板"), node("div", { className: "a-disclosure-body" }, templateForm)));
-  recordHost.replaceChildren(deliveriesRead.element, node("div", {className: "a-card-body"}, muted("保留最近 14 天记录，每个账号最多 5000 条，当前显示最近 100 条。")), records);
   serviceHost.replaceChildren(serviceTable);
   }
 }
