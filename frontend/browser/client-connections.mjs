@@ -9,7 +9,7 @@ export async function testClientConnectionsRuntime(preview = false) {
   const locationsReady = new Promise(resolve => { releaseLocations = resolve; });
   const shellReady = new Promise(resolve => { releaseShell = resolve; });
   holdHistory = new Promise(resolve => { releaseFirstHistory = resolve; });
-  const row = { id: 2, agent_id: "alpha", agent_name: "Alpha · 东京", engine: "xray", protocol: "vless", inbound: "vless-443", transport: "tcp", client_ip: "2001:db8::8", location: { country_code: "CN", country: "China", province: "广东" }, client_port: 52000, local_ip: "192.0.2.1", local_port: 443, endpoints: [{ agent_id: "alpha", agent_name: "Alpha · 东京", engine: "xray", local_port: 443 }, { agent_id: "alpha", agent_name: "Alpha · 东京", engine: "xray", local_port: 8443 }], first_seen: now, last_seen: now };
+  const row = { id: 2, agent_id: "alpha", agent_name: "Alpha · 东京", engine: "xray", protocol: "vless", inbound: "vless-443", transport: "tcp", client_ip: "2001:0db8:85a3:0000:0000:8a2e:0370:7334", location: { country_code: "CN", country: "China", province: "广东" }, client_port: 52000, local_ip: "192.0.2.1", local_port: 443, endpoints: [{ agent_id: "alpha", agent_name: "Alpha · 东京", engine: "xray", local_port: 443 }, { agent_id: "alpha", agent_name: "Alpha · 东京", engine: "xray", local_port: 8443 }], first_seen: now, last_seen: now };
   const rows = [
     { ...row, id: 10, engine: "mihomo", endpoints: [{ agent_id: "alpha", engine: "mihomo", local_port: 443 }] },
     { ...row, id: 20, engine: "sing-box", endpoints: [{ agent_id: "alpha", engine: "sing-box", local_port: 1443 }] },
@@ -63,7 +63,7 @@ export async function testClientConnectionsRuntime(preview = false) {
   const displayed = () => [...region().querySelectorAll("tbody tr")];
   const body = () => region()?.querySelector("tbody");
   const form = () => document.querySelector(".a-main form");
-  const button = text => [...document.querySelectorAll(".a-main button")].find(button => button.textContent === text);
+  const button = text => [...document.querySelectorAll(".a-main button,.a-top button")].find(button => button.textContent === text);
   const changed = (name, value) => {
     const control = form().elements[name];
     if (control.type === "checkbox") control.checked = value; else control.value = value;
@@ -80,7 +80,7 @@ export async function testClientConnectionsRuntime(preview = false) {
   form().elements.client_ip.focus();
   const firstInput = document.activeElement;
   releaseFirstHistory(); holdHistory = null;
-  await waitFor(() => body()?.textContent.includes("2001:db8::8"), "connection page did not load");
+  await waitFor(() => body()?.textContent.includes("2001:0db8:85a3:0000:0000:8a2e:0370:7334"), "connection page did not load");
   assert.equal(orderRequests.length, 1, "first history must reuse the route's order request");
   assert.equal(document.activeElement, firstInput, "first history arrival replaced the active filter");
   assert.equal(regionRequests.length, 2, "node flags must share one region request per authorized node");
@@ -107,13 +107,30 @@ export async function testClientConnectionsRuntime(preview = false) {
   assert.equal(displayed()[3].querySelector('td[data-column="入站端口"]').textContent, "9443");
   assert.equal(requests.at(-1).get("group_by"), "ip");
   assert.equal(locationRequests.at(-1).get("cursor"), "first-start", "enrichment must use the page cursor");
+  const ip = row.client_ip;
+  const address = displayed()[2].querySelector('.a-connection-address');
+  assert.equal(address.querySelector('code').textContent, ip);
+  assert.equal(address.querySelectorAll('wbr').length, 7);
+  assert.equal(address.firstElementChild.textContent, 'IPv6');
+  assert.ok(address.scrollWidth <= address.clientWidth + 1, "address overflowed");
+  displayed()[2].querySelector('button').click();
+  const detail = document.querySelector('dialog[open]');
+  assert.equal(detail.querySelector('.a-connection-ip-card code').textContent, ip);
+  assert.ok(detail.querySelector('.a-dialog-head [data-region-code="JP"]'));
+  assert.ok(detail.querySelector('dl [data-region-code="CN"]'));
+  assert.ok(detail.querySelector('dl').textContent.includes('443 · 8443'));
+  detail.querySelector('[aria-label=关闭]').click();
   assert.ok(!body().textContent.includes("未知入站"));
   assert.ok(document.querySelector('a[href="#client-connections"]'), "connection navigation missing");
-  assert.ok([...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '观测连接' && item.querySelector('strong')?.textContent === '2') && pageText().includes("不代表当前在线"), "history must not claim a live connection count");
+  assert.ok([...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '观测连接' && item.querySelector('strong')?.textContent === '2') && pageText().includes("不代表实时在线"), "history must not claim a live connection count");
   document.querySelector('[data-source-status]').click();
   const dialog = document.querySelector('dialog[open]:last-of-type');
   assert.ok(dialog && !dialog.querySelector('summary'), "source status uses a dialog with text expansion buttons");
   assert.ok(dialog.textContent.includes("Bravo · 新加坡"), "missing-log source must be represented");
+  assert.ok(dialog.querySelector('.a-dialog-head').textContent.includes(localDate));
+  assert.equal(dialog.querySelectorAll('thead th').length, 4);
+  assert.ok(dialog.querySelector('[data-source-group="bravo"]').textContent.includes('节点离线'));
+  assert.ok(document.querySelector('[data-source-status]').textContent.includes('1 节点需关注'));
   dialog.querySelector('[aria-label=关闭]').click();
   const beforeNode = requests.length;
   changed("agent_id", "alpha");
@@ -145,7 +162,7 @@ export async function testClientConnectionsRuntime(preview = false) {
   assert.ok(!body().textContent.includes("Bravo"), "late response must not overwrite the selected node");
   assert.equal(form().elements.include_non_public.checked, false);
   assert.ok(!requests.at(-1).has("include_non_public"));
-  form().elements.client_ip.value = "2001:db8::8";
+  form().elements.client_ip.value = "2001:0db8:85a3:0000:0000:8a2e:0370:7334";
   assert.equal(form().elements.inbound, undefined);
   assert.equal(form().elements.port, undefined);
   form().elements.include_non_public.checked = true;
@@ -153,7 +170,7 @@ export async function testClientConnectionsRuntime(preview = false) {
   form().requestSubmit();
   await requested(beforeQuery, "filter request missing");
   assert.equal(requests.at(-1).get("agent_id"), "alpha", "query must preserve the selected node");
-  assert.equal(requests.at(-1).get("client_ip"), "2001:db8::8");
+  assert.equal(requests.at(-1).get("client_ip"), "2001:0db8:85a3:0000:0000:8a2e:0370:7334");
   assert.equal(requests.at(-1).has("inbound"), false);
   assert.equal(requests.at(-1).has("port"), false);
   assert.equal(requests.at(-1).get("include_non_public"), "true");
@@ -186,7 +203,7 @@ export async function testClientConnectionsRuntime(preview = false) {
   assert.equal(requests.at(-1).get("until"), new Date(today.getFullYear(), today.getMonth() + 1, 1).toISOString());
   assert.equal(requests.at(-1).get("bucket"), "day");
   assert.equal(requests.at(-1).get("agent_id"), "alpha");
-  assert.equal(requests.at(-1).get("client_ip"), "2001:db8::8");
+  assert.equal(requests.at(-1).get("client_ip"), "2001:0db8:85a3:0000:0000:8a2e:0370:7334");
   assert.equal(form().elements.period.value, "month");
   const monthReads = requests.length;
   button("今日").click();
@@ -209,5 +226,18 @@ export async function testClientConnectionsRuntime(preview = false) {
   assert.ok(!requests.at(-1).has("agent_id"));
   assert.equal(form().elements.agent_id.value, "");
   assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, "connection page overflows viewport");
+  const beforeReset = requests.length;
+  button("重置").click();
+  await requested(beforeReset, "reset did not refresh the query");
+  displayed()[2].querySelector("button").click();
+  const beforeShortcut = requests.length;
+  [...document.querySelectorAll('dialog[open] button')].find(el => el.textContent === '仅看此 IP 记录').click();
+  await requested(beforeShortcut, "IP shortcut did not query the selected address");
+  assert.equal(requests.at(-1).get("client_ip"), ip);
+  assert.equal(form().elements.client_ip.value, ip);
+  assert.ok(!document.querySelector('dialog[open]'));
+  const clearShortcut = requests.length;
+  button("重置").click();
+  await requested(clearShortcut, "did not clear shortcut before changing session");
   await testConnectionReadLifecycle();
 }

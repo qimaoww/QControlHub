@@ -20,7 +20,7 @@ export async function checkAnalyticsObservability({ page, mode, evaluate, wait, 
       if(toggle){if(toggle.getAttribute('aria-expanded')!=='true')toggle.click();toggle.focus();}
       window.__sourceFocus=document.activeElement;
       window.__obsRequests=0;
-      [...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='刷新').click();
+      [...document.querySelectorAll('.a-top button,.a-main button')].find(button=>button.textContent==='刷新' && !button.hidden).click();
     })()`);
     await wait(page, "window.__obsRequests>0 && window.__obsPending===0");
     assert.ok(await evaluate(page, `window.__sourceDialog===document.querySelector('dialog[${marker}]') && window.__sourceDialog.open && window.__sourceFocus===document.activeElement && (!window.__sourceDialog.querySelector('[data-source-expand]') || window.__sourceDialog.querySelector('[data-source-expand]').getAttribute('aria-expanded')==='true')`), "status readback retains dialog, keyboard focus and expanded node");
@@ -43,7 +43,7 @@ export async function checkAnalyticsObservability({ page, mode, evaluate, wait, 
     const input=document.querySelector('.a-main [name=q]');input.value='observation stability';input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();input.setSelectionRange(2,7);
     window.__logForm=input.form;window.__logInput=input;
     window.__logView=document.querySelector('.a-main [aria-label="内核日志"]');
-    [...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='刷新').click();
+    [...document.querySelectorAll('.a-top button,.a-main button')].find(button=>button.textContent==='刷新' && !button.hidden).click();
   })()`);
   await wait(page, "window.__obsRequests>0 && window.__obsPending===0 && document.querySelector('.a-main').textContent.includes('正在实时更新')");
   assert.ok(await evaluate(page, "window.__logInput===document.querySelector('.a-main [name=q]') && document.activeElement===window.__logInput && window.__logInput.selectionStart===2 && window.__logInput.selectionEnd===7 && window.__logForm===window.__logInput.form && window.__logView===document.querySelector('.a-main [aria-label=内核日志]')"), "log refresh retains query focus, text selection, form and scroll region");
@@ -53,12 +53,12 @@ export async function checkAnalyticsObservability({ page, mode, evaluate, wait, 
   await screenshot(page, "analytics-logs-paused");
   await visit("#client-connections", "客户端连接");
   assert.ok(await evaluate(page, "['agent_id','date','period','client_ip','engine','include_non_public'].every(name=>document.querySelector('.a-main [name='+name+']'))"));
-  assert.ok(await evaluate(page, "document.querySelector('.a-main').textContent.includes('独立 IP') && document.querySelector('.a-main').textContent.includes('观测连接') && document.querySelector('.a-main').textContent.includes('不代表当前在线')"));
+  assert.ok(await evaluate(page, "document.querySelector('.a-main').textContent.includes('独立 IP') && document.querySelector('.a-main').textContent.includes('观测连接') && document.querySelector('.a-main').textContent.includes('不代表实时在线')"));
   await evaluate(page, `(() => {
     window.__obsRequests=0;const form=document.querySelector('.a-main form');window.__connectionForm=form;
     window.__connectionTable=document.querySelector('.a-main [aria-label="客户端来源 IP 明细"]');
     form.elements.client_ip.focus();
-    [...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='刷新').click();
+    [...document.querySelectorAll('.a-top button,.a-main button')].find(button=>button.textContent==='刷新' && !button.hidden).click();
   })()`);
   await wait(page, "window.__obsRequests>0 && window.__obsPending===0 && document.querySelector('.a-main').textContent.includes('已读取')");
   assert.ok(await evaluate(page, "window.__connectionForm===document.querySelector('.a-main form') && document.activeElement===window.__connectionForm.elements.client_ip && window.__connectionTable===document.querySelector('.a-main [aria-label=\"客户端来源 IP 明细\"]')"));

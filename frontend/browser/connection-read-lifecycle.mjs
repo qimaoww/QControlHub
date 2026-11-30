@@ -47,7 +47,7 @@ export async function testConnectionReadLifecycle() {
   };
   const change = (name, value) => { form().elements[name].value = value; form().elements[name].dispatchEvent(new Event('change', { bubbles: true })); };
   const changedRead = async (name, value) => { const before = historyReads(); change(name, value); await waitFor(() => historyReads() > before && ready(), 'new connection scope did not settle'); };
-  const refresh = () => button('刷新').click();
+  const refresh = () => [...document.querySelectorAll('.a-top button')].find(el => el.textContent === '刷新').click();
   try {
     await boot();
     assert.equal(rows().length, 2);

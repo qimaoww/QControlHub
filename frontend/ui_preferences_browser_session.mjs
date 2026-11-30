@@ -51,7 +51,7 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await saved(a, alice, 'connections', {client_ip:'8.8.8.8',include_non_public:true});
   await reload(a);
   await wait(a, "document.querySelector('[name=client_ip]')?.value==='8.8.8.8' && document.querySelector('[name=include_non_public]')?.checked");
-  await evaluate(a, "[...document.querySelectorAll('.a-main button')].find(x=>x.textContent==='清除筛选').click()");
+  await evaluate(a, "[...document.querySelectorAll('.a-main button')].find(x=>x.textContent==='重置').click()");
   await saved(a, alice, 'connections', {client_ip:'',include_non_public:false});
   record(`${mode}: task and log combinations, automatic=false, connection IP and cleared switches restore through real APIs`);
 

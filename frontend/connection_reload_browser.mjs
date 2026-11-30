@@ -62,7 +62,7 @@ try {
   const counts = () => evaluate('connectionFixture.counts()');
   const rows = `document.querySelectorAll('td[data-column="客户端来源 IP"] code').length`;
   const ready = `document.querySelector('.a-main')?.textContent.includes('已读取') && !document.querySelector('[aria-busy=true]')`;
-  const refresh = () => evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='刷新').click()`);
+  const refresh = () => evaluate(`[...document.querySelectorAll('.a-top button,.a-main button')].find(button=>button.textContent==='刷新' && !button.hidden).click()`);
   const change = (name, value) => evaluate(`(() => {const el=document.querySelector('.a-main form').elements[${JSON.stringify(name)}];el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   const reload = async () => {
     const previous = await evaluate('connectionFixture.document');
@@ -97,7 +97,7 @@ try {
   await configure({ failure: 0 }); await change('client_ip', '8.8.8.5');
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').value`), 'CN', 'consecutive filter change dropped the selected country');
   await wait(ready); assert.equal(await evaluate(rows), 1);
-  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='清除筛选').click()`); await wait(ready);
+  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重置').click()`); await wait(ready);
   await change('country_code', 'CN'); await wait(ready);
   await change('country_code', 'TW'); await wait(ready);
   assert.equal(await evaluate(rows), 1);
@@ -111,13 +111,13 @@ try {
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').options.length`), 2, 'retain the selected country even when the result is empty');
   await screenshot('country-empty-1920x1080');
   await configure({empty:false}); await refresh(); await wait(ready);
-  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='清除筛选').click()`); await wait(ready);
+  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重置').click()`); await wait(ready);
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').value`), '');
   await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='下一页').click()`); await wait(ready);
   await change('country_code', 'CN'); await wait(ready);
   assert.ok(await evaluate(`document.querySelector('.a-main').textContent.includes('第 1 页')`), 'country filter retained a previous query cursor');
   assert.equal(await evaluate(rows), 2);
-  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='清除筛选').click()`); await wait(ready);
+  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重置').click()`); await wait(ready);
   await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='下一页').click()`); await wait(ready);
   assert.ok(await evaluate(`document.querySelector('.a-main').textContent.includes('第 2 页')`));
   const paged = await counts(); await reload(); await wait(ready);

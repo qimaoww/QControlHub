@@ -2,7 +2,7 @@ import { patch } from "./live-dom.js";
 import { node, empty } from "./ui.js";
 
 // Retain the scroll region, rows and unchanged cells across observations.
-export function observationTable(columns, label, rowAttribute = '') {
+export function observationTable(columns, label, rowAttribute = '', { keepHeader = false } = {}) {
   const body = node("tbody"), placeholder = empty();
   const scroll = node("div", { className: "a-table-scroll", tabindex: "0", role: "region", "aria-label": label },
     node("table", {}, node("thead", {}, node("tr", {}, columns.map(title => node("th", { scope: "col", "data-column": title }, title)))), body));
@@ -41,7 +41,8 @@ export function observationTable(columns, label, rowAttribute = '') {
 
       }
       if (insertion !== body) body.append(insertion);
-      scroll.hidden = !records.length;
+      // The connection and source lists keep their column headers in empty states.
+      scroll.hidden = !records.length && !keepHeader;
       placeholder.hidden = Boolean(records.length);
       placeholder.textContent = emptyText;
     },

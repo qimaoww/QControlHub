@@ -1,4 +1,8 @@
 import {nodeName, nodeDialogContext} from './node-region.js';
+import { observationTable } from "./observability-table.js";
+import { connectionSourceLabel, connectionSourceDetail } from "../modules/client-connection-model.js";
+import { redactDiagnostic } from "../modules/errors.js";
+import { formatDate } from "./appearance.js";
 import { patch } from "./live-dom.js";
 import { node, button, actions, stack, section, table, badge, muted, empty } from "./ui.js";
 
@@ -78,4 +82,49 @@ export function sourceStatus(ctx, { marker, lastSeenLabel = "最近更新", last
       if (dialog?.open) render();
     },
   };
+}
+
+// A connection source is one node's collection window across the selected cores.
+export function connectionSources(ctx) {
+  const scope = badge(""), counts = muted("");
+  const view = observationTable(["节点", "采集状态", "最近同步时间", "诊断说明"], "客户端连接采集状态", "data-source-group", { keepHeader: true });
+  view.root.classList.add("nm-list", "a-source-list");
+  const text = node("span", {}, "来源采集状态");
+  const trigger = button(text, open, { "aria-haspopup": "dialog", "data-source-status": "", "data-connection-source-status": "" });
+  const content = stack(view.root, actions(counts, button("关闭", () => dialog.close())));
+  let dialog, rows = [];
+  function render() {
+    view.update(rows, row => [nodeName(ctx, row.agent), badge(row.state, row.tone),
+      row.updatedAt ? formatDate(row.updatedAt) : "尚无记录", row.detail], "当前范围没有获授权的采集节点", row => row.agent.id);
+  }
+  function open() {
+    if (dialog?.open || trigger.disabled) return;
+    render();
+    dialog = ctx.dialog("来源采集状态", content, { subject: scope, surface: "a-connection-sources-dialog", wide: true });
+    dialog.dataset.connectionSources = "";
+  }
+  ctx.signal.addEventListener("abort", () => dialog?.close(), { once: true });
+  return { trigger, update(sources, sourceAgent, range) {
+    trigger.disabled = !sources;
+    if (!sources) {
+      dialog?.close(); rows = []; text.textContent = "来源采集状态"; delete trigger.dataset.tone; return 0;
+    }
+    rows = sources.map(source => {
+      const agent = sourceAgent(source.agent_id, source.agent_name);
+      const offline = agent.status === "offline";
+      const normal = !offline && source.status === "ok" && !source.truncated && Boolean(source.updated_at);
+      const state = offline ? "节点离线" : source.truncated ? "日志窗口截断" : normal ? "正常" : connectionSourceLabel(source);
+      const detail = source.detail || (offline ? "等待节点恢复上报" : source.truncated ? "当前日志窗口仅覆盖部分记录" :
+        normal ? "—" : connectionSourceDetail(source));
+      return { agent, state, tone: normal ? "ok" : offline || source.status === "unavailable" ? "bad" : "warn",
+        updatedAt: source.updated_at, detail: redactDiagnostic(detail) };
+    });
+    const attention = rows.filter(row => row.tone !== "ok").length;
+    text.textContent = attention ? "来源采集状态 · " + attention + " 节点需关注" : "来源采集状态";
+    trigger.dataset.tone = attention ? "warn" : rows.length ? "ok" : "empty";
+    scope.textContent = range;
+    counts.textContent = "共 " + rows.length + " 个节点 · 正常 " + (rows.length - attention) + " · 需关注 " + attention;
+    if (dialog?.open) render();
+    return attention;
+  }};
 }
