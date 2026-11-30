@@ -1,8 +1,8 @@
 import { formatConfigContent } from "../modules/code-format.js";
-import { actions, badge, button, muted } from "./ui.js";
+import { actions, badge, button, muted, node } from "./ui.js";
 import { bindJSONEditor } from './json-editor.js';
 
-export function bindSourceEditorTools(ctx, form, engine, original, changed, writable) {
+export function bindSourceEditorTools(ctx, form, engine, original, changed, writable, heading) {
   const input = form.elements.content;
   const editor = bindJSONEditor(input, engine() === 'mihomo' ? 'YAML' : 'JSON', ctx.signal);
   const feedback = muted("");
@@ -29,7 +29,8 @@ export function bindSourceEditorTools(ctx, form, engine, original, changed, writ
   function update() {
     const json = engine() !== "mihomo";
     editor.update(json ? 'JSON' : 'YAML');
-    language.textContent = `${engine()} · ${json ? "JSON" : "YAML"}`;
+    const syntax = json ? "JSON" : "YAML";
+    language.textContent = heading ? syntax : `${engine()} · ${syntax}`;
     input.setAttribute("aria-label", `${engine()} 配置源码`);
     let error = !input.value.trim() ? "配置源码不能为空。" : new Blob([input.value]).size > 2 * 1024 * 1024 ? "配置源码超过 2 MiB 上限。" : "";
     if (!error && json) {
@@ -39,10 +40,16 @@ export function bindSourceEditorTools(ctx, form, engine, original, changed, writ
     const submit = form.querySelector('[type="submit"]');
     if (submit && !busy()) submit.disabled = Boolean(error);
     if (reset) reset.disabled = busy() || input.value === original();
-    if (format) format.disabled = busy();
+    if (format) {
+      format.disabled = busy();
+      format.hidden = Boolean(heading) && !json;
+    }
     check.hidden = !json; check.disabled = busy();
   }
-  input.closest(".a-editor").prepend(actions(language, reset, format, check));
+  const toolbar = heading
+    ? node("div", {className:"a-source-toolbar"}, actions(heading, language), actions(reset, format, check))
+    : actions(language, reset, format, check);
+  input.closest(".a-editor").prepend(toolbar);
   input.closest('.a-field').append(feedback);
   form.addEventListener("input", update);
   form.addEventListener("change", update);

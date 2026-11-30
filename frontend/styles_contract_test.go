@@ -66,7 +66,7 @@ func TestNativeConsoleStylesRemainExact(t *testing.T) {
 	// plus wrapped record endpoints with independently centered direction markers,
 	// readable inbound port values at narrow desktop widths, and the responsive node proxy version rows with aligned retry feedback.
 	// Includes the reviewed node monitoring, shared controls, full-length IP layouts and responsive API and diagnostic tables.
-	const expected = "ca0c549c03b0d8ae12f93568c5bb126b83ffa37a037af32932a18ea1f8f07bdf"
+	const expected = "7fea2ae512712fd4b87952f5773692b9bb02bbc828ffdc401f98a11aef0585fa"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(styles)); actual != expected {
 		t.Fatalf("native theme hash = %s, want approved surface %s", actual, expected)
 	}

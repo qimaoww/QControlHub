@@ -1,5 +1,6 @@
 import { bindPreferenceFields } from './preferences.js';
 import { resourceField } from './resource-picker.js';
+import { segmentedField } from './preset-picker.js';
 import { nodeName, nodeDialogContext } from './node-region.js';
 import { summaryStrip } from './summary-strip.js';
 import { allEngines as engines } from "../modules/runtime-defaults.js";
@@ -290,10 +291,15 @@ export async function archivePage(ctx) {
   const addTemplate = ctx.can("templates.write") && button("新建模板", () => {
     const draft = ctx.state.data.analyticsTemplateDraft ||= createArchiveDraft();
     let activeEngine = draft.engine;
+    const engineField = field("内核", "engine", activeEngine, { options: engines });
+    segmentedField(engineField, "模板内核");
+    const contentField = field("模板正文", "content", draft.sources.get(activeEngine).content, {
+      multiline: 12, required: true, spellcheck: false,
+    });
     const form = ctx.form([
-      field("模板名称", "name", draft.name, { required: true, maxlength: 100 }),
-      field("内核", "engine", draft.engine, { options: engines }),
-      node("div", { className: "a-editor" }, field("模板正文", "content", draft.sources.get(activeEngine).content, { multiline: 12, required: true, spellcheck: false })),
+      node("div", {className:"a-template-fields"},
+        field("模板名称", "name", draft.name, { required: true, maxlength: 100 }), engineField),
+      node("div", {className:"a-editor"}, contentField),
       muted("支持 {{node_name}}、{{node_id}}、{{lan_ip}}、{{random_port}}"),
     ], "保存模板", async values => {
       const saved = await ctx.api("/templates", { method: "POST", body: values });
@@ -316,9 +322,9 @@ export async function archivePage(ctx) {
     });
     form.addEventListener("input", () => { capture(); ctx.setDirty(archiveDraftDirty(draft)); });
     bindSourceEditorTools(ctx, form, () => activeEngine, () => draft.sources.get(activeEngine).original,
-      () => { capture(); ctx.setDirty(archiveDraftDirty(draft)); }, true);
+      () => { capture(); ctx.setDirty(archiveDraftDirty(draft)); }, true, contentField.querySelector("label"));
     form.querySelector(":scope > .a-actions").append(button("保留草稿并关闭", () => { capture(); ctx.setDirty(false); box.close(); }));
-    const box = ctx.dialog("新建模板", form, { wide: true });
+    const box = ctx.dialog("新建模板", form, { wide: true, surface: "a-template-dialog" });
     box.onRequestClose = async () => {
       capture();
       if (form.getAttribute("aria-busy") === "true") return;

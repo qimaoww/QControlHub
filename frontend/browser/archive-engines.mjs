@@ -145,7 +145,12 @@ export async function testArchiveEnginesRuntime(preview = false) {
     change(form.elements.engine, "ss-rust"); const archiveDraft = configDefaults["ss-rust"] + "\n"; fill(form, "content", archiveDraft);
     button("新建模板").click(); const templateBox = openDialog("新建模板"), templateForm = formOf(templateBox); fill(templateForm, "name", "My template");
     for (const engine of [...engines, "xray", "sing-box", "ss-rust"]) {
-      change(templateForm.elements.engine, engine); check(templateForm, engine); check(form, "ss-rust", archiveDraft, true);
+      const choice = templateForm.querySelector(`[aria-label="模板内核"] [data-choice="${engine}"]`);
+      choice.click();
+      assert.equal(choice.getAttribute("aria-pressed"), "true", "template engine choice did not activate");
+      assert.equal(templateForm.querySelector(".a-source-toolbar .a-badge").textContent, engine === "mihomo" ? "YAML" : "JSON");
+      assert.equal(button("格式化源码", templateForm).hidden, engine === "mihomo", "unsupported formatting action visible");
+      check(templateForm, engine); check(form, "ss-rust", archiveDraft, true);
       fill(templateForm, "content", configDefaults[engine] + "\n"); change(templateForm.elements.engine, engine === "mihomo" ? "xray" : "mihomo"); change(templateForm.elements.engine, engine);
       check(templateForm, engine, configDefaults[engine] + "\n", true); fill(templateForm, "content", configDefaults[engine]);
     }
