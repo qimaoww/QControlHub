@@ -22,7 +22,11 @@ export async function certificatesPage(ctx) {
   const search = field("搜索证书", "search", "", { type: "search", placeholder: "证书名称、域名、来源或节点" });
   const nameFor = (id,name) => id || name ? nodeName(ctx, {id:id || '',name:name || id,...(!id?{region_code:''}:{})}) : '—';
   let selectedStatus = 'all', expanded = '', bindingRead = 0, bindingRows = null, bindingError = '';
-  const stats = summaryStrip([['all','全部证书'],['valid','有效'],['expiring','30 天内到期'],['failed','签发失败']], status => { selectedStatus=status; draw(); });
+  const stats = summaryStrip([['all','全部证书'],['valid','有效'],['expiring','30 天内到期'],['failed','签发失败']], status => {
+    selectedStatus = status;
+    if (currentTab !== 'list') tabs.querySelector('[data-panel-tab="list"]').click();
+    draw();
+  });
   function classify(cert) {
     if (cert.status === 'failed') return 'failed';
     const expiry = Date.parse(cert.not_after);
@@ -465,7 +469,7 @@ export async function certificatesPage(ctx) {
       () => void create(source).catch(error => { if (ctx.current() && error.name !== "AbortError") ctx.announce(error.message, "error"); }), { "data-certificate-create": source, disabled: !resource.encryption_ready, tone: source === "acme" ? "primary" : "" }))));
   const tabs = panelSections(ctx, 'certificates', '证书分区', sections, id => {
     currentTab = id;
-    tools.hidden = stats.element.hidden = id !== 'list';
+    tools.hidden = id !== 'list';
     if (id === 'orders' || id === 'bindings') (id === 'orders' ? ordered : bound).append(subviews.view);
     subviews.select(id, list(resource.items));
   });
