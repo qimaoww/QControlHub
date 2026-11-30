@@ -410,6 +410,9 @@ window.fetch = async (input, options = {}) => {
   if (method === "GET" && path === "/agent-access") return json({ isolated: false, revision: 1, shares: [] });
   if (mode.startsWith("traffic-layout") || mode.startsWith("motion")) {
     if (path === "/traffic-usage") {
+      if (testAPI.trafficDetailFailure?.policyID === url.searchParams.get('policy_id')) {
+        return json({ error: testAPI.trafficDetailFailure.message }, testAPI.trafficDetailFailure.status);
+      }
       const month = url.searchParams.get('month') || new Date().toISOString().slice(0,7);
       const policy = url.searchParams.get('policy_id'), agent = url.searchParams.get('agent_id');
       const days = testAPI.trafficDays || (testAPI.trafficPolicies || []).map(item => ({

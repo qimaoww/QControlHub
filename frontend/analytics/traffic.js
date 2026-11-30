@@ -134,9 +134,9 @@ export async function trafficPage(ctx) {
       updateAgentFilter();
       refreshStatus.textContent = ''; lastError = false;
       if (details?.box.open) {
-        const policy = policies.find(value => value.id === details.policyID);
+        const policy = mergeTrafficPorts(policies, endpoints).find(item => item.policy?.id === details.policyID)?.policy;
         if (policy) details.update(policy, byID.get(policy.agent_id));
-        else { details.box.close(); ctx.announce('此端口已不可访问，请重新选择。', 'error'); }
+        else details.unavailable();
       }
       if (!dragging.active() && !document.querySelector('dialog.a-dialog[open]')) draw();
       return true;
@@ -146,7 +146,8 @@ export async function trafficPage(ctx) {
         delete data.analyticsTrafficSnapshot;
         readSequence++; readController.abort();
         agents.length = policies.length = endpoints.length = 0; byID.clear(); monthly.clear();
-        details?.box.close(); draw();
+        if (details?.box.open) details.unavailable();
+        draw();
       }
       if (!quiet) throw error;
       refreshStatus.textContent = [401, 403, 404].includes(error.status) ? '流量访问权限已变化' : policiesReady && endpointsReady ? '刷新失败，保留上次数据' : policiesReady || endpointsReady ? '部分数据读取失败，保留已读取的数据' : '流量读取失败，请重试'; refreshStatus.title = error.message;
@@ -220,7 +221,7 @@ export async function trafficPage(ctx) {
     await ctx.mutate(control, async () => { await ctx.api(`/traffic-policies/${pathID(policy.id)}${options[2]}`, { method: options[3] }); await afterWrite(options[4]); });
   }
   function draw(reset = false) {
-    if (dragging.active() || !policiesReady && !endpointsReady) return;
+    if (details?.box.open || dragging.active() || !policiesReady && !endpointsReady) return;
     const all = allItems();
     const items = all.filter(item => matchesFilter(item.policy || item.endpoint));
     results.update(items.map(item => {

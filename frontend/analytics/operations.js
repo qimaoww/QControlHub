@@ -28,15 +28,15 @@ export const bytes = value => {
 };
 export const trafficDayColumns = ['日期（UTC）', '接收', '发送', '合计', '接收采样峰值', '发送采样峰值'];
 
-export function trafficDayRows(days) {
+export function trafficDayRows(days, formatBytes = bytes) {
   return days.flatMap(day => {
     const sampled = day.peak_sampled || day.peak_receive_bps > 0 || day.peak_send_bps > 0;
-    const peak = value => sampled ? `${bytes(value)}/s` : '—';
-    const rows = [[day.day, bytes(day.received_bytes), bytes(day.sent_bytes), bytes(day.used_bytes), peak(day.peak_receive_bps), peak(day.peak_send_bps)]];
+    const peak = value => sampled ? `${formatBytes(value)}/s` : '—';
+    const rows = [[day.day, formatBytes(day.received_bytes), formatBytes(day.sent_bytes), formatBytes(day.used_bytes), peak(day.peak_receive_bps), peak(day.peak_send_bps)]];
     if (day.undated_since) {
       const rx = day.undated_received_bytes || 0, tx = day.undated_sent_bytes || 0;
       const start = day.undated_since === '0001-01-01' ? '起始未知' : day.undated_since;
-      rows.push([`${start} 至 ${day.day}（日期待定）`, bytes(rx), bytes(tx), bytes(rx + tx), '—', '—']);
+      rows.push([`${start} 至 ${day.day}（日期待定）`, formatBytes(rx), formatBytes(tx), formatBytes(rx + tx), '—', '—']);
     }
     return rows;
   });
