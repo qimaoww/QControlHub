@@ -1768,23 +1768,34 @@ dialog.ns-dialog[open] { display:flex; flex-direction:column; width:min(840px,ca
  .nm-list .nm-row:last-child td { border:0; }
  .nm-list .nm-row.expanded,.nm-list .nm-row:is(:hover,:focus-within) { background:#fafafb; }
  .nm-list table {
+   display:block;
+   --identity-column:clamp(132px,15cqi,224px);
+   --status-column:clamp(62px,5.5cqi,78px);
    --ip-column:clamp(188px,20cqi,220px);
+   --rate-column:clamp(80px,5.4cqi,94px);
+   --commands-column:36px;
    --metric-gutter:clamp(12px,1.2cqi,24px);
    --rate-inset:clamp(8px,1.25cqi,24px);
  }
- .nm-list table:has(.nm-row .nm-ip [data-long-ip]) { --ip-column:clamp(224px,26cqi,424px); }
- .nm-list table .nm-grip { width:24px; }
- .nm-list table .nm-identity { width:clamp(132px,15cqi,224px); }
- .nm-list table .nm-status { width:clamp(62px,5.5cqi,78px); }
- .nm-list table .nm-ip { width:var(--ip-column); }
+ .nm-list table:has(.nm-row .nm-quick:not(:empty)) { --commands-column:82px; }
+ .nm-list thead,.nm-list tbody { display:block; }
+ .nm-list thead { position:sticky; top:0; z-index:2; }
+ /* Each row gives its own address the room it needs before dividing the rest among its meters. */
+ .nm-list tr {
+   display:grid;
+   grid-template-columns:24px var(--identity-column) var(--status-column) minmax(var(--ip-column),max-content)
+                         repeat(3,minmax(calc(3ch + var(--metric-gutter)),1fr)) repeat(2,var(--rate-column)) var(--commands-column);
+ }
+ .nm-list.a-table-scroll table :is(th,td) { width:auto; min-width:0; align-content:center; }
+ .nm-list.a-table-scroll .nm-row td { height:auto; min-height:56px; }
+ .nm-list td.nm-lastseen { grid-column:span 3; }
+ .nm-list td.nm-norate { grid-column:span 2; }
+ .nm-list .a-node-detail-row > td { grid-column:1/-1; }
  .nm-list .nm-row td.nm-ip { padding-inline-end:12px; }
  .nm-list .nm-ip .nm-endpoint { width:fit-content; max-width:100%; }
+ .nm-list .nm-ip .nm-ip-prefix { white-space:normal; overflow-wrap:anywhere; }
  .nm-list .nm-ip .nm-endpoint-value { flex:0 1 auto; justify-content:flex-start; gap:6px; }
  .nm-list .nm-ip [data-ip-stack=none] { padding-inline:0; border-color:transparent; background:transparent; }
- .nm-list table :is(.nm-cpu,.nm-mem,.nm-disk) { width:auto; }
- .nm-list table :is(.nm-rx,.nm-tx) { width:clamp(80px,5.4cqi,94px); }
- .nm-list table .nm-commands { width:36px; }
- .nm-list table:has(.nm-row .nm-quick:not(:empty)) .nm-commands { width:82px; }
  .nm-list .nm-row .nm-identity .nm-id strong { font-size:13.5px; }
  .nm-list .nm-meter { max-width:none; font-size:12.5px; }
  .nm-list .nm-meter b { font-weight:600; }
@@ -1796,10 +1807,7 @@ dialog.ns-dialog[open] { display:flex; flex-direction:column; width:min(840px,ca
  .nm-commands .nm-quick { pointer-events:none; }
  .nm-row:is(:hover,:focus-within) .nm-quick { pointer-events:auto; }
  @container node-list (max-width:860px) {
-   .nm-list table .nm-identity { width:124px; }
-   .nm-list table .nm-status { width:58px; }
-   .nm-list table .nm-ip { width:min(var(--ip-column),228px); }
-   .nm-list table :is(.nm-rx,.nm-tx) { width:70px; }
+   .nm-list table { --identity-column:124px; --status-column:58px; --rate-column:70px; }
  }
  .nm-list .a-node-detail-row > td { border-bottom:1px solid #e6e8ec; }
  .nm-overview { min-height:263px; }

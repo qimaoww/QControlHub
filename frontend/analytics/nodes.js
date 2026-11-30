@@ -173,8 +173,6 @@ export async function nodesPage(context) {
     const note = manualConnectionAddressNote(agent.labels);
     const bar = node('div', {className:'nm-endpoint', 'aria-label':'公网地址',
       'data-ip-stack':rows.length === 2 ? 'dual' : row?.cls || 'none',
-      // Reserve room for either family so switching protocols keeps the metric columns still.
-      'data-long-ip':!hideAddresses && rows.some(item => item.cls === 'v6' && item.value.length > 22),
       title: note ? (hideAddresses ? '手动连接地址已隐藏' : note) : undefined,
       onclick:event => event.stopPropagation(), onpointerdown:event => event.stopPropagation()});
     if (!row) {
