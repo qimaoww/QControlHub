@@ -148,7 +148,7 @@ var uiPreferenceRules = map[string]map[string]preferenceRule{
 	"api":            {"tab": preferenceEnum("keys", "docs"), "status": preferenceEnum("", "active", "revoked"), "api-filter": preferenceText(200), "api-group": preferenceEnum("", "配置", "节点与共享", "任务与部署", "证书", "流量与日志", "客户端与订阅", "设置与用户", "认证与接入")},
 	"access-control": {"agent": preferenceAgent, "search": preferenceText(200), "scope": preferenceEnum("all", "limited", "source")},
 	"ip-quality":     {"family": preferenceEnum("all", "4", "6"), "agent": preferenceAgent, "date": preferenceDate, "mask_ip": preferenceBool},
-	"tcp":            {"agent": preferenceAgent},
+	"tcp":            {"agent": preferenceAgent, "expanded": preferenceAgent, "algorithm": preferenceText(64), "status": preferenceEnum("", "bbr", "managed", "attention", "offline"), "search": preferenceText(200)},
 	"archive-config": {"search": preferenceText(200), "agent": preferenceAgent, "engine": enginePreference()},
 	"network-tools":  diagnosticPreferenceRules(),
 	"live-config":    {"agent": preferenceAgent, "engine": enginePreference(), "view": preferenceEnum("objects", "source")},

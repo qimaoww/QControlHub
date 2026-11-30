@@ -49,3 +49,33 @@ export const taskLabel = (status) => ({ pending: "等待执行", running: "执�
 export const actionLabel = (action) => ({ "enable-bbr": "启用 BBR", "disable-bbr": "切换 CUBIC", "configure-tcp": "自定义 TCP 调优" })[action] || action;
 
 export const dialogID = (agentID, kind) => `bbr-${kind}-${agentID}`;
+
+export const tcpPersistencePath = '/etc/sysctl.d/90-qcontrolhub-bbr.conf';
+export const tcpParameterGroups = [
+  ['congestion', '拥塞与队列'], ['buffers', '缓冲区与窗口'],
+  ['backlog', '连接与积压队列'], ['features', '协议特性'],
+];
+
+export function tcpParameterGroup(key) {
+  if (/congestion_control|default_qdisc/.test(key)) return 'congestion';
+  if (/rmem|wmem|window_scaling/.test(key)) return 'buffers';
+  if (/backlog|somaxconn/.test(key)) return 'backlog';
+  return 'features';
+}
+
+export const normalizeTCPValue = value => String(value ?? '').trim().replace(/\s+/g, ' ');
+
+export function tcpByteHint(key, value) {
+  if (!/rmem|wmem/.test(key) || !/^\d+( \d+)*$/.test(normalizeTCPValue(value))) return '';
+  return normalizeTCPValue(value).split(' ').map(raw => {
+    const bytes = Number(raw);
+    if (bytes < 1024) return bytes + ' B';
+    const mib = bytes >= 1024 ** 2;
+    return Number((bytes / (mib ? 1024 ** 2 : 1024)).toFixed(2)) + (mib ? ' MiB' : ' KiB');
+  }).join(' / ');
+}
+
+export function tcpDrift(metrics, key) {
+  return metrics.persistence === 'managed' && Object.hasOwn(metrics.configured_parameters || {}, key)
+    && normalizeTCPValue(metrics.parameters?.[key]) !== normalizeTCPValue(metrics.configured_parameters[key]);
+}

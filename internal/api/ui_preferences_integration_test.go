@@ -40,6 +40,7 @@ func TestAccountUIPreferences(t *testing.T) {
 	}
 	initial := map[string]map[string]any{
 		"logs":           {"q": "search", "automatic": false},
+		"tcp":            {"expanded": "agt_0123456789abcdef", "algorithm": "cubic", "status": "attention", "search": "node"},
 		"traffic":        {"scope": "all"},
 		"live-config":    {"agent": "agt_0123456789abcdef", "engine": "mihomo", "view": "source"},
 		"network-tools":  {"tool": "mtr", "advanced": true, "mask_export": false, "record_ping": "ndg_0123456789abcdef", "reverse_traceroute": "ndg_1234567890abcdef"},

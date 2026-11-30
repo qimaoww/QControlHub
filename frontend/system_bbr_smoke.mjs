@@ -102,3 +102,10 @@ for (const incompatibleRule of [
 }
 assert.deepEqual(originalDraft, { "net.ipv4.tcp_ecn": "2", "net.core.default_qdisc": "fq_pie" }, "failed preset preparation leaves the previous draft intact");
 console.log("system BBR/TCP module smoke passed");
+
+const {tcpByteHint, tcpDrift, tcpParameterGroup} = await import('./modules/system-bbr-model.js');
+assert.equal(tcpByteHint('net.core.rmem_max','33554432'),'32 MiB');
+assert.equal(tcpByteHint('net.core.rmem_max','invalid'),'');
+assert.equal(tcpParameterGroup('future.parameter'),'features');
+assert.equal(tcpDrift({persistence:'managed',configured_parameters:{value:'1  2'},parameters:{value:'1 2'}},'value'),false);
+assert.equal(tcpDrift({persistence:'managed',configured_parameters:{value:'1'}},'value'),true);

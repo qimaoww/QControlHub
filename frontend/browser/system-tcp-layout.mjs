@@ -36,11 +36,11 @@ export async function testSystemTCPLayout({ card, editor, refresh, testAPI }) {
   } finally {
     agent.name = name; agent.metrics.bbr.kernel_release = kernel; await refresh();
   }
-  for (const text of ['查看参数','自定义参数']) {
+  for (const text of ['查看系统参数','参数调优']) {
     const item = tcpButton(card(),text);
     assert.ok(item,'缺少'+text+'入口');
     if (matchMedia('(pointer: coarse)').matches) assert.ok(item.getBoundingClientRect().height >= 44,'移动端入口触摸区域不足');
   }
-  tcpButton(card(), '自定义参数').click();
+  tcpButton(card(), '参数调优').click();
   await assertTCPDialogLayout(editor());
 }

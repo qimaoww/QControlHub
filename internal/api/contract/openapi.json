@@ -23165,7 +23165,11 @@
                     "status": ""
                   },
                   "tcp": {
-                    "agent": "example"
+                    "agent": "example",
+                    "algorithm": "example",
+                    "expanded": "example",
+                    "search": "example",
+                    "status": ""
                   },
                   "themes": {
                     "motion": false
@@ -23773,12 +23777,35 @@
                       },
                       "tcp": {
                         "additionalProperties": false,
-                        "maxProperties": 1,
+                        "maxProperties": 5,
                         "minProperties": 1,
                         "properties": {
                           "agent": {
                             "maxLength": 20,
                             "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "algorithm": {
+                            "maxLength": 64,
+                            "type": "string"
+                          },
+                          "expanded": {
+                            "maxLength": 20,
+                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "search": {
+                            "maxLength": 200,
+                            "type": "string"
+                          },
+                          "status": {
+                            "enum": [
+                              "",
+                              "bbr",
+                              "managed",
+                              "attention",
+                              "offline"
+                            ],
                             "type": "string"
                           }
                         },

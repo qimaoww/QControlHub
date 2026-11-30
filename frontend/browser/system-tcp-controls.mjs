@@ -1,7 +1,11 @@
 import { rowAction } from './assertions.mjs';
 export const tcpButton = (root, text) => [...root.querySelectorAll('button')].find(button => button.textContent === text || button.textContent.startsWith(`${text} ·`)) || (root.matches?.('tr') ? rowAction(root,text) : undefined);
 export const tcpClose = dialog => dialog.querySelector('[aria-label="关闭"]').click();
-export const tcpConfirmation = () => [...document.querySelectorAll('dialog[open]')].find(dialog => dialog.querySelector('h2')?.textContent === '自定义 TCP 调优' || dialog.querySelector('h2')?.textContent === '启用 BBR' || dialog.querySelector('h2')?.textContent === '切换 CUBIC' || dialog.querySelector('h2')?.textContent === '清空选择') || null;
+export const tcpConfirmation = () => [...document.querySelectorAll('dialog[open]')].find(dialog => ['确认应用 TCP 参数','清空选择'].includes(dialog.querySelector('h2')?.textContent)) || null;
+export function tcpDiff(dialog, key) {
+  const row = [...dialog.querySelectorAll('tbody tr')].find(row => row.cells[0].textContent === key);
+  return row && [...row.cells].slice(1).map(cell => cell.textContent).join(' → ');
+}
 export const tcpAccept = dialog => dialog.querySelector('button.primary').click();
 export const tcpCancel = dialog => tcpButton(dialog, '取消').click();
 export const tcpField = (dialog, key) => dialog.querySelector('form').elements.namedItem(key);
