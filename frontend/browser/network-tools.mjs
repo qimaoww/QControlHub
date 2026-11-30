@@ -17,6 +17,10 @@ export async function testDiagnosticNodeFlags(preview = false) {
   const geo = {whois:'CTG-CN',asnumber:'4809',country:'中国',city:'香港'};
   const traceOutput = {Hops:[[{TTL:1,Address:'59.43.0.1',Success:true,Geo:geo,RTT:420000}]],StopReason:{reason:'destination_reached'}};
   const mtrOutput = {stats:[{ttl:1,ip:'59.43.0.1',geo,snt:5,received:5,loss_percent:0,last_ms:2,avg_ms:2,best_ms:1,wrst_ms:3,stdev_ms:0.2}],iteration:5,path_end:{reason:'destination_reached'}};
+  const ipv6 = '2001:0db8:abcd:1234:5678:90ab:cdef:4321';
+  const hostname = 'edge-' + 'backbone'.repeat(7) + '.example.test';
+  traceOutput.Hops.push([{TTL:2,Address:ipv6,Hostname:hostname,Success:true,Geo:geo,RTT:12420000}]);
+  mtrOutput.stats.push({...mtrOutput.stats[0], ttl:2, ip:ipv6, host:hostname});
   const sample = {start:0,end:1,seconds:1,bytes:1048576,bits_per_second:8388608};
   for (const [tool,output] of [['traceroute',traceOutput],['mtr',mtrOutput],['iperf3',{intervals:[{sum:sample}],end:{sum_sent:sample,sum_received:sample}}]]) {
     const r = structuredClone(records[0]);
@@ -142,6 +146,15 @@ export async function testDiagnosticNodeFlags(preview = false) {
       host.querySelector(`[aria-label="诊断工具"] [data-choice="${mode}"]`).click();
       const view = await waitFor(()=>host.querySelector(`.a-tools-measurement:not([hidden]) [data-tool="${mode}"]`),mode+' 结果未显示');
       assert.equal(view.querySelector('table').tHead.rows[0].cells.length,cols);
+      for (const region of view.querySelectorAll('.a-table-scroll')) {
+        const bounds = region.getBoundingClientRect();
+        assert.ok(region.scrollWidth <= region.clientWidth + 1, mode + ' 测量表超出容器');
+        for (const cell of region.querySelectorAll('tbody td')) {
+          const rect = cell.getBoundingClientRect();
+          assert.ok(rect.width > 0 && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1, mode + ' 测量字段未完整显示');
+          assert.ok(cell.scrollWidth <= cell.clientWidth + 1, mode + ' 测量内容超出字段');
+        }
+      }
       if (mode==='mtr' || mode==='traceroute') {
         assert.equal([...view.querySelectorAll('.a-trace-hop')].find(e=>e.textContent==='[CTG-CN]')?.textContent,'[CTG-CN]');
         for (const [kind,color] of [['hop','rgb(138, 90, 0)'],['ip','rgb(168, 37, 112)'],['geo','rgb(36, 93, 168)'],['latency','rgb(8, 124, 124)']]) {

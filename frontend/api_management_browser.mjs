@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 // Uses the existing native Chromium driver and real password/CSRF/PostgreSQL fixture.
 export async function runAPIManagementBrowser({ base, mode, createPage, login, call, evaluate, wait, screenshot, api }) {
   const page = await createPage();
+  const checkTables = async () => {
+    const escaped = await evaluate(page, `[...document.querySelectorAll('.a-api-workspace .a-table-scroll')].filter(region =>
+      region.checkVisibility() && (region.scrollWidth > region.clientWidth + 1 || [...region.querySelectorAll('tbody td')].some(cell =>
+        cell.checkVisibility() && cell.scrollWidth > cell.clientWidth + 1))).map(region => region.getAttribute('aria-label'))`);
+    assert.deepEqual(escaped, [], 'API record contents exceed their table or column');
+  };
   const identity = await login(page, 'browser-admin');
   await call('Page.navigate', { url: `${base}/#settings-api-keys` }, page);
   await wait(page, "document.querySelector('.a-top h1')?.textContent==='API' && [...document.querySelectorAll('.a-main button')].some(b=>b.textContent==='创建 Key'&&!b.disabled)");
@@ -39,6 +45,7 @@ export async function runAPIManagementBrowser({ base, mode, createPage, login, c
   const viewports = mode === 'desktop' ? [[1920,1080],[3840,2160],[1280,900],[820,900]] : [[390,844],[844,390]];
   for (const [width,height] of viewports) {
     await call('Emulation.setDeviceMetricsOverride', { width,height,deviceScaleFactor:1,mobile:mode !== 'desktop' }, page);
+    await checkTables();
     assert.ok(await evaluate(page, "document.documentElement.scrollWidth<=innerWidth+1"), `API keys overflow ${width}`);
     assert.ok(await evaluate(page, "[...document.querySelectorAll('.a-main tbody td')].every(cell=>cell.scrollWidth<=cell.clientWidth+1)"), `key metadata overlaps columns ${width}`);
     assert.ok(await evaluate(page, "document.querySelector('.a-main tbody tr').cells[3].getBoundingClientRect().height<130"), `scope stretches key row ${width}`);
@@ -71,11 +78,14 @@ export async function runAPIManagementBrowser({ base, mode, createPage, login, c
   await evaluate(page, "[...document.querySelectorAll('.a-main button')].find(b=>b.textContent==='接口规范').click()");
   await screenshot(page, 'api-docs-list');
   await evaluate(page, "document.querySelector('[name=api-filter]').value='/configs';document.querySelector('[name=api-filter]').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.a-main details').open=true");
+  await evaluate(page, "document.querySelector('.a-api-path').click();document.querySelectorAll('.a-api-operation-detail:not([hidden]) details').forEach(el=>el.open=true)");
+  await checkTables();
   await screenshot(page, 'api-docs');
   assert.ok(await evaluate(page, "document.documentElement.scrollWidth<=innerWidth+1"), 'API docs overflow');
   if (mode === 'desktop') {
     for (const [width,height] of [[1920,1080],[3840,2160],[1280,900],[820,900]]) {
       await call('Emulation.setDeviceMetricsOverride', { width,height,deviceScaleFactor:1,mobile:false }, page);
+      await checkTables();
       await screenshot(page, `api-docs-${width}`);
       assert.ok(await evaluate(page, "document.documentElement.scrollWidth<=innerWidth+1"), `API docs overflow ${width}`);
     }

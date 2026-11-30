@@ -58,6 +58,7 @@ export function apiDocsPage(ctx) {
     );
     return detail;
   }
+  const columns = ['方法', '路径', '所需权限', '说明'];
   function operationRows(item) {
     const {path, method, operation} = item;
     const key = method.toUpperCase() + ' ' + path;
@@ -72,10 +73,10 @@ export function apiDocsPage(ctx) {
     }, { className:'a-api-path', 'aria-expanded':String(!detail.hidden) });
     if (!detail.hidden) content.append(operationDetails(item));
     return [node('tr', {'data-operation':key},
-      node('td', {}, badge(method.toUpperCase(), operation['x-effect'] === 'write' ? 'warn' : 'ok')),
-      node('td', {}, toggle),
-      node('td', {}, permission?.permissions?.length ? permission.permissions.join(permission.any ? ' / ' : ' + ') : authentication[operation['x-authentication']] || '—'),
-      node('td', {}, operation.summary)), detail];
+      node('td', {'data-column':columns[0]}, badge(method.toUpperCase(), operation['x-effect'] === 'write' ? 'warn' : 'ok')),
+      node('td', {'data-column':columns[1]}, toggle),
+      node('td', {'data-column':columns[2]}, permission?.permissions?.length ? permission.permissions.join(permission.any ? ' / ' : ' + ') : authentication[operation['x-authentication']] || '—'),
+      node('td', {'data-column':columns[3]}, operation.summary)), detail];
   }
   const select = category.querySelector('select');
   category.hidden = true;
@@ -99,7 +100,7 @@ export function apiDocsPage(ctx) {
     navigation.select(selected);
     conventions.hidden = !!selected;
     function endpointTable(items) {
-      const header = node('thead', {}, node('tr', {}, ['方法','路径','所需权限','说明'].map(title => node('th', {scope:'col'}, title))));
+      const header = node('thead', {}, node('tr', {}, columns.map(title => node('th', {scope:'col'}, title))));
       return node('div', {className:'a-table-scroll a-api-operations', tabindex:0, role:'region','aria-label':'OpenAPI 端点'},
         node('table', {}, header, node('tbody', {}, items.flatMap(operationRows))));
     }
