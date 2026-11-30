@@ -91,7 +91,8 @@ export async function settingsPage(ctx) {
     const changed = ready && writable && snapshot() !== baseline;
     ctx.setDirty(changed || brandingDirty);
     submit.disabled = !ready || !changed || phase === "saving" || form.getAttribute("aria-busy") === "true";
-    saveState.textContent = !ready ? "正在读取设置…" : phase === "saving" ? "正在保存…" : phase === "failed" ? "保存失败 · 有未保存更改" : changed ? "有未保存更改" : "已保存";
+    saveState.textContent = !ready ? "正在读取设置…" : phase === "saving" ? "正在保存…" : phase === "failed" ? "保存失败 · 有未保存更改" : changed ? "有未保存更改" : "";
+    saveState.hidden = !saveState.textContent;
     const heartbeat = form.elements.agent_heartbeat_interval_seconds, offline = form.elements.agent_offline_threshold_seconds;
     offline.setCustomValidity(Number(offline.value) < Number(heartbeat.value) * 3 ? "离线阈值不得少于心跳间隔的 3 倍。" : "");
   }

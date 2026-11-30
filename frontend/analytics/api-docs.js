@@ -80,16 +80,10 @@ export function apiDocsPage(ctx) {
   }
   const select = category.querySelector('select');
   category.hidden = true;
-  const navigation = panelNavigation('接口分组', [['', '鉴权与约定'], ...groups.map(([name]) => [name, name]), ['认证与接入','认证与接入']], value => {
+  const navigation = panelNavigation('接口分组', [['', '全部接口'], ...groups.map(([name]) => [name, name]), ['认证与接入','认证与接入']], value => {
     select.value = value;
     select.dispatchEvent(new Event('change', {bubbles:true}));
   });
-  const conventions = stack(
-    node('strong', {}, 'Bearer Token 鉴权'), code('Authorization: Bearer <QCH_API_KEY>'),
-    disclosure('调用约定', stack(muted('先查询 /api-key 核对授权范围。'),
-      muted('编辑时回传当前并发标识。遇到 409 重新读取，脱敏占位符只能在原位置保留。'),
-      muted('任务按返回 ID 查询至终态。遇到 401 或 403 停止操作，遇到 429 稍后重试。'))));
-  conventions.classList.add('a-api-auth');
   function draw() {
     if (!specification) return;
     const filter = search.querySelector('input').value.trim().toLowerCase();
@@ -98,7 +92,6 @@ export function apiDocsPage(ctx) {
       .filter(({ path, method, operation }) => `${method} ${path} ${operation.summary}`.toLowerCase().includes(filter)
         && (!selected || selected === groupOf(path)));
     navigation.select(selected);
-    conventions.hidden = !!selected;
     function endpointTable(items) {
       const header = node('thead', {}, node('tr', {}, columns.map(title => node('th', {scope:'col'}, title))));
       return node('div', {className:'a-table-scroll a-api-operations', tabindex:0, role:'region','aria-label':'OpenAPI 端点'},
@@ -123,7 +116,7 @@ export function apiDocsPage(ctx) {
   const read = readRegion(ctx, '接口', signal => ctx.api('/openapi.json', { signal }), value => { specification = value; draw(); }, { clear() { specification = null; results.replaceChildren(); } });
   ctx.onRefresh(read.load); void read.load();
   navigation.select('');
-  const body = stack(node('h2', {}, 'OpenAPI 接口规范'), conventions, search, category, read.element, results);
+  const body = stack(node('h2', {}, 'OpenAPI 接口规范'), search, category, read.element, results);
   body.classList.add('a-api-document');
   body.groupNavigation = navigation.element;
   return body;

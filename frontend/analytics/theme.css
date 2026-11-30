@@ -2217,8 +2217,6 @@ body.analytics:not([data-page="node-settings"]) .a-table-scroll:not(.a-card .a-t
 .a-api-workspace > div { min-width:0; padding:18px; }
 .a-api-workspace [hidden] { display:none; }
 .a-api-document h2 { margin:0; }
-.a-api-auth { border:1px solid #e4e4e7; background:#fafafb; border-radius:10px; padding:12px 14px; gap:5px; }
-.a-api-auth .a-code { margin:0; padding:0; border:0; }
 .a-api-operations table { width:100%; min-width:0; table-layout:fixed; }
 .a-api-operations > table > thead th:first-child { width:7.5rem; }
 .a-api-operations > table > thead th:nth-child(2) { width:39%; }

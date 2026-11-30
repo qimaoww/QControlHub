@@ -7,7 +7,7 @@ import { accountStorage } from '../modules/account-storage.js';
 import { segmentedField } from './preset-picker.js';
 import { nodeDialogContext, nodeName } from './node-region.js';
 import { patch } from './live-dom.js';
-import { filterbar, copyText, node, button, actions, stack, section, table, field, muted, list, notice, link, pathID } from './ui.js';
+import { filterbar, copyText, node, button, actions, stack, section, table, field, muted, list, notice, pathID } from './ui.js';
 
 export async function clientAccessPage(ctx) {
   const ordering = createNodeOrderSync((path, options = {}) => ctx.api(path, { ...options, body: options.body ? JSON.parse(options.body) : undefined }), accountStorage, ctx.current);
@@ -260,10 +260,8 @@ export async function clientAccessPage(ctx) {
       card.dataset.clientAgent = group.agent_id; card.dataset.refreshKey = group.agent_id;
       return card;
     });
-    const content = groups.length ? cards : [stack(
-      node('p', { className: 'a-empty' }, entries.length ? '没有符合条件的接入配置' : '部署服务端入站后生成客户端配置'),
-      !entries.length && ctx.can('agents.read') && actions(link('前往节点设置', '#node-settings')))];
-    patch(result, node('div', { className: 'a-stack' }, content));
+    if (entries.length && !cards.length) cards.push(node('p', {className:'a-empty'}, '没有符合条件的接入配置'));
+    patch(result, node('div', {className:'a-stack', hidden:!entries.length}, cards));
   }
   function leaveLinked() {
     if (!linked) return;

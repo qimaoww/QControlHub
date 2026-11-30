@@ -77,7 +77,7 @@ export async function runAPIManagementBrowser({ base, mode, createPage, login, c
   assert.ok(await evaluate(page, "[...document.querySelectorAll('.a-main button')].some(b=>b.textContent==='创建 Key')"));
   await evaluate(page, "[...document.querySelectorAll('.a-main button')].find(b=>b.textContent==='接口规范').click()");
   await screenshot(page, 'api-docs-list');
-  await evaluate(page, "document.querySelector('[name=api-filter]').value='/configs';document.querySelector('[name=api-filter]').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.a-main details').open=true");
+  await evaluate(page, "document.querySelector('[name=api-filter]').value='/configs';document.querySelector('[name=api-filter]').dispatchEvent(new Event('input',{bubbles:true}))");
   await evaluate(page, "document.querySelector('.a-api-path').click();document.querySelectorAll('.a-api-operation-detail:not([hidden]) details').forEach(el=>el.open=true)");
   await checkTables();
   await screenshot(page, 'api-docs');

@@ -295,7 +295,9 @@ async function testClientBatchClipboard(testAPI,button,dialog,rows,search,select
     const stale=dialog(),copy=button('复制',stale);testAPI.clientAccessEntries=[];before=writes;copy.click();await waitFor(idle,'revoked copy stayed busy');
     assert.equal(writes,before,'revoked export reached clipboard');
     stale.querySelector('[aria-label=关闭]').click();
-    await refresh();assert.ok(document.querySelector('.a-empty'),'empty state missing');
+    await refresh();
+    assert.equal(document.querySelector('main [data-client-agent],main .a-empty,main a[href="#node-settings"]'), null, 'empty access list retained records or setup guidance');
+    assert.ok(document.querySelector('main .a-filterbar')?.checkVisibility(), 'empty list lost its filters');
     testAPI.clientAccessEntries=[{...original[0],profiles:[{...row,error:'credential missing'}]}];await refresh();
     assert.ok(rows()[0].textContent.includes('credential missing')&&button('复制',rows()[0]).disabled,'real generation failure hidden');
   } finally {

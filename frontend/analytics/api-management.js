@@ -146,12 +146,7 @@ function apiKeysPanel(ctx) {
     if (!ctx.current() || touched) return;
     statusFilter = ctx.preferences.get("api").status || ""; if (!create.disabled) draw();
   });
-  const example = `curl -H 'Authorization: Bearer <QCH_API_KEY>' '${location.origin}/api/v1/agents'`;
-  const copy = button("复制命令", event => void ctx.mutate(event.currentTarget, async () => {
-    await copyText(example); if (ctx.current()) ctx.announce("命令已复制");
-  }), { glyph: "copy" });
-  return stack(stats.element, section("API Key", stack(recovery, results), create),
-    section("OpenAPI 快速调用示例", node("div", { className: "a-card-body" }, code(example)), copy));
+  return stack(stats.element, section("API Key", stack(recovery, results), create));
 }
 
 export function apiPage(ctx) {
