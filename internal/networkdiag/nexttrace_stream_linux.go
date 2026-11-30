@@ -251,7 +251,9 @@ func RunNextTraceStream(ctx context.Context, input io.Reader, output, diagnostic
 	})
 	mu.Lock()
 	defer mu.Unlock()
-	report.Partial = false
+	report.Partial = err != nil
+	// Always flush the last observed counts, including on cancellation. The
+	// envelope is final, while the report records whether sampling completed.
 	emit(report, false)
 	if writeErr != nil {
 		return writeErr

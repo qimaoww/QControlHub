@@ -611,7 +611,7 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 	return result, nil
 }
 func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r core.DiagnosticResult) error {
-	if (r.Stage != "" && r.Stage != "installing") || len(r.ID) > 100 || len(r.Output) > 512<<10 || len(r.Stderr) > 8192 || len(r.Error) > 8192 || !slices.Contains([]string{"ready", "running", "succeeded", "failed", "canceled"}, r.State) {
+	if (r.Stage != "" && r.Stage != "installing") || len(r.ID) > 100 || len(r.Output) > 512<<10 || len(r.Stderr) > core.MaxDiagnosticStderrBytes || len(r.Error) > 8192 || !slices.Contains([]string{"ready", "running", "succeeded", "failed", "canceled"}, r.State) {
 		return ErrInvalid
 	}
 	parts := strings.Split(r.ID, "-")
@@ -648,7 +648,8 @@ func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r
 	if slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State) {
 		return nil
 	}
-	if old, ok := d.Results[r.ID]; ok {
+	old, exists := d.Results[r.ID]
+	if exists {
 		if old.Sequence > r.Sequence {
 			return nil
 		}
@@ -656,6 +657,11 @@ func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r
 			return nil
 		}
 		if old.State == "ready" && r.State == "running" {
+			return nil
+		}
+		// JSONB may reorder keys in Output. A repeated sequenced snapshot
+		// identifies the same progress even when its JSON bytes differ.
+		if r.Sequence != 0 && old.Sequence == r.Sequence && old.State == r.State && old.Cleaned == r.Cleaned {
 			return nil
 		}
 		incoming := r
@@ -681,7 +687,12 @@ func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.signalDiagnosticRequestParticipantsAfterCommit(ctx, d.Request)
+	// A progress receipt is an answer to a poll, not a reason to poll
+	// both Agents again. Only readiness and terminal transitions change
+	// the commands a participant should receive before the next renewal.
+	if (r.State == "ready" || r.Terminal()) && (r.State != old.State || r.Cleaned != old.Cleaned) {
+		s.signalDiagnosticRequestParticipantsAfterCommit(ctx, d.Request)
+	}
 	return nil
 }
 

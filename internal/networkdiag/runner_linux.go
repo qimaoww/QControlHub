@@ -213,6 +213,26 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return b.b.Write(p)
 }
 
+// Keep a bounded prefix of stderr while continuing to drain the child pipe.
+// Returning a write error here can terminate an otherwise healthy long MTR.
+type diagnosticStderr struct {
+	buffer    bytes.Buffer
+	truncated bool
+}
+
+func (w *diagnosticStderr) Write(p []byte) (int, error) {
+	if !w.truncated {
+		available := core.MaxDiagnosticStderrBytes - w.buffer.Len()
+		w.buffer.Write(p[:min(len(p), available)])
+		if len(p) > available {
+			// Drop the incomplete line as it may contain part of a provider token.
+			w.buffer.Truncate(bytes.LastIndexByte(w.buffer.Bytes(), '\n') + 1)
+			w.truncated = true
+		}
+	}
+	return len(p), nil
+}
+
 func Args(c core.DiagnosticCommand) (string, []string, error) {
 	a, e := core.DiagnosticAddress(c.Target.Address)
 	if e != nil {
@@ -299,7 +319,7 @@ func runProcess(ctx context.Context, c core.DiagnosticCommand, ready func(), lau
 	// proxy inheritance and interactive token discovery.
 	cmd.Env = diagnosticProcessEnvironment()
 	out := &limitedBuffer{limit: MaxOutput}
-	stderr := &limitedBuffer{limit: 8192}
+	stderr := &diagnosticStderr{}
 	cmd.Stdout = out
 	stream := &snapshotWriter{}
 	if streaming {
@@ -392,11 +412,16 @@ func runProcess(ctx context.Context, c core.DiagnosticCommand, ready func(), lau
 finished:
 	// Wait has reaped this exact child. Never kill by name or by a reused PID.
 	r.ExitCode = cmd.ProcessState.ExitCode()
-	r.Stderr = core.DiagnosticText(stderr.b.String())
+	r.Stderr = core.DiagnosticText(stderr.buffer.String())
 	for _, key := range []string{"NEXTTRACE_TOKEN", "NEXTTRACE_API_V4_TOKEN", "NEXTTRACE_IPINFO_TOKEN", "NEXTTRACE_IPINSIGHT_TOKEN", "IPDBONE_API_ID", "IPDBONE_API_KEY"} {
 		if secret := os.Getenv(key); secret != "" {
 			r.Stderr = strings.ReplaceAll(r.Stderr, secret, "[redacted]")
 		}
+	}
+	// Sanitizing control characters or redacting short tokens can expand text.
+	if len(r.Stderr) > core.MaxDiagnosticStderrBytes {
+		prefix := r.Stderr[:core.MaxDiagnosticStderrBytes]
+		r.Stderr = prefix[:strings.LastIndexByte(prefix, '\n')+1]
 	}
 	if len(iperfStream.latest) > 0 {
 		out.b.Write(iperfStream.latest)
@@ -1048,7 +1073,7 @@ func (m *Manager) watch() {
 			m.mu.Lock()
 			changed := false
 			for id, e := range m.entries {
-				if e.cancel != nil && time.Since(e.renewed) > 10*time.Second {
+				if e.cancel != nil && time.Since(e.renewed) > core.DiagnosticCommandLease {
 					e.cancel()
 				}
 				if e.Result.Terminal() && e.Result.Cleaned && time.Since(e.Result.At) > 24*time.Hour {

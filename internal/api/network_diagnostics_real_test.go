@@ -192,6 +192,9 @@ func TestNetworkDiagnosticsRealAgents(t *testing.T) {
 				localBob := bob
 				localBob.t = t
 				request := makeRequest(c[0], c[1], family)
+				if family == 4 && c[0] == "mtr" && c[1] == "icmp" {
+					request.Parameters.Count = 100
+				}
 				var d core.DiagnosticSession
 				localAlice.call("POST", "/network-diagnostics", request, 201, &d)
 				localAlice.call("POST", "/network-diagnostics", request, 201, nil) // duplicate request must not rerun
@@ -205,6 +208,15 @@ func TestNetworkDiagnosticsRealAgents(t *testing.T) {
 				for _, r := range d.Results {
 					if !r.Cleaned {
 						t.Fatal("terminal result did not confirm cleanup")
+					}
+					if c[0] == "mtr" {
+						var report struct {
+							Iteration int
+							Partial   bool
+						}
+						if err := json.Unmarshal(r.Output, &report); err != nil || report.Iteration != request.Parameters.Count || report.Partial {
+							t.Fatalf("incomplete MTR result for %s: %s", r.ID, r.Output)
+						}
 					}
 					if len(r.Output) == 0 {
 						t.Fatalf("missing real output: %+v", r)
@@ -396,6 +408,15 @@ func TestNetworkDiagnosticsRealAgents(t *testing.T) {
 				t.Fatalf("custom stop did not complete: %+v", d)
 			}
 			for _, result := range d.Results {
+				if tool == "mtr" {
+					var report struct {
+						Iteration int
+						Partial   bool
+					}
+					if err := json.Unmarshal(result.Output, &report); err != nil || !report.Partial || report.Iteration >= r.Parameters.Count {
+						t.Fatalf("stopped MTR lost its partial result: %s", result.Output)
+					}
+				}
 				if !result.Cleaned {
 					t.Fatal("stop lacked process cleanup confirmation")
 				}
