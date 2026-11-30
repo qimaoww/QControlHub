@@ -18,18 +18,20 @@ const ipQualityIPv4Token = `(?:[0-9]{1,3}\.){3}[0-9]{1,3}`
 var ipQualityAddressToken = regexp.MustCompile(`(?i)` + ipQualityFieldLabel + `|(?:[0-9a-f]{0,4}:){2,}(?:` + ipQualityIPv4Token + `|[0-9a-f]{0,4})|` + ipQualityIPv4Token)
 
 func maskIPQualityLines(lines []ipQualityLine) error {
-	const title = "IP质量体检报告："
+	var title string
 	var subject netip.Addr
 	var header ipQualityLine
 	columns := 0
 	for _, line := range lines {
 		columns = max(columns, ipQualityLineWidth(line))
-		if value, ok := strings.CutPrefix(strings.TrimSpace(line.visibleText()), title); ok {
+		label, value, ok := strings.Cut(strings.TrimSpace(line.visibleText()), "：")
+		if ok && (label == "IP质量体检报告" || label == "IP质量体检报告(Lite)") {
 			address, err := netip.ParseAddr(strings.TrimSpace(value))
 			if err != nil || address.Zone() != "" || subject.IsValid() {
 				return errors.New("报告标题地址无效")
 			}
 			subject = address.Unmap()
+			title = label + "："
 			header = line
 		}
 	}
