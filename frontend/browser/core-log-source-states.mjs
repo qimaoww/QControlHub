@@ -50,7 +50,11 @@ export async function testLogSourceStates() {
     assert.equal(kpis.length, 4); kpis[3].click();
     assert.equal(main().querySelector('[name=level]').value, 'error');
     assert.equal(kpis[3].getAttribute('aria-pressed'), 'true');
-    main().querySelector('[data-log-entry] button').click();
+    const logRow = main().querySelector('[data-log-entry]');
+    assert.equal(logRow.cells.length, 5);
+    assert.ok(!logRow.querySelector('button'));
+    logRow.click(); assert.ok(!document.querySelector('.a-log-detail-dialog[open]'));
+    logRow.querySelector('pre').dispatchEvent(new MouseEvent('dblclick', {bubbles:true}));
     const details = document.querySelector('.a-log-detail-dialog[open]');
     assert.ok(details.querySelector('.a-dialog-head .a-probe-flag') && details.querySelector('.a-dialog-head .a-badge.bad'));
     assert.ok(details.querySelector('.a-log-full').textContent.includes('[redacted]') && !details.textContent.includes(privateToken));

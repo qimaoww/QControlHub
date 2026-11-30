@@ -64,7 +64,7 @@ export async function connectionsPage(ctx) {
   let sources = [], result = null, loading = true, reading = false, failures = 0, forcePending = false, controller, serial = 0, cursor = "", cursors = [], nextCursor = "", nodeOrder = savedNodeOrder();
   const status = muted("正在读取…"), error = notice(""), summary = summaryStrip([["ips","独立 IP"],["flows","观测连接"],["sources","采集节点"],["warnings","需关注"]]);
   const collection = connectionSources(ctx);
-  const view = observationTable(["客户端来源 IP", "国家 / 地区", "节点", "内核", "入站端口", "观测时间", "详情"], "客户端来源 IP 明细", "data-connection-row", { keepHeader: true });
+  const view = observationTable(["客户端来源 IP", "国家 / 地区", "节点", "内核", "入站端口", "观测时间"], "客户端来源 IP 明细", "data-connection-row", { keepHeader: true, onOpen:showDetails });
   const previous = button("上一页", () => { const target = cursors.at(-1); if (target !== undefined) void load({ target, history: cursors.slice(0, -1) }); });
   const next = button("下一页", () => { if (nextCursor) void load({ target: nextCursor, history: [...cursors, cursor] }); });
   const page = muted("");
@@ -154,7 +154,13 @@ export async function connectionsPage(ctx) {
     return node("span", { className: "a-connection-region" }, region && regionFlag(region, true), connectionLocationLabel(record.location));
   }
   let detailBox, detailKey;
-  function showDetails(record, agent, ports) {
+  function observedPorts(record) {
+    return [...new Set((record.endpoints?.length ? record.endpoints : [record]).map(endpoint => endpoint.local_port || 0))]
+      .sort((a, b) => a - b).map(port => port || "—").join(" · ");
+  }
+  function showDetails(record) {
+    if (detailBox?.open) return;
+    const agent = sourceAgent(record.agent_id, record.agent_name), ports = observedPorts(record);
     const ip = record.client_ip;
     const copy = button("复制", async () => {
       try { await copyText(ip, () => box.open && ctx.current()); if (box.open) ctx.announce("已复制 IP 地址", "ok"); }
@@ -197,13 +203,10 @@ export async function connectionsPage(ctx) {
     if (!result || paintedRecords !== records || paintedSettings !== data.settings || globalThis.getSelection?.()?.isCollapsed === false) {
       paintedRecords = globalThis.getSelection?.()?.isCollapsed === false ? null : records; paintedSettings = data.settings;
       view.update(records, record => {
-        const ports = [...new Set((record.endpoints?.length ? record.endpoints : [record]).map(endpoint => endpoint.local_port || 0))]
-          .sort((a, b) => a - b).map(port => port || "—").join(" · ");
         const agent = sourceAgent(record.agent_id, record.agent_name);
         return [address(record.client_ip), locationCell(record), nodeName(ctx, agent), badge(engineName(record.engine)),
-          node("code", {}, ports), node("div", { className: "a-connection-times" },
-            observedTime("最近", record.last_seen), observedTime("首次", record.first_seen)),
-          button("详情", () => showDetails(record, agent, ports))];
+          node("code", {}, observedPorts(record)), node("div", { className: "a-connection-times" },
+            observedTime("最近", record.last_seen), observedTime("首次", record.first_seen))];
       }, result ? "暂无记录" : loading ? "正在读取…" : "读取失败，请重试", connectionKey);
     }
     page.textContent = result ? `第 ${cursors.length + 1} 页 · 本页 ${records.length} 条` : "";

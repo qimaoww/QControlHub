@@ -2,12 +2,44 @@ import { patch } from "./live-dom.js";
 import { node, empty } from "./ui.js";
 
 // Retain the scroll region, rows and unchanged cells across observations.
-export function observationTable(columns, label, rowAttribute = '', { keepHeader = false } = {}) {
+export function observationTable(columns, label, rowAttribute = '', { keepHeader = false, onOpen } = {}) {
   const body = node("tbody"), placeholder = empty();
   const scroll = node("div", { className: "a-table-scroll", tabindex: "0", role: "region", "aria-label": label },
     node("table", {}, node("thead", {}, node("tr", {}, columns.map(title => node("th", { scope: "col", "data-column": title }, title)))), body));
   const root = node("div", {}, scroll, placeholder);
   const rows = new Map();
+  const recordFor = new WeakMap();
+  if (onOpen) {
+    let lastTap;
+    function open(row) {
+      const record = recordFor.get(row);
+      if (!record || !body.contains(row)) return;
+      row.focus({preventScroll:true});
+      onOpen(record);
+    }
+    body.addEventListener("dblclick", event => {
+      if (event.button === 0) open(event.target.closest("tr"));
+    });
+    body.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.repeat || event.isComposing) return;
+      event.preventDefault();
+      open(event.target.closest("tr"));
+    });
+    // Touch browsers do not all synthesize dblclick. Native click excludes
+    // scrolling gestures; two nearby taps must also belong to the same row.
+    body.addEventListener("click", event => {
+      if (event.pointerType !== "touch") { lastTap = null; return; }
+      const row = event.target.closest("tr");
+      if (lastTap?.row === row && event.timeStamp - lastTap.at <= 400 &&
+          Math.hypot(event.clientX - lastTap.x, event.clientY - lastTap.y) < 24) {
+        lastTap = null;
+        open(row);
+      } else {
+        lastTap = {row, at:event.timeStamp, x:event.clientX, y:event.clientY};
+      }
+    });
+    body.addEventListener("pointercancel", () => { lastTap = null; });
+  }
   return {
     root,
     update(records, project, emptyText = "暂无记录", key = record => record.id, signatureFor) {
@@ -20,7 +52,17 @@ export function observationTable(columns, label, rowAttribute = '', { keepHeader
       for (const record of records) {
         const id = String(key(record));
         let row = rows.get(id);
-        if (!row) { row = node("tr", rowAttribute ? {[rowAttribute]:id} : {}, columns.map(title => node("td", { "data-column": title }))); rows.set(id, row); }
+        if (!row) {
+          row = node("tr", rowAttribute ? {[rowAttribute]:id} : {}, columns.map(title => node("td", { "data-column": title })));
+          if (onOpen) {
+            row.tabIndex = 0;
+            row.setAttribute("aria-haspopup", "dialog");
+            row.setAttribute("aria-keyshortcuts", "Enter");
+            row.setAttribute("aria-description", "双击或按 Enter 查看详情");
+          }
+          rows.set(id, row);
+        }
+        if (onOpen) recordFor.set(row, record);
         const following = previous ? previous.nextSibling : insertion.firstChild;
         if (following !== row) insertion.insertBefore(row, following);
         previous = row;
@@ -50,6 +92,6 @@ export function observationTable(columns, label, rowAttribute = '', { keepHeader
 }
 
 // The history window keeps its rows and the selected message across polls.
-export function observationStream(label) {
-  return observationTable(['时间','级别','节点','内核 / 实例','日志正文','详情'], label, 'data-log-entry', { keepHeader: true });
+export function observationStream(label, onOpen) {
+  return observationTable(['时间','级别','节点','内核 / 实例','日志正文'], label, 'data-log-entry', { keepHeader: true, onOpen });
 }

@@ -40,7 +40,7 @@ export async function logsPage(ctx) {
   const status = muted("正在读取日志…"); status.setAttribute("data-log-refresh-label", "");
   const error = notice("");
   const collection = sourceStatus(ctx);
-  const view = observationStream("内核日志");
+  const view = observationStream("内核日志", showDetails);
   const count = muted(""), pageLabel = muted("");
   const pageSize = 200;
   const previous = button("上一页", () => turnPage(-1));
@@ -143,6 +143,37 @@ export async function logsPage(ctx) {
   }
 
   let displayedLog;
+  function logFields(record) {
+    const source = sources.find(source => source.agent_id === record.agent_id && source.engine === record.engine && source.instance_id === record.instance_id);
+    const engine = engineName(record.engine);
+    const agentName = agentLabels.get(record.agent_id) || record.agent_id;
+    const agent = {id:record.agent_id, name:agentName};
+    const instance = source ? instanceLabel(source) : coreLogInstanceName(record);
+    const message = redactDiagnostic(record.message);
+    const tone = ["critical", "error"].includes(record.level) ? "bad" : record.level === "warning" ? "warn" : "";
+    const timestamp = date(record.logged_at);
+    return {engine, agent, instance, message, tone, timestamp};
+  }
+  function showDetails(record) {
+    if (displayedLog?.box.open) return;
+    const {engine, agent, instance, message, tone, timestamp} = logFields(record);
+    const meta = [["记录时间", timestamp], ["内核", engine], ["实例", instance]];
+    const copyLabel = node("span", {"aria-live":"polite"}, "复制日志");
+    const copy = button(copyLabel, async () => {
+      try {
+        await copyText(message, () => ctx.current() && box.open);
+        if (box.open) copyLabel.textContent = "已复制";
+      } catch (failure) { if (box.open) { copyLabel.textContent = "复制失败，重试"; copy.title = failure.message; } }
+    }, { glyph:"copy" });
+    const box = ctx.dialog("日志详情", stack(node("div", {className:"a-log-dialog-content"},
+      node("dl", { className:"a-log-meta" }, meta.map(([key,value]) => node("div", {}, node("dt", {}, key), node("dd", {}, value)))),
+      node("div", { className:"a-log-body" }, node("h3", {}, "完整日志正文（已脱敏）"),
+        node("pre", {className:"a-code a-log-full", tabindex:"0", "data-tone":tone}, message))),
+      actions(copy, button("关闭", () => box.close(), {tone:"primary"}))
+    ), { subject:actions(nodeName(ctx,agent), badge(levelName(record.level), tone)), surface:"a-log-detail-dialog" });
+    displayedLog = {id:record.id, box};
+    box.addEventListener("close", () => { if (displayedLog?.box === box) displayedLog = null; }, {once:true});
+  }
   function draw() {
     const counts = coreLogFilterCounts(entries, engines);
     const hasWindow = entries.length > 0 || readState === "ready";
@@ -166,39 +197,13 @@ export async function logsPage(ctx) {
     const collectionState = coreLogSourceStatus(relevant, { engineName, filtered: Boolean(filters.q || filters.level) });
     const today = date(Date.now()).split(" ")[0];
     view.update(records, record => {
-      const source = sources.find(source => source.agent_id === record.agent_id && source.engine === record.engine && source.instance_id === record.instance_id);
-      const engine = engineName(record.engine);
-      const agentName = agentLabels.get(record.agent_id) || record.agent_id;
-      const agent = {id:record.agent_id, name:agentName};
-      const instance = source ? instanceLabel(source) : coreLogInstanceName(record);
-      const message = redactDiagnostic(record.message);
-      const tone = ["critical", "error"].includes(record.level) ? "bad" : record.level === "warning" ? "warn" : "";
-      const levelBadge = () => badge(levelName(record.level), tone);
-      const timestamp = date(record.logged_at);
+      const {engine, agent, instance, message, tone, timestamp} = logFields(record);
       const [absolute, relative] = timestamp.split(" · ");
       const time = absolute.startsWith(today + " ") ? absolute.slice(today.length + 1) : absolute;
       return [
         node("time", { datetime:record.logged_at, title:timestamp }, time, relative && muted(relative)),
-        levelBadge(), nodeName(ctx,agent), stack(node("strong", {}, engine), muted(instance)),
-        node("pre", {className:"a-log-message", tabindex:"0", "aria-label":`${agentName} · ${engine} · 日志正文`}, message),
-        button("详情", () => {
-          const meta = [["记录时间", timestamp], ["内核", engine], ["实例", instance]];
-          const copyLabel = node("span", {"aria-live":"polite"}, "复制日志");
-          const copy = button(copyLabel, async () => {
-            try {
-              await copyText(message, () => ctx.current() && box.open);
-              if (box.open) copyLabel.textContent = "已复制";
-            } catch (failure) { if (box.open) { copyLabel.textContent = "复制失败，重试"; copy.title = failure.message; } }
-          }, { glyph:"copy" });
-          const box = ctx.dialog("日志详情", stack(node("div", {className:"a-log-dialog-content"},
-            node("dl", { className:"a-log-meta" }, meta.map(([key,value]) => node("div", {}, node("dt", {}, key), node("dd", {}, value)))),
-            node("div", { className:"a-log-body" }, node("h3", {}, "完整日志正文（已脱敏）"),
-              node("pre", {className:"a-code a-log-full", tabindex:"0", "data-tone":tone}, message))),
-            actions(copy, button("关闭", () => box.close(), {tone:"primary"}))
-          ), { subject:actions(nodeName(ctx,agent), levelBadge()), surface:"a-log-detail-dialog" });
-          displayedLog = {id:record.id, box};
-          box.addEventListener("close", () => { if (displayedLog?.box === box) displayedLog = null; }, {once:true});
-        }),
+        badge(levelName(record.level), tone), nodeName(ctx,agent), stack(node("strong", {}, engine), muted(instance)),
+        node("pre", {className:"a-log-message", tabindex:"0", "aria-label":`${agent.name} · ${engine} · 日志正文`}, message),
       ];
     }, !entries.length && readState === "loading" ? "正在读取日志…" : !entries.length && readState === "failed" ? "日志读取失败" :
       entries.length ? "没有匹配日志" : sourceUnavailable ? "暂无日志" : !relevant.length ? "没有获授权的日志实例" : collectionState.emptyTitle || "暂无匹配日志", record => record.id, record => [

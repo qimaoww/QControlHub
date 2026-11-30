@@ -113,7 +113,11 @@ export async function testClientConnectionsRuntime(preview = false) {
   assert.equal(address.querySelectorAll('wbr').length, 7);
   assert.equal(address.firstElementChild.textContent, 'IPv6');
   assert.ok(address.scrollWidth <= address.clientWidth + 1, "address overflowed");
-  displayed()[2].querySelector('button').click();
+  assert.equal(region().querySelectorAll('thead th').length, 6);
+  assert.ok(!displayed()[2].querySelector('button'));
+  displayed()[2].click();
+  assert.ok(!document.querySelector('dialog[open]'), 'single click opened details');
+  displayed()[2].querySelector('code').dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
   const detail = document.querySelector('dialog[open]');
   assert.equal(detail.querySelector('.a-connection-ip-card code').textContent, ip);
   assert.ok(detail.querySelector('.a-dialog-head [data-region-code="JP"]'));
@@ -229,7 +233,8 @@ export async function testClientConnectionsRuntime(preview = false) {
   const beforeReset = requests.length;
   button("重置").click();
   await requested(beforeReset, "reset did not refresh the query");
-  displayed()[2].querySelector("button").click();
+  displayed()[2].focus();
+  displayed()[2].dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));
   const beforeShortcut = requests.length;
   [...document.querySelectorAll('dialog[open] button')].find(el => el.textContent === '仅看此 IP 记录').click();
   await requested(beforeShortcut, "IP shortcut did not query the selected address");
