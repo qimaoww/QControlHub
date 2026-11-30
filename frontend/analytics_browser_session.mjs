@@ -74,7 +74,7 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     if (width === 1920 || width === 3840 || width === 844) await screenshot(page, `analytics-dashboard-${width}x${height}`);
   }
   await call("Emulation.setDeviceMetricsOverride", { width: mode === "mobile" ? 390 : 1440, height: mode === "mobile" ? 844 : 1000, deviceScaleFactor: 1, mobile: mode === "mobile" }, page);
-  for (const [route, title] of [["settings", "面板设置"], ["users", "用户管理"], ["traffic", "流量"], ["ip-quality", "IP 质量"], ["certificates", "证书"], ["node-settings", "节点"], ["live-config", "实时配置"], ["access-control", "访问限制"], ["system-bbr", "TCP 调优"], ["substore-sync", "订阅同步"], ["tasks", "任务"], ["core-logs", "日志"], ["client-connections", "客户端连接"], ["client-access", "客户端接入"], ["my-quota", "共享与额度"], ["themes", "主题"], ["archive-config", "配置档案"]]) {
+  for (const [route, title] of [["settings", "面板设置"], ["users", "用户管理"], ["traffic", "流量"], ["ip-quality", "IP 质量"], ["certificates", "证书"], ["node-settings", "节点"], ["live-config", "实时配置"], ["access-control", "实时配置"], ["system-bbr", "TCP 调优"], ["substore-sync", "订阅同步"], ["tasks", "任务"], ["core-logs", "日志"], ["client-connections", "客户端连接"], ["client-access", "客户端接入"], ["my-quota", "共享与额度"], ["themes", "主题"], ["archive-config", "配置档案"]]) {
     await evaluate(page, `location.hash=${JSON.stringify("#" + route)}`);
     await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !document.querySelector('[aria-busy=true]')`);
     assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-main [role=alert]')].map(item=>item.textContent.trim()).filter(Boolean)"), [], `${route}: real API did not fail`);

@@ -21,12 +21,12 @@ func TestSidebarNavigationUsesWorkflowOrderAndResponsiveGrouping(t *testing.T) {
 		}
 		previous = position
 	}
-	for _, route := range []string{"dashboard", "node-settings", "live-config", "archive-config", "client-access", "substore-sync", "certificates", "tasks", "core-logs", "client-connections", "traffic", "access-control", "system-bbr", "ip-quality", "settings", "users", "my-quota", "themes"} {
+	for _, route := range []string{"dashboard", "node-settings", "live-config", "archive-config", "client-access", "substore-sync", "certificates", "tasks", "core-logs", "client-connections", "traffic", "system-bbr", "ip-quality", "settings", "users", "my-quota", "themes"} {
 		if strings.Count(navigation, `["`+route+`",`) != 1 {
 			t.Errorf("native navigation must expose exactly one %s destination", route)
 		}
 	}
-	for _, forbidden := range []string{`"agents"`, `"agent-config"`} {
+	for _, forbidden := range []string{`"agents"`, `"agent-config"`, `"access-control"`} {
 		if strings.Contains(navigation, forbidden) {
 			t.Errorf("duplicate configuration navigation: %s", forbidden)
 		}
@@ -102,7 +102,6 @@ func TestWorkspaceRouteCrumbsLinkToModuleEntries(t *testing.T) {
 		`className: "a-brand", href: "#dashboard"`,
 		`if (route === "dashboard" && !can("overview.read")) route = "my-quota"`,
 		`["agents", "agent-config"].includes(route)`, `route = "live-config"`,
-		`["access-control", "访问限制", "shield", "agent-config.read"]`, `import('./access-policies.js')`,
 		`shellTitle.textContent = title`, `aria-current`, `routeForHash(link.hash) === route`,
 		`if (hash.startsWith("preset-node-")) return "live-config"`,
 		`["live-config", "实时配置"`, `["archive-config", "配置档案"`,

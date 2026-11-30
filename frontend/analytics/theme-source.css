@@ -2291,10 +2291,6 @@ body.analytics:not([data-page="node-settings"]) .a-table-scroll:not(.a-card .a-t
  .a-panel-segments { align-self:stretch; }
  .a-panel-segments .a-button { min-height:44px; }
 }
-.a-access-policies .a-table-scroll { border:1px solid var(--border); border-radius:14px; }
-.a-access-policies .a-table-scroll td { height:60px; }
-.a-access-policies .a-table-scroll th { height:38px; }
-.a-access-policies .a-table-scroll td:nth-child(2) .a-stack { gap:2px; }
 .a-access-page { container:client-access / inline-size; }
 .a-access-toolbar {
   display:grid; grid-template-columns:minmax(10rem,14rem) minmax(max-content,1fr) minmax(12rem,20rem) max-content;

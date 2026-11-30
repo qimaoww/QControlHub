@@ -61,11 +61,11 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     [['enrollment','settings-node'],'节点'],
     [['settings-api-keys'],'API'],
     [['settings-engines','settings-basic','settings-runtime','settings-data','settings-cnip','settings-certificates','settings-deployment','settings-unknown'],'面板设置'],
-    [['settings-notify'],'通知'], [['preset-node','agents','agent-config'],'实时配置'], [['access-control','access-control-all'],'访问限制'],
+    [['settings-notify'],'通知'], [['preset-node','agents','agent-config','access-control','access-control-all'],'实时配置'],
     [['new-config','templates','archive'],'配置档案'], [['traffic-new','traffic-all'],'流量'],
   ]) for (const alias of aliases) {
     await evaluate(page, `location.hash=${JSON.stringify('#'+alias)}`);
-    await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !!document.querySelector(${JSON.stringify(title === '访问限制' ? '.a-access-policies .a-panel-stats' : '.a-main .a-card,.a-nodes-page [data-agent-id]')}) && !document.querySelector('[aria-busy=true]')`);
+    await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !!document.querySelector('.a-main .a-card,.a-nodes-page [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
     assert.ok(await evaluate(page, `![...document.querySelectorAll('.a-main [role=alert]')].some(el=>el.textContent.trim())`), `${alias}: legacy entry completes`);
   }
   await evaluate(page, `location.hash='#tasks'`);

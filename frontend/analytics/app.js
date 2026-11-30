@@ -11,7 +11,7 @@ import { accountRequest, accountFailureRecorder } from "../modules/account-reque
 import { errorDiagnostic, errorMessage } from "../modules/errors.js";
 import { effectiveTheme } from "../modules/theme-registry.js";
 import { createPermissionChecker } from "../modules/permissions.js";
-import { routeForHash } from "../modules/routes.js";
+import { canonicalRouteHash, routeForHash } from "../modules/routes.js";
 import { createSessionWatch } from "../modules/session-watch.js";
 import { node, icon, button, actions, stack, section, notice, empty, field, formData, openDialog, code, copyText } from "./ui.js";
 import { bindResourcePickers } from "./resource-picker.js";
@@ -33,7 +33,6 @@ const destinations = [
     ["tasks", "任务", "clipboard", "tasks.read"], ["core-logs", "日志", "terminal", "core-logs.read"],
     ["client-connections", "客户端连接", "connections", "core-logs.read"],
     ["traffic", "流量", "chart", "traffic.read"],
-    ["access-control", "访问限制", "shield", "agent-config.read"],
     ["notifications", "通知", "bell", "settings.read"],
     ["system-bbr", "TCP 调优", "tcp", "system-bbr.read"], ["ip-quality", "IP 质量", "globe-check", "agents.read"], ["network-tools", "工具", "tools", "tasks.execute"],
   ]],
@@ -49,7 +48,6 @@ const pageModules = {
   'my-quota': ['quota', 'quotaPage'], 'archive-config': ['archives', 'archivePage'], themes: ['themes', 'themePage'],
   certificates: ['certificates', 'certificatesPage'], 'ip-quality': ['ip-quality', 'ipQualityPage'], users: ['users', 'usersPage'],
   notifications: ['notifications', 'notificationsPage'], api: ['api-management', 'apiPage'],
-  'access-control': ['access-control', 'accessPoliciesPage'],
   traffic: ['traffic', 'trafficPage'], settings: ['settings', 'settingsPage'], 'substore-sync': ['substore-sync', 'substorePage'],
   'live-config': ['configs', 'liveConfigPage'], 'system-bbr': ['system-bbr', 'tcpPage'],
   'core-logs': ['core-logs', 'logsPage'], 'client-connections': ['client-connections', 'connectionsPage'], 'client-access': ['client-access', 'clientAccessPage'],
@@ -57,7 +55,6 @@ const pageModules = {
 const pageModuleName = route => pageModules[route]?.[0] || 'dashboard';
 const routeModules = createRouteModuleLoader({
  'network-tools': () => import('./network-tools.js'),
-  'access-control': () => import('./access-policies.js'),
   dashboard: () => import('./operations.js'), tasks: () => import('./operations.js'), quota: () => import('./operations.js'),
   agents: () => import('./nodes.js'), archives: () => import('./configs.js'), themes: () => import('./themes.js'),
   certificates: () => import('./certificates.js'), 'ip-quality': () => import('./ip-quality.js'), users: () => import('./users.js'),
@@ -527,7 +524,12 @@ export function startAnalytics({ app, session }) {
     const signal = routeAbort.signal, epoch = ++routeEpoch;
     pageRefresh = null;
     const previousRoute = route;
-    route = routeForHash(location.hash);
+    const hash = canonicalRouteHash(location.hash);
+    if (hash !== location.hash) {
+      history.replaceState(history.state, '', hash);
+      currentHash = hash;
+    }
+    route = routeForHash(hash);
     if (route === "dashboard" && !can("overview.read")) route = "my-quota";
     if (["agents", "agent-config"].includes(route)) route = "live-config";
     const instanceRoute = route === 'node-settings' && new URLSearchParams(location.hash.split('?')[1]).has('instance');

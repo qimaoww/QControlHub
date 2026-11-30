@@ -15,7 +15,6 @@ export const routeModuleNames = Object.freeze({
   "core-logs": "core-logs",
   "client-connections": "client-connections",
   traffic: "traffic",
-  "access-control": "access-control",
   "system-bbr": "system-bbr",
   notifications: "notifications",
   settings: "settings",
@@ -49,11 +48,23 @@ const routeAliases = Object.freeze({
   archive: "archive-config",
   "traffic-new": "traffic",
   "traffic-all": "traffic",
-  "access-control-all": "access-control",
 });
 
+// Old policy bookmarks now open the configuration objects for the same node.
+export function canonicalRouteHash(value) {
+  const hash = String(value || "");
+  const old = /^#?access-control(?:-all|-agent-([^?]+))?(?:\?(.*))?$/.exec(hash);
+  if (!old) return hash;
+  const query = new URLSearchParams(old[2]);
+  const target = new URLSearchParams({view:"objects"});
+  const agent = query.get("agent") || old[1];
+  if (agent) target.set("agent", agent);
+  if (query.get("engine")) target.set("engine", query.get("engine"));
+  return "#live-config?" + target;
+}
+
 export function routeForHash(value) {
-  const hash = String(value || "")
+  const hash = canonicalRouteHash(value)
     .replace(/^#/, "")
     .split("?", 1)[0];
   if (supportedRoutes.has(hash)) return hash;
@@ -66,7 +77,6 @@ export function routeForHash(value) {
   // to the settings page instead of falling through to the dashboard.
   if (hash.startsWith("settings-")) return "settings";
   if (hash.startsWith("traffic-agent-")) return "traffic";
-  if (hash.startsWith("access-control-agent-")) return "access-control";
   if (hash.startsWith("config-")) return "archive-config";
   return "dashboard";
 }

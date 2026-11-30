@@ -124,7 +124,7 @@ export async function liveConfigPage(ctx) {
   await preferenceRead;
   if (!ctx.current()) return page;
   const choices = ctx.preferences?.get('live-config') || {};
-  if (!paneTouched && !params.has('source') && choices.view) showPane(choices.view);
+  if (!paneTouched && !params.has('source') && params.get('view') !== 'objects' && choices.view) showPane(choices.view);
   const remembered = choices.agent || '';
   const preferred = requested || remembered;
   const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => {
