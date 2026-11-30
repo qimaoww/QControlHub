@@ -86,6 +86,11 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(grant.getAttribute('role'),'switch');
     grant.click();await waitFor(()=>grants.one.enabled && !grant.disabled,'授权开关未保存');
     closeGrants();await waitFor(()=>!control('grant_node'),'授权弹窗关闭失败');
+    for (const i of [1,2]) assert.ok(trigger(i).querySelector('.a-resource-id')?.textContent.includes(key(nodes[i-1])), '同名共享实例缺少稳定标识');
+    const repeated = nodes[0].name;
+    nodes[0].name='唯一节点';await refresh();
+    await waitFor(()=>!trigger(1).querySelector('.a-resource-id') && !trigger(2).querySelector('.a-resource-id'),'资源改名后仍有重复名称标记');
+    nodes[0].name=repeated;await refresh();
     assert.ok(trigger(2).querySelector('img[src$="/cn"]'),'未复用台湾旗帜规则');
     assert.equal(control('address1').value,address,'地区更新重置地址');
     await waitFor(()=>control('measurement').options.length===2,'测量记录未载入');

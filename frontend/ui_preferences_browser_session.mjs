@@ -15,11 +15,22 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   };
   const route = async (page, hash, selector) => {
     await evaluate(page, `location.hash=${JSON.stringify('#'+hash)}`);
-    const titles = { traffic:'流量', tasks:'任务', 'core-logs':'日志', 'client-connections':'客户端连接', 'live-config':'实时配置', api:'API', 'node-settings':'节点', dashboard:'仪表盘', users:'用户管理', certificates:'证书', notifications:'通知', 'client-access':'客户端接入', 'substore-sync':'订阅同步', 'ip-quality':'IP 质量', 'system-bbr':'TCP 调优' };
+    const titles = { 'archive-config':'配置档案', 'network-tools':'工具', traffic:'流量', tasks:'任务', 'core-logs':'日志', 'client-connections':'客户端连接', 'live-config':'实时配置', api:'API', 'node-settings':'节点', dashboard:'仪表盘', users:'用户管理', certificates:'证书', notifications:'通知', 'client-access':'客户端接入', 'substore-sync':'订阅同步', 'ip-quality':'IP 质量', 'system-bbr':'TCP 调优' };
     const title = hash.startsWith('system-bbr-agent-') ? 'TCP 调优' : titles[hash.split('?')[0]];
     await wait(page, `document.title.startsWith(${JSON.stringify(title)}+' ·') && !!document.querySelector(${JSON.stringify(selector)}) && !!document.querySelector('.a-main > .a-stack:not([aria-busy])') && !document.querySelector('#app[aria-busy]')`);
   };
   const choose = (page, selector, value) => evaluate(page, `(() => {const input=document.querySelector(${JSON.stringify(selector)});input.type==='checkbox'?input.checked=${JSON.stringify(value)}:input.value=${JSON.stringify(value)};input.dispatchEvent(new Event(input.tagName==='SELECT'||input.type==='checkbox'?'change':'input',{bubbles:true}));})()`);
+  await route(a, 'archive-config', '.a-panel-stats');
+  await choose(a, '.a-filterbar [name=search]', 'account archive');
+  await evaluate(a, "[...document.querySelectorAll('.a-panel-stats button')].find(el=>el.textContent.includes('xray')).click()");
+  await saved(a,alice,'archive-config',{search:'account archive',engine:'xray'});
+  await route(device,'archive-config','.a-panel-stats');
+  await wait(device,"document.querySelector('[name=search]').value==='account archive' && document.querySelector('.a-panel-stats [aria-pressed=true]')?.textContent.includes('xray')");
+  await route(a,'network-tools','.a-tools-toolbar');
+  await evaluate(a,"document.querySelector('[data-choice=mtr]').click();document.querySelector('[aria-controls=diagnostic-extra]').click()");
+  await saved(a,alice,'network-tools',{tool:'mtr',advanced:true});
+  await route(device,'network-tools','.a-tools-toolbar');
+  await wait(device,"document.querySelector('[data-choice=mtr]').getAttribute('aria-pressed')==='true' && !document.querySelector('#diagnostic-extra').hidden");
   await route(a, 'traffic', '[name=search]');
   await choose(a, '[name=search]', 'independent account');
   await choose(a, '[name=scope]', 'all');
@@ -77,7 +88,11 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await saved(a, alice, 'live-config', {agent:fixture.shared});
   await route(device, 'live-config', 'textarea[name=content]');
   await wait(device, `document.querySelector('.a-target-form [name=agent]').value===${JSON.stringify(fixture.shared)}`);
-  assert.deepEqual(Object.keys((await read(a, alice)).values['live-config']), ['agent']);
+  assert.deepEqual((await read(a, alice)).values['live-config'], {agent:fixture.shared,engine:'mihomo'});
+  await evaluate(a, "document.querySelector('[aria-label=配置视图] button:last-child').click()");
+  await saved(a, alice, 'live-config', {view:'source'});
+  await reload(device);
+  await wait(device, "document.querySelector('[aria-label=配置视图] button:last-child')?.getAttribute('aria-pressed')==='true'");
   await choose(a, 'textarea[name=content]', 'unsaved preference regression draft');
   await choose(a, '.a-target-form [name=agent]', fixture.owned);
   await wait(a, "!!document.querySelector('dialog[open]')");
@@ -94,7 +109,7 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await route(b, `live-config?agent=${fixture.shared}&engine=mihomo`, 'textarea[name=content]');
   assert.notEqual(await evaluate(a, "document.querySelector('textarea[name=content]').value"), await evaluate(b, "document.querySelector('textarea[name=content]').value"));
   assert.equal((await read(b, bob)).values.logs, undefined);
-  record(`${mode}: node-only restoration, explicit links, canceled dirty navigation and different users on one shared node preserve real config ownership`);
+  record(`${mode}: node and engine restoration, explicit links, canceled dirty navigation and different users on one shared node preserve real config ownership`);
 
   const readerPage = await createPage();
   const reader = await login(readerPage, 'workspace-reader');
@@ -105,6 +120,20 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await route(readerPage, 'live-config', 'textarea[name=content]');
   await wait(readerPage, `document.querySelector('.a-target-form [name=agent]').value===${JSON.stringify(fixture.shared)}`);
   record(`${mode}: a workspace-only shared user restores a node while agents.read remains forbidden`);
+  await route(readerPage, 'api', '.a-main');
+  await evaluate(readerPage, `(() => {
+    const fetch = window.fetch.bind(window);
+    window.deniedWorkspaceReads = 0;
+    window.fetch = (url, options) => {
+      if (!String(url).endsWith('/workspace')) return fetch(url, options);
+      window.deniedWorkspaceReads++;
+      return Promise.resolve(new Response(JSON.stringify({error:'workspace denied'}), {status:403,headers:{'Content-Type':'application/json'}}));
+    };
+  })()`);
+  await route(readerPage, 'live-config', '.a-main [role=alert]');
+  assert.equal(await evaluate(readerPage, 'window.deniedWorkspaceReads'), 1);
+  assert.equal((await read(readerPage, reader)).values['live-config'].agent, fixture.shared);
+
 
   for (const item of [
     {route:'dashboard',scope:'dashboard',fields:{traffic_month:'2026-01'}},

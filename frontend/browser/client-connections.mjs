@@ -235,14 +235,18 @@ export async function testClientConnectionsRuntime(preview = false) {
   await requested(beforeReset, "reset did not refresh the query");
   displayed()[2].focus();
   displayed()[2].dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}));
-  const beforeShortcut = requests.length;
-  [...document.querySelectorAll('dialog[open] button')].find(el => el.textContent === '仅看此 IP 记录').click();
-  await requested(beforeShortcut, "IP shortcut did not query the selected address");
-  assert.equal(requests.at(-1).get("client_ip"), ip);
-  assert.equal(form().elements.client_ip.value, ip);
+  const detailActions = [...document.querySelectorAll('dialog[open] button')];
+  assert.ok(!detailActions.some(el => el.textContent === '仅看此 IP 记录'));
+  detailActions.find(el => el.textContent === '关闭').click();
   assert.ok(!document.querySelector('dialog[open]'));
-  const clearShortcut = requests.length;
+  assert.ok(!form().querySelector('button[type=submit]'), 'automatic filters have a duplicate submit button');
+  const beforeSearch = requests.length;
+  form().elements.client_ip.value = ip;
+  form().elements.client_ip.dispatchEvent(new Event('input',{bubbles:true}));
+  await requested(beforeSearch, "typing an IP did not automatically update the query");
+  assert.equal(requests.at(-1).get("client_ip"), ip);
+  const beforeClear = requests.length;
   button("重置").click();
-  await requested(clearShortcut, "did not clear shortcut before changing session");
+  await requested(beforeClear, "reset did not clear the IP filter");
   await testConnectionReadLifecycle();
 }

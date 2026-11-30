@@ -23,6 +23,11 @@ export function compactDate(value) {
   return compactFormatter.format(timestamp);
 }
 
+export function savedAt(value) {
+  const formatted = formatDate(value);
+  return formatted === "—" ? "未知" : formatted;
+}
+
 export function formatDate(value) {
   const timestamp = new Date(value).getTime();
   if (!value || !Number.isFinite(timestamp) || timestamp <= 0) return "—";

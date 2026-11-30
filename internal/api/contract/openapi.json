@@ -23073,6 +23073,11 @@
                     "status": "",
                     "tab": "keys"
                   },
+                  "archive-config": {
+                    "agent": "example",
+                    "engine": "",
+                    "search": "example"
+                  },
                   "certificates": {
                     "search": "example",
                     "tab": "list"
@@ -23102,7 +23107,9 @@
                     "mask_ip": false
                   },
                   "live-config": {
-                    "agent": "example"
+                    "agent": "example",
+                    "engine": "",
+                    "view": "objects"
                   },
                   "logs": {
                     "agent_id": "example",
@@ -23112,6 +23119,23 @@
                     "level": "",
                     "limit": "100",
                     "q": "example"
+                  },
+                  "network-tools": {
+                    "advanced": false,
+                    "mask_export": false,
+                    "parameters_iperf3": "example",
+                    "parameters_mtr": "example",
+                    "parameters_ping": "example",
+                    "parameters_traceroute": "example",
+                    "record_iperf3": "example",
+                    "record_mtr": "example",
+                    "record_ping": "example",
+                    "record_traceroute": "example",
+                    "reverse_iperf3": "example",
+                    "reverse_mtr": "example",
+                    "reverse_ping": "example",
+                    "reverse_traceroute": "example",
+                    "tool": "ping"
                   },
                   "node-region": {
                     "region_search": "example"
@@ -23172,7 +23196,7 @@
                   },
                   "values": {
                     "additionalProperties": false,
-                    "maxProperties": 20,
+                    "maxProperties": 22,
                     "minProperties": 1,
                     "properties": {
                       "access-control": {
@@ -23236,6 +23260,33 @@
                               "keys",
                               "docs"
                             ],
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "archive-config": {
+                        "additionalProperties": false,
+                        "maxProperties": 3,
+                        "minProperties": 1,
+                        "properties": {
+                          "agent": {
+                            "maxLength": 20,
+                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "engine": {
+                            "enum": [
+                              "",
+                              "mihomo",
+                              "xray",
+                              "sing-box",
+                              "ss-rust"
+                            ],
+                            "type": "string"
+                          },
+                          "search": {
+                            "maxLength": 200,
                             "type": "string"
                           }
                         },
@@ -23389,12 +23440,29 @@
                       },
                       "live-config": {
                         "additionalProperties": false,
-                        "maxProperties": 1,
+                        "maxProperties": 3,
                         "minProperties": 1,
                         "properties": {
                           "agent": {
                             "maxLength": 20,
                             "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "engine": {
+                            "enum": [
+                              "",
+                              "mihomo",
+                              "xray",
+                              "sing-box",
+                              "ss-rust"
+                            ],
+                            "type": "string"
+                          },
+                          "view": {
+                            "enum": [
+                              "objects",
+                              "source"
+                            ],
                             "type": "string"
                           }
                         },
@@ -23449,6 +23517,89 @@
                           },
                           "q": {
                             "maxLength": 120,
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "network-tools": {
+                        "additionalProperties": false,
+                        "maxProperties": 15,
+                        "minProperties": 1,
+                        "properties": {
+                          "advanced": {
+                            "type": "boolean"
+                          },
+                          "mask_export": {
+                            "type": "boolean"
+                          },
+                          "parameters_iperf3": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "parameters_mtr": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "parameters_ping": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "parameters_traceroute": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "record_iperf3": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "record_mtr": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "record_ping": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "record_traceroute": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "reverse_iperf3": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "reverse_mtr": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "reverse_ping": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "reverse_traceroute": {
+                            "maxLength": 20,
+                            "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "tool": {
+                            "enum": [
+                              "ping",
+                              "traceroute",
+                              "mtr",
+                              "iperf3"
+                            ],
                             "type": "string"
                           }
                         },

@@ -17,7 +17,7 @@ import { formatConfigContent } from "../modules/code-format.js";
 import { bindJSONEditor, sourcePreview } from './json-editor.js';
 import { formatSharedPorts } from "../modules/user-model.js";
 import { filterbar, node, button, actions, stack, section, table, badge, field, pathID, list, muted, notice, formData, empty, code, link } from "./ui.js";
-import { compactDate } from './appearance.js';
+import { compactDate, savedAt } from './appearance.js';
 import { date, status, taskDetail } from "./operations.js";
 
 const terminal = new Set(["succeeded", "failed", "canceled"]);
@@ -87,7 +87,13 @@ export async function liveConfigPage(ctx) {
   const historySlot=actions(), savedSlot=node('div',{className:'a-muted'});
   const sourceActions=actions();
   const sourceSection=section('配置源码',sourceBody,sourceActions);
-  const objectTab=button('配置对象',()=>showPane('objects')), sourceTab=button('配置源码',()=>showPane('source'));
+  let paneTouched = false;
+  function choosePane(view) {
+    paneTouched = true;
+    ctx.preferences?.patch('live-config', {view});
+    showPane(view);
+  }
+  const objectTab=button('配置对象',()=>choosePane('objects')), sourceTab=button('配置源码',()=>choosePane('source'));
   const tabs=node('div',{className:'a-view-control','aria-label':'配置视图'},objectTab,sourceTab);
   const scopeBar=node('div',{className:'a-live-target'},select,sharedScope);
   const previewBody = node('div', {className:'a-card-body'});
@@ -117,7 +123,9 @@ export async function liveConfigPage(ctx) {
   let agents = ctx.can('agents.read') ? orderNodesBySavedOrder(list(await ctx.api('/agents')), savedNodeOrder()) : [];
   await preferenceRead;
   if (!ctx.current()) return page;
-  const remembered = ctx.preferences?.get('live-config').agent || '';
+  const choices = ctx.preferences?.get('live-config') || {};
+  if (!paneTouched && !params.has('source') && choices.view) showPane(choices.view);
+  const remembered = choices.agent || '';
   const preferred = requested || remembered;
   const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => {
     if (!agents.length || !selectedAgentID) return;
@@ -128,15 +136,15 @@ export async function liveConfigPage(ctx) {
   });
   page.prepend(orderRead.element); void orderRead.load();
   let workspace;
-  let workspaceEngine = selectedEngine;
+  let workspaceEngine = selectedEngine || (preferred === remembered ? choices.engine : "");
   if (!ctx.can('agents.read') && preferred) {
-    for (const candidate of engineIDs.includes(selectedEngine) ? [selectedEngine] : engineIDs) {
+    for (const candidate of engineIDs.includes(selectedEngine) ? [selectedEngine] : [...new Set([workspaceEngine,...engineIDs].filter(Boolean))]) {
       try {
         workspace = await ctx.api(`/agents/${pathID(preferred)}/configs/${candidate}/workspace`);
         if (!ctx.current()) return page;
         agents = [workspace.agent].filter(Boolean); workspaceEngine = candidate; break;
       } catch (error) {
-        if (requested || ![403, 404].includes(error.status)) throw error;
+        if (error.status !== 404 || (requested && selectedEngine)) throw error;
       }
     }
   }
@@ -147,7 +155,7 @@ export async function liveConfigPage(ctx) {
   const target = available.find(agent => agent.id === preferred) || available.find(agent => agent.status === "online" && agent.capabilities.some(id => agent.runtime?.[id]?.installed)) || available.find(agent => agent.status === "online") || available[0];
   if (!target) { if (remembered && !requested && ctx.can('agents.read')) ctx.preferences?.patch('live-config', { agent: '' }); studioHost.replaceChildren(section('节点配置', empty('没有可配置的节点'))); sourceBody.replaceChildren(); return page; }
   const engines = target.capabilities;
-  const engine = engines.includes(workspaceEngine) ? workspaceEngine : engines.find(id => target.runtime?.[id]?.installed) || engines[0];
+  const engine = (target.id === preferred || selectedEngine) && engines.includes(workspaceEngine) ? workspaceEngine : engines.find(id => target.runtime?.[id]?.installed) || engines[0];
   const base = `/agents/${pathID(target.id)}/configs/${pathID(engine)}`;
   if (ctx.can("tasks.read")) void mutations.recover(target.id, engine, target.shared_allocation?.id || "");
   selectedAgentID = target.id; selectedEngineID = engine;
@@ -158,7 +166,7 @@ export async function liveConfigPage(ctx) {
   if (!ctx.current()) return page;
   // Reaching this route means unsaved-change navigation was accepted. A
   // cancelled switch never gets here and cannot update the account choice.
-  if (requested || remembered && remembered !== target.id) ctx.preferences?.patch('live-config', { agent: target.id });
+  if ((requested || remembered) && (remembered !== target.id || choices.engine !== engine)) ctx.preferences?.patch('live-config', { agent:target.id, engine });
   const agent = workspace.agent || target;
   ctx=nodeDialogContext(pageContext,agent);
   const record = recordFailure;
@@ -444,7 +452,7 @@ export async function liveConfigPage(ctx) {
     const preview = node("div", {}, muted("选择一份记录预览"));
     let previewRead;
     const historyBox = ctx.dialog("节点配置历史", stack(table(["保存时间", "状态", "操作"], records.map(record => [
-      date(record.updated_at), record.version === saved.version ? badge("当前") : "历史档案",
+      savedAt(record.updated_at), record.version === saved.version ? badge("当前") : "历史档案",
       button("预览", () => {
         previewRead?.stop();
         preview.replaceChildren();
@@ -453,7 +461,7 @@ export async function liveConfigPage(ctx) {
         if (!ctx.current() || !historyBox.isConnected) return;
         preview.replaceChildren(stack(sourcePreview(revision.content, engine), ctx.can("configs.restore") && record.version !== saved.version && button("恢复此档案", async event => {
           const control = event.currentTarget;
-          if (!await ctx.confirm(`恢复 ${date(revision.updated_at)} 的配置？将按当前时间新增记录，原档案保留。`, "恢复配置") || !ctx.current()) return;
+          if (!await ctx.confirm(`恢复 ${savedAt(revision.updated_at)} 的配置？将按当前时间新增记录，原档案保留。`, "恢复配置") || !ctx.current()) return;
           await ctx.mutate(control, async () => {
             const restored = await ctx.api(`/configs/${pathID(saved.id)}/revisions/${revision.version}/restore`, { method: "POST", body: { expected_version: saved.version } });
             if (!ctx.current()) return;

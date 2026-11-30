@@ -41,7 +41,9 @@ func TestAccountUIPreferences(t *testing.T) {
 	initial := map[string]map[string]any{
 		"logs":           {"q": "search", "automatic": false},
 		"traffic":        {"scope": "all"},
-		"live-config":    {"agent": "agt_0123456789abcdef"},
+		"live-config":    {"agent": "agt_0123456789abcdef", "engine": "mihomo", "view": "source"},
+		"network-tools":  {"tool": "mtr", "advanced": true, "mask_export": false, "record_ping": "ndg_0123456789abcdef", "reverse_traceroute": "ndg_1234567890abcdef"},
+		"archive-config": {"agent": "agt_0123456789abcdef", "engine": "xray", "search": "archive"},
 		"tasks":          {"action": "network-diagnostic"},
 		"ip-quality":     {"mask_ip": true, "family": "6"},
 		"access-control": {"agent": "agt_0123456789abcdef", "search": "node", "scope": "source"},
@@ -82,8 +84,10 @@ func TestAccountUIPreferences(t *testing.T) {
 	// Preferences cannot grant authority to referenced nodes or other users' configs.
 	alice.call("GET", "/agents/agt_0123456789abcdef/configs/mihomo/workspace", nil, 404, nil)
 	for _, values := range []any{
-		map[string]any{"live-config": map[string]any{"engine": "mihomo"}},
+		map[string]any{"live-config": map[string]any{"engine": "unknown"}},
 		map[string]any{"live-config": map[string]any{"content": "secret"}},
+		map[string]any{"network-tools": map[string]any{"record_ping": "../other"}},
+		map[string]any{"network-tools": map[string]any{"target_ip": "192.0.2.1"}},
 		map[string]any{"logs": map[string]any{"q": nil}},
 		map[string]any{"logs": map[string]any{"q": strings.Repeat("x", 121)}},
 		map[string]any{"logs": map[string]any{"automatic": "false"}},

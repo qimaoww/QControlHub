@@ -117,6 +117,18 @@ func enginePreference() preferenceRule {
 	return preferenceEnum(values...)
 }
 
+func diagnosticPreferenceRules() map[string]preferenceRule {
+	tools := []string{"ping", "traceroute", "mtr", "iperf3"}
+	rules := map[string]preferenceRule{"tool": preferenceEnum(tools...), "advanced": preferenceBool, "mask_export": preferenceBool}
+	id := preferencePattern(`^(?:ndg_[0-9a-f]{16}|)$`, 20)
+	for _, tool := range tools {
+		for _, name := range []string{"record", "reverse", "parameters"} {
+			rules[name+"_"+tool] = id
+		}
+	}
+	return rules
+}
+
 var uiPreferenceRules = map[string]map[string]preferenceRule{
 	"dashboard":      {"traffic_month": preferenceCalendar("2006-01", false)},
 	"node-region":    {"region_search": preferenceText(200)},
@@ -137,8 +149,9 @@ var uiPreferenceRules = map[string]map[string]preferenceRule{
 	"access-control": {"agent": preferenceAgent, "search": preferenceText(200), "scope": preferenceEnum("all", "limited", "source")},
 	"ip-quality":     {"family": preferenceEnum("all", "4", "6"), "agent": preferenceAgent, "date": preferenceDate, "mask_ip": preferenceBool},
 	"tcp":            {"agent": preferenceAgent},
-	// Live configuration deliberately remembers ONLY the node.
-	"live-config": {"agent": preferenceAgent},
+	"archive-config": {"search": preferenceText(200), "agent": preferenceAgent, "engine": enginePreference()},
+	"network-tools":  diagnosticPreferenceRules(),
+	"live-config":    {"agent": preferenceAgent, "engine": enginePreference(), "view": preferenceEnum("objects", "source")},
 }
 
 // UIPreferenceSchema is generated from the same field definitions used for

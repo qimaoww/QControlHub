@@ -26,25 +26,14 @@ export function segmentedField(field, label) {
   return { rebuild, sync };
 }
 
-const familyOrder = ["VLESS","VMess","Trojan","SS 2022","Shadowsocks","Snell","Hysteria 2","TUIC v5","AnyTLS","Mieru","Sudoku","WireGuard","WireGuard 端点","SOCKS5","端口转发"];
-
-function familyName(protocol, protocols) {
-  if (protocol.group && protocol.group !== "其他协议") return protocol.group;
-  if (/^vless(?:-|$)/.test(protocol.key)) return "VLESS";
-  if (/^snell(?:-|$)/.test(protocol.key)) return "Snell";
-  if (protocol.key === "ss2022") return protocols.some(item => item.key === "shadowsocks") ? "Shadowsocks" : "SS 2022";
-  if (protocol.key === "shadowsocks") return "Shadowsocks";
-  return protocol.name;
-}
-
 export function inboundPresetPicker(select, protocols) {
   const byFamily = new Map();
   for (const protocol of protocols) {
-    const family = familyName(protocol, protocols);
+    const family = protocol.group || protocol.name;
     if (!byFamily.has(family)) byFamily.set(family, []);
     byFamily.get(family).push(protocol);
   }
-  const names = [...new Set([...familyOrder, ...byFamily.keys()])].filter(name => byFamily.has(name));
+  const names = byFamily.keys();
   const familyControls = node("div", { className: "a-protocol-families", role: "group", "aria-label": "前置协议" });
   const presetControls = node("div", { className: "a-protocol-presets", role: "group", "aria-label": "对应预设" });
   const title = node("h3");
@@ -70,13 +59,13 @@ export function inboundPresetPicker(select, protocols) {
   let shown;
   function sync() {
     const selected = protocols.find(protocol => protocol.key === select.value);
-    const family = selected && familyName(selected, protocols);
+    const family = selected && (selected.group || selected.name);
     if (selected) lastSelection.set(family, selected.key);
     for (const control of familyControls.children) control.setAttribute("aria-pressed", String(control.dataset.family === family));
     const presets = byFamily.get(family) || [];
     presetSection.hidden = presets.length < 2;
     if (family !== shown) {
-      title.textContent = family + " 预设（" + presets.length + "）";
+      title.textContent = family + " 预设";
       presetControls.replaceChildren(...presets.map(protocol => button([
         node("strong", {}, protocol.name), node("small", {}, protocol.badge || protocol.key),
       ], () => choose(protocol.key), { "data-preset": protocol.key, title: protocol.description })));

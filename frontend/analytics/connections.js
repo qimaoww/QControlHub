@@ -90,7 +90,7 @@ export async function connectionsPage(ctx) {
       controls.elements.include_non_public.checked = false;
       preferenceFields.save(cleared);
       changed();
-    }), node("button", { type: "submit", className: "a-button primary" }, "查询"));
+    }));
   const controls = node("form", { className: "a-connection-filters" }, period, toolbar,
     node("div", { className: "a-connection-aux" },
       field("包含非公网地址", "include_non_public", filters.include_non_public === "true", { type: "checkbox", role: "switch" }),
@@ -172,13 +172,7 @@ export async function connectionsPage(ctx) {
     const box = nodeDialogContext(ctx, agent).dialog("连接观测详情", stack(
       node("div", { className: "a-connection-ip-card" }, address(ip), copy),
       node("dl", { className: "a-panel-facts" }, facts.map(([name, value]) => node("div", {}, node("dt", {}, name), node("dd", {}, value)))),
-      actions(button("仅看此 IP 记录", () => {
-        box.close();
-        controls.elements.client_ip.value = ip;
-        preferenceFields.save({ client_ip: ip });
-        changed();
-        controls.elements.client_ip.focus();
-      }), button("关闭", () => box.close(), { tone: "primary" }))), { surface: "a-connection-dialog" });
+      actions(button("关闭", () => box.close(), { tone: "primary" }))), { surface: "a-connection-dialog" });
     detailBox = box; detailKey = connectionKey(record);
   }
   ctx.signal.addEventListener("abort", () => detailBox?.close(), { once: true });
@@ -288,7 +282,7 @@ export async function connectionsPage(ctx) {
       // even when that node has no logs. Failed reads never enter this path.
       if (filters.agent_id && Array.isArray(fresh.sources) && !fresh.sources.some(source => source.agent_id === filters.agent_id)) {
         controls.elements.agent_id.value = ''; preferenceFields.save({ agent_id: '' });
-        queueMicrotask(changed); return;
+        changed(); return;
       }
       const fetchedAt = Date.now();
       cache.bind(fresh.cache_scope); scopeReady = true;
@@ -349,6 +343,29 @@ export async function connectionsPage(ctx) {
       if (!current() || failure.name === "AbortError") return;
       if ([401, 403, 404, 409].includes(failure.status)) { cache.clear(); result = null; sources = []; nextCursor = ""; }
 
+      if (failure.status === 404 && filters.agent_id) {
+        // The history permission can be narrower than agents.read. Verify
+        // this target against the directory returned by the same history API.
+        const rejected = filters.agent_id;
+        paint();
+        try {
+          const directory = connectionQuery({...filters,agent_id:""}, "", nodeOrder);
+          directory.set("limit","1");
+          directory.set("locations","cached");
+          const authorized = await boundedRead(ctx.api, "/client-connections?" + directory, {signal});
+          if (!current()) return;
+          if (Array.isArray(authorized.sources) && !authorized.sources.some(source => source.agent_id === rejected)) {
+            sources = authorized.sources;
+            controls.elements.agent_id.value = "";
+            preferenceFields.save({agent_id:""});
+            changed();
+            return;
+          }
+        } catch (directoryFailure) {
+          if (!current()) return;
+          failure = directoryFailure;
+        }
+      }
       if ((!result || result.preview) && ([408, 504, 524].includes(failure.status) || failure.code === "read_timeout")) {
         // There is no complete page to confirm. Focus and timer ticks must
         // not restart a timed-out month scan. A user read can resume polling.

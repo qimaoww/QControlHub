@@ -1,3 +1,4 @@
+import { bindPreferenceFields } from './preferences.js';
 import { resourceField } from './resource-picker.js';
 import { nodeName, nodeDialogContext } from './node-region.js';
 import { summaryStrip } from './summary-strip.js';
@@ -12,7 +13,8 @@ import { bindSourceEditorTools } from "./source-editor.js";
 import { readableConfigSource } from '../modules/code-format.js';
 import { sourcePreview } from './json-editor.js';
 import { filterbar, node, button, actions, stack, grid, section, table, badge, field, code, muted, pathID, list, notice } from "./ui.js";
-import { date, taskDetail } from "./operations.js";
+import { savedAt } from './appearance.js';
+import { taskDetail } from "./operations.js";
 
 const initial = engine => configDefaults[engine];
 
@@ -22,15 +24,20 @@ export async function archivePage(ctx) {
   const search = field('搜索档案', 'search', '', {type:'search', placeholder:'档案名、节点或备注'});
   const nodeFilter = resourceField('所属节点', 'agent', '', {options:[['','全部节点']]});
   const options = nodeFilter.querySelector('select');
-  let activeEngine = 'all';
-  const stats = summaryStrip([['all','全部档案'], ...engines.map(id => [id,id])], id => { activeEngine = id; draw(); });
+  let activeEngine = 'all', engineTouched = false;
+  const stats = summaryStrip([['all','全部档案'], ...engines.map(id => [id,id])], id => { activeEngine = id; engineTouched = true; ctx.preferences?.patch('archive-config', {engine:id === 'all' ? '' : id}); draw(); });
   const agentFor = config => agents.find(agent => agent.id === config.agent_id) || {id:config.agent_id, name:config.agent_name || config.agent_id};
   function updateNodeOptions() {
     const selected = options.value;
     const choices = new Map(agents.map(agent => [agent.id,agent]));
     for (const item of items) if (item.agent_id && !choices.has(item.agent_id)) choices.set(item.agent_id,agentFor(item));
     options.replaceChildren(options.querySelector('button'), node('option',{value:''},'全部节点'), ...Array.from(choices.values(), agent => node('option',{value:agent.id,'data-status':agent.status},nodeName(ctx,agent))));
-    options.value = choices.has(selected) ? selected : '';
+    if (selected && !choices.has(selected)) {
+      if (configsReady && agentsReady) ctx.preferences?.patch('archive-config', {agent:''});
+      else options.append(node('option',{value:selected},'正在核对节点…'));
+    }
+    options.value = selected;
+    if (options.selectedIndex < 0) options.value = '';
   }
   const drafts = ctx.state.data.analyticsArchiveDrafts ||= new Map();
   const results = node("div", {}, loadingTable(["所属节点", "配置档案名称", "内核", "保存时间", "操作"], "配置档案"));
@@ -44,7 +51,7 @@ export async function archivePage(ctx) {
     patch(results, node("div", {}, table(["所属节点", "配置档案名称", "内核", "保存时间", "操作"], visible.map(config => [
       config.agent_id ? nodeName(ctx,agentFor(config)) : muted('独立配置'),
       config.name, badge(config.engine),
-      date(config.updated_at),
+      savedAt(config.updated_at),
       actions(button("查看与编辑", () => edit(config)),
         button("历史", () => history(config)),
         ctx.can("tasks.execute") && button("校验与部署", () => deliver(config), { disabled: !agentsReady }),
@@ -77,7 +84,7 @@ export async function archivePage(ctx) {
         multiline: 18, required: true, spellcheck: false, readonly: !ctx.can("configs.write"),
       })),
     ];
-    const savedStatus = notice(config ? `已保存 · ${date(baseline.updated_at)}` : "", "ok");
+    const savedStatus = notice(config ? `已保存 · ${savedAt(baseline.updated_at)}` : "", "ok");
     const form = ctx.form([...fields, savedStatus], "保存配置", async (values, element) => {
       const payload = {
         ...values, engine: config ? baseline.engine : values.engine, version: baseline.version,
@@ -121,8 +128,8 @@ export async function archivePage(ctx) {
       const changed = archiveDraftDirty(draft);
       ctx.setDirty(changed);
       savedStatus.className = `a-notice${changed ? "" : " ok"}`;
-      savedStatus.textContent = changed ? `有未保存修改${baseline.updated_at ? ` · 上次保存 ${date(baseline.updated_at)}` : ""}` :
-        baseline.updated_at ? `已保存 · ${date(baseline.updated_at)}` : "";
+      savedStatus.textContent = changed ? `有未保存修改${baseline.updated_at ? ` · 上次保存 ${savedAt(baseline.updated_at)}` : ""}` :
+        baseline.updated_at ? `已保存 · ${savedAt(baseline.updated_at)}` : "";
     }
     engineInput.addEventListener("change", () => {
       draft.sources.get(activeEngine).content = form.elements.content.value;
@@ -186,20 +193,20 @@ export async function archivePage(ctx) {
     let previewRead;
     const recordsRead = readRegion(local, '配置历史', signal => local.api(`/configs/${pathID(config.id)}/revisions?limit=100&view=summary`, { signal }), records => {
       recordsView.updateRows(list(records).map(record => [
-        date(record.updated_at), record.name, record.version === config.version ? badge('当前') : muted('历史档案'),
+        savedAt(record.updated_at), record.name, record.version === config.version ? badge('当前') : muted('历史档案'),
         button('预览', () => {
           previewRead?.stop(); preview.replaceChildren(node('h3', {}, '配置预览'), code('正在读取配置正文…'));
           previewRead = readRegion(local, '配置预览', signal => local.api(`/configs/${pathID(config.id)}/revisions/${record.version}`, { signal }), selected => {
             const restore = ctx.can('configs.restore') && record.version !== config.version && button('恢复此档案', async event => {
               const control = event.currentTarget;
-              if (!await ctx.confirm(`恢复 ${date(selected.updated_at)} 的配置？本次恢复会按当前时间新增记录，原档案保留。`, '恢复配置') || !local.current()) return;
+              if (!await ctx.confirm(`恢复 ${savedAt(selected.updated_at)} 的配置？本次恢复会按当前时间新增记录，原档案保留。`, '恢复配置') || !local.current()) return;
               await ctx.mutate(control, async () => {
                 const saved = await local.api(`/configs/${pathID(config.id)}/revisions/${selected.version}/restore`, { method: 'POST', body: { expected_version: config.version } });
                 if (!local.current()) return;
                 Object.assign(config, saved); ctx.announce('配置已恢复'); box.close(); draw();
               });
             }, { tone: 'primary' });
-            preview.replaceChildren(stack(node('h3', {}, `${selected.name} · ${date(selected.updated_at)}`), sourcePreview(selected.content, selected.engine || config.engine), restore && actions(restore)));
+            preview.replaceChildren(stack(node('h3', {}, `${selected.name} · ${savedAt(selected.updated_at)}`), sourcePreview(selected.content, selected.engine || config.engine), restore && actions(restore)));
           }, { clear: () => preview.replaceChildren() });
           preview.prepend(previewRead.element); void previewRead.load();
         }),
@@ -213,7 +220,7 @@ export async function archivePage(ctx) {
       (!config.agent_id || config.agent_id === agent.id));
     const targetLabel = agent => node('span',{},nodeName(ctx, agent), agent.shared_allocation ? ' · 当前账号共享实例' : ' · 当前账号主实例');
     const form = ctx.form([
-      muted(`${config.name} · ${config.engine} · 保存于 ${date(config.updated_at)}`),
+      muted(`${config.name} · ${config.engine} · 保存于 ${savedAt(config.updated_at)}`),
       muted(`配置归属：${ctx.session?.username || "当前账号"}`),
       resourceField("目标节点与实例", "agent_id", config.agent_id || "", { required: true, options: [["", "选择节点与实例"], ...eligible.map(agent => [agent.id, targetLabel(agent)])] }),
       field("执行方式", "action", "validate", { options: [["validate", "仅校验"], ["deploy", "部署并重启"]] }),
@@ -255,7 +262,7 @@ export async function archivePage(ctx) {
   }
   function drawTemplates() {
     patch(templateResults, node("div", { className:'a-template-inventory' }, table(["名称", "内核", "保存时间", "操作"], list(templates).map(template => [
-      node('strong',{},template.name), badge(template.engine), muted('更新于 ' + date(template.updated_at)),
+      node('strong',{},template.name), badge(template.engine), muted('更新于 ' + savedAt(template.updated_at)),
       actions(button("预览", () => ctx.dialog(template.name, sourcePreview(template.content,template.engine), { wide: true })),
         ctx.can("templates.write") && ctx.can("agent-config.write") && button("应用到节点", () => {
           const eligible = list(agents).filter(agent => agent.status === "online" && agent.runtime?.[template.engine]?.installed &&
@@ -323,12 +330,20 @@ export async function archivePage(ctx) {
   const templatesOnly = location.hash.split('?')[0] === '#templates' && ctx.can('templates.read');
   ctx.pageActions(...(!templatesOnly && ctx.can("configs.write") ? [button("新建配置", () => edit(), { tone: "primary" })] : []));
   let configsReady = false, templatesReady = false;
-  const configRead = readRegion(ctx, '配置档案', signal => ctx.api('/configs', { signal }), value => { items = list(value); updateNodeOptions(); configsReady = true; draw(); }, { view: results, clear: () => { items = []; updateNodeOptions(); draw(); } });
+  const configRead = readRegion(ctx, '配置档案', signal => ctx.api('/configs', { signal }), value => { items = list(value); configsReady = true; updateNodeOptions(); draw(); }, { view: results, clear: () => { configsReady = false; items = []; updateNodeOptions(); draw(); } });
   const templateRead = readRegion(ctx, '配置模板', signal => ctx.api('/templates', { signal }), value => { templates = list(value); templatesReady = true; drawTemplates(); }, { view: templateResults, clear: () => { templates = []; drawTemplates(); } });
   const agentRead = readRegion(ctx, '节点选项', () => readOrderedNodes(ctx.api), value => {
     agents = list(value); agentsReady = true; updateNodeOptions(); if (configsReady) draw(); if (templatesReady) drawTemplates();
   }, { clear: () => { agents = []; agentsReady = false; updateNodeOptions(); if (configsReady) draw(); if (templatesReady) drawTemplates(); } });
-  if (!templatesOnly) void configRead.load();
+  if (!templatesOnly) {
+    const filters = bindPreferenceFields(ctx, 'archive-config', [search,nodeFilter], {restore:() => { updateNodeOptions(); if (configsReady) draw(); }});
+    void filters.ready.then(() => {
+      if (!ctx.current() || engineTouched) return;
+      const remembered = ctx.preferences?.get('archive-config').engine;
+      if (engines.includes(remembered)) { activeEngine = remembered; if (configsReady) draw(); }
+    });
+    void configRead.load();
+  }
   if (ctx.can('templates.read')) void templateRead.load();
   if (ctx.can('agents.read')) void agentRead.load();
   ctx.onRefresh(() => Promise.all([!templatesOnly && configRead.load(), ctx.can('templates.read') && templateRead.load(), ctx.can('agents.read') && agentRead.load()]));

@@ -3,6 +3,26 @@ import { anchoredPopover } from './action-menu.js';
 
 let sequence = 0;
 
+function resourceName(option) {
+  return option?.querySelector('.a-probe-name strong')?.textContent.trim() || '';
+}
+function duplicateNames(select) {
+  const seen = new Set(), duplicates = new Set();
+  for (const option of select.options) {
+    const name = resourceName(option);
+    if (option.hidden || !name || !option.value) continue;
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  return duplicates;
+}
+function optionLabel(option, qualified) {
+  if (!option) return ['—'];
+  const parts = [...option.childNodes].map(child => child.cloneNode(true));
+  if (qualified) parts.push(node('small',{className:'a-resource-id'}, ' · ' + option.value));
+  return parts;
+}
+
 // Keep the successful form control for FormData, validation, preferences and async option loads.
 export function resourceField(label, name, value, {searchLabel = '搜索节点', ...attrs}) {
   const wrapper = field(label, name, value, attrs);
@@ -27,9 +47,10 @@ export function resourceField(label, name, value, {searchLabel = '搜索节点',
       else trigger.removeAttribute(attribute);
     }
     const option = select.selectedOptions[0];
-    const signature = option?.innerHTML || '';
+    const qualified = Boolean(resourceName(option)) && duplicateNames(select).has(resourceName(option));
+    const signature = JSON.stringify([option?.innerHTML,qualified && option.value]);
     if (signature !== rendered) {
-      current.replaceChildren(...(option ? [...option.childNodes].map(child => child.cloneNode(true)) : ['—']));
+      current.replaceChildren(...optionLabel(option,qualified));
       rendered = signature;
     }
   }
@@ -48,6 +69,12 @@ export function resourceField(label, name, value, {searchLabel = '搜索节点',
 
 export function bindResourcePickers(signal) {
   let open;
+  // Cloning an option for a picker does not copy the original flag's error listener.
+  document.addEventListener('error',event => {
+    if (document.body.dataset.page === 'node-settings') return;
+    const flag = event.target.parentElement;
+    if (event.target.tagName === 'IMG' && flag?.matches('.a-probe-flag[data-region-code]')) flag.replaceChildren(flag.dataset.regionCode);
+  }, {capture:true,signal});
   document.addEventListener('reset',event => queueMicrotask(() => {
     for (const select of event.target.querySelectorAll('.a-field select[hidden]')) select.dispatchEvent(new Event('resource-reset'));
   }),{signal});
@@ -81,12 +108,13 @@ export function bindResourcePickers(signal) {
     function render() {
       const query = search.value.trim().toLocaleLowerCase();
       visible = [...select.options].filter(o => !o.hidden && (o.textContent+' '+o.value+' '+(o.querySelector('[data-region-code]')?.dataset.regionCode || '')).toLocaleLowerCase().includes(query));
+      const duplicates = select.hidden ? duplicateNames(select) : new Set();
       active = -1;
       list.replaceChildren(...visible.map((option,i) => {
         const name = option.querySelector('.a-probe-name');
         const status = option.dataset.status || name?.dataset.status || "unknown";
         return node('div', {role:'option',id:id+'-'+i,'aria-selected':String(option.selected), 'aria-disabled':String(option.matches(':disabled'))},
-          node('span',{className:'a-picker-label'}, [...option.childNodes].map(child => child.cloneNode(true))),
+          node('span',{className:'a-picker-label'}, optionLabel(option,duplicates.has(resourceName(option)))),
           name && node('span',{className:'a-picker-status','data-status':status,role:'img','aria-label':status==='online'?'在线':status==='offline'?'离线':'状态未知'}),
           option.selected && icon('check'));
       }));

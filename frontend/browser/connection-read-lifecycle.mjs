@@ -10,6 +10,7 @@ export async function testConnectionReadLifecycle() {
   let revision = 1;
   const base = { agent_id: 'alpha', agent_name: '<script>Alpha</script>', engine: 'xray', client_ip: '8.8.8.8', first_seen: '2026-09-21T08:00:00Z', last_seen: '2026-09-21T09:00:00Z', endpoints: [{ local_port: 8443 }, { local_port: 443 }, { local_port: 8443 }], location: { country_code: 'CN', province: '广东' } };
   let records = [{ ...base, id: 1 }, { ...base, id: 2, agent_id: 'bravo', agent_name: 'Bravo', engine: 'sing-box', client_ip: '1.1.1.1' }];
+  let removedTarget = '', directoryFailure = false;
   let failure = 0, historyGate, locationGate, geography = 'complete';
   const calls = [];
   const reply = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
@@ -25,6 +26,8 @@ export async function testConnectionReadLifecycle() {
     const snapshot = structuredClone(records).filter(row => (!params.get('agent_id') || row.agent_id === params.get('agent_id')) && (!params.get('engine') || row.engine === params.get('engine')) && (!params.get('client_ip') || row.client_ip === params.get('client_ip')));
     const gate = locationOnly ? locationGate : historyGate;
     if (gate) await gate.promise; // Ignore abort deliberately; view ownership must reject late responses.
+    if (removedTarget && params.get('agent_id')===removedTarget) return reply({error:'节点已失效'},404);
+    if (directoryFailure && !params.get('agent_id') && params.get('limit')==='1') return reply({error:'授权列表读取失败'},503);
     if (!locationOnly && failure) return reply({ error: failure === 403 ? '连接查看权限已撤销' : '连接查询暂不可用' }, failure);
     const response = { country_codes: geography === 'unknown' ? [] : ['CN'], records: snapshot.map(row => ({ ...row, ...(locationOnly && geography === "unknown" ? { location_retry_at: new Date(Date.now()+300_000).toISOString() } : {}), location: locationOnly ? geography === 'unknown' ? {} : { country_code: 'CN', province: '江苏' } : geography === 'unknown' ? {} : geography === 'country' ? { country_code: 'CN' } : row.location })), ips: snapshot.length, flows: 10, timeline: [], sources: [...new Set(snapshot.map(row => row.agent_id))].map(agent_id => ({ agent_id, agent_name: agent_id, status: 'ok', updated_at: base.last_seen })), next_cursor: params.has('cursor') ? '' : 'page-2', page_cursor: params.get('cursor') || 'page-1', cache_scope: session.user_id, sync_token: String(revision) };
     if (params.get('sync_token') === String(revision) && !locationOnly) { response.delta = true; response.record_keys = response.records.map(row => JSON.stringify([row.agent_id,row.engine,row.client_ip])); response.records = []; }
@@ -130,6 +133,15 @@ export async function testConnectionReadLifecycle() {
     restoredGate.resolve(); historyGate = null; await waitFor(ready, 'restored target did not settle');
     clockOffset = 0; change('period', 'day'); await waitFor(ready, 'restored day cache did not settle');
     change('agent_id', ''); await waitFor(() => ready() && rows().length === 2, 'restored all-node cache did not settle');
+    removedTarget = 'alpha';
+    records = records.filter(r => r.agent_id !== removedTarget);
+    directoryFailure = true;
+    change('agent_id',removedTarget);
+    await waitFor(()=>main().textContent.includes('授权列表读取失败'),'directory failure lost its diagnostic');
+    assert.equal(form().elements.agent_id.value,removedTarget,'directory failure cleared the saved target');
+    directoryFailure = false;
+    refresh();
+    await waitFor(()=>ready() && form().elements.agent_id.value==='' && rows().length===1,'confirmed revocation did not clear just the missing node');
   } finally { window.dispatchEvent(new Event('pagehide')); globalThis.fetch = nativeFetch; Date.now = nativeNow; }
 }
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }

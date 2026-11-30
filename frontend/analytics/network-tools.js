@@ -54,7 +54,8 @@ const providers = [
 
 export function networkToolsPage(ctx) {
   let renderManagementOrder = () => {};
-  let shownRecord, direction = "forward", showParameters = false;
+  let restoringTool = false, toolTouched = false, advancedTouched = false, maskTouched = false, maskExport = true;
+  const recordViews = new Map(), touchedRecordFields = new Set();
   const ordering = createNodeOrderSync(ctx.api, accountStorage, ctx.current, false);
   const orderRead = readRegion(ctx, "节点排序", () => ordering.load(), () => { renderNodes(); renderManagementOrder(); });
   let regionAgents = [], regionError = "", readingRegions = false, readingNodes = false;
@@ -78,14 +79,21 @@ export function networkToolsPage(ctx) {
     readingPinned = false;
   const controls = new Map(), recordChoices = new Map();
   let recordOptions = "", pinnedOpened = false;
+  function saveRecordField(kind, tool, id) {
+    const key = kind + "_" + tool;
+    touchedRecordFields.add(key);
+    if (kind === "record") {
+      if (id) recordChoices.set(tool,id); else recordChoices.delete(tool);
+    } else recordViews.set(key,id);
+    ctx.preferences?.patch("network-tools", {[key]:id});
+  }
   const recordPicker = field("测量记录", "measurement", "", { options: [] }),
     recordSelect = recordPicker.querySelector("select");
   recordSelect.dataset.searchLabel = "搜索测量记录";
   recordSelect.addEventListener("change", () => {
     const content = recordSelect.querySelector("selectedcontent");
     if (content) delete content.dataset.recordLabel;
-    if (recordSelect.selectedIndex === 0) recordChoices.delete(value("tool"));
-    else recordChoices.set(value("tool"), recordSelect.value);
+    saveRecordField("record", value("tool"), recordSelect.selectedIndex === 0 ? "" : recordSelect.value);
     snapshot = undefined;
     renderSnapshot();
   });
@@ -190,7 +198,11 @@ export function networkToolsPage(ctx) {
   const endpoint = (label, ...fields) => node("div", {className:"a-tools-endpoint"},
     node("h3", {}, label), node("div", {className:"a-tools-addresses"}, fields));
   const extra = node("div", {className:"a-tools-extra",id:"diagnostic-extra",hidden:true}, interval, timeout, size);
-  const advanced = button("高级参数", () => setAdvanced(extra.hidden), {"aria-expanded":"false","aria-controls":extra.id});
+  const advanced = button("高级参数", () => {
+    advancedTouched = true;
+    setAdvanced(extra.hidden);
+    ctx.preferences?.patch("network-tools", {advanced:advanced.getAttribute("aria-expanded") === "true"});
+  }, {"aria-expanded":"false","aria-controls":extra.id});
   function setAdvanced(open) {
     extra.hidden = !open;
     advanced.setAttribute("aria-expanded", String(open));
@@ -206,6 +218,12 @@ export function networkToolsPage(ctx) {
   const resultTitle = node("h2", {}, "测量记录");
   const resultCard = node("section", {className:"nm-list a-tools-results","aria-label":"测量记录"},
     node("header", {className:"a-tools-result-head"}, resultTitle, recordPicker, recordState, recordActions), results);
+  recordActions.addEventListener("change", event => {
+    if (event.target.name === "export-sensitive") {
+      maskTouched = true; maskExport = event.target.checked;
+      ctx.preferences?.patch("network-tools", {mask_export:maskExport});
+    }
+  });
   recordPicker.hidden = true;
   function value(name) {
     return controls.get(name).value;
@@ -401,6 +419,7 @@ export function networkToolsPage(ctx) {
   }
   controls.get("tool").addEventListener("change", () => {
     const t = value("tool");
+    if (!restoringTool && !requestedID) { toolTouched = true; ctx.preferences?.patch("network-tools", {tool:t}); }
     options(
       controls.get("protocol"),
       (t === "ping"
@@ -548,7 +567,7 @@ export function networkToolsPage(ctx) {
         body: pending.body,
       });
       pending = null;
-      recordChoices.delete(body.parameters.tool);
+      saveRecordField("record",body.parameters.tool,"");
       await loadResults();
     } catch (e) {
       if (ctx.current()) {
@@ -562,11 +581,6 @@ export function networkToolsPage(ctx) {
   }
   function render(d) {
     resultTitle.hidden = Boolean(d);
-    if (d?.id !== shownRecord) {
-      shownRecord = d?.id;
-      direction = "forward";
-      showParameters = false;
-    }
     if (!d) {
       recordState.replaceChildren();
       recordActions.replaceChildren();
@@ -574,6 +588,8 @@ export function networkToolsPage(ctx) {
       return;
     }
     const req = d.request, params = req.parameters, tool = params.tool;
+    const direction = recordViews.get("reverse_"+tool) === d.id ? "reverse" : "forward";
+    const showParameters = recordViews.get("parameters_"+tool) === d.id;
     const measurements = Object.values(d.results || {}).filter(r => !r.id.endsWith("-server"));
     const server = d.results?.[d.id + "-server"];
     patch(recordState, actions(
@@ -583,7 +599,7 @@ export function networkToolsPage(ctx) {
         terminal(d.state) || d.state === "cleanup_pending" ? "等待确认资源回收" : "服务端准备中", server.cleaned ? "ok" : "")));
     const directions = req.bidirectional && node("div", {className:"a-view-control",role:"group","aria-label":"测量方向"},
       [["forward","去程"],["reverse","回程"]].map(([key,label]) => button(label, () => {
-        direction = key;
+        saveRecordField("reverse",tool,key === "reverse" ? d.id : "");
         render(d);
       }, {"aria-pressed":String(direction === key)})));
     const stop = !terminal(d.state) && button("停止测试", async () => {
@@ -598,13 +614,13 @@ export function networkToolsPage(ctx) {
       try {
         await ctx.api(`/tasks/${encodeURIComponent(d.id)}/retry`, {method:"POST",body:{}});
         feedback.textContent = "";
-        recordChoices.delete(tool);
+        saveRecordField("record",tool,"");
         await Promise.allSettled([loadNodes(), loadResults()]);
       } catch (e) { feedback.textContent = networkDiagnosticError(e); }
       finally { if (control.isConnected) control.disabled = false; }
     }, {disabled:!ctx.can("tasks.execute")});
     patch(recordActions, actions(directions,
-      field("隐藏敏感信息", "export-sensitive", true, {type:"checkbox",role:"switch",title:"导出时隐藏节点名称、IP、主机名及诊断原文"}),
+      field("隐藏敏感信息", "export-sensitive", maskExport, {type:"checkbox",role:"switch",title:"导出时隐藏节点名称、IP、主机名及诊断原文"}),
       button("导出图片", async event => {
         const control = event.currentTarget;
         if (exportingImages.has(d.id)) return;
@@ -615,7 +631,7 @@ export function networkToolsPage(ctx) {
         } catch (e) { feedback.textContent = networkDiagnosticError(e); }
         finally { exportingImages.delete(d.id); if (control.isConnected) control.disabled = false; }
       }, {disabled:exportingImages.has(d.id)}),
-      button("参数", () => { showParameters = !showParameters; render(d); },
+      button("参数", () => { saveRecordField("parameters",tool,showParameters ? "" : d.id); render(d); },
         {"aria-expanded":String(showParameters),"aria-controls":"diagnostic-params"}),
       stop, retry));
     const reversing = direction === "reverse" && req.bidirectional;
@@ -698,7 +714,7 @@ export function networkToolsPage(ctx) {
       .filter(item => item.request.parameters.tool === t)
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
     const choice = recordChoices.get(t), selected = data.find(item => item.id === choice) || data[0];
-    if (choice && !data.some(item => item.id === choice)) recordChoices.delete(t);
+    if (historyTool === t && !historyError && choice && !data.some(item => item.id === choice)) saveRecordField("record",t,"");
     const regions = item => [regionOf(item.request.node1.agent_id), regionOf(item.request.node2.agent_id)];
     const signature = JSON.stringify([t, data.map(item => [item.id, item.created_at, item.request, regions(item)])]);
     if (signature !== recordOptions) {
@@ -763,6 +779,34 @@ export function networkToolsPage(ctx) {
   }
   const refresh = () =>
     Promise.allSettled([loadNodes(), orderRead.load(), loadRegions(), loadResults(), loadPinned()]);
+  void ctx.preferences?.ready().then(() => {
+    if (!ctx.current()) return;
+    const saved = ctx.preferences.get("network-tools");
+    if (!advancedTouched && typeof saved.advanced === "boolean") setAdvanced(saved.advanced);
+    if (!maskTouched && typeof saved.mask_export === "boolean") {
+      maskExport = saved.mask_export;
+      const check = recordActions.querySelector('[name="export-sensitive"]');
+      if (check) check.checked = maskExport;
+    }
+    const selector = controls.get("tool");
+    for (const {value:tool} of selector.options) {
+      for (const kind of ["record","reverse","parameters"]) {
+        const key = kind+"_"+tool;
+        if (!saved[key] || touchedRecordFields.has(key)) continue;
+        if (kind === "record") {
+          if (!requestedID) recordChoices.set(tool,saved[key]);
+        } else recordViews.set(key,saved[key]);
+      }
+    }
+    snapshot = undefined;
+    renderSnapshot();
+    if (!requestedID && !toolTouched && saved.tool !== selector.value && [...selector.options].some(o => o.value === saved.tool)) {
+      restoringTool = true;
+      selector.value = saved.tool;
+      selector.dispatchEvent(new Event("change",{bubbles:true}));
+      restoringTool = false;
+    }
+  });
   ctx.onRefresh(refresh);
   void refresh();
   poll(ctx, loadResults, 2000);

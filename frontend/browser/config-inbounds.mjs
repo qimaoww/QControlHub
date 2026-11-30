@@ -151,6 +151,8 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
     await api(page,identity,'PUT',base,{...config,content});
     await load();
   };
+  await click('配置对象','document.querySelector(".a-main")');
+  await until("document.querySelector('[aria-label=配置视图] button:first-child').getAttribute('aria-pressed')==='true'");
   const [a,b,c] = afterDoc.inbounds;
   for (const [inbounds,labels] of [
     [[b,a,c],'http/VMess/端口转发'],
