@@ -11,10 +11,21 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
   const clean = value => {
     let result = String(value);
     if (hideSensitive) for (const ep of [req.node1,req.node2]) {
-      for (const secret of [ep.name,ep.address,ep.agent_id,ep.instance_id].filter(Boolean)) result=result.split(secret).join("已隐藏");
+      for (const secret of [ep.address,ep.agent_id,ep.instance_id].filter(Boolean)) result=result.split(secret).join("已隐藏");
     }
     return result;
   };
+  const addresses = [req.node1.address, req.node2.address].filter(Boolean);
+  function endpointLines(ep, fallback) {
+    if (!hideSensitive) return [...new Set([ep.name, ep.address].filter(Boolean))];
+    if (!ep.agent_id || !ep.name || addresses.includes(ep.name)) return [fallback];
+    return [addresses.reduce((name, address) => name.replaceAll(address, "已隐藏"), ep.name)];
+  }
+  function endpoints(reverse) {
+    const first = endpointLines(req.node1, "节点1");
+    const second = endpointLines(req.node2, req.target_mode === "ip" || !req.node2.agent_id ? "自定义 IP" : "节点2");
+    return {type:"endpoints", items:[["来源", reverse ? second : first], ["目标", reverse ? first : second]]};
+  }
   const blocks = [];
   blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:state(session.state),time:new Date(session.created_at).toLocaleString("zh-CN"),private:hideSensitive});
   const parameters = p.tool === "iperf3"
@@ -26,13 +37,8 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
   const measurements=Object.values(session.results || {}).filter(r=>!r.id.endsWith("-server"));
   for (const r of measurements) {
     const reverse=r.id.endsWith("-reverse");
-    const from=reverse?req.node2:req.node1,to=reverse?req.node1:req.node2;
-    const endpoint=(ep,label)=>hideSensitive?[label]:[...new Set([ep.name,ep.address].filter(Boolean))];
     blocks.push({type:"direction",title:reverse?"回程":"去程",status:r.stage==="installing"?"正在安装诊断工具":state(r.state)});
-    blocks.push({type:"endpoints",items:[
-      ["来源",endpoint(from,reverse?"节点2":"节点1")],
-      ["目标",endpoint(to,reverse?"节点1":req.target_mode==="ip"?"自定义 IP":"节点2")],
-    ]});
+    blocks.push(endpoints(reverse));
     const host=rendered.querySelector(`[data-measurement-result="${CSS.escape(r.id)}"] [data-export-output]`);
     // Read all DOM data and semantic colors before any asynchronous font work.
     // Refreshing the measurement cannot alter this fixed export snapshot.
@@ -58,7 +64,7 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
     }
     if(!tables.length && !metrics.length) blocks.push({type:"note",parts:[{text:r.stage==="installing"?"正在安装诊断工具":r.state==="running"?"等待探测结果":"尚无结果",color:theme["soft-ink"]}]});
   }
-  if(!measurements.length) blocks.push({type:"note",parts:[{text:session.state==="preparing"?"等待 Agent 执行":"尚无结果",color:theme["soft-ink"]}]});
+  if(!measurements.length) blocks.push(endpoints(false), {type:"note",parts:[{text:session.state==="preparing"?"等待 Agent 执行":"尚无结果",color:theme["soft-ink"]}]});
   if(p.tool==="iperf3" && req.target_mode!=="ip") {
     const server=session.results?.[session.id+"-server"];
     if(server) blocks.push({type:"note",parts:[{text:server.cleaned?"服务端已回收":["succeeded","failed","canceled","cleanup_pending","stopping"].includes(session.state)?"服务端回收尚未确认":server.state==="ready"?"服务端已就绪":"服务端准备中",color:theme["soft-ink"]}]});

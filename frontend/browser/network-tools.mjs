@@ -1,11 +1,31 @@
 import { networkToolsPage } from '../analytics/network-tools.js';
+import { downloadMeasurementImage } from '../analytics/network-tools-export.js';
+import { bindResourcePickers } from '../analytics/resource-picker.js';
 import { node, button } from '../analytics/ui.js';
 import { assert, waitFor } from './assertions.mjs';
+
+// Inspect the text actually drawn into the PNG, including off-screen return paths.
+async function exportText(record, root, masked) {
+  const prototype = CanvasRenderingContext2D.prototype;
+  const original = prototype.fillText;
+  const lines = [];
+  prototype.fillText = function (value, ...args) {
+    lines.push(value);
+    return original.call(this, value, ...args);
+  };
+  try {
+    await downloadMeasurementImage(record, root, masked, () => false);
+    return lines;
+  } finally {
+    prototype.fillText = original;
+  }
+}
 
 // Exercise the production form in the existing real-browser region matrix.
 export async function testDiagnosticNodeFlags(preview = false) {
   window.dispatchEvent(new Event('pagehide'));
   const controller = new AbortController();
+  bindResourcePickers(controller.signal);
   let active = true, refresh, releaseRegions, releaseOrder;
   let order = ["unavailable-host", "host-b", "host-a"], orderFailure = false;
   let orderGate = new Promise(resolve => { releaseOrder = resolve; });
@@ -53,8 +73,11 @@ export async function testDiagnosticNodeFlags(preview = false) {
     throw new Error(`unexpected diagnostic request: ${path}`);
   }};
   const host = node('main',{className:'a-main'},networkToolsPage(ctx));
+  document.body.classList.add('analytics');
+  document.body.dataset.page = 'network-tools';
   document.body.replaceChildren(host);
   const control = name => document.querySelector(`[name=${name}]`);
+  const selectedLabel = name => control(name).nextElementSibling.querySelector('.a-resource-current');
   const choose = (name,value) => {const input=control(name);input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}));};
   const key = n => `${n.agent_id}/${n.instance_id}`;
   const trigger = i => control('node'+i).closest('.a-field').querySelector('.a-resource-trigger');
@@ -101,11 +124,11 @@ export async function testDiagnosticNodeFlags(preview = false) {
     const latest = control('measurement').options[0].textContent;
     for (const text of ['历史来源节点','历史目标节点','↔','ICMP']) assert.ok(latest.includes(text),`记录缺少 ${text}`);
     assert.equal(control('measurement').options[0].querySelectorAll('.a-probe-name').length,2,'记录未分行');
-    for (const root of [control('measurement').options[0],control('measurement').querySelector('selectedcontent')]) {
+    for (const root of [control('measurement').options[0],selectedLabel('measurement')]) {
       assert.ok(root.querySelector('[data-region-code="HK"]') && root.querySelector('[data-region-code="TW"]'),'记录两端旗帜缺失');
     }
     assert.ok(!latest.includes('最新') && !latest.includes('共享实例'),'记录保留冗余标签');
-    const path = control('measurement').querySelector('selectedcontent [data-record-endpoints]');
+    const path = selectedLabel('measurement').querySelector('[data-record-endpoints]');
     assert.equal(path.children[1].textContent,'↔','历史选择器丢失方向');
     assert.ok(resultEndpoint(0).textContent.includes('2001:db8::1') && resultEndpoint(1).textContent.includes('2001:db8::2'),'方向摘要没有显示两端地址');
     const reverse = host.querySelector('[aria-label="测量方向"] button:last-child');
@@ -116,6 +139,11 @@ export async function testDiagnosticNodeFlags(preview = false) {
     choose('measurement','record-1');
     assert.ok(host.querySelector('[data-refresh-key="record-1"]'),'选择记录与结果不一致');
     assert.equal(control('measurement').options[1].textContent.split('192.0.2.99').length,2,'自定义目标地址重复');
+    if (!preview) {
+      const masked = await exportText(records[1], host, true);
+      assert.ok(masked.includes('历史来源节点') && masked.includes('自定义 IP'));
+      assert.ok(!masked.join('').includes('192.0.2.99'), '自定义 IP 被误作节点名导出');
+    }
     assert.ok(!calls.some(path=>path.includes('/region')),'诊断身份触发错误地区请求');
     const option = control('node1').querySelector(`option[value="${key(nodes[0])}"]`);
     trigger(1).focus();
@@ -126,7 +154,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(document.activeElement,trigger(1),'地区刷新丢失焦点');
     assert.equal(control('address1').value,address,'刷新重置参数');
     assert.equal(control('measurement').value,'record-1','刷新重置历史记录选择');
-    assert.ok(control('measurement').querySelector('selectedcontent [data-region-code="US"]'),'地区刷新未更新已选记录旗帜');
+    assert.ok(selectedLabel('measurement').querySelector('[data-region-code="US"]'),'地区刷新未更新已选记录旗帜');
     assert.ok(host.querySelector('[data-measurement-result="record-1"] .a-tools-endpoints [data-region-code="US"]'),'地区刷新未更新已显示回执');
     order = ['host-a','host-b'];await refresh();
     assert.equal(control('node1').options[1].value,key(nodes[0]),'节点数据未变时未刷新保存顺序');
@@ -142,7 +170,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     orderFailure=false;order=['host-b','host-a'];await refresh();
     assert.equal(control('node1').options[1].value,key(nodes[1]),'排序读取失败后未恢复');
     choose('measurement','record-0');
-    for (const [mode,cols] of [['traceroute',6],['mtr',11],['iperf3',6],['ping',4]]) {
+    for (const [mode,cols] of [['traceroute',6],['mtr',11],['iperf3',4],['ping',4]]) {
       host.querySelector(`[aria-label="诊断工具"] [data-choice="${mode}"]`).click();
       const view = await waitFor(()=>host.querySelector(`.a-tools-measurement:not([hidden]) [data-tool="${mode}"]`),mode+' 结果未显示');
       assert.equal(view.querySelector('table').tHead.rows[0].cells.length,cols);
@@ -160,19 +188,61 @@ export async function testDiagnosticNodeFlags(preview = false) {
         for (const [kind,color] of [['hop','rgb(138, 90, 0)'],['ip','rgb(168, 37, 112)'],['geo','rgb(36, 93, 168)'],['latency','rgb(8, 124, 124)']]) {
           assert.equal(getComputedStyle(view.querySelector('.a-trace-'+kind)).color,color);
         }
-      } else assert.equal(view.querySelectorAll('.nm-stat').length,4);
+      } else {
+        assert.equal(view.querySelectorAll('.nm-stat').length,4);
+        const left = el => el.getBoundingClientRect().left;
+        assert.ok(Math.abs(left(view.querySelector('.a-tools-metric-value')) - left(view.parentElement.querySelector('.a-tools-route dt'))) <= 1, '首个指标与端点摘要未对齐');
+        if (mode === 'iperf3') assert.ok(!view.querySelector('th[data-column="抖动（ms）"]'), 'TCP 数据含空的 UDP 专属列');
+      }
+      if (!preview) {
+        const record = records.find(item => item.id === control('measurement').value);
+        const masked = await exportText(record, host, true);
+        const from = record.request.node1, to = record.request.node2;
+        for (const name of [from.name, to.name]) assert.equal(masked.filter(line => line === name).length, record.request.bidirectional ? 2 : 1);
+        for (const privateValue of [from.address, to.address, ipv6, hostname, '59.43.0.1', 'diagnostic output']) {
+          assert.ok(!masked.join('').includes(privateValue), mode + ' 脱敏图片含诊断地址或原文');
+        }
+        const original = await exportText(record, host, false);
+        for (const ep of [from, to]) assert.ok(original.includes(ep.name) && original.includes(ep.address), mode + ' 完整导出缺少节点或地址');
+      }
       assert.equal(host.querySelectorAll('[aria-label="诊断协议"] button').length,mode==='iperf3'?2:mode==='ping'?1:3);
     }
     if (preview) {
       host.dataset.diagnosticReady = "";
       return;
     }
+    const iperf = records.find(record => record.id === 'iperf3');
+    iperf.request.parameters.protocol = 'udp';
+    const udp = { ...sample, jitter_ms:0.034, lost_percent:0 };
+    iperf.results.iperf3.output = {intervals:[{sum:udp}],end:{sum:udp}};
+    host.querySelector('[aria-label="诊断工具"] [data-choice=iperf3]').click();
+    const udpTable = await waitFor(()=>host.querySelector('[aria-label="iperf3 每秒统计"] td[data-column="抖动（ms）"]')?.closest('table'),'UDP 抖动列未显示');
+    assert.equal(udpTable.querySelector('[data-column="丢包"]:is(td)').textContent,'0%');
+    assert.ok(!udpTable.querySelector('[data-column="重传"]'),'UDP 数据含空的 TCP 专属列');
+    host.querySelector('[aria-label="诊断工具"] [data-choice=ping]').click();
+    await waitFor(()=>resultEndpoint(0),'未恢复 Ping 记录');
     records[0].request.node1.name += '超长节点名称'.repeat(12);
     records[0].request.node1.address = '2001:db8:1234:5678:abcd:ef01:2345:6789';
     await refresh();
-    const selectedRecord = control('measurement').querySelector('selectedcontent');
+    const selectedRecord = selectedLabel('measurement');
     assert.ok(resultEndpoint(0).textContent.includes(records[0].request.node1.address),'记录截断 IPv6 数据');
     assert.ok(selectedRecord.scrollWidth<=selectedRecord.clientWidth+1,'长记录信息超出分组');
+    const recordTrigger = control('measurement').nextElementSibling;
+    recordTrigger.click();
+    const picker = await waitFor(()=>document.querySelector('.a-resource-picker[data-resource-kind=measurement]:popover-open'),'历史记录下拉未打开');
+    const selectedRow = picker.querySelector('[aria-selected=true]');
+    assert.ok(selectedRow.querySelector('.a-icon') && !picker.querySelector('.a-picker-status,.a-resource-id'),'历史记录不应显示节点在线状态或节点标识');
+    for (const row of picker.querySelectorAll('[role=option]')) {
+      const label = row.querySelector('.a-tools-record'), meta = label.querySelector('small');
+      assert.ok(meta.getBoundingClientRect().top >= label.firstElementChild.getBoundingClientRect().bottom - 1,'协议时间与端点挤在同一行');
+      assert.ok(row.scrollWidth <= row.clientWidth + 1,'长端点溢出记录选项');
+    }
+    const search = picker.querySelector('input');
+    search.value = '192.0.2.99';search.dispatchEvent(new Event('input'));
+    assert.equal(picker.querySelectorAll('[role=option]').length,1,'未按目标地址筛选历史');
+    search.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    assert.equal(control('measurement').value,'record-1','键盘选择记录未更新');
+    choose('measurement','record-0');
     selectedRecord.querySelector('img').dispatchEvent(new Event('error'));
     assert.ok(selectedRecord.textContent.includes('US') && selectedRecord.textContent.includes('历史来源节点'),'记录旗帜失败未回退');
     host.querySelector('[aria-label="交换两端"]').click();
@@ -180,7 +250,13 @@ export async function testDiagnosticNodeFlags(preview = false) {
     choose('target_mode','ip');
     assert.ok(host.querySelector('[aria-label="交换两端"]').hidden && !control('target_ip').closest('.a-field').hidden,'自定义目标仍显示交换或隐藏输入');
     choose('address1',nodes[1].capabilities.addresses[1]);
-    assert.equal(control('address1').querySelector('selectedcontent code').textContent,nodes[1].capabilities.addresses[1],'IPv6 地址未完整显示');
+    assert.equal(selectedLabel('address1').querySelector('code').textContent,nodes[1].capabilities.addresses[1],'IPv6 地址未完整显示');
+    control('address1').nextElementSibling.click();
+    const addressMenu = await waitFor(()=>document.querySelector('.a-resource-picker[data-resource-kind=address]:popover-open'),'地址下拉未打开');
+    const ipOption = addressMenu.querySelector('[aria-selected=true] code');
+    assert.equal(ipOption.textContent,nodes[1].capabilities.addresses[1]);
+    assert.ok(ipOption.getBoundingClientRect().right<=addressMenu.getBoundingClientRect().right,'完整 IPv6 超出地址选项');
+    addressMenu.hidePopover();
     choose('target_mode','');
     assert.equal(code(2),'US','切换目标类型丢失旗帜');
     const image = control('node1').querySelector('option[value="host-b/share-1"] img');

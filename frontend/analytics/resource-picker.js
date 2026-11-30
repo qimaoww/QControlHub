@@ -4,6 +4,7 @@ import { anchoredPopover } from './action-menu.js';
 let sequence = 0;
 
 function resourceName(option) {
+  if (option?.closest('select')?.dataset.resourceKind) return '';
   return option?.querySelector('.a-probe-name strong')?.textContent.trim() || '';
 }
 function duplicateNames(select) {
@@ -94,7 +95,7 @@ export function bindResourcePickers(signal) {
     const search = node('input', {type:'search', placeholder:searchLabel, 'aria-label':searchLabel, role:'combobox',
       autocomplete:'off', 'aria-controls':id, 'aria-expanded':'true', 'aria-autocomplete':'list'});
     const list = node('div', {className:'a-picker-options', role:'listbox', id, 'aria-label':select.closest('.a-field')?.querySelector('label')?.textContent || '节点'});
-    const panel = node('div', {className:'a-resource-picker'}, search, list);
+    const panel = node('div', {className:'a-resource-picker', 'data-resource-kind':select.dataset.resourceKind}, search, list);
     let visible = [], active = -1;
     function highlight(index) {
       if (active >= 0) list.children[active]?.removeAttribute('data-active');
@@ -111,7 +112,7 @@ export function bindResourcePickers(signal) {
       const duplicates = select.hidden ? duplicateNames(select) : new Set();
       active = -1;
       list.replaceChildren(...visible.map((option,i) => {
-        const name = option.querySelector('.a-probe-name');
+        const name = select.dataset.resourceKind ? null : option.querySelector('.a-probe-name');
         const status = option.dataset.status || name?.dataset.status || "unknown";
         return node('div', {role:'option',id:id+'-'+i,'aria-selected':String(option.selected), 'aria-disabled':String(option.matches(':disabled'))},
           node('span',{className:'a-picker-label'}, optionLabel(option,duplicates.has(resourceName(option)))),

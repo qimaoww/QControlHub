@@ -87,12 +87,11 @@ export function networkToolsPage(ctx) {
     } else recordViews.set(key,id);
     ctx.preferences?.patch("network-tools", {[key]:id});
   }
-  const recordPicker = field("测量记录", "measurement", "", { options: [] }),
+  const recordPicker = resourceField("测量记录", "measurement", "", {
+    options: [], searchLabel: "搜索测量记录", "data-resource-kind": "measurement",
+  }),
     recordSelect = recordPicker.querySelector("select");
-  recordSelect.dataset.searchLabel = "搜索测量记录";
   recordSelect.addEventListener("change", () => {
-    const content = recordSelect.querySelector("selectedcontent");
-    if (content) delete content.dataset.recordLabel;
     saveRecordField("record", value("tool"), recordSelect.selectedIndex === 0 ? "" : recordSelect.value);
     snapshot = undefined;
     renderSnapshot();
@@ -114,10 +113,11 @@ export function networkToolsPage(ctx) {
   const protocol = f("协议", "protocol", "icmp", {
     options: [["icmp", "ICMP"]],
   });
-  const n1 = f("来源节点", "node1", "", { options: [["", "请选择"]] }, resourceField),
-    n2 = f("目标节点", "node2", "", { options: [["", "请选择"]] }, resourceField);
-  const a1 = f("来源地址", "address1", "", { options: [["", "请选择"]] }),
-    a2 = f("目标地址", "address2", "", { options: [["", "请选择"]] });
+  const n1 = f("来源节点", "node1", "", { options: [["", "选择来源节点"]] }, resourceField),
+    n2 = f("目标节点", "node2", "", { options: [["", "选择目标节点"]] }, resourceField);
+  const addressOptions = { options:[["", "选择地址"]], disabled:true, searchLabel:"搜索地址", "data-resource-kind":"address" };
+  const a1 = f("来源地址", "address1", "", addressOptions, resourceField),
+    a2 = f("目标地址", "address2", "", addressOptions, resourceField);
   const targetMode = f("目标类型", "target_mode", "", {
     options: [
       ["", "面板节点"],
@@ -311,12 +311,13 @@ export function networkToolsPage(ctx) {
       old = select.value,
       ips = n?.capabilities?.addresses || [];
     options(select, [
-      ["", "请选择"],
+      ["", n && !ips.length ? "暂无地址" : "选择地址"],
       ...ips.map(ip => [ip, node("span", {className:"a-tools-ip"}, badge(ip.includes(":") ? "IPv6" : "IPv4"), node("code", {}, ip))]),
     ]);
     select.value = old && ips.includes(old)
       ? old
       : ips.find((ip) => !ip.includes(":")) || ips[0] || "";
+    select.disabled = !ips.length;
   }
   function update(event) {
     toolSegments.sync();
@@ -467,7 +468,7 @@ export function networkToolsPage(ctx) {
       const select = controls.get(`node${i}`),
         old = select.value;
       options(select, [
-        ["", "请选择"],
+        ["", i === 1 ? "选择来源节点" : "选择目标节点"],
         ...orderNodesBySavedOrder(nodes.map(n => ({ id: n.agent_id, diagnostic: n })), ordering.ids()).map(({ diagnostic: n }) => [
           key(n),
           nodeLabel(n),
@@ -620,7 +621,7 @@ export function networkToolsPage(ctx) {
       finally { if (control.isConnected) control.disabled = false; }
     }, {disabled:!ctx.can("tasks.execute")});
     patch(recordActions, actions(directions,
-      field("隐藏敏感信息", "export-sensitive", maskExport, {type:"checkbox",role:"switch",title:"导出时隐藏节点名称、IP、主机名及诊断原文"}),
+      field("隐藏敏感信息", "export-sensitive", maskExport, {type:"checkbox",role:"switch",title:"导出时保留节点名，隐藏 IP、主机名及诊断原文"}),
       button("导出图片", async event => {
         const control = event.currentTarget;
         if (exportingImages.has(d.id)) return;
@@ -664,7 +665,7 @@ export function networkToolsPage(ctx) {
       return node("section", {className:"a-tools-measurement",hidden:reverse !== reversing,"data-refresh-key":r.id,"data-measurement-result":r.id},
         summaryLine(reverse,r),
         (r.error || r.output?.error) && r.error !== "测量已停止" && notice(r.error || r.output.error,"error"),
-        node("div", {"data-export-output":"","data-tool":tool}, renderOutput(tool,r.output,r.state)),
+        node("div", {"data-export-output":"","data-tool":tool}, renderOutput(tool,r.output,r.state,params.protocol)),
         (lookup || diagnostic) && node("footer", {className:"a-tools-foot"}, lookup && muted(querySummary(tool,r.output,params.provider)), diagnostic));
     });
     patch(results, node("div", {className:"a-tools-results-body"}, node("div", {"data-refresh-key":d.id},
@@ -724,11 +725,6 @@ export function networkToolsPage(ctx) {
     }
     recordPicker.hidden = !data.length;
     if (recordSelect.value !== (selected?.id || "")) recordSelect.value = selected?.id || "";
-    const content = recordSelect.querySelector("selectedcontent"), labelSignature = selected && JSON.stringify([selected.id, selected.request, regions(selected)]);
-    if (selected && content && content.dataset.recordLabel !== labelSignature) {
-      content.replaceChildren(recordLabel(selected));
-      content.dataset.recordLabel = labelSignature;
-    }
     const next = JSON.stringify([t, selected, selected && regions(selected), historyTool, historyError]);
     if (next !== snapshot) {
       snapshot = next;
@@ -741,8 +737,9 @@ export function networkToolsPage(ctx) {
       region_code:regionOf(ep.agent_id),
     }) : node("code", {}, ep.address);
     return node("span", {className:"a-tools-record","data-record-endpoints":""},
-      endpoint(item.request.node1), node("span", {}, item.request.bidirectional ? "↔" : "→"), endpoint(item.request.node2),
-      muted(item.request.parameters.protocol.toUpperCase() + " · " + new Date(item.created_at).toLocaleTimeString("zh-CN", {hour12:false})));
+      endpoint(item.request.node1), node("span", {className:"a-tools-record-direction"}, item.request.bidirectional ? "↔" : "→"), endpoint(item.request.node2),
+      node("small", {className:"a-tools-record-meta"}, item.request.parameters.protocol.toUpperCase(), " · ",
+        node("time", {datetime:item.created_at}, new Date(item.created_at).toLocaleTimeString("zh-CN", {hour12:false}))));
   }
   async function loadPinned() {
     if (!requestedID || readingPinned) return;
@@ -898,7 +895,7 @@ function metricStrip(label, items) {
         node("span",{className:"a-tools-metric-unit"},unit)))));
 }
 
-function renderOutput(tool, out, state) {
+function renderOutput(tool, out, state, protocol) {
   const running = state === "running";
   if (!out) return muted("尚无结果");
   if (tool === "ping")
@@ -961,24 +958,21 @@ function renderOutput(tool, out, state) {
       ),
     );
   }
-  const end = out.end || {},
-    rows = [];
-  for (const [name, r] of [
-    ["发送端", end.sum_sent],
-    ["接收端", end.sum_received],
-    ["UDP 统计", end.sum],
-  ])
-    if (r)
-      rows.push([
-        name,
-        `${number(r.bits_per_second / 1000000)} Mbit/s`,
-        `${number(r.bytes / 1048576)} MiB`,
-        number(r.seconds),
-        r.retransmits == null ? "—" : number(r.retransmits),
-        r.jitter_ms == null ? "—" : number(r.jitter_ms),
-        r.lost_percent == null ? "—" : `${number(r.lost_percent)}%`,
-      ]);
+  const end = out.end || {};
+  const summaries = [["发送端", end.sum_sent], ["接收端", end.sum_received], ["UDP 统计", end.sum]].filter(([, sample]) => sample);
   const intervals = (out.intervals || []).filter(item => item?.sum).map(item => item.sum);
+  const samples = intervals.concat(summaries.map(([, sample]) => sample));
+  const loss = protocol === "udp";
+  const optional = [
+    ["重传", "retransmits", !loss],
+    ["抖动（ms）", "jitter_ms", loss],
+    ["丢包", "lost_percent", loss],
+  ].filter(([, key, expected]) => expected || samples.some(sample => sample[key] != null));
+  const columns = ["吞吐", "传输量", ...optional.map(([label]) => label)];
+  const values = sample => [
+    `${number(sample.bits_per_second / 1e6)} Mbit/s`, `${number(sample.bytes / 1048576)} MiB`,
+    ...optional.map(([, key]) => sample[key] == null ? "—" : number(sample[key]) + (key === "lost_percent" ? "%" : "")),
+  ];
   const current = intervals.at(-1);
   const aggregate = end.sum_received || end.sum_sent || end.sum;
   const bytes = intervals.length ? intervals.reduce((total,item) => total + item.bytes,0) : aggregate?.bytes;
@@ -993,13 +987,14 @@ function renderOutput(tool, out, state) {
     ]),
     intervals.length>0 && stack(
       node("h3",{},"测速过程"),
-      table(["时间段（s）", "吞吐", "传输量", "重传", "抖动（ms）", "丢包"], intervals.map(item => [
-        `${number(item.start)}–${number(item.end)}`, `${number(item.bits_per_second/1000000)} Mbit/s`, `${number(item.bytes/1048576)} MiB`,
-        item.retransmits==null ? "—" : number(item.retransmits), item.jitter_ms==null ? "—" : number(item.jitter_ms), item.lost_percent==null ? "—" : `${number(item.lost_percent)}%`,
+      table(["时间段（s）", ...columns], intervals.map(item => [
+        `${number(item.start)}–${number(item.end)}`, ...values(item),
       ]), {paginate:false,label:"iperf3 每秒统计"}),
     ),
-    rows.length
-      ? stack(node("h3",{},"汇总"), table(["统计端", "吞吐", "传输量", "实际时长（s）", "重传", "抖动（ms）", "丢包"], rows, {paginate:false}))
+    summaries.length
+      ? stack(node("h3",{},"汇总"), table(["统计端", "实际时长（s）", ...columns], summaries.map(([label, sample]) => [
+        label, number(sample.seconds), ...values(sample),
+      ]), {paginate:false,label:"iperf3 汇总"}))
       : !intervals.length && muted(running ? "正在建立测速连接…" : "未产生有效吞吐统计"),
   );
 }
