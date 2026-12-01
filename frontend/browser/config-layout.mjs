@@ -178,9 +178,18 @@ export async function testConfigLayoutRuntime({ testAPI }) {
   button("配置对象").click();
   const inbound = root().querySelector('[aria-label="入站配置"]');
   assert.ok(inbound.checkVisibility() && button("添加入站") && button("保存历史"), "对象视图缺少入站或历史入口");
+  const toolbar = target().closest(".a-live-target").getBoundingClientRect();
+  for (const card of [inbound.closest(".a-card"), root().querySelector(".a-outbound-inventory")]) {
+    const bounds = card.getBoundingClientRect();
+    assert.ok(Math.abs(bounds.left - toolbar.left) <= 1 && Math.abs(bounds.right - toolbar.right) <= 1,
+      "配置对象列表未与节点工具栏对齐");
+  }
+  assert.ok(!root().querySelector(".a-live-source-preview").checkVisibility(), "配置对象仍显示源码预览");
   button("配置源码").click();
   const workspace=editor().closest(".a-card");
   assert.ok(!inbound.checkVisibility() && workspace.querySelector('.a-live-source-preview').checkVisibility(), "对象与源码视图未独立切换");
+  assert.equal(workspace.querySelector(".a-live-source-preview pre").textContent,
+    readableConfigSource(editor().value, target().elements.engine.value), "切换后未展示当前源码");
   const heading=workspace.querySelector("h2"), style=getComputedStyle(heading);
   assert.ok(heading.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)<=parseFloat(style.lineHeight)+1,"源码标题换行");
   const edit=button("编辑源码");

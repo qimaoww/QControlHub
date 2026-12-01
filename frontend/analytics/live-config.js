@@ -83,7 +83,7 @@ export async function liveConfigPage(ctx) {
   const studioHost = stack(section('入站配置', loadingTable(['端口', '监听', '协议', '状态', '操作'], '入站配置')),
     section('出站配置', loadingTable(['名称', '类型', '目标状态', '操作'], '出站配置')));
   const sourceBody = node('div', { className: 'a-card-body' }, loadingForm(['名称', '说明', '配置正文']));
-  let renderSource=()=>{}, placePreview=()=>{};
+  let renderSource;
   const historySlot=actions(), savedSlot=node('div',{className:'a-muted'});
   const sourceActions=actions();
   const sourceSection=section('配置源码',sourceBody,sourceActions);
@@ -96,15 +96,12 @@ export async function liveConfigPage(ctx) {
   const objectTab=button('配置对象',()=>choosePane('objects')), sourceTab=button('配置源码',()=>choosePane('source'));
   const tabs=node('div',{className:'a-view-control','aria-label':'配置视图'},objectTab,sourceTab);
   const scopeBar=node('div',{className:'a-live-target'},select,sharedScope);
-  const previewBody = node('div', {className:'a-card-body'});
-  const previewSection = section('实时配置预览',previewBody);
-  previewSection.classList.add('a-live-preview-panel');
-  const objects = node('div',{className:'a-live-workspace'},studioHost,previewSection);
-  const page=stack(scopeBar,node('div',{className:'a-live-tabs'},tabs,savedSlot,historySlot),objects,sourceSection);
+  const page=stack(scopeBar,node('div',{className:'a-live-tabs'},tabs,savedSlot,historySlot),studioHost,sourceSection);
   page.classList.add('a-live-page');
   function showPane(view) {
-    objects.hidden=view!=='objects';sourceSection.hidden=view!=='source';placePreview();
-    if(view==='source')renderSource();
+    studioHost.hidden = view !== 'objects';
+    sourceSection.hidden = view !== 'source';
+    if (!sourceSection.hidden) renderSource?.();
     objectTab.setAttribute('aria-pressed',String(view==='objects'));sourceTab.setAttribute('aria-pressed',String(view==='source'));
   }
   showPane(params.get('source')==='import' || params.get('source')==='managed'?'source':'objects');
@@ -349,6 +346,7 @@ export async function liveConfigPage(ctx) {
   const sourcePreviewHost=node('div',{className:'a-live-source-preview'});
   let previewedContent=null;
   function showSource() {
+    if (sourceSection.hidden) return;
     const value=form.elements.content.value;
     if(value===previewedContent)return;
     previewedContent=value;
@@ -359,7 +357,7 @@ export async function liveConfigPage(ctx) {
     const changed = dirty();
     ctx.setDirty(changed);
     if (reset) reset.disabled = !changed;
-    if (sourcePreviewHost.isConnected) showSource();
+    showSource();
     liveNotice.textContent = changed ? "有未保存的修改" : source ? `已读取 · ${date(source.readAt)}` : saved ? `已保存 · ${compactDate(saved.updated_at)}` : "尚未保存";
   };
   function acceptSavedSource(config, sourceContent = config.content) {
@@ -518,10 +516,9 @@ export async function liveConfigPage(ctx) {
     };
     box.addEventListener('close',()=>{if(ctx.current()){editor.hidden=true;sourceBody.append(editor);savedSlot.replaceChildren(liveNotice);showSource();}},{once:true});
   };
-  renderSource=showSource;showSource();
-  sourceBody.replaceChildren(sourceTools,editor);
-  placePreview=()=>{(sourceSection.hidden ? previewBody : sourceBody).prepend(sourcePreviewHost);};
-  placePreview();
+  renderSource = showSource;
+  sourceBody.replaceChildren(sourcePreviewHost, sourceTools, editor);
+  showSource();
   sourceActions.replaceChildren(button(importSource?'查看快照':editable?'编辑源码':'查看源码',openEditor));
   historySlot.replaceChildren(...(readHistory?[readHistory]:[]));
   return page;
