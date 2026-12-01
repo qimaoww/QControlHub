@@ -120,6 +120,13 @@ func enginePreference() preferenceRule {
 func diagnosticPreferenceRules() map[string]preferenceRule {
 	tools := []string{"ping", "traceroute", "mtr", "iperf3"}
 	rules := map[string]preferenceRule{"tool": preferenceEnum(tools...), "advanced": preferenceBool, "mask_export": preferenceBool}
+	rules["target_mode"] = preferenceEnum("", "ip")
+	rules["provider"] = preferenceEnum("NextTrace-API", "IP.SB", "IPInfo", "IPInsight", "IPAPI.com", "IPInfoLocal", "ipdb.one", "chunzhen", "DN42", "disable-geoip")
+	endpoint := preferencePattern(`^(?:agt_[0-9a-f]{16}/(?:shr_[0-9a-f]{16})?|)$`, 41)
+	rules["node1"], rules["node2"] = endpoint, endpoint
+	rules["protocol_traceroute"] = preferenceEnum("icmp", "tcp", "udp")
+	rules["protocol_mtr"] = rules["protocol_traceroute"]
+	rules["protocol_iperf3"] = preferenceEnum("tcp", "udp")
 	id := preferencePattern(`^(?:ndg_[0-9a-f]{16}|)$`, 20)
 	for _, tool := range tools {
 		for _, name := range []string{"record", "reverse", "parameters"} {

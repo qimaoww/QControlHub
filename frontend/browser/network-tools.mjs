@@ -31,7 +31,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
   let orderGate = new Promise(resolve => { releaseOrder = resolve; });
   let regionGate = new Promise(resolve => { releaseRegions = resolve; });
   let agents = [{id:'host-a',name:'节点 A',region_code:'HK'}, {id:'host-b',name:'节点 B',region_code:'TW'}, {id:'host-denied',name:'禁止管理',can_manage:false}];
-  let nodes = ['host-a','host-b'].map((agent_id,index) => ({agent_id,instance_id:`share-${index}`,name:`同名节点 ${'长名称'.repeat(12)}`,online:true,capabilities:{tools:{ping:{version:'ICMP'},nexttrace:{version:'NextTrace v1.7.6 (built-in)'},iperf3:{version:'iperf3'}},providers:{'disable-geoip':'','NextTrace-API':''},addresses:[`192.0.2.${index+1}`,`2001:db8:1234:5678:abcd:ef01:2345:678${index}`]}}));
+  let nodes = ['host-a','host-b'].map((agent_id,index) => ({agent_id,instance_id:`share-${index}`,name:`同名节点 ${'长名称'.repeat(12)}`,online:true,capabilities:{tools:{ping:{version:'ICMP'},nexttrace:{version:'NextTrace v1.7.6 (built-in)'},iperf3:{version:'iperf3',reverse:true}},providers:{'disable-geoip':'','NextTrace-API':''},addresses:[`192.0.2.${index+1}`,`2001:db8:1234:5678:abcd:ef01:2345:678${index}`]}}));
   const records = [0,1].map(index => ({id:`record-${index}`,created_at:`2026-11-12T12:0${1-index}:00Z`,state:'succeeded',results:{},request:{parameters:{tool:'ping',protocol:'icmp',count:3,interval_ms:1000,timeout_ms:1000,size:56},bidirectional:index===0,node1:{agent_id:'host-a',instance_id:'share-0',name:'历史来源节点',address:'2001:db8::1'},node2:index===0?{agent_id:'host-b',instance_id:'share-1',name:'历史目标节点',address:'2001:db8::2'}:{name:'192.0.2.99',address:'192.0.2.99'}}}));
   for (const record of records) for (const id of [record.id,...(record.request.bidirectional?[record.id+'-reverse']:[])]) record.results[id]={id,state:'succeeded',output:{sent:3,received:3,loss_percent:0,avg_ms:0.2,min_ms:0.1,max_ms:0.3,stdev_ms:0.1,reached:true}};
   const geo = {whois:'CTG-CN',asnumber:'4809',country:'中国',city:'香港'};
@@ -54,7 +54,9 @@ export async function testDiagnosticNodeFlags(preview = false) {
   }
   const calls = [];
   const grants = {one:{enabled:false,revision:3}};
-  const ctx = {signal:controller.signal,current:()=>active,state:{data:{}},can:permission=>['agents.read','tasks.execute','agents.manage'].includes(permission),onRefresh:run=>{refresh=run},
+  const preferences = {};
+  let historyStatus = 200, grantReadFailed = false;
+  const ctx = {preferences:{ready:async()=>{},get:()=>preferences,patch:(_,changes)=>Object.assign(preferences,changes)},signal:controller.signal,current:()=>active,state:{data:{}},can:permission=>['agents.read','tasks.execute','agents.manage'].includes(permission),onRefresh:run=>{refresh=run},
     dialog:(title,content,{surface}) => {
       const box = node('dialog',{className:'a-dialog a-workspace-dialog '+surface},node('header',{className:'a-dialog-head'},node('h2',{},title),button('关闭',()=>box.close())),node('div',{className:'a-dialog-body'},content));
       content.lastElementChild.classList.add('a-dialog-footer');
@@ -64,6 +66,8 @@ export async function testDiagnosticNodeFlags(preview = false) {
     if (path==='/preferences/node-order') { await orderGate; if (orderFailure) throw new Error('order unavailable'); return {ids:[...order],revision:1}; }
     if (path==='/agents') { await regionGate; return structuredClone(agents); }
     if (path==='/network-diagnostics/nodes') return structuredClone(nodes);
+    if (path.startsWith('/network-diagnostics?') && historyStatus !== 200) throw Object.assign(new Error('读取失败'),{status:historyStatus});
+    if (path.endsWith('/sharing') && grantReadFailed) throw Object.assign(new Error('读取授权失败'),{status:502});
     if (path.startsWith('/network-diagnostics?')) return structuredClone(records.filter(r=>r.request.parameters.tool===new URLSearchParams(path.split('?')[1]).get('tool')));
     if (path.endsWith('/sharing')) return {shares:[{id:'one',display_name:'mira'}]};
     if (path.endsWith('/diagnostic-grants')) return structuredClone(grants);
@@ -97,7 +101,9 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('node1').value,key(nodes[0]),'排序重置节点选择');
     assert.equal(control('address1').value,address,'排序重置地址');
     assert.equal(document.activeElement,trigger(1),'排序丢失焦点');
-    const resultEndpoint = index => host.querySelector('[data-measurement-result="record-0"] .a-tools-endpoints')?.children[index];
+    const resultEndpoint = index => selectedLabel('measurement').querySelector('[data-record-endpoints]')?.children[index * 2];
+    const summary = () => selectedLabel('measurement').querySelector('.a-tools-record-meta');
+    const mask = () => control('export-sensitive').click();
     await waitFor(() => resultEndpoint(1), '地区慢请求阻塞诊断回执');
     assert.ok(!resultEndpoint(0).querySelector('[data-region-code]'), '地区清单到达前回执显示无依据的旗帜');
     releaseRegions();
@@ -130,11 +136,14 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.ok(!latest.includes('最新') && !latest.includes('共享实例'),'记录保留冗余标签');
     const path = selectedLabel('measurement').querySelector('[data-record-endpoints]');
     assert.equal(path.children[1].textContent,'↔','历史选择器丢失方向');
-    assert.ok(resultEndpoint(0).textContent.includes('2001:db8::1') && resultEndpoint(1).textContent.includes('2001:db8::2'),'方向摘要没有显示两端地址');
+    assert.ok(summary().textContent.includes('2001:****::1') && summary().textContent.includes('2001:****::2'),'两端掩码未显示');
+    assert.ok(!host.querySelector('.a-tools-route'),'结果重复显示端点栏');
+    mask();
+    assert.ok(summary().textContent.includes('2001:db8::1') && summary().textContent.includes('2001:db8::2'),'关闭后两端原始地址未恢复');
     const reverse = host.querySelector('[aria-label="测量方向"] button:last-child');
     reverse.click();
     assert.ok(host.querySelector('[data-measurement-result="record-0"]').hidden,'切换方向没有收起去程');
-    assert.ok(host.querySelector('[data-measurement-result="record-0-reverse"] .a-tools-endpoints > div:first-child').textContent.includes('历史目标节点'),'回程来源没有反转');
+    assert.ok(resultEndpoint(0).textContent.includes('历史目标节点'),'回程来源没有反转');
     await refresh();assert.equal(reverse.getAttribute('aria-pressed'),'true','刷新丢失方向');
     choose('measurement','record-1');
     assert.ok(host.querySelector('[data-refresh-key="record-1"]'),'选择记录与结果不一致');
@@ -155,7 +164,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('address1').value,address,'刷新重置参数');
     assert.equal(control('measurement').value,'record-1','刷新重置历史记录选择');
     assert.ok(selectedLabel('measurement').querySelector('[data-region-code="US"]'),'地区刷新未更新已选记录旗帜');
-    assert.ok(host.querySelector('[data-measurement-result="record-1"] .a-tools-endpoints [data-region-code="US"]'),'地区刷新未更新已显示回执');
+    assert.ok(resultEndpoint(0).querySelector('[data-region-code="US"]'),'地区刷新未更新单行结果头');
     order = ['host-a','host-b'];await refresh();
     assert.equal(control('node1').options[1].value,key(nodes[0]),'节点数据未变时未刷新保存顺序');
     openGrants();
@@ -191,26 +200,49 @@ export async function testDiagnosticNodeFlags(preview = false) {
       } else {
         assert.equal(view.querySelectorAll('.nm-stat').length,4);
         const left = el => el.getBoundingClientRect().left;
-        assert.ok(Math.abs(left(view.querySelector('.a-tools-metric-value')) - left(view.parentElement.querySelector('.a-tools-route dt'))) <= 1, '首个指标与端点摘要未对齐');
+        assert.ok(Math.abs(left(view.querySelector('.a-tools-metric-value')) - left(host.querySelector('.a-tools-result-head .a-resource-trigger'))) <= 1, '首个指标与记录选择器未对齐');
         if (mode === 'iperf3') assert.ok(!view.querySelector('th[data-column="抖动（ms）"]'), 'TCP 数据含空的 UDP 专属列');
       }
       if (!preview) {
         const record = records.find(item => item.id === control('measurement').value);
+        mask();
         const masked = await exportText(record, host, true);
+        const liveText = host.querySelector('.a-tools-results').textContent;
+        assert.equal(preferences.mask_export,true);
+        assert.ok(liveText.includes('2001:****::1'), '实时地址未掩码');
+        assert.ok(masked.includes('2001:****::1'), '导出地址未使用相同掩码');
         const from = record.request.node1, to = record.request.node2;
         for (const name of [from.name, to.name]) assert.equal(masked.filter(line => line === name).length, record.request.bidirectional ? 2 : 1);
         for (const privateValue of [from.address, to.address, ipv6, hostname, '59.43.0.1', 'diagnostic output']) {
+          assert.ok(!liveText.includes(privateValue), mode+' 实时结果泄露测试地址或原文');
           assert.ok(!masked.join('').includes(privateValue), mode + ' 脱敏图片含诊断地址或原文');
         }
+        mask();
+        assert.equal(preferences.mask_export,false);
+        if (mode === 'traceroute' || mode === 'mtr') assert.ok(view.textContent.includes(ipv6) && view.textContent.includes(hostname),'关闭脱敏未恢复完整跳点');
         const original = await exportText(record, host, false);
         for (const ep of [from, to]) assert.ok(original.includes(ep.name) && original.includes(ep.address), mode + ' 完整导出缺少节点或地址');
       }
       assert.equal(host.querySelectorAll('[aria-label="诊断协议"] button').length,mode==='iperf3'?2:mode==='ping'?1:3);
     }
     if (preview) {
+      mask();
       host.dataset.diagnosticReady = "";
       return;
     }
+    const pingRecord = records[0];
+    for (const [state,label] of Object.entries({preparing:'准备中',ready:'服务端就绪',running:'执行中',stopping:'停止中',cleanup_pending:'等待确认资源回收',failed:'失败',canceled:'已停止'})) {
+      pingRecord.state=state;
+      pingRecord.results[pingRecord.id].error = '测量已停止';
+      await refresh();
+      assert.ok(host.querySelector('.a-tools-result-head').textContent.includes(label),'缺少状态 '+label);
+      const buttons = [...host.querySelectorAll('.a-tools-result-head button')];
+      if (state==='stopping') assert.ok(buttons.find(b=>b.textContent==='停止中')?.disabled);
+      if (state==='failed'||state==='canceled') assert.ok(buttons.some(b=>b.textContent==='重试'));
+      if (state==='canceled') assert.ok(!host.querySelector('.a-tools-results .a-notice-error'));
+    }
+    pingRecord.state='succeeded';
+    delete pingRecord.results[pingRecord.id].error;
     const iperf = records.find(record => record.id === 'iperf3');
     iperf.request.parameters.protocol = 'udp';
     const udp = { ...sample, jitter_ms:0.034, lost_percent:0 };
@@ -225,7 +257,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     records[0].request.node1.address = '2001:db8:1234:5678:abcd:ef01:2345:6789';
     await refresh();
     const selectedRecord = selectedLabel('measurement');
-    assert.ok(resultEndpoint(0).textContent.includes(records[0].request.node1.address),'记录截断 IPv6 数据');
+    assert.ok(summary().textContent.includes(records[0].request.node1.address),'记录截断 IPv6 数据');
     assert.ok(selectedRecord.scrollWidth<=selectedRecord.clientWidth+1,'长记录信息超出分组');
     const recordTrigger = control('measurement').nextElementSibling;
     recordTrigger.click();
@@ -243,8 +275,10 @@ export async function testDiagnosticNodeFlags(preview = false) {
     search.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
     assert.equal(control('measurement').value,'record-1','键盘选择记录未更新');
     choose('measurement','record-0');
-    selectedRecord.querySelector('img').dispatchEvent(new Event('error'));
-    assert.ok(selectedRecord.textContent.includes('US') && selectedRecord.textContent.includes('历史来源节点'),'记录旗帜失败未回退');
+    const failedFlag = selectedRecord.querySelector('img').parentElement;
+    failedFlag.querySelector('img').dispatchEvent(new Event('error'));
+    assert.equal(failedFlag.textContent,failedFlag.dataset.regionCode,'记录旗帜失败未回退');
+    assert.ok(selectedRecord.textContent.includes('历史来源节点'),'记录旗帜回退丢失节点名');
     host.querySelector('[aria-label="交换两端"]').click();
     assert.equal(code(1),'TW','交换后节点1旗帜错配');assert.equal(code(2),'US','交换后节点2旗帜错配');
     choose('target_mode','ip');
@@ -268,6 +302,33 @@ export async function testDiagnosticNodeFlags(preview = false) {
     nodes=nodes.slice(0,1);await refresh();
     assert.equal(control('node1').value,'','授权撤销保留失效选择');
     assert.equal(control('node1').options.length,2,'授权撤销保留失效节点');
+    choose('tool','traceroute');
+    nodes[0].capabilities.tools.nexttrace = {};
+    nodes[0].capabilities.providers = {};
+    await refresh();
+    choose('node1',key(nodes[0])); choose('node2',key(nodes[0]));
+    const warning = host.querySelector('.a-tools-readiness');
+    assert.equal(warning.querySelectorAll('.a-tools-readiness-row').length,1);
+    for(const reason of ['请升级 Agent 并准备诊断工具','未上报查询能力','来源端与目标端相同']) assert.equal(warning.textContent.split(reason).length,2);
+    assert.ok(start.disabled && !warning.textContent.includes('；'));
+    choose('target_mode','ip'); control('target_ip').value='999.2.3.4';control('target_ip').dispatchEvent(new Event('input',{bubbles:true}));
+    assert.equal(control('target_ip').getAttribute('aria-invalid'),'true');
+    assert.ok(start.disabled && !host.querySelector('#diagnostic-ip-error').hidden);
+    choose('tool','iperf3'); choose('protocol','udp'); assert.equal(preferences.protocol_iperf3,'udp');
+    assert.ok(!control('reverse').disabled); control('reverse').checked=true;
+    nodes[0].capabilities.tools.iperf3.reverse=false; await refresh();
+    assert.ok(control('reverse').disabled && !control('reverse').checked, '旧 Agent 未关闭反向测速');
+    grantReadFailed=true; openGrants(); choose('grant_node','host-a');
+    const retryGrant=await waitFor(()=>[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='重新读取'),'授权没有局部重试');
+    grantReadFailed=false; retryGrant.click(); await waitFor(()=>control('grant'),'重试未恢复授权');closeGrants();
+    historyStatus=403; await refresh();
+    assert.equal(control('measurement').options.length,0);
+    assert.equal(host.querySelector('[data-measurement-result]'),null);
+    const deniedCalls=calls.filter(path=>path.startsWith('/network-diagnostics?')).length;
+    await new Promise(resolve=>setTimeout(resolve,2150));
+    assert.equal(calls.filter(path=>path.startsWith('/network-diagnostics?')).length,deniedCalls,'权限失效后仍轮询');
+    historyStatus=200; await refresh();
+    assert.ok(control('measurement').options.length>0);
     regionGate=new Promise(resolve=>{releaseRegions=resolve});orderGate=new Promise(resolve=>{releaseOrder=resolve});
     const pending=refresh();active=false;controller.abort();releaseRegions();releaseOrder();await pending;
     assert.equal(control('node1').options.length,2,'迟到响应改变已销毁页面');

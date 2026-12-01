@@ -254,6 +254,9 @@ func (s *Store) CreateDiagnostic(ctx context.Context, in core.DiagnosticRequest)
 			tool = "nexttrace"
 		}
 		t, ok := c.Tools[tool]
+		if ep == &in.Node1 && in.Parameters.Reverse && !t.Reverse {
+			return fail(fmt.Errorf("%w: 来源节点未上报 iperf3 反向测速能力", ErrConflict))
+		}
 		if !ok || !t.AutoInstall && (t.Error != "" || t.Version == "") {
 			return fail(fmt.Errorf("%w: %s：%s", ErrConflict, ep.Name, t.Error))
 		}

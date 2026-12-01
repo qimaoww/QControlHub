@@ -15,6 +15,7 @@ const WireDiagnosticResult = "diagnostic_result"
 // Size is ICMP payload for ping, total packet length for trace/MTR and
 // application buffer/datagram length for iperf3.
 type DiagnosticParameters struct {
+	Reverse    bool   `json:"reverse,omitempty"`
 	Tool       string `json:"tool"`
 	Protocol   string `json:"protocol"`
 	Provider   string `json:"provider"`
@@ -39,6 +40,9 @@ func (p DiagnosticParameters) Validate(ipv6 bool) error {
 	}
 	if p.Tool == "ping" && p.Protocol != "icmp" || p.Tool == "iperf3" && p.Protocol == "icmp" {
 		return bad("工具不支持所选协议")
+	}
+	if p.Reverse && p.Tool != "iperf3" {
+		return bad("仅 iperf3 支持反向测速")
 	}
 	if p.Count < 1 {
 		return bad("次数或轮数必须为正整数")
@@ -110,6 +114,7 @@ type DiagnosticGrant struct {
 }
 
 type DiagnosticTool struct {
+	Reverse     bool   `json:"reverse,omitempty"`
 	AutoInstall bool   `json:"auto_install,omitempty"`
 	Version     string `json:"version"`
 	Error       string `json:"error,omitempty"`

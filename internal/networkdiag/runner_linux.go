@@ -77,6 +77,7 @@ func Capabilities(ctx context.Context) core.DiagnosticCapabilities {
 			if e != nil {
 				t.Error = fmt.Sprintf("iperf3 选项检测失败：%s", core.DiagnosticText(e.Error()))
 			}
+			t.Reverse = e == nil && strings.Contains(string(help), "--reverse")
 			for _, flag := range []string{"--idle-timeout", "--server-bitrate-limit", "--connect-timeout", "--get-server-output", "--json-stream", "--forceflush"} {
 				if e == nil && !strings.Contains(string(help), flag) {
 					t.Error = "iperf3 版本不兼容，缺少 " + flag + "；请节点管理员升级至支持该选项的版本（已验证 3.20）"
@@ -251,6 +252,9 @@ func Args(c core.DiagnosticCommand) (string, []string, error) {
 			return "iperf3", args, nil
 		}
 		args = append(args, "--client", a.String(), "--parallel", n(p.Streams), "--length", n(p.Size), "--connect-timeout", "5000", "--get-server-output", "--json-stream", "--forceflush", "--interval", "1")
+		if p.Reverse {
+			args = append(args, "--reverse")
+		}
 		if c.ByteLimit > 0 {
 			args = append(args, "--bytes", strconv.FormatInt(c.ByteLimit, 10))
 		} else {

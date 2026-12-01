@@ -1,3 +1,5 @@
+import { measurementAddress, measurementNodeName } from "./network-tools-privacy.js";
+
 // Export only the selected immutable measurement snapshot. Canvas drawing does
 // not capture the page, load remote media, or upload account/measurement data.
 export async function downloadMeasurementImage(session, rendered, hideSensitive, canContinue = () => true) {
@@ -15,15 +17,13 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
     }
     return result;
   };
-  const addresses = [req.node1.address, req.node2.address].filter(Boolean);
-  function endpointLines(ep, fallback) {
-    if (!hideSensitive) return [...new Set([ep.name, ep.address].filter(Boolean))];
-    if (!ep.agent_id || !ep.name || addresses.includes(ep.name)) return [fallback];
-    return [addresses.reduce((name, address) => name.replaceAll(address, "已隐藏"), ep.name)];
+  function endpointLines(ep) {
+    return [measurementNodeName(ep, hideSensitive), measurementAddress(ep.address, hideSensitive)].filter(Boolean);
   }
   function endpoints(reverse) {
-    const first = endpointLines(req.node1, "节点1");
-    const second = endpointLines(req.node2, req.target_mode === "ip" || !req.node2.agent_id ? "自定义 IP" : "节点2");
+    const first = endpointLines(req.node1);
+    const second = endpointLines(req.node2);
+    reverse = reverse || p.reverse;
     return {type:"endpoints", items:[["来源", reverse ? second : first], ["目标", reverse ? first : second]]};
   }
   const blocks = [];
@@ -32,6 +32,7 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
     ? [["测试时长",`${p.duration} s`],["并发流",String(p.streams)],["目标端口",String(p.port)],[p.protocol==="udp"?"UDP 数据报":"缓冲区",`${p.size} 字节`]]
     : [[p.tool==="mtr"?"轮数":p.tool==="traceroute"?"每跳探测":"探测次数",String(p.count)],["间隔",`${p.interval_ms} ms`],["单次超时",`${p.timeout_ms} ms`],[p.tool==="ping"?"ICMP 负载":"总包长",`${p.size} 字节`],
       ...(["traceroute","mtr"].includes(p.tool)?[["最大跳数",String(p.max_hops)],["IP 查询提供方",p.provider],...(p.protocol!=="icmp"?[["目标端口",String(p.port)]]:[])]:[])];
+  if (p.reverse) parameters.push(["方向","反向测速"]);
   if (session.byte_limit>0) parameters.push(["共享流量预算",`${session.byte_limit/1048576} MiB`]);
   blocks.push({type:"facts",items:parameters});
   const measurements=Object.values(session.results || {}).filter(r=>!r.id.endsWith("-server"));
@@ -42,8 +43,8 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
     const host=rendered.querySelector(`[data-measurement-result="${CSS.escape(r.id)}"] [data-export-output]`);
     // Read all DOM data and semantic colors before any asynchronous font work.
     // Refreshing the measurement cannot alter this fixed export snapshot.
-    const pathStatus=host?.closest("[data-measurement-result]")?.querySelector(".a-tools-path-status");
-    if(pathStatus?.childElementCount) blocks.push({type:"note",parts:[...pathStatus.children].map(el=>({text:clean(el.textContent.trim()),color:getComputedStyle(el).color}))});
+    const pathStatus = host?.dataset.pathStatus;
+    if (pathStatus) blocks.push({type:"note", parts:[{text:pathStatus,color:theme["soft-ink"]}]});
     const metrics=[...host?.querySelectorAll(".a-tools-metrics > div") || []].map(el=>({
       label:el.querySelector("dt").textContent.trim(), value:el.querySelector(".a-tools-metric-value").textContent.trim(), unit:el.querySelector(".a-tools-metric-unit").textContent.trim(),
     }));
@@ -53,9 +54,11 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
     for (const table of tables) {
       const headings=[...table.querySelectorAll("thead th")].map(c=>c.textContent.trim());
       const rows=[...table.querySelectorAll("tbody tr")].map(row=>[...row.cells].map((cell,col)=>{
-        // Address cells can contain reverse DNS and location metadata. Remove
-        // the entire cell in privacy mode, including those secondary lines.
-        if(hideSensitive && ["地址","响应地址","响应主机"].includes(headings[col])) return [{text:cell.textContent.trim()==="*"?"*":"已隐藏",color:theme["soft-ink"]}];
+        if (hideSensitive && ["地址","响应地址","响应主机"].includes(headings[col])) {
+          const address = cell.querySelector(".a-trace-ip,.a-trace-timeout");
+          const text = address?.textContent || "—";
+          return [{text:text.includes("*") || text === "—" ? text : measurementAddress(text,true),color:getComputedStyle(address || cell).color}];
+        }
         const stack=cell.firstElementChild?.classList.contains("a-stack")?cell.firstElementChild:null;
         return [...(stack?stack.children:[cell])].map(el=>({text:clean(el.innerText.trim()),color:getComputedStyle(el.querySelector('[class*="a-trace-"]') || el).color}));
       }));

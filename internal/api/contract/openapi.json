@@ -2591,6 +2591,9 @@
           "provider": {
             "type": "string"
           },
+          "reverse": {
+            "type": "boolean"
+          },
           "size": {
             "type": "integer"
           },
@@ -2718,6 +2721,9 @@
           },
           "error": {
             "type": "string"
+          },
+          "reverse": {
+            "type": "boolean"
           },
           "version": {
             "description": "并发校验标识；编辑时回传最新读取值；不在界面展示内部编号。",
@@ -21327,6 +21333,7 @@
                         "port": null,
                         "protocol": null,
                         "provider": null,
+                        "reverse": null,
                         "size": null,
                         "streams": null,
                         "timeout_ms": null,
@@ -21436,6 +21443,7 @@
                   "port": 1,
                   "protocol": "example",
                   "provider": "example",
+                  "reverse": false,
                   "size": 1,
                   "streams": 1,
                   "timeout_ms": 1,
@@ -21506,6 +21514,7 @@
                       "port": 1,
                       "protocol": "example",
                       "provider": "example",
+                      "reverse": false,
                       "size": 1,
                       "streams": 1,
                       "timeout_ms": 1,
@@ -21723,6 +21732,7 @@
                       "port": 1,
                       "protocol": "example",
                       "provider": "example",
+                      "reverse": false,
                       "size": 1,
                       "streams": 1,
                       "timeout_ms": 1,
@@ -23123,10 +23133,16 @@
                   "network-tools": {
                     "advanced": false,
                     "mask_export": false,
+                    "node1": "example",
+                    "node2": "example",
                     "parameters_iperf3": "example",
                     "parameters_mtr": "example",
                     "parameters_ping": "example",
                     "parameters_traceroute": "example",
+                    "protocol_iperf3": "tcp",
+                    "protocol_mtr": "icmp",
+                    "protocol_traceroute": "icmp",
+                    "provider": "NextTrace-API",
                     "record_iperf3": "example",
                     "record_mtr": "example",
                     "record_ping": "example",
@@ -23135,6 +23151,7 @@
                     "reverse_mtr": "example",
                     "reverse_ping": "example",
                     "reverse_traceroute": "example",
+                    "target_mode": "",
                     "tool": "ping"
                   },
                   "node-region": {
@@ -23528,7 +23545,7 @@
                       },
                       "network-tools": {
                         "additionalProperties": false,
-                        "maxProperties": 15,
+                        "maxProperties": 22,
                         "minProperties": 1,
                         "properties": {
                           "advanced": {
@@ -23536,6 +23553,16 @@
                           },
                           "mask_export": {
                             "type": "boolean"
+                          },
+                          "node1": {
+                            "maxLength": 41,
+                            "pattern": "^(?:agt_[0-9a-f]{16}/(?:shr_[0-9a-f]{16})?|)$",
+                            "type": "string"
+                          },
+                          "node2": {
+                            "maxLength": 41,
+                            "pattern": "^(?:agt_[0-9a-f]{16}/(?:shr_[0-9a-f]{16})?|)$",
+                            "type": "string"
                           },
                           "parameters_iperf3": {
                             "maxLength": 20,
@@ -23555,6 +23582,44 @@
                           "parameters_traceroute": {
                             "maxLength": 20,
                             "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "protocol_iperf3": {
+                            "enum": [
+                              "tcp",
+                              "udp"
+                            ],
+                            "type": "string"
+                          },
+                          "protocol_mtr": {
+                            "enum": [
+                              "icmp",
+                              "tcp",
+                              "udp"
+                            ],
+                            "type": "string"
+                          },
+                          "protocol_traceroute": {
+                            "enum": [
+                              "icmp",
+                              "tcp",
+                              "udp"
+                            ],
+                            "type": "string"
+                          },
+                          "provider": {
+                            "enum": [
+                              "NextTrace-API",
+                              "IP.SB",
+                              "IPInfo",
+                              "IPInsight",
+                              "IPAPI.com",
+                              "IPInfoLocal",
+                              "ipdb.one",
+                              "chunzhen",
+                              "DN42",
+                              "disable-geoip"
+                            ],
                             "type": "string"
                           },
                           "record_iperf3": {
@@ -23595,6 +23660,13 @@
                           "reverse_traceroute": {
                             "maxLength": 20,
                             "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "target_mode": {
+                            "enum": [
+                              "",
+                              "ip"
+                            ],
                             "type": "string"
                           },
                           "tool": {
