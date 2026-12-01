@@ -219,6 +219,9 @@ export async function testDiagnosticNodeFlags(preview = false) {
         }
         mask();
         assert.equal(preferences.mask_export,false);
+        const measurement = view.closest('.a-tools-measurement');
+        assert.ok(!measurement.textContent.includes('工具诊断') && !measurement.textContent.includes('diagnostic output'), '结果表残留工具诊断');
+        assert.equal(Boolean(measurement.querySelector('footer')), mode === 'traceroute' || mode === 'mtr', '仅在有 IP 查询摘要时显示页脚');
         if (mode === 'traceroute' || mode === 'mtr') assert.ok(view.textContent.includes(ipv6) && view.textContent.includes(hostname),'关闭脱敏未恢复完整跳点');
         const original = await exportText(record, host, false);
         for (const ep of [from, to]) assert.ok(original.includes(ep.name) && original.includes(ep.address), mode + ' 完整导出缺少节点或地址');

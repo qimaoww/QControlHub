@@ -695,12 +695,11 @@ export function networkToolsPage(ctx) {
       ], {paginate:false}));
     const views = measurements.map(r => {
       const reverse = r.id.endsWith("-reverse");
-      const diagnostic = !maskAddresses && r.stderr && node("details", {className:"a-query-options"}, node("summary", {}, "工具诊断"), code(r.stderr));
       const lookup = ["traceroute","mtr"].includes(tool) && params.provider !== "disable-geoip" && r.output;
       return node("section", {className:"a-tools-measurement",hidden:reverse !== reversing,"data-refresh-key":r.id,"data-measurement-result":r.id},
         d.state !== "canceled" && (r.error || r.output?.error) && r.error !== "测量已停止" && notice(maskAddresses ? "测量失败，错误详情已隐藏" : redactDiagnostic(r.error || r.output.error),"error"),
         node("div", {"data-export-output":"","data-tool":tool,"data-path-status":measurementStatus(tool,r,params).map(tag=>tag.textContent).join(" · ")}, renderOutput(tool,r.output,r.state,params.protocol,maskAddresses)),
-        (lookup || diagnostic) && node("footer", {className:"a-tools-foot"}, lookup && muted(querySummary(tool,r.output,params.provider)), diagnostic));
+        lookup && node("footer", {className:"a-tools-foot"}, muted(querySummary(tool,r.output,params.provider))));
     });
     patch(results, node("div", {className:"a-tools-results-body"}, node("div", {"data-refresh-key":d.id},
       historyNotice, parameters, d.state !== "canceled" && server?.error && server.error !== "测量已停止" && notice(maskAddresses ? "服务端失败，错误详情已隐藏" : redactDiagnostic(server.error),"error"),
