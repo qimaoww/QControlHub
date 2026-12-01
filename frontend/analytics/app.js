@@ -197,7 +197,7 @@ export function startAnalytics({ app, session }) {
     const error=new Error(message);
     showFailure(error);
   };
-  function dialog(title, content, { wide = false, closeWhilePending = false, subject, subjectName, glyph, surface = "" } = {}) {
+  function dialog(title, content, { wide = false, closeWhilePending = false, subject, subjectName, showSubject = true, glyph, surface = "" } = {}) {
     const active = document.activeElement?.closest(".a-action-menu")?.returnFocus || document.activeElement;
     const closeButton = button("", () => {
       if (pending && !box.closeWhilePending) { announce("正在提交，请稍候。", "warn"); return; }
@@ -212,7 +212,7 @@ export function startAnalytics({ app, session }) {
     };
     setHeading(title);
     const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""} ${surface}`.trim(), "aria-labelledby": heading.id },
-      node("div", { className: "a-dialog-head" }, glyph && icon(glyph), subject ? stack(heading,subject) : heading, closeButton),
+      node("div", { className: "a-dialog-head" }, glyph && icon(glyph), showSubject && subject ? stack(heading,subject) : heading, closeButton),
       node("div", { className: "a-dialog-body" }, content));
     const workspace = document.body.dataset.page !== "node-settings";
     function prepareActions(root) {
@@ -237,7 +237,7 @@ export function startAnalytics({ app, session }) {
         subject = options.subject ?? subject;
         subjectName = options.subjectName ?? subjectName;
         glyph = options.glyph ?? glyph;
-        box.querySelector(".a-dialog-head").replaceChildren(...[glyph && icon(glyph),subject ? stack(heading,subject) : heading,closeButton].filter(Boolean));
+        box.querySelector(".a-dialog-head").replaceChildren(...[glyph && icon(glyph),showSubject && subject ? stack(heading,subject) : heading,closeButton].filter(Boolean));
       }
     };
     if (box.classList.contains('a-node-sheet')) {

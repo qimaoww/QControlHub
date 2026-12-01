@@ -34,7 +34,8 @@ export async function testConfigOutboundsRuntime() {
     outboundDialog().querySelector('[aria-label=关闭]').click();release();test.workspaceGate=null;await pause();
     assert(!outboundDialog(),'late read reopened canceled editor');
     await openOutbound(test,'add');let form=outboundForm();
-    assert(form.textContent.includes('first')&&form.textContent.includes('21001'),'outbound binding identity missing');
+    assert(!form.innerText.includes('入站 first · 端口 21001') && form.querySelector('[data-outbound-value="tag"]').value === 'exit-21001',
+      'add dialog should carry the selected inbound without duplicating its summary');
     assert(!outboundDialog().querySelector('form form'),'nested forms break submission ownership');
     const mode=form.querySelector('[data-outbound-mode]');mode.value='json';mode.dispatchEvent(new Event('change',{bubbles:true}));
     outboundInput().value=outboundInput().value.replace('exit-21001','exit-a');outboundInput().dispatchEvent(new Event('input',{bubbles:true}));
@@ -45,7 +46,7 @@ export async function testConfigOutboundsRuntime() {
     release();await test.settle(1);test.gate=null;
     const routeKey=engine==='xray'?'routing':'route',targetKey=engine==='xray'?'outboundTag':'outbound';
     const root=()=>JSON.parse(test.saved().content),binding=tag=>root()[routeKey].rules.some(rule=>rule[targetKey]===tag);
-    assert(test.writes[0].path.endsWith('/outbounds')&&binding('exit-a'),'atomic source save lost inbound binding');
+    assert(test.writes[0].inbound_tag==='first' && test.writes[0].inbound_port===21001 && test.writes[0].path.endsWith('/outbounds')&&binding('exit-a'),'atomic source save lost inbound binding');
     await openOutbound(test,'modify');outboundForm().querySelector('[data-outbound-mode]').value='json';outboundForm().querySelector('[data-outbound-mode]').dispatchEvent(new Event('change',{bubbles:true}));outboundInput().value=outboundInput().value.replace('exit-a','exit-b');test.submit('deploy');await test.settle(2);
     assert(!binding('exit-a')&&binding('exit-b'),'rename failed to update current inbound route');
     await openOutbound(test,'bind');form=outboundForm();assert(outboundInput().readOnly,'existing binding preview is editable');
@@ -53,6 +54,8 @@ export async function testConfigOutboundsRuntime() {
     test.confirm=false;test.submit('deploy');await pause();assert(test.writes.length===2&&outboundForm(),'canceling rebinding wrote data');
     await waitFor(()=>!form.hasAttribute('aria-busy')&&!form.querySelector('[type=submit]').disabled,'canceled rebinding did not release its form');
     test.confirm=true;test.submit('deploy');await test.settle(3);await openOutbound(test,'modify');
+    const heading = outboundDialog().querySelector('.a-dialog-head');
+    assert(heading.querySelector('h2').textContent === '编辑出站' && !heading.querySelector('.a-probe-name'), 'edit dialog repeats the tag or node in its heading');
     assert(outboundForm().textContent.includes('所有引用'),'shared edit lacks impact feedback');
     outboundDialog().querySelector('[aria-label=关闭]').click();await pause();
     await openOutbound(test,'bind');outboundForm().elements.tag.value='exit-b';outboundForm().elements.tag.dispatchEvent(new Event('change',{bubbles:true}));test.submit('deploy');await test.settle(4);

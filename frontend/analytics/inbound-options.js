@@ -42,9 +42,8 @@ export function outboundPresetFields(engine) {
       ), "data-outbound-manual"),
       node("div", { className: "a-stack", "data-outbound-node": "", hidden: true },
         grid(picker("出口节点", "outbound_node", "data-outbound-node-select"), picker("目标入站", "outbound_peer", "data-outbound-peer-select")),
-        node("p", { className: "a-muted", "data-outbound-peer-status": "", role: "status" }),
+        node("p", { className: "a-muted", "data-outbound-peer-status": "", role: "status", hidden: true }),
         actions(button("刷新可用入站", () => {}, { "data-outbound-peer-reload": "" })),
-        muted("复制有权读取的已部署入站连接参数；不会修改目标节点或自动跟随变更。请避免循环转发。"),
       ),
     ),
   );

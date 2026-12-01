@@ -285,6 +285,12 @@ export async function testConfigInboundsRuntime(preview = false) {
     test.select('second');
     const source = document.querySelector('.a-main [name=content]').value;
     assert(test.rowLabels(test.row('second')).includes('访问限制'), 'native inbound has no policy entry');
+    if (engine === 'sing-box') {
+      test.click('access');
+      await waitFor(() => test.topDialog()?.classList.contains('a-inbound-policy-dialog'), 'inbound access dialog did not load');
+      assert(!test.topDialog().textContent.includes('限制作用于当前实例的此入站，保存后需部署生效。'), 'redundant inbound access explanation returned');
+      close(test); await pause();
+    }
     for (const [index,label] of ['停用','启用'].entries()) {
       test.clickButton(label,test.row('second')); await waitFor(()=>editor()?.elements.intent,'managed state editor missing');
       const form=editor(); test.confirm=true; form.requestSubmit(); form.requestSubmit(); await test.settle(index+1);

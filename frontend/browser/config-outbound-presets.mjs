@@ -92,6 +92,8 @@ export async function testOutboundPresetsRuntime() {
     release();
     await waitFor(()=>document.querySelector('[data-outbound-node-select] option[value="peer-node"]'), "deployed peer listing missing");
     const node = document.querySelector("[data-outbound-node-select]");
+    assert(!document.querySelector("[data-outbound-peer-status]").checkVisibility(), "empty selection repeats picker instructions");
+    assert(!outboundForm().textContent.includes("请避免循环转发"), "redundant connection parameter note");
     assert(![...node.options].some(option=>option.value === test.agent.id), "peer picker permits selecting this same node");
     change(node, "incompatible");
     assert(document.querySelector("[data-outbound-peer-status]").textContent.includes("Snell"), "unsupported peer has no explanation");

@@ -25,6 +25,8 @@ import { taskDetail, date } from './operations.js';
 
 const group = (title, content, open = false) => node('details', { className:'a-disclosure', open }, node('summary',{},title), node('div',{className:'a-disclosure-body'},content));
 
+const outboundTitles = { add: '添加出站', modify: '编辑出站', bind: '绑定已有出站', delete: '删除出站' };
+
 const sameInstance = (left, right, engine) => left?.id === right?.id &&
   left?.shared_allocation?.id === right?.shared_allocation?.id &&
   left?.runtime?.[engine]?.instance?.id === right?.runtime?.[engine]?.instance?.id;
@@ -608,24 +610,24 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     track(form,box,true,()=>{ capture(); return [...drafts].some(([key,value])=>value!==baseline.get(key)); });choose();
   }
   function outbound(inbound, operation, selection) {
-    return preparedDialog(ctx, `${inbound.tag} · 出站`, ['出站类型', '名称', '出站配置', '绑定目标'], async local => {
+    return preparedDialog(ctx, outboundTitles[operation], ['出站类型', '名称', '出站配置', '绑定目标'], async local => {
       if (dirty()) throw new Error('配置源码有未保存修改，请先保存，再操作出站。');
       if (!await latest(local, selection) || !local.current()) return;
       const binding = outboundBinding(inbound);
       const chosen = list(current.managed_objects).find(item => !item.inbound && item.tag === binding);
       if (['modify', 'delete'].includes(operation) && !chosen) throw new Error('当前入站尚未绑定可编辑出站');
       await outboundObjectLoaded(local, ['modify', 'delete'].includes(operation) ? chosen : null, operation, inbound, true);
-    });
+    }, {showSubject: operation !== 'modify'});
   }
   function outboundBinding(inbound) {
     if(current.outbound_bindings)return current.outbound_bindings[inbound.tag]||'';
     return engine==='mihomo'?'':inboundOutbound(current.config.content,engine,inbound);
   }
   function outboundObject(object, operation = 'modify', inbound, loaded = false) {
-    return preparedDialog(ctx, operation === 'add' ? '添加出站' : operation === 'bind' ? '绑定已有出站' : operation === 'delete' ? '删除出站' : `${object.tag} · 出站`, ['出站类型', '名称', '出站配置', '绑定目标'], local => outboundObjectLoaded(local, object, operation, inbound, loaded));
+    return preparedDialog(ctx, outboundTitles[operation], ['出站类型', '名称', '出站配置', '绑定目标'], local => outboundObjectLoaded(local, object, operation, inbound, loaded), {showSubject: operation !== 'modify'});
   }
   async function outboundObjectLoaded(ctx,object,operation='modify',inbound,loaded=false) {
-    const box=ctx.dialog(operation==='add'?'添加出站':operation==='bind'?'绑定已有出站':operation==='delete'?'删除出站':`${object.tag} · 出站`,loadingForm(['出站类型', '名称', '出站配置', '绑定目标']),{wide:true});
+    const box=ctx.dialog(outboundTitles[operation],loadingForm(['出站类型', '名称', '出站配置', '绑定目标']),{wide:true});
     box.classList.add('a-outbound-dialog');
     let preset;
     box.addEventListener('close',()=>preset?.dispose(),{once:true});
@@ -652,7 +654,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         ? outboundFallbackPicker(ctx, entries, current.outbound_fallbacks?.[inbound.tag] || [], primary, engine === 'mihomo')
         : null;
       const form=ctx.form([
-        inbound&&muted(`${engine} · ${agent.shared_allocation?'当前共享实例':'主实例'} · 入站 ${inbound.tag} · 端口 ${inbound.port}`),
+        inbound && operation !== 'add' && muted(`${engine} · ${agent.shared_allocation?'当前共享实例':'主实例'} · 入站 ${inbound.tag} · 端口 ${inbound.port}`),
         selecting?resourceField('主出口','tag',primary,{searchLabel:'搜索出站',options:[['','请选择出站'],...entries.map(item=>[item.tag,item.tag === 'DIRECT' && engine === 'mihomo' ? '直连出口 · DIRECT' : item.tag])],required:true}):deleting?stack(muted(`删除 ${object.tag}？`),replacementField(object)):field('配置区域','section',sectionName,{options:sections,disabled:Boolean(object)}),
         fallbackPicker?.element,
         group('出站配置',field(engine==='mihomo'?'出站 YAML':'出站 JSON','fragment',readableConfigSource(content,engine),{multiline:12,spellcheck:false,readonly:selecting||deleting}), deleting||sectionName==='proxy-groups'),
