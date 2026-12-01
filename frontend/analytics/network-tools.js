@@ -786,11 +786,16 @@ export function networkToolsPage(ctx) {
     const reverse = req.bidirectional && recordViews.get("reverse_"+p.tool) === item.id || p.reverse;
     const [from,to] = reverse ? [req.node2,req.node1] : [req.node1,req.node2];
     const endpoint = ep => ep.agent_id ? nodeName(ctx,{id:ep.agent_id,name:measurementNodeName(ep,maskAddresses),region_code:regionOf(ep.agent_id)}) : node("span", {}, "自定义 IP");
-    return node("span", {className:"a-tools-record","data-record-endpoints":""},
-      endpoint(from), node("span", {className:"a-tools-record-direction"},req.bidirectional ? "↔" : "→"), endpoint(to),
-      node("small", {className:"a-tools-record-meta"}, p.protocol.toUpperCase(), " · ",
-        node("time", {datetime:item.created_at}, new Date(item.created_at).toLocaleTimeString("zh-CN",{hour12:false})), " · ",
-        node("code",{},measurementAddress(from.address,maskAddresses)), " → ", node("code",{},measurementAddress(to.address,maskAddresses))));
+    const address = ep => node("code", {dir:"ltr"}, measurementAddress(ep.address,maskAddresses)?.split(":")
+      .flatMap((part,index) => index ? [":", node("wbr"), part] : [part]));
+    return node("span", {className:"a-tools-record"},
+      node("span", {className:"a-tools-record-route","data-record-endpoints":""}, endpoint(from),
+        node("span", {className:"a-tools-record-target"}, node("span", {className:"a-tools-record-direction"},req.bidirectional ? "↔" : "→"), endpoint(to))),
+      node("small", {className:"a-tools-record-meta"},
+        node("span", {className:"a-tools-record-stamp"}, p.protocol.toUpperCase(), " · ",
+          node("time", {datetime:item.created_at}, new Date(item.created_at).toLocaleTimeString("zh-CN",{hour12:false}))),
+        node("span", {className:"a-tools-record-addresses"}, address(from),
+          node("span", {className:"a-tools-record-target"}, "→", address(to)))));
   }
   async function loadPinned() {
     if (!requestedID || denied || readingPinned || (pinnedOpened && !pinned)) return;

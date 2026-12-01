@@ -2609,7 +2609,7 @@ body.analytics[data-page=core-logs] :is(.a-log-detail-dialog,.a-log-source-dialo
 .a-tools-addresses .a-resource-current strong { overflow-wrap:anywhere; }
 .a-tools-page .a-field selectedcontent { white-space:normal; overflow:visible; }
 .a-tools-ip { display:flex; align-items:center; gap:8px; min-width:0; }
-.a-tools-ip code, .a-tools-record code { overflow-wrap:anywhere; font:12px/1.4 var(--mono,monospace); }
+.a-tools-ip code { overflow-wrap:anywhere; font:12px/1.4 var(--mono,monospace); }
 .a-tools-ip .a-badge { flex:none; font-style:normal; }
 body.analytics .a-tools-page button.a-tools-swap.a-button { justify-self:center; margin-top:20px; padding:0; width:34px; height:34px; min-height:34px; border-radius:50%; font-size:19px; line-height:1; }
 .a-tools-parameters, .a-tools-extra { padding:12px 20px; border-top:1px solid #eceef2; }
@@ -2628,17 +2628,22 @@ body.analytics .a-tools-page button.a-tools-swap.a-button { justify-self:center;
 .a-tools-readiness-row { display:flex; flex-wrap:wrap; align-items:baseline; column-gap:4px; min-width:0; overflow-wrap:anywhere; }
 .a-tools-readiness-row > span + span::before { content:"："; }
 .a-tools-readiness .a-badge { color:inherit; background:transparent; border-color:#fde68a; }
-.a-tools-record-meta code { white-space:normal; font-size:inherit; }
 .a-tools-result-head { min-height:56px; gap:8px; padding:9px 16px; box-sizing:border-box; border-bottom:1px solid #eceef2; }
 .a-tools-result-head > h2 { margin:0; font-size:15px; }
-.a-tools-result-head > .a-field { flex:1 1 18rem; max-width:28rem; }
+.a-tools-result-head > .a-field { flex:0 1 auto; width:max-content; min-width:min(18rem,100%); max-width:min(38rem,100%); }
 .a-tools-result-head .a-resource-current { flex:1; }
-.a-tools-record {
-  display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center;
-  gap:3px 8px; width:100%; min-width:0; text-align:start; white-space:normal;
-}
+.a-tools-record { display:grid; gap:4px; min-width:0; text-align:start; white-space:normal; }
+.a-tools-record-route, .a-tools-record-meta, .a-tools-record-addresses { display:flex; align-items:center; flex-wrap:wrap; min-width:0; gap:2px 8px; }
+.a-tools-record-route { line-height:1.35; }
+.a-tools-record-route > *, .a-tools-record-target { max-width:100%; min-width:0; }
+.a-tools-record-target { display:inline-flex; align-items:center; gap:6px; }
+.a-tools-record-route .a-probe-name strong { overflow-wrap:anywhere; white-space:normal; }
 .a-tools-record-direction, .a-tools-record-meta { color:var(--soft-ink); }
-.a-tools-record-meta { grid-column:1/-1; font-size:var(--text-caption); line-height:1.4; font-variant-numeric:tabular-nums; }
+.a-tools-record-meta { font:400 var(--text-caption)/1.4 var(--font-ui); font-variant-numeric:tabular-nums; column-gap:12px; }
+.a-tools-record-stamp { white-space:nowrap; }
+.a-tools-record-addresses { max-width:100%; column-gap:4px; }
+.a-tools-record-addresses .a-tools-record-target { gap:4px; }
+.a-tools-record-addresses code { min-width:0; max-width:100%; overflow-wrap:anywhere; white-space:normal; font:inherit; }
 .a-resource-picker[data-resource-kind=measurement] { width:max(var(--picker-width),24rem); }
 .a-resource-picker[data-resource-kind] [role=option] { display:grid; grid-template-columns:minmax(0,1fr) 16px; }
 .a-resource-picker[data-resource-kind] .a-picker-label { min-width:0; }
@@ -2697,7 +2702,6 @@ dialog.a-tools-grants[open] { width:min(540px,calc(100% - 32px)); height:fit-con
 @media(max-width:900px) {
   .a-tools-pair { gap:10px; }
   .a-tools-addresses { grid-template-columns:minmax(0,1fr); }
-  .a-tools-result-head > .a-field { max-width:none; }
 }
 @media(max-width:767px) {
   .a-tools-toolbar { gap:8px; }
@@ -2750,7 +2754,6 @@ dialog.a-tools-grants[open] { width:min(540px,calc(100% - 32px)); height:fit-con
 .a-api-workspace .a-panel-stats strong { min-inline-size:28px; }
 body.analytics[data-page=api] .a-workspace-dialog .a-dialog-body > form > .a-actions.a-dialog-footer { margin-inline:0; padding-inline:0; }
 body[data-page=api] .a-dialog :is(.a-badge,.a-check span,h2) { min-width:0; overflow-wrap:anywhere; white-space:normal; }
-.a-tools-record .a-probe-name strong { min-width:0; overflow-wrap:anywhere; white-space:normal; }
 
 @container workspace-table (min-width:42rem) and (max-width:64rem) {
   .a-tools-results [data-tool=mtr] :is(th,td) { padding-inline:6px; }

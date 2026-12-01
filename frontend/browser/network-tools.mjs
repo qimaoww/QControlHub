@@ -101,7 +101,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('node1').value,key(nodes[0]),'排序重置节点选择');
     assert.equal(control('address1').value,address,'排序重置地址');
     assert.equal(document.activeElement,trigger(1),'排序丢失焦点');
-    const resultEndpoint = index => selectedLabel('measurement').querySelector('[data-record-endpoints]')?.children[index * 2];
+    const resultEndpoint = index => selectedLabel('measurement').querySelectorAll('[data-record-endpoints] .a-probe-name')[index];
     const summary = () => selectedLabel('measurement').querySelector('.a-tools-record-meta');
     const mask = () => control('export-sensitive').click();
     await waitFor(() => resultEndpoint(1), '地区慢请求阻塞诊断回执');
@@ -135,7 +135,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     }
     assert.ok(!latest.includes('最新') && !latest.includes('共享实例'),'记录保留冗余标签');
     const path = selectedLabel('measurement').querySelector('[data-record-endpoints]');
-    assert.equal(path.children[1].textContent,'↔','历史选择器丢失方向');
+    assert.equal(path.querySelector('.a-tools-record-direction').textContent,'↔','历史选择器丢失方向');
     assert.ok(summary().textContent.includes('2001:****::1') && summary().textContent.includes('2001:****::2'),'两端掩码未显示');
     assert.ok(!host.querySelector('.a-tools-route'),'结果重复显示端点栏');
     mask();
@@ -225,11 +225,22 @@ export async function testDiagnosticNodeFlags(preview = false) {
       }
       assert.equal(host.querySelectorAll('[aria-label="诊断协议"] button').length,mode==='iperf3'?2:mode==='ping'?1:3);
     }
+    // Keep each short node name together, including hyphenated node codes.
+    const pingRoute = records[0].request;
+    const originalNames = [pingRoute.node1.name, pingRoute.node2.name];
+    [pingRoute.node1.name, pingRoute.node2.name] = ['[示例数据] 东京 · JP-01','[示例数据] 香港 · HK-02'];
+    await refresh();
+    for (const label of selectedLabel('measurement').querySelectorAll('.a-probe-name strong')) {
+      const range=document.createRange();
+      range.selectNodeContents(label);
+      assert.equal(range.getClientRects().length,1,'短节点名称被拆行');
+    }
     if (preview) {
       mask();
       host.dataset.diagnosticReady = "";
       return;
     }
+    [pingRoute.node1.name, pingRoute.node2.name] = originalNames;
     const pingRecord = records[0];
     for (const [state,label] of Object.entries({preparing:'准备中',ready:'服务端就绪',running:'执行中',stopping:'停止中',cleanup_pending:'等待确认资源回收',failed:'失败',canceled:'已停止'})) {
       pingRecord.state=state;
