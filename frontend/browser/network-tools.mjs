@@ -34,7 +34,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
   let nodes = ['host-a','host-b'].map((agent_id,index) => ({agent_id,instance_id:`share-${index}`,name:`同名节点 ${'长名称'.repeat(12)}`,online:true,capabilities:{tools:{ping:{version:'ICMP'},nexttrace:{version:'NextTrace v1.7.6 (built-in)'},iperf3:{version:'iperf3',reverse:true}},providers:{'disable-geoip':'','NextTrace-API':''},addresses:[`192.0.2.${index+1}`,`2001:db8:1234:5678:abcd:ef01:2345:678${index}`]}}));
   const records = [0,1].map(index => ({id:`record-${index}`,created_at:`2026-11-12T12:0${1-index}:00Z`,state:'succeeded',results:{},request:{parameters:{tool:'ping',protocol:'icmp',count:3,interval_ms:1000,timeout_ms:1000,size:56},bidirectional:index===0,node1:{agent_id:'host-a',instance_id:'share-0',name:'历史来源节点',address:'2001:db8::1'},node2:index===0?{agent_id:'host-b',instance_id:'share-1',name:'历史目标节点',address:'2001:db8::2'}:{name:'192.0.2.99',address:'192.0.2.99'}}}));
   for (const record of records) for (const id of [record.id,...(record.request.bidirectional?[record.id+'-reverse']:[])]) record.results[id]={id,state:'succeeded',output:{sent:3,received:3,loss_percent:0,avg_ms:0.2,min_ms:0.1,max_ms:0.3,stdev_ms:0.1,reached:true}};
-  const geo = {whois:'CTG-CN',asnumber:'4809',country:'中国',city:'香港'};
+  const geo = {whois:'CTG-CN',asnumber:'4809',country:'中国',city:'香港',domain:'provider.example.test'};
   const traceOutput = {Hops:[[{TTL:1,Address:'59.43.0.1',Success:true,Geo:geo,RTT:420000}]],StopReason:{reason:'destination_reached'}};
   const mtrOutput = {stats:[{ttl:1,ip:'59.43.0.1',geo,snt:5,received:5,loss_percent:0,last_ms:2,avg_ms:2,best_ms:1,wrst_ms:3,stdev_ms:0.2}],iteration:5,path_end:{reason:'destination_reached'}};
   const ipv6 = '2001:0db8:abcd:1234:5678:90ab:cdef:4321';
@@ -213,9 +213,15 @@ export async function testDiagnosticNodeFlags(preview = false) {
         assert.ok(masked.includes('2001:****::1'), '导出地址未使用相同掩码');
         const from = record.request.node1, to = record.request.node2;
         for (const name of [from.name, to.name]) assert.equal(masked.filter(line => line === name).length, record.request.bidirectional ? 2 : 1);
-        for (const privateValue of [from.address, to.address, ipv6, hostname, '59.43.0.1', 'diagnostic output']) {
+        for (const privateValue of [from.address, to.address, ipv6, '59.43.0.1', 'diagnostic output']) {
           assert.ok(!liveText.includes(privateValue), mode+' 实时结果泄露测试地址或原文');
           assert.ok(!masked.join('').includes(privateValue), mode + ' 脱敏图片含诊断地址或原文');
+        }
+        if (mode === 'mtr' || mode === 'traceroute') {
+          for (const text of [hostname, geo.domain, geo.city,'AS4809','[CTG-CN]']) {
+            assert.ok(view.textContent.includes(text), mode+' 隐藏 IP 时丢失 '+text);
+            assert.ok(masked.join('').includes(text), mode+' 导出丢失 '+text);
+          }
         }
         mask();
         assert.equal(preferences.mask_export,false);
@@ -258,6 +264,9 @@ export async function testDiagnosticNodeFlags(preview = false) {
     pingRecord.state='succeeded';
     delete pingRecord.results[pingRecord.id].error;
     const iperf = records.find(record => record.id === 'iperf3');
+    const clientError = 'peer gateway.example.test: read timeout at 198.51.100.43:5201';
+    iperf.results.iperf3.error = clientError;
+    iperf.results['iperf3-server'].stderr = 'failed bind on [fd42::33]:5201 token=fixture-secret';
     iperf.request.parameters.protocol = 'udp';
     const udp = { ...sample, jitter_ms:0.034, lost_percent:0 };
     iperf.results.iperf3.output = {intervals:[{sum:udp}],end:{sum:udp}};
@@ -265,6 +274,15 @@ export async function testDiagnosticNodeFlags(preview = false) {
     const udpTable = await waitFor(()=>host.querySelector('[aria-label="iperf3 每秒统计"] td[data-column="抖动（ms）"]')?.closest('table'),'UDP 抖动列未显示');
     assert.equal(udpTable.querySelector('[data-column="丢包"]:is(td)').textContent,'0%');
     assert.ok(!udpTable.querySelector('[data-column="重传"]'),'UDP 数据含空的 TCP 专属列');
+    mask();
+    const iperfCard=host.querySelector('.a-tools-results');
+    assert.ok(iperfCard.textContent.includes('peer gateway.example.test: read timeout at 198.51.*.*:5201'));
+    assert.ok(iperfCard.textContent.includes('failed bind on [fd42:****::33]:5201'));
+    assert.ok(!iperfCard.textContent.includes('fixture-secret'));
+    assert.ok((await exportText(iperf,host,true)).join('').includes('peer gateway.example.test: read timeout at 198.51.*.*:5201'));
+    mask();
+    assert.ok(iperfCard.textContent.includes(clientError) && iperfCard.textContent.includes('failed bind on [fd42::33]:5201'));
+    assert.ok(!iperfCard.textContent.includes('fixture-secret'));
     host.querySelector('[aria-label="诊断工具"] [data-choice=ping]').click();
     await waitFor(()=>resultEndpoint(0),'未恢复 Ping 记录');
     records[0].request.node1.name += '超长节点名称'.repeat(12);
