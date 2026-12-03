@@ -429,3 +429,20 @@ func TestIPQualityMaskedReport(t *testing.T) {
 		}
 	}
 }
+
+func TestIPQualityMaskedLiteReport(t *testing.T) {
+	for _, test := range []struct{ ip, want string }{
+		{"203.0.113.42", "203.0.*.*"},
+		{"2001:db8:1234:5678:90ab:cdef:1234:5678", "2001:db8:1234:*:*:*:*:*"},
+	} {
+		text := "\x1b[1mIP质量体检报告(Lite)：\x1b[36m" + test.ip + "\x1b[0m\n出口：" + test.ip
+		svg, err := renderIPQualitySVG(text, true)
+		if err != nil {
+			t.Fatalf("mask Lite report for %s: %v", test.ip, err)
+		}
+		want := "IP质量体检报告(Lite)：" + test.want + "\n出口：" + test.want
+		if got := strings.Join(ipQualityRenderedLines(string(svg)), "\n"); got != want {
+			t.Fatalf("masked Lite report = %q, want %q", got, want)
+		}
+	}
+}

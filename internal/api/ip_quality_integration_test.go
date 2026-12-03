@@ -178,7 +178,7 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	report.ReportsText = []string{"IP质量体检报告：203.0.113.1\nIP2Location：  3|低风险\n"}
+	report.ReportsText = []string{"IP质量体检报告(Lite)：203.0.113.1\nIP2Location：  3|低风险\n"}
 	if err := wsjson.Write(ctx, connection, core.WireMessage{Type: core.WireResult, Result: &core.TaskResultEnvelope{
 		TaskID: task.ID, Result: core.TaskResultRequest{LeaseID: message.Task.LeaseID, Success: true, IPQuality: &report},
 	}}); err != nil {
@@ -266,7 +266,7 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 	const v6 = "2001:db8:1234:5678:90ab:cdef:1234:5678"
 	dualStack := core.IPQualityResult{
 		Reports:     []json.RawMessage{report.Reports[0], bytes.ReplaceAll(report.Reports[0], []byte("203.0.113.1"), []byte(v6))},
-		ReportsText: []string{report.ReportsText[0], "IP质量体检报告：" + v6},
+		ReportsText: []string{report.ReportsText[0], "IP质量体检报告(Lite)：" + v6},
 	}
 	for _, test := range []struct {
 		report core.IPQualityResult
@@ -315,7 +315,7 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 	v6Archive := "/ip-quality/" + task.ID + "/archives/6"
 	for _, suffix := range []string{"?layout=aligned&mask_ip=true", "?download=1&mask_ip=true"} {
 		masked := call("GET", v6Archive+suffix, "quality-admin", nil, 200)
-		if got := strings.Join(ipQualityRenderedLines(masked.Body.String()), "\n"); got != "IP质量体检报告：2001:db8:1234:*:*:*:*:*" {
+		if got := strings.Join(ipQualityRenderedLines(masked.Body.String()), "\n"); got != "IP质量体检报告(Lite)：2001:db8:1234:*:*:*:*:*" {
 			t.Fatalf("masked IPv6 archive = %q", got)
 		}
 	}
