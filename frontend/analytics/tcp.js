@@ -355,7 +355,7 @@ export async function tcpPage(ctx) {
     previous.disabled = paging.page <= 1; next.disabled = paging.page >= paging.last;
     pages.hidden = !visible.length;
     const rows = ordered.map(({agent,metrics,current,task,flags,drift}) => {
-      const name = button(nodeName(ctx,agent),()=>{ expand(expanded === agent.id ? '' : agent.id); draw(); },
+      const name = button(nodeName(ctx,agent,available),()=>{ expand(expanded === agent.id ? '' : agent.id); draw(); },
         {className:'a-tcp-expand', 'data-tcp-expand':agent.id, 'aria-expanded':String(expanded === agent.id)});
       const hasDraft = Object.keys(drafts.get(agent.id) || {}).length > 0;
       const writable = owned(agent) && ctx.can('tasks.execute');
@@ -364,11 +364,11 @@ export async function tcpPage(ctx) {
       const row = [
         stack(name, names.get(agent.name)>1 && muted(agent.id), muted([metrics.kernel_release,[agent.os,agent.arch].filter(Boolean).join('/')].filter(Boolean).join(' · '))),
         stack(badge(current.controllable ? '在线' : current.text, current.controllable ? 'ok' : current.tone), metrics.error && muted('部分参数读取失败')),
-        node('code',{},[metrics.congestion_control || '—',metrics.default_qdisc || '—'].join(' · ')),
+        node('code',{className:'a-tcp-congestion'},[metrics.congestion_control || '—',metrics.default_qdisc || '—'].join(' · ')),
         actions(badge(drift ? '配置漂移' : flags.managed ? '托管 '+Object.keys(metrics.configured_parameters || {}).length+' 项' : metrics.persistence === 'error' ? '配置冲突' : '未托管', drift || metrics.persistence === 'error' ? 'warn' : ''), hasDraft && badge('有草稿')),
-        task ? stack(badge(taskLabel(task.status)),muted(date(task.created_at)),task.error && muted(diagnosticError(task.error))) : '—',
+        task ? stack(badge(taskLabel(task.status)),node('time',{className:'a-tcp-task-time',title:date(task.created_at)},date(task.created_at)),task.error && muted(diagnosticError(task.error))) : node('span',{className:'a-tcp-no-task'},'—'),
         actions(writable && button(flags.bbr ? '切换 CUBIC' : '启用 BBR',event=>void ctx.mutate(event.currentTarget,()=>action(agent.id,flags.bbr ? 'disable-bbr' : 'enable-bbr')),{
-          tone:flags.bbr ? '' : 'primary', disabled:!editable(agent) || !hasTCPParameter(metrics.parameters,'net.core.default_qdisc') || !hasTCPParameter(metrics.parameters,'net.ipv4.tcp_congestion_control')}),
+          disabled:!editable(agent) || !hasTCPParameter(metrics.parameters,'net.core.default_qdisc') || !hasTCPParameter(metrics.parameters,'net.ipv4.tcp_congestion_control')}),
           writable && button('参数调优',()=>editor(agent.id),{disabled:!editable(agent) || !rulesReady,'data-tcp-edit':agent.id}), menu)
       ];
       row.refreshKey = agent.id;

@@ -51,7 +51,7 @@ export async function nodesPage(context) {
   const results = node('div', {className:'a-node-results'});
   let filter = 'all';
   const history = telemetryStore(ctx, () => { renderSignature=undefined; draw(true); });
-  const monitor = nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,
+  const monitor = nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,peers:()=>agents,
     expanded:()=>expandedID, toggle:toggleDetails,
     openHistory:a=>nodeMetrics(nodeDialogContext(ctx,a),a)});
   const visiblePlots = new Set();
@@ -94,7 +94,7 @@ export async function nodesPage(context) {
   const counts = ['节点总数','在线','离线'].map((label,i) => {
     const value=['all','online','offline'][i];
     return node('button',{type:'button',className:'nm-stat','aria-pressed':String(filter===value),
-      onclick:()=>{filter=value;counts.forEach((el,n)=>el.setAttribute('aria-pressed',String(n===i)));paging.setPage(1);}},
+      onclick:()=>{filter=value;counts.forEach((el,n)=>el.setAttribute('aria-pressed',String(n===i)));activePaging().setPage(1);}},
       muted(label),node('strong',{},'—'));
   });
   const summary = node('div',{className:'a-node-counts','aria-label':'节点数量'},counts);
@@ -105,10 +105,12 @@ export async function nodesPage(context) {
   });
   let view = 'cards', controlsLayout = '';
   const paging = recordPages(() => draw(true));
+  const cardPaging = recordPages(() => draw(true), 12);
+  const activePaging = () => view === 'cards' ? cardPaging : paging;
   const pageSize = pageSizePreference(ctx, 'nodes', size => paging.setSize(size));
   const pageCount = muted('');
-  const previousPage = button('上一页', () => paging.setPage(paging.page - 1));
-  const nextPage = button('下一页', () => paging.setPage(paging.page + 1));
+  const previousPage = button('上一页', () => activePaging().setPage(activePaging().page - 1));
+  const nextPage = button('下一页', () => activePaging().setPage(activePaging().page + 1));
   const sizeFooter = node('div',{className:'a-node-size-footer'});
   const desktopSize = node('div', {className:'a-node-toolbar-size'});
   const compactList = matchMedia('(max-width:40rem)');
@@ -138,7 +140,7 @@ export async function nodesPage(context) {
       if (ctx.current()) cardToggle.disabled = listToggle.disabled = false;
     }
   }
-  search.addEventListener('input', () => paging.setPage(1));
+  search.addEventListener('input', () => activePaging().setPage(1));
   const shownAgents = () => {
     const query = search.querySelector('input').value.trim().toLowerCase();
     const ordered = orderNodesBySavedOrder(agents, ordering.ids());
@@ -280,7 +282,8 @@ export async function nodesPage(context) {
     const offline = agents.filter(a=>a.status==='offline').length;
     [agents.length,online,offline].forEach((value,i)=>{const el=counts[i].lastElementChild;if(el.textContent!==String(value))el.textContent=String(value);});
     const all = shownAgents();
-    const shown = view === 'list' ? paging.slice(all) : all;
+    const currentPaging = activePaging();
+    const shown = currentPaging.slice(all);
     const returning = loaded && preference && phone.matches && view==='list' && resume;
     if (returning) {
       resume=null;
@@ -297,14 +300,14 @@ export async function nodesPage(context) {
       window.history.replaceState(rest,'');
     }
     pageSize.element.hidden = view !== 'list';
-    pages.hidden = view !== 'list' || paging.last <= 1;
-    pageCount.textContent = paging.summary();
-    previousPage.disabled = paging.page <= 1; nextPage.disabled = paging.page >= paging.last;
+    pages.hidden = currentPaging.last <= 1;
+    pageCount.textContent = currentPaging.summary();
+    previousPage.disabled = currentPaging.page <= 1; nextPage.disabled = currentPaging.page >= currentPaging.last;
     cardToggle.setAttribute('aria-pressed',String(view==='cards'));listToggle.setAttribute('aria-pressed',String(view==='list'));
     // Only retain the current projection, within this page/account lifetime.
     // Include permissions and formatted time (including relative
     // age), so unchanged payloads never suppress a visible state transition.
-    const signature = JSON.stringify([view, controlsLayout, wideList.matches, paging.page, paging.size, Boolean(agents.length), shown,
+    const signature = JSON.stringify([view, controlsLayout, wideList.matches, currentPaging.page, currentPaging.size, Boolean(agents.length), shown,
       ctx.can('agents.read'), ctx.can('agent-config.read'), shown.map(agent => [canManage(agent), date(agent.last_seen)])]);
     // Legacy responses without a resolved region still need their lookup's
     // normal retry/update path. Current API lists always include region_code.

@@ -1,6 +1,7 @@
 import {node, button, icon, muted, actions, link, pathID} from './ui.js';
 import {snapshot, binaryBytes, unitsPair, clockTime, rate, percent, plot} from './node-telemetry.js';
 import {date} from './operations.js';
+import {nodeName} from './node-region.js';
 
 const sinceFormatter=new Intl.RelativeTimeFormat('zh-CN',{numeric:'auto'});
 function relative(agent){
@@ -36,6 +37,7 @@ function updateReadings(card,p,cores) {
   const disk=cardCapacity(p.diskUsed,p.diskTotal);
   const noResources=!hasCores && !memory && !disk &&
     ![p.cpu,p.mem,p.disk].some(Number.isFinite);
+  const noNetwork=!Number.isFinite(p.rx) && !Number.isFinite(p.tx);
   const fields={
     rx:rate(p.rx),tx:rate(p.tx),cpu:percent(p.cpu),mem:percent(p.mem),disk:percent(p.disk),
     cores:hasCores ? cores+' 核' : '核数未上报',
@@ -55,8 +57,16 @@ function updateReadings(card,p,cores) {
     const v=p[el.closest('[data-gauge]').dataset.gauge];
     setLevel(el,v);
   }
+  card.toggleAttribute('data-no-resources',noResources);
+  card.toggleAttribute('data-no-network',noNetwork);
+  const emptyReading=card.querySelector('.nm-no-samples');
+  if(emptyReading){
+    const message=noResources && noNetwork?'暂无采样':noResources?'暂无资源数据':noNetwork?'暂无实时速率':'';
+    emptyReading.textContent=message;
+    emptyReading.hidden=!message;
+  }
 }
-export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,toggle,expanded,openHistory}){
+export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,toggle,expanded,openHistory,peers=()=>[]}){
   function tools(a,quick=false){
     if(a.can_manage===false && quick)return null;
     if(a.can_manage===false)return actions(link('查看实例','#node-settings?instance='+pathID(a.id)));
@@ -66,7 +76,7 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
       ctx.can('agent-config.read')&&node('a',{className:'a-button',href:config,title:'实时配置','aria-label':'实时配置'},icon('terminal')));
     return actions(button('节点设置',()=>settings(a)),ctx.can('agent-config.read')&&link('实时配置',config));
   }
-  const identity=(a,second)=>node('div',{className:'nm-id'},regionFlag(a),node('div',{},node('strong',{title:a.name},a.name),second&&muted(second)));
+  const identity=(a,second)=>node('div',{className:'nm-id'},nodeName(ctx,a,peers()),second&&muted(second));
   function gauge(label,key,detail){
     return node('div',{'data-gauge':key},muted(label),dataValue(key),bar(null),dataValue(detail,'small'));
   }
@@ -85,6 +95,8 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
         plot(a.id,'net','card')),
       node('div',{className:'nm-gauges'},gauge('CPU','cpu','cores'),gauge('内存','mem','memory'),gauge('磁盘','disk','capacity')),
       node('footer',{},node('span',{className:'nm-seen'+(a.status==='online'?' online':''),title:date(a.last_seen)},[seen,a.can_manage===false?'共享实例':arch].filter(Boolean).join(' · ')),tools(a)));
+    const emptyReading=muted(''); emptyReading.classList.add('nm-no-samples'); emptyReading.hidden=true;
+    article.querySelector('footer').insertBefore(emptyReading,article.querySelector('footer').lastElementChild);
     updateReadings(article,p,m.cpu_cores);
     return article;
   }

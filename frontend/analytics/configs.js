@@ -41,7 +41,7 @@ export async function archivePage(ctx) {
     if (options.selectedIndex < 0) options.value = '';
   }
   const drafts = ctx.state.data.analyticsArchiveDrafts ||= new Map();
-  const results = node("div", {}, loadingTable(["所属节点", "配置档案名称", "内核", "保存时间", "操作"], "配置档案"));
+  const results = node("div", {className:'a-archive-table'}, loadingTable(["所属节点", "配置档案名称", "内核", "保存时间", "操作"], "配置档案"));
   const templateResults = node("div", {}, loadingTable(["名称", "内核", "保存时间", "操作"], "配置模板"));
   function draw() {
     const q = search.querySelector('input').value.trim().toLowerCase();
@@ -50,8 +50,8 @@ export async function archivePage(ctx) {
     stats.update(Object.fromEntries([['all',scope.length], ...engines.map(id => [id,scope.filter(config => config.engine === id).length])]), activeEngine);
     const visible = scope.filter(config => activeEngine === 'all' || config.engine === activeEngine);
     patch(results, node("div", {}, table(["所属节点", "配置档案名称", "内核", "保存时间", "操作"], visible.map(config => [
-      config.agent_id ? nodeName(ctx,agentFor(config)) : muted('独立配置'),
-      config.name, badge(config.engine),
+      config.agent_id ? nodeName(ctx,agentFor(config),agents) : muted('独立配置'),
+      node('span', {title:config.name}, config.name), badge(config.engine),
       savedAt(config.updated_at),
       actions(button("查看与编辑", () => edit(config)),
         button("历史", () => history(config)),
@@ -66,7 +66,7 @@ export async function archivePage(ctx) {
             ctx.announce("配置已删除");
           });
         }, { tone: "danger" })),
-    ]), { label: "配置档案", rowKey: (_, index) => visible[index].id })));
+    ]), { label: "配置档案", rowKey: (_, index) => visible[index].id, paginate:12 })));
   }
   function edit(config = null) {
     let baseline = config || { name: "", description: "", engine: "mihomo", content: initial("mihomo"), version: 0 };
@@ -358,5 +358,6 @@ export async function archivePage(ctx) {
   const templateSection = ctx.can('templates.read') && section(templateTitle, stack(templateRead.element, templateResults), addTemplate);
   if (templateSection) templateSection.classList.add('a-template-section');
   if (templatesOnly) return stack(ctx.can('agents.read') && agentRead.element, templateSection);
-  return stack(stats.element, filterbar(actions(search,nodeFilter)), configRead.element, ctx.can('agents.read') && agentRead.element, section(null, results), templateSection);
+  const filters = actions(search,nodeFilter); filters.classList.add('a-archive-filters');
+  return stack(stats.element, filterbar(filters), configRead.element, ctx.can('agents.read') && agentRead.element, section(null, results), templateSection);
 }

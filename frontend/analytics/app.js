@@ -107,7 +107,7 @@ export function startAnalytics({ app, session }) {
     if (!narrowNavigation.matches && drawer?.open) drawer.close();
     syncNavigation();
   }, { signal: lifetime.signal });
-  let drawer, shellTitle, navigationToggle, pageActions, refreshButton, pageRefresh;
+  let drawer, shellTitle, pageHeadingExtras, navigationToggle, pageActions, refreshButton, pageRefresh;
   document.body.className = "analytics";
   app.replaceChildren(layout);
   applyAppearance();
@@ -449,8 +449,9 @@ export function startAnalytics({ app, session }) {
         }
       }, { glyph: "menu", className: "a-icon-button a-nav-toggle" });
       shellTitle = node("h1", { className: "a-top-title" }, title);
+      pageHeadingExtras = node("div", { className: "a-top-title-extras" });
       const top = node("header", { className: "a-top" }, node("div", { className: "a-top-inner" },
-        navigationToggle, shellTitle, actions(pageActions = actions(), refreshButton = button("刷新", () => void refresh(), { glyph: "refresh" }))));
+        navigationToggle, shellTitle, pageHeadingExtras, actions(pageActions = actions(), refreshButton = button("刷新", () => void refresh(), { glyph: "refresh" }))));
       work.replaceChildren(top, main);
       layout.replaceChildren(node("a", {
         href: "#content", className: "a-button a-skip",
@@ -459,6 +460,7 @@ export function startAnalytics({ app, session }) {
       syncNavigation();
     }
     shellTitle.textContent = title;
+    pageHeadingExtras.replaceChildren();
     layout.querySelectorAll('.a-nav-link').forEach(link => {
       if (routeForHash(link.hash) === route) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
@@ -580,6 +582,7 @@ export function startAnalytics({ app, session }) {
     let mounted = false;
     const context = {
       pageActions(...items) { if (!signal.aborted && epoch === routeEpoch) pageActions.replaceChildren(...items); },
+      pageHeadingExtras(...items) { if (!signal.aborted && epoch === routeEpoch) pageHeadingExtras.replaceChildren(...items); },
       mount(content) {
         if (!signal.aborted && epoch === routeEpoch) { stage.replaceChildren(content); stage.removeAttribute('aria-busy'); mounted = true; }
         return content;

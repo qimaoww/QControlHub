@@ -11,7 +11,7 @@ import { patch } from "./live-dom.js";
 function apiKeysPanel(ctx) {
   let resource = { items: [], read_permissions: [], permissions: [] }, sequence = 0, scopeView = null;
   let statusFilter = "", touched = false;
-  const stats = summaryStrip([["", "API 密钥"], ["active", "生效中"], ["revoked", "已吊销"]], status => {
+  const stats = summaryStrip([["", "全部密钥"], ["active", "生效中"], ["revoked", "已吊销"]], status => {
     touched = true; statusFilter = status; ctx.preferences?.patch("api", { status });
     if (!create.disabled) draw(); else stats.update({}, statusFilter);
   });
@@ -114,8 +114,11 @@ function apiKeysPanel(ctx) {
     stats.update({ "": all.length, active: all.filter(item => item.status === "active").length, revoked: all.filter(item => item.status === "revoked").length }, statusFilter);
     const items = all.filter(item => !statusFilter || item.status === statusFilter);
     const fresh = table(["名称", "前缀", "状态", "授权范围", "到期时间", "最近使用", "操作"], items.map(key => [
-      stack(key.name, muted(date(key.created_at))), `${key.prefix}…`, stack(actions(badge(({ active: "有效", expired: "已过期", disabled: "已停用", revoked: "已撤销" })[key.status] || key.status, key.status === "active" ? "ok" : key.status === "expired" ? "warn" : "")), muted(key.mode === "read_write" ? "读写" : "只读")),
-      stack(button(`${list(key.permissions).length} 项权限`, () => showScope(key.id), { "aria-haspopup": "dialog" }),
+      stack(node("span", { className: "a-api-key-name", title: key.name }, key.name), muted(date(key.created_at))),
+      node("span", { className: "a-api-key-prefix", title: key.prefix }, `${key.prefix}…`),
+      stack(actions(badge(({ active: "有效", expired: "已过期", disabled: "已停用", revoked: "已撤销" })[key.status] || key.status,
+        ({ active: "ok", expired: "warn", disabled: "warn", revoked: "bad" })[key.status] || "")), muted(key.mode === "read_write" ? "读写" : "只读")),
+      stack(button(`${list(key.permissions).length} 项权限 ↗`, () => showScope(key.id), { className: "a-api-scope-link", "aria-haspopup": "dialog" }),
         muted(list(key.ip_allowlist).length ? `${key.ip_allowlist.length} 个来源` : "来源 IP 不限制")),
       key.expires_at ? date(key.expires_at) : "永不过期", date(key.last_used_at),
       !key.revoked_at && actions(button("编辑授权", () => edit(key)),
@@ -146,7 +149,10 @@ function apiKeysPanel(ctx) {
     if (!ctx.current() || touched) return;
     statusFilter = ctx.preferences.get("api").status || ""; if (!create.disabled) draw();
   });
-  return stack(stats.element, section("API 密钥", stack(recovery, results), create));
+  const panel = stack(stats.element, section(null, stack(recovery, results)));
+  panel.classList.add('a-api-keys');
+  panel.primaryAction = create;
+  return panel;
 }
 
 export function apiPage(ctx) {
@@ -159,23 +165,25 @@ export function apiPage(ctx) {
   const navigation = panelNavigation('API', choices, id => {
     tabTouched = true; ctx.preferences?.patch('api', {tab:id}); select(id);
   });
-  const rail = node('aside', {className:'a-api-rail'}, navigation.element);
+  navigation.element.classList.add('a-api-tabs');
+  ctx.pageHeadingExtras(navigation.element);
   function select(id) {
     selected = id;
     const download = id === "docs" ? link("下载 openapi.json", "/api/v1/openapi.json") : link("下载管理 Skill", "/api/v1/management-skill");
     if (id === "docs") download.download = 'openapi.json';
-    ctx.pageActions(download);
     navigation.select(id);
     if (!panels.has(id)) {
       const child = { ...ctx, onRefresh(read) { refreshes.set(id, read); }, pageActions() {} };
       const panel = id === "keys" ? apiKeysPanel(child) : apiDocsPage(child);
       panels.set(id, panel); content.append(panel);
-      if (panel.groupNavigation) rail.append(panel.groupNavigation);
+      if (panel.groupNavigation) content.prepend(panel.groupNavigation);
     }
     for (const [name, panel] of panels) {
       panel.hidden = name !== id;
       if (panel.groupNavigation) panel.groupNavigation.hidden = name !== id;
     }
+    const panel = panels.get(id);
+    ctx.pageActions(download, ...(id === "keys" && panel?.primaryAction ? [panel.primaryAction] : []));
     history.replaceState(null, "", id === "docs" ? "#api?tab=docs" : "#api");
   }
   content.addEventListener('input', () => { tabTouched = true; }, { signal: ctx.signal });
@@ -186,5 +194,5 @@ export function apiPage(ctx) {
     const saved = ctx.preferences.get('api').tab;
     if (choices.some(([id]) => id === saved)) select(saved);
   });
-  return node("div", {className:"a-panel-split a-api-workspace"}, rail, content);
+  return node("div", {className:"a-api-workspace"}, content);
 }

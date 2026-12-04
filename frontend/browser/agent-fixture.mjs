@@ -272,6 +272,8 @@ if (mode.startsWith("motion-cards")) {
 }
 if (mode.startsWith("motion-cards")) location.hash = initialAnchor || "#node-settings";
 else if (mode.startsWith("motion")) location.hash = "#node-settings";
+else if (mode.startsWith("api-layout")) location.hash = "#api";
+if (mode.startsWith("api-layout")) testAPI.settings = { panel_name: "QControlHub" };
 const layoutConfig = engine => engine === "mihomo" ? "log-level: info\nlisteners:\n  - name: socks-in\n    type: socks\n    port: 1080\n    listen: 0.0.0.0\nrules:\n  - MATCH,DIRECT\n" : engine === "ss-rust" ? JSON.stringify({server:"0.0.0.0",server_port:8388,method:"aes-256-gcm",password:"demo-not-a-real-secret",mode:"tcp_and_udp",fast_open:true,ipv6_first:false,timeout:300,unknown:{nested:[true,false,"fixture"],large:"9007199254740993"}}).replace(/"large":"9007199254740993"/,'"large":9007199254740993') : JSON.stringify({log:{loglevel:"warning"},dns:{servers:["1.1.1.1","8.8.8.8"]},inbounds:[{tag:"socks-in",listen:"127.0.0.1",...(engine==="xray"?{port:1080,protocol:"socks",settings:{auth:"noauth",udp:true}}:{listen_port:1080,type:"socks"})},{tag:"http-in",listen:"127.0.0.1",...(engine==="xray"?{port:8080,protocol:"http"}:{listen_port:8080,type:"http"})}],outbounds:[{tag:"direct",...(engine==="xray"?{protocol:"freedom"}:{type:"direct"})}],...(engine==="xray"?{routing:{domainStrategy:"AsIs",rules:[]}}:{route:{final:"direct"}})},null,2);
 if (mode.startsWith("motion")) testAPI.settings = { panel_name: "Motion preview", revision: 1, ui_font_scale: 100, default_agent_engines: ["mihomo", "sing-box"] };
 if (mode.startsWith("capabilities-settings")) {

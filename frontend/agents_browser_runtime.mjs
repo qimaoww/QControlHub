@@ -71,6 +71,9 @@ try {
   } else if (mode.startsWith("dashboard")) {
     const { testDashboardRuntime } = await import("./dashboard_browser_runtime.mjs");
     await testDashboardRuntime(mode, new URLSearchParams(location.search).has("preview"));
+  } else if (mode.startsWith("api-layout")) {
+    const { testSettingsAPIKeysRuntime } = await import("./browser/settings-api-keys.mjs");
+    await testSettingsAPIKeysRuntime({ preview:new URLSearchParams(location.search).has("preview"), dense:true });
   } else if (mode === "sharing" || mode === "sharing-mobile") {
     const { testAgentSharingRuntime } = await import("./sharing_browser_runtime.mjs");
     await testAgentSharingRuntime();

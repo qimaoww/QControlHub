@@ -13,6 +13,7 @@ export async function usersPage(ctx) {
   const columns = ["用户", "角色", "状态", "节点 / 共享数", "共享额度使用", "最近登录", "操作"];
   const results = node("div", {}, loadingTable(columns, "用户"));
   const query = field("搜索用户", "query", "", { type: "search", placeholder: "用户名、显示名称或角色" });
+  query.classList.add('a-user-search');
   let role = "", roleTouched = false;
   const counts = summaryStrip([["", "用户总数"], ["admin", "管理员"], ["user", "普通用户"]], value => {
     role = value; roleTouched = true; ctx.preferences?.patch("users", { role }); draw();
@@ -106,7 +107,7 @@ export async function usersPage(ctx) {
       user.allocations?.shared_nodes ? `${bytes(user.allocations.used_bytes)} / ${user.allocations.has_unlimited ? "不限量" : bytes(user.allocations.limit_bytes)}` : "—",
       date(user.last_login_at),
       actions(button("编辑", () => edit(user), { disabled: pendingActions.has(user.id) }),
-        user.role !== "admin" && button("共享资源", () => editUserAllocations(ctx, user), { disabled: pendingActions.has(user.id) }),
+        user.role !== "admin" ? button("共享资源", () => editUserAllocations(ctx, user), { disabled: pendingActions.has(user.id) }) : node('span', {className:'a-user-action-spacer','aria-hidden':'true'}),
         actionMenu(`${user.username} 的账号操作`, [
         button("重置密码", () => resetPassword(user), { disabled: pendingActions.has(user.id) }),
         button(user.disabled ? "启用" : "停用", event => void accountAction(user, event.currentTarget, async () => {
@@ -160,6 +161,8 @@ export async function usersPage(ctx) {
     if (!ctx.current() || roleTouched) return;
     role = ctx.preferences.get("users").role || ""; draw();
   });
-  return stack(counts.element, filterbar(query), loading.element,
+  const page = stack(counts.element, filterbar(query), loading.element,
     section(null, results));
+  page.classList.add('a-users-page');
+  return page;
 }

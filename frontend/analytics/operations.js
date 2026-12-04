@@ -207,7 +207,6 @@ export async function dashboardPage(ctx) {
   const nodeSummary = actions();
   const nodeTable = table(["节点", "运行内核", "状态"], [], { label: "节点运行状态", emptyText: "尚未添加可访问的节点", paginate: 4, rowKey: row => row[0].querySelector("a").getAttribute("href") });
   const nodes = can("agents.read") && section("节点运行状态", nodeTable, nodeSummary);
-  if (can("agents.read")) overviewCard.append(link("管理节点", "#node-settings"));
   const plot = responsiveChart([], ctx.signal);
   const trafficSummary = (receive, sent, caption = '接收与发送合计') => node('div', { className: 'a-stat', 'data-refresh-key': '月累计流量' },
     node('div', { className: 'a-stat-heading' }, muted('月累计流量')), node('strong', {}, receive == null ? '—' : bytes(receive + sent)), muted(caption),
@@ -217,16 +216,25 @@ export async function dashboardPage(ctx) {
   const trafficPeriod = muted(`${month} · UTC`);
   const trafficTrends = actions();
   const trafficRanking = node('div', { className: 'a-form-grid', 'aria-label': '节点流量排行' });
-  const monthField = field("月份", "traffic_month", month, { type: "month", max: utcMonth(), required: true });
+  const monthField = field("月份（YYYY-MM UTC）", "traffic_month", month, {
+    type: "text", size: 8, pattern: "\\d{4}-(0[1-9]|1[0-2])", maxlength: 7, placeholder: "YYYY-MM", required: true,
+  });
   const monthInput = monthField.querySelector("input");
+  const validMonth = value => /^\d{4}-(0[1-9]|1[0-2])$/.test(value) && value <= utcMonth();
+  monthInput.addEventListener("input", () => monthInput.setCustomValidity(""));
   monthInput.addEventListener("change", () => {
-    if (!monthInput.checkValidity()) return;
+    if (!monthInput.checkValidity() || !validMonth(monthInput.value)) {
+      monthInput.setCustomValidity("请输入有效且不晚于当前月份的 UTC 月份。");
+      monthInput.reportValidity();
+      return;
+    }
+    monthInput.setCustomValidity("");
     month = monthInput.value;
     ctx.state.data.dashboardMonth = month;
     void read("traffic", query("/traffic-usage", { month }), true);
   });
   bindPreferenceFields(ctx, 'dashboard', [monthField], { restore: () => {
-    if (!monthInput.checkValidity()) return;
+    if (!monthInput.checkValidity() || !validMonth(monthInput.value)) return;
     month = monthInput.value; ctx.state.data.dashboardMonth = month;
     void read('traffic', query('/traffic-usage', { month }), true);
   } });
@@ -262,18 +270,18 @@ export async function dashboardPage(ctx) {
     businessState.hidden = !waiting && !failed.length;
     businessState.textContent = waiting ? "正在读取业务状态" : failed.length ? "部分业务状态不可用 · 自动重试中" : "业务状态每 5 秒更新";
     const knownNodes = readings.has("overview") || readings.has("agents");
-    const online = knownNodes ? overview.agents_online ?? agents.filter(agent => agent.status === "online").length : "—";
-    const count = knownNodes ? overview.agents ?? agents.length : "—";
-    const fleet = summarizeDashboardNodes(agents);
     const knownRuntime = readings.has('agents');
+    const online = knownRuntime ? agents.filter(agent => agent.status === "online").length : knownNodes ? overview.agents_online ?? "—" : "—";
+    const count = knownRuntime ? agents.length : knownNodes ? overview.agents ?? "—" : "—";
+    const fleet = summarizeDashboardNodes(agents);
     patch(overviewGrid, node('div', { className: overviewGrid.className },
       stat('在线节点', [online, node('small', {className:'a-stat-total'}, ' / '+count)], knownNodes ? `离线 ${Math.max(0,count-online)}` : '正在读取节点状态'),
       can('agents.read') ? stat('运行内核', knownRuntime ? fleet.running : '—', knownRuntime ? `共 ${fleet.installed} 个已安装实例` : '正在读取实例状态') : stat('节点配置', overview.node_configs ?? '—', '当前获授权的节点配置'),
       can('traffic.read') && stat(month === utcMonth() ? '本月累计流量' : '所选月累计流量', trafficTotals.querySelector('strong')?.textContent || '—', trafficPeriod.textContent),
       stat('进行中任务', overview.tasks_pending ?? '—', `排队 ${overview.tasks_queued ?? '—'} · 执行中 ${overview.tasks_running ?? '—'}`)));
-    patch(nodeSummary, actions(muted(`${online} 在线 · ${knownNodes ? Math.max(0, count-online) : '—'} 离线`)));
+    patch(nodeSummary, actions(muted(`${online} 在线 · ${knownNodes ? Math.max(0, count-online) : '—'} 离线`), link("管理节点", "#node-settings")));
     if (readings.has("agents") || states.get("agents") === "denied") nodeTable.updateRows(agents.map(agent => [
-      stack(node("a", { href: `#node-settings?agent=${pathID(agent.id)}` }, nodeName(ctx, agent)), muted(date(agent.last_seen))),
+      stack(node("a", { href: `#node-settings?agent=${pathID(agent.id)}` }, nodeName(ctx, agent, agents)), muted(date(agent.last_seen))),
       Object.entries(agent.runtime || {}).filter(([, runtime]) => runtime.installed)
         .map(([engine, runtime]) => [engine, runtime.version].filter(Boolean).join(' ')).join(' · ') || '—',
       status(agent.status)]));
@@ -308,7 +316,7 @@ export async function dashboardPage(ctx) {
     const ranked = rankDashboardTraffic(traffic.days, traffic.month, undefined, agents.map(agent => agent.id)), total = ranked.reduce((sum, entry) => sum + entry.used, 0);
     patch(trafficRanking, node('div', { className: 'a-form-grid', 'aria-label': '节点流量排行' }, ranked.length ? ranked.slice(0, 3).map(entry =>
       node('div', { className: 'a-probe-meter', 'data-refresh-key': entry.agentID },
-        node('div', { className: 'a-probe-meter-label' }, node('a', { href: `#traffic?agent=${pathID(entry.agentID)}` }, nodeName(ctx, agents.find(agent => agent.id === entry.agentID) || { id: entry.agentID, name: '关联节点' })), node('strong', {}, bytes(entry.used))),
+        node('div', { className: 'a-probe-meter-label' }, node('a', { href: `#traffic?agent=${pathID(entry.agentID)}` }, nodeName(ctx, agents.find(agent => agent.id === entry.agentID) || { id: entry.agentID, name: '关联节点' }, agents)), node('strong', {}, bytes(entry.used))),
         metricTrack(total ? entry.used / total * 100 : 0, true, false))) : muted('尚无按节点归集的流量记录')));
   }
   const reading = new Map();
@@ -611,6 +619,7 @@ export async function tasksPage(ctx) {
       ctx.state.data.taskFilters = values; draw(tasks);
     } finally { if (sequence === readSequence) filtering = false; }
   }, () => ({ status: "", agent_id: "", action: "", limit: String(defaultPageSize()) }));
+  filter.classList.add('a-task-filters');
   const preferenceFields = bindPreferenceFields(ctx, 'tasks', [filter], { restore: () => {
     preferencesAdopted = true; queryTouched = true;
     ctx.state.data.taskFilters = Object.fromEntries(new FormData(filter));
@@ -633,7 +642,11 @@ export async function tasksPage(ctx) {
         button('复制日志', event => ctx.mutate(event.currentTarget, () => copyText(receipt)))), code(receipt))));
   };
   const results = node("div");
-  const taskTable = table(["操作", "节点", "执行对象", "状态", "创建时间", "操作"], [], { label: "任务", rowKey: row => row.taskID, afterRow:failureRow });
+  const taskTable = table(["操作", "节点", "执行对象", "状态", "创建时间", "操作"], [], {
+    label: "任务", rowKey: row => row.taskID, afterRow:failureRow, paginate:12,
+    columnWidths:['14%','20%','12%','20%','16%','18%'],
+  });
+  taskTable.classList.add('a-task-table');
   results.append(taskTable);
   const refreshState = muted('正在实时更新'); refreshState.setAttribute('role', 'status');
   function editRetry(task) {
@@ -677,7 +690,7 @@ export async function tasksPage(ctx) {
       const retryState = taskRetryState(task);
       const canCancel = task.status === "pending" || (task.status === "running" && task.action === "network-diagnostic");
       return [
-        actionName(task.action), task.agent_id ? nodeName(ctx, agents.find(agent => agent.id === task.agent_id) || {id:task.agent_id, name:task.agent_id}) : taskEngine(task) || "面板", taskEngine(task), stack(actions(status(task.status)), muted(taskTiming(task)), retryState.missingConfigVersion && muted("缺少配置历史关联")), date(task.created_at),
+        actionName(task.action), task.agent_id ? nodeName(ctx, agents.find(agent => agent.id === task.agent_id) || {id:task.agent_id, name:task.agent_id}, agents) : taskEngine(task) || "面板", taskEngine(task), node('div', {className:'a-task-status'}, status(task.status), muted(taskTiming(task)), retryState.missingConfigVersion && muted("缺少配置历史关联")), date(task.created_at),
         node('div', { className: 'a-actions', 'data-task-id': task.id }, button("详情", () => void ctx.mutate(null, () => taskDetail(ctx, task.id))),
           task.status === 'failed' && button('失败回执', () => {
             expanded = expanded === task.id ? '' : task.id; draw(lastTasks);
@@ -760,7 +773,9 @@ export async function tasksPage(ctx) {
 
 export async function quotaPage(ctx) {
   const invitations = quotaInvitations(ctx);
-  const managedTable = table(["节点", "状态", "已授权用户", "已分配内核", "已用共享流量", "操作"], [], { label: "可管理的共享 Agent", rowKey: row => row.at(-1).dataset.sharingAgent });
+  const managedTable = table(["节点", "状态", "已授权用户", "已分配内核", "已用共享流量", "操作"], [], {
+    label: "可管理的共享 Agent", rowKey: row => row.at(-1).dataset.sharingAgent, paginate:12,
+  });
   const management = section("我管理的共享", managedTable);
   let sequence = 0;
   async function readManaged() {
@@ -778,7 +793,7 @@ export async function quotaPage(ctx) {
           engines=[...new Set(active.flatMap(s=>list(s.engines)))].join('、') || '未分配';
           used=binaryBytes(grants.reduce((sum,s)=>sum+(s.used_bytes || 0),0));
         }catch(error){if(error.name==='AbortError')throw error;}
-        return [nodeName(ctx,agent),status(agent.status),users,engines,used,
+        return [nodeName(ctx,agent,managed),status(agent.status),users,engines,used,
           button('共享设置',()=>editAgentSharing(ctx,agent),{'data-sharing-agent':agent.id})];
       }));
       if(!ctx.current() || sequence!==expected)return;

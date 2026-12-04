@@ -59,8 +59,14 @@ export function nodeRegionFlag(ctx, agent) {
   return flag;
 }
 
-export function nodeName(ctx, agent) {
-  return node('span', { className: 'a-probe-name' }, nodeRegionFlag(ctx, agent), node('strong', {}, agent.name));
+export function nodeName(ctx, agent, peers = []) {
+  const duplicate = list(peers).some(item => item?.id !== agent?.id && item?.name === agent?.name);
+  const label = duplicate
+    ? node('span', { className: 'a-probe-label' },
+      node('strong', { title: agent?.name || agent?.id || '节点' }, agent?.name || agent?.id || '节点'),
+      node('small', { className: 'a-probe-id', title: agent?.id || '' }, agent?.id || ''))
+    : node('strong', { title: agent?.name || agent?.id || '节点' }, agent?.name || agent?.id || '节点');
+  return node('span', { className: 'a-probe-name' }, nodeRegionFlag(ctx, agent), label);
 }
 
 function regionOptions(codes) {

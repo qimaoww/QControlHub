@@ -76,7 +76,10 @@ export async function testNodeListLayout({ testAPI }) {
     ...online, id: 'ipv6-' + index, name: 'IPv6 ' + index, metrics: { public_ipv6: value },
   }));
   const secondary = { ...online, id: 'second-dual', name: '第二个双栈节点', metrics: { ...online.metrics, public_ipv4: '9.9.9.9', public_ipv6: singleStack.at(-1).metrics.public_ipv6 } };
-  testAPI.agents.push(...singleStack, secondary);
+  const dense = Array.from({length:16},(_,index)=>({...online,id:`dense-${String(index+1).padStart(2,'0')}`,
+    name:index<2?'prod-tokyo-edge':index===2?'prod-tokyo-edge-very-long-unbroken-hostname-01':`dense-node-${index+1}`,
+    region_code:'JP',metrics:{}}));
+  testAPI.agents.push(...singleStack, secondary, ...dense);
   location.hash = '#node-settings';
   const session = await (await fetch('/api/v1/auth/session')).json();
   (await import('../analytics/app.js')).startAnalytics({ app: document.querySelector('#app'), session });
@@ -86,6 +89,16 @@ export async function testNodeListLayout({ testAPI }) {
     const card = await waitFor(() => document.querySelector('article[data-agent-id="' + agent.id + '"] .nm-endpoint'), '节点卡片未就绪');
     checkVisibleAddress(card, agent.metrics.public_ipv6);
   }
+  const cards = document.querySelector('.a-node-results .nm-grid');
+  const cardPages = document.querySelector('.a-nodes-page > .a-pagination');
+  assert.equal(cards.children.length,12,'节点卡片未按每页 12 项分页');
+  assert.ok(cardPages && !cardPages.hidden && cardPages.textContent.includes('共 24 条'),'24 个节点没有分页');
+  const duplicateCards=[...cards.querySelectorAll('.a-node-card')].filter(item=>item.querySelector('.nm-id strong')?.textContent==='prod-tokyo-edge');
+  assert.equal(duplicateCards.length,2,'重名节点未在同页展示');
+  assert.notEqual(duplicateCards[0].querySelector('.a-probe-id')?.textContent,duplicateCards[1].querySelector('.a-probe-id')?.textContent,'重名节点身份未区分');
+  cardPages.querySelectorAll('button')[1].click();
+  assert.equal(document.querySelector('.a-node-results .nm-grid').children.length,12,'节点第二页数量错误');
+  cardPages.querySelectorAll('button')[0].click();
   list.click();
   const rowFor = id => document.querySelector('.nm-row[data-refresh-key="' + CSS.escape(id) + '"]');
   const row = await waitFor(() => rowFor(online.id), '节点列表未显示');

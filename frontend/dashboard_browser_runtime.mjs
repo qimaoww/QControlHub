@@ -31,6 +31,14 @@ export async function testDashboardRuntime(mode, preview = false) {
   ].map((agent) => ({ ...agent, last_seen: new Date(Date.now() - (agent.status === "offline" ? 12 * 60000 : 1000)).toISOString(),
     runtime: Object.fromEntries(agent.capabilities.map((engine, index) => [engine, { installed: true, service_status: index ? 'inactive' : 'active' }])),
     metrics: { network_available: true, network_rx_bps: 2048, network_tx_bps: 1024, collected_at: new Date().toISOString() }, features: [], labels: {} }));
+  if (!limited && !readonly) {
+    for (let index = 0; index < 20; index++) {
+      const duplicate = index < 2;
+      agents.push({ ...agents[0], id: `dense-${String(index + 1).padStart(2, "0")}`,
+        name: duplicate ? "prod-tokyo-edge" : index === 2 ? "prod-tokyo-edge-very-long-unbroken-hostname-01" : `dense-node-${index + 1}`,
+        status: index < 17 ? "online" : "offline", region_code: "JP", runtime: {} });
+    }
+  }
   const tasks = [
     { id: "task-1", agent_id: "hongkong", action: "deploy", engine: "xray", status: "succeeded" },
     { id: "task-2", agent_id: "singapore", action: "upgrade-agent", engine: "", status: "running" },
@@ -60,7 +68,9 @@ export async function testDashboardRuntime(mode, preview = false) {
     if (path === "/preferences/node-order") return json({ ids: JSON.parse(accountStorage.getItem("qcontrolhub:node-card-order") || "[]"), revision: 1 });
     if (path === "/auth/session") return json(session);
     if (path === "/agent-access") return json({ isolated: false, shares: [] });
-    if (path === "/overview") return json({ agents: 4, agents_online: 3, node_configs: 12, configs: 2, tasks_pending: 2, tasks_queued: 1, tasks_running: 1, tasks_failed: 1 });
+    if (path === "/overview") return json({ agents: limited || readonly ? 4 : agents.length,
+      agents_online: limited || readonly ? 3 : agents.filter(agent => agent.status === "online").length,
+      node_configs: 12, configs: 2, tasks_pending: 2, tasks_queued: 1, tasks_running: 1, tasks_failed: 1 });
     if (path === "/settings") return json({ panel_name: "QControlHub", ui_font_scale: 100, time_display: "relative", task_poll_interval_ms: 5000 });
     if (path === "/agents") return json(agents.map(agent => ({ ...agent, metrics: { ...agent.metrics, collected_at: new Date().toISOString() } })));
     if (path === "/tasks") return json(tasks);
@@ -125,6 +135,15 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(series[0].getAttribute('stroke-dasharray') !== series[1].getAttribute('stroke-dasharray'), 'traffic directions rely only on color');
   assert(traffic().querySelector('[aria-label="节点流量排行"] a[href^="#traffic?agent="]'), 'ranked nodes cannot open their own traffic');
   await waitFor(()=>nodes()?.querySelector("tbody a")?.textContent.includes("东京"),"saved node order ignored");
+  await waitFor(()=>document.querySelector('[data-refresh-key="在线节点"] strong')?.textContent.replace(/\s/g,"") === "20/24", "dashboard KPI is not scoped to all nodes");
+  const nodeSummary = nodes().querySelector('[aria-label="节点运行状态"]');
+  assert(/20 在线 · 4 离线/.test(nodes().textContent), "node summary count differs from the full fleet");
+  const nodePages = nodes().querySelector('.a-pagination');
+  assert(nodePages && !nodePages.hidden && nodePages.textContent.includes('共 24 条'), "dense dashboard nodes are not paginated by four");
+  [...nodePages.querySelectorAll('button')].find(button => button.textContent === '下一页').click();
+  assert(nodeSummary.textContent.includes('dense-'), "dashboard did not open the next node page");
+  assert(document.querySelector('[data-refresh-key="在线节点"] strong').textContent.replace(/\s/g,'') === '20/24', 'dashboard KPI changed with the visible page');
+  [...nodePages.querySelectorAll('button')].find(button => button.textContent === '上一页').click();
   assert(!activity() && reads('/tasks') === 0, 'retired recent-task area still renders or polls');
   assert(traffic().querySelectorAll('[aria-label="节点流量排行"] > [data-refresh-key]').length === 3, 'node usage ranking does not show three authorized nodes');
   const bands = () => [...traffic().querySelectorAll('[data-chart-day]')];
