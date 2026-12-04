@@ -297,7 +297,7 @@ export async function tcpPage(ctx) {
   const status = field('状态','status','',{options:statuses});
   const search = field('搜索','search','',{type:'search',placeholder:'搜索节点、内核或算法'});
   const picker = filter.querySelector('select'), alg = algorithm.querySelector('select'), state = status.querySelector('select'), query = search.querySelector('input');
-  const stats = summaryStrip([['','可管理节点'], ['bbr','已启用 BBR','ok'], statuses[2], ['attention','需关注','warn']], key => {
+  const stats = summaryStrip([['','全部'], ['bbr','BBR','ok'], ['managed','托管'], ['attention','漂移/关注','warn']], key => {
     state.value = key;
     state.dispatchEvent(new Event('change',{bubbles:true}));
   });
@@ -344,7 +344,6 @@ export async function tcpPage(ctx) {
     const counts = {'':records.length};
     for (const key of ['bbr','managed','attention']) counts[key] = records.filter(record => record.flags[key]).length;
     stats.update(counts,state.value);
-    stats.element.classList.toggle('has-attention', counts.attention > 0);
     const term = query.value.trim().toLowerCase();
     const visible = records.filter(({agent,metrics,flags}) => (!selectedID || agent.id === selectedID)
       && (!alg.value || metrics.congestion_control === alg.value) && (!state.value || flags[state.value])
@@ -397,5 +396,6 @@ export async function tcpPage(ctx) {
   void refreshView();
   results.className = 'a-tcp-list';
   refreshStatus.className = 'a-tcp-live';
-  return stack(stats.element, filters, agentRead.element, taskRead.element, rulesRead.element, orderRead.element, pageSize.status, node('div',{className:'a-tcp-table'},results,pages));
+  const toolbar = node('div', {className:'a-summary-toolbar'}, stats.element, filters);
+  return stack(toolbar, agentRead.element, taskRead.element, rulesRead.element, orderRead.element, pageSize.status, node('div',{className:'a-tcp-table'},results,pages));
 }

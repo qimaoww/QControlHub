@@ -55,7 +55,8 @@ export function notificationsPage(ctx) {
     ['deliveries', '投递记录', section("投递记录", recordHost, button('刷新记录', () => void refreshRecords()))],
     ['service', '服务状态', section("通知服务状态", serviceHost)],
   ];
-  const page = stack(stats.element, panelSections(ctx, 'notifications', '通知分区', sections), sections.map(([, , view]) => view));
+  const tabs = panelSections(ctx, 'notifications', '通知分区', sections);
+  const page = stack(node('div', {className:'a-summary-toolbar'}, stats.element, tabs), sections.map(([, , view]) => view));
   ctx.mount?.(page);
   const targetRead = readRegion(ctx, '通知目标选项', async signal => {
     await Promise.all([

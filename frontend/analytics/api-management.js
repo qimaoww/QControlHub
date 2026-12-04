@@ -4,13 +4,13 @@ import { summaryStrip } from "./summary-strip.js";
 import { apiDocsPage } from "./api-docs.js";
 import { loadingTable } from "./loading.js";
 import { userPermissions } from "../modules/user-model.js";
-import { node, icon, button, actions, stack, section, table, badge, statusBadge, field, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
+import { node, icon, button, actions, stack, section, table, badge, statusBadge, field, filterbar, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
 import { date } from "./operations.js";
 import { patch } from "./live-dom.js";
 
 const keyColumns = ["名称", "前缀", "模式", "状态", "授权范围", "最近使用", "操作"];
 const keyStatus = {
-  active: ["有效", "ok"], expired: ["已过期", "warn"], disabled: ["已停用"], revoked: ["已吊销"],
+  active: ["有效", "ok"], expired: ["已过期", "warn"], disabled: ["已停用"], revoked: ["已撤销", "bad"],
 };
 const lastUsed = value => {
   const timestamp = date(value);
@@ -21,8 +21,12 @@ const lastUsed = value => {
 function apiKeysPanel(ctx) {
   let resource = { items: [], read_permissions: [], permissions: [] }, sequence = 0, scopeView = null;
   let statusFilter = "", touched = false;
-  const stats = summaryStrip([["", "全部密钥"], ["active", "生效中", "ok"], ["revoked", "已吊销"]], status => {
-    touched = true; statusFilter = status; ctx.preferences?.patch("api", { status });
+  const search = field("搜索密钥", "key-search", "", { type: "search", placeholder: "密钥名称或前缀", maxlength: 200 });
+  const query = search.querySelector("input");
+  const stats = summaryStrip([["", "全部密钥"], ["active", "生效中", "ok"], ["expired", ...keyStatus.expired], ["revoked", ...keyStatus.revoked]], status => {
+    touched = true; statusFilter = status;
+    // Older control planes only accept the original account preference values.
+    if (status !== "expired") ctx.preferences?.patch("api", { status });
     if (!create.disabled) draw(); else stats.update({}, statusFilter);
   });
   const results = node("div", {}, loadingTable(keyColumns, "API 密钥"));
@@ -124,8 +128,12 @@ function apiKeysPanel(ctx) {
   function draw() {
     results.hidden = false;
     const all = list(resource.items);
-    stats.update({ "": all.length, active: all.filter(item => item.status === "active").length, revoked: all.filter(item => item.status === "revoked").length }, statusFilter);
-    const items = all.filter(item => !statusFilter || item.status === statusFilter);
+    const counts = { "": all.length, active: 0, expired: 0, revoked: 0 };
+    for (const item of all) if (item.status && Object.hasOwn(counts, item.status)) counts[item.status]++;
+    stats.update(counts, statusFilter);
+    const term = query.value.trim().toLowerCase();
+    const items = all.filter(item => (!statusFilter || item.status === statusFilter) &&
+      [item.name, item.prefix].some(value => String(value || "").toLowerCase().includes(term)));
     const fresh = table(keyColumns, items.map(key => [
       node("span", { className: "a-api-key-name", title: key.name }, key.name),
       node("span", { className: "a-api-key-prefix", title: key.prefix }, `${key.prefix}…`),
@@ -158,12 +166,13 @@ function apiKeysPanel(ctx) {
     }
   }
   void load();
+  query.addEventListener("input", () => { if (!create.disabled) draw(); });
   ctx.onRefresh(load);
   void ctx.preferences?.ready().then(() => {
     if (!ctx.current() || touched) return;
     statusFilter = ctx.preferences.get("api").status || ""; if (!create.disabled) draw();
   });
-  const panel = stack(stats.element, section(null, stack(recovery, results)));
+  const panel = stack(filterbar(search, null, { summary: stats.element }), section(null, stack(recovery, results)));
   panel.classList.add('a-api-keys');
   panel.primaryAction = create;
   return panel;

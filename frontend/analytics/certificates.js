@@ -480,7 +480,7 @@ export async function certificatesPage(ctx) {
     if (id === 'orders' || id === 'bindings') (id === 'orders' ? ordered : bound).append(subviews.view);
     subviews.select(id, list(resource.items));
   });
-  const content = stack(stats.element, tabs, tools, initialRead.element, sections.map(([, , view]) => view));
+  const content = stack(node('div', {className:'a-summary-toolbar'}, stats.element, tabs), tools, initialRead.element, sections.map(([, , view]) => view));
   content.classList.add('a-certificate-page');
   const syncCreate = () => content.querySelectorAll('[data-certificate-create]').forEach(control => { control.disabled = !resource.encryption_ready; });
   void initialRead.load(); ctx.onRefresh(initialRead.load);

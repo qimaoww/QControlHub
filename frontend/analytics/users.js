@@ -15,7 +15,7 @@ export async function usersPage(ctx) {
   const query = field("搜索用户", "query", "", { type: "search", placeholder: "用户名、显示名称或角色" });
   query.classList.add('a-user-search');
   let role = "", roleTouched = false;
-  const counts = summaryStrip([["", "用户总数"], ["admin", "管理员"], ["user", "普通用户"]], value => {
+  const counts = summaryStrip([["", "全部"], ["admin", "管理员"], ["user", "普通用户"]], value => {
     role = value; roleTouched = true; ctx.preferences?.patch("users", { role }); draw();
   });
   let refreshSequence = 0;
@@ -162,7 +162,7 @@ export async function usersPage(ctx) {
     if (!ctx.current() || roleTouched) return;
     role = ctx.preferences.get("users").role || ""; draw();
   });
-  const page = stack(counts.element, filterbar(query), loading.element,
+  const page = stack(filterbar(query, null, { summary: counts.element }), loading.element,
     section(null, results));
   page.classList.add('a-users-page');
   return page;

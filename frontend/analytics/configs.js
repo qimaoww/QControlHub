@@ -26,7 +26,7 @@ export async function archivePage(ctx) {
   const nodeFilter = resourceField('所属节点', 'agent', '', {options:[['','全部节点']]});
   const options = nodeFilter.querySelector('select');
   let activeEngine = 'all', engineTouched = false;
-  const stats = summaryStrip([['all','全部档案'], ...engines.map(id => [id,id])], id => { activeEngine = id; engineTouched = true; ctx.preferences?.patch('archive-config', {engine:id === 'all' ? '' : id}); draw(); });
+  const stats = summaryStrip([['all','全部'], ...engines.map(id => [id,id])], id => { activeEngine = id; engineTouched = true; ctx.preferences?.patch('archive-config', {engine:id === 'all' ? '' : id}); draw(); });
   const agentFor = config => agents.find(agent => agent.id === config.agent_id) || {id:config.agent_id, name:config.agent_name || config.agent_id};
   function archiveAgents() {
     const choices = new Map(agents.map(agent => [agent.id,agent]));
@@ -364,5 +364,5 @@ export async function archivePage(ctx) {
   if (templateSection) templateSection.classList.add('a-template-section');
   if (templatesOnly) return stack(ctx.can('agents.read') && agentRead.element, templateSection);
   const filters = actions(search,nodeFilter); filters.classList.add('a-archive-filters');
-  return stack(stats.element, filterbar(filters), configRead.element, ctx.can('agents.read') && agentRead.element, section(null, results), templateSection);
+  return stack(filterbar(filters, null, {summary:stats.element}), configRead.element, ctx.can('agents.read') && agentRead.element, section(null, results), templateSection);
 }

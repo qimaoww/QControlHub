@@ -6,12 +6,25 @@ import { subStoreSelectionPayload, subStoreAddressChoices, groupSubStoreProfiles
 import { savedNodeOrder } from "../modules/node-order.js";
 import { summaryStrip } from './summary-strip.js';
 import { nodeName } from "./node-region.js";
-import { bindSelectionSurface, node, button, actions, stack, section, table, badge, statusBadge, field, muted, list, pathID, query, notice } from "./ui.js";
+import { bindSelectionSurface, node, button, actions, stack, section, table, badge, statusBadge, field, filterbar, muted, list, pathID, query, notice } from "./ui.js";
 import { date } from "./operations.js";
 
 export async function substorePage(ctx) {
   let resource, agents = [], loaded = false;
-  const counts = summaryStrip([['all','同步源'],['success','正常同步','ok'],['failed','同步异常','bad']]);
+  let sourceStatus = 'all', drawSources = () => counts.update({}, sourceStatus);
+  const counts = summaryStrip([['all','全部'],['success','正常','ok'],['failed','异常','bad']], status => {
+    sourceStatus = status;
+    drawSources();
+  });
+  const sourceSearch = field('搜索同步源', 'source-search', '', { type:'search', placeholder:'同步源名称或端点', maxlength:200 });
+  const sourceQuery = sourceSearch.querySelector('input');
+  const scopes = table(['同步源名称','目标端点','关联范围','最近同步','状态','操作'], [], {
+    label:'订阅同步源', rowKey:row => row.id,
+  });
+  scopes.classList.add('a-substore-sources');
+  sourceQuery.addEventListener('input', () => drawSources());
+  const resetSources = button('重置', () => { sourceQuery.value = ''; sourceStatus = 'all'; drawSources(); });
+  const toolbar = filterbar(sourceSearch, resetSources, {summary:counts.element});
   const nodeLabel = (id, name) => {
     const agent = agents.find(item => item.id === id) || {id,name:name || id};
     const label = nodeName(ctx, agent);
@@ -59,7 +72,6 @@ export async function substorePage(ctx) {
   function draw() {
     if (create) create.disabled = false;
     const targets = list(resource?.targets);
-    counts.update({all:targets.length, success:targets.filter(item=>item.last_sync_status==='success').length, failed:targets.filter(item=>item.last_sync_status==='failed').length});
     const target = list(resource.targets).find(item => item.id === resource.target_id);
     let profiles = groupSubStoreProfiles(list(resource.profiles), agents, order).flatMap(group => group.profiles);
     const signature = JSON.stringify([target, resource.targets, resource.settings]);
@@ -178,15 +190,22 @@ export async function substorePage(ctx) {
         table(['项目','内容'],[['同步组',item.display_name || item.subscription_name],['同步时间',date(item.last_synced_at)],['已选配置',item.selection_count || 0]]),
         item.last_sync_error && notice(item.last_sync_error)));
     }
-    const scopes = table(['同步源名称','目标端点','关联范围','最近同步','状态','操作'], targets.map(item => [
-      item.display_name || item.subscription_name, resource.settings?.endpoint_hint || '—', (item.selection_count || 0) + ' 项配置',
-      item.last_synced_at ? button(date(item.last_synced_at),()=>receipt(item)):'—',
-      statusBadge(({success:'正常', failed:'同步异常'})[item.last_sync_status] || '尚未同步', ({success:'ok',failed:'bad'})[item.last_sync_status]),
-      actions(button(item.id===target?.id?'当前范围':'查看范围',()=>{
-        const select=selectTarget.querySelector('select'); select.value=item.id;select.dispatchEvent(new Event('change',{bubbles:true}));
-      },{disabled:item.id===target?.id}),writable && button('编辑',()=>targetForm(item))),
-    ]),{label:'订阅同步源',rowKey:(_, index)=>targets[index].id});
-    scopes.classList.add('a-substore-sources');
+    drawSources = () => {
+      counts.update({all:targets.length, success:targets.filter(item=>item.last_sync_status==='success').length, failed:targets.filter(item=>item.last_sync_status==='failed').length}, sourceStatus);
+      const term = sourceQuery.value.trim().toLowerCase();
+      const endpoint = resource.settings?.endpoint_hint;
+      const visible = targets.filter(item => (sourceStatus === 'all' || item.last_sync_status === sourceStatus) &&
+        [item.display_name, item.subscription_name, endpoint].some(value => String(value || '').toLowerCase().includes(term)));
+      scopes.updateRows(visible.map(item => Object.assign([
+        item.display_name || item.subscription_name, endpoint || '—', (item.selection_count || 0) + ' 项配置',
+        item.last_synced_at ? button(date(item.last_synced_at),()=>receipt(item)):'—',
+        statusBadge(({success:'正常', failed:'同步异常'})[item.last_sync_status] || '尚未同步', ({success:'ok',failed:'bad'})[item.last_sync_status]),
+        actions(button(item.id===target?.id?'当前范围':'查看范围',()=>{
+          const select=selectTarget.querySelector('select'); select.value=item.id;select.dispatchEvent(new Event('change',{bubbles:true}));
+        },{disabled:item.id===target?.id}),writable && button('编辑',()=>targetForm(item))),
+      ], {id:item.id})));
+    };
+    drawSources();
     function openRemote() {
       if (dirty) { ctx.announce("请先保存同步选择。", "error"); return; }
       preparedDialog(ctx, '关联远端现有组', ['远端组', '面板名称', '同步格式'], async local => {
@@ -256,7 +275,12 @@ export async function substorePage(ctx) {
       if (list(available.targets).some(item => item.id === target)) await reload(target, false);
       else { resource = available; loaded = true; ctx.preferences?.patch('substore', { target: available.target_id || '' }); draw(); }
     } else await reload(target, false);
-  }, () => {}, { clear() { resource = null; loaded = false; if (create) create.disabled = true; root.replaceChildren(notice('没有访问订阅同步的权限。')); } });
+  }, () => {}, { clear() {
+    resource = null; loaded = false; refreshView = null;
+    drawSources = () => counts.update({}, sourceStatus); drawSources(); scopes.updateRows([]);
+    if (create) create.disabled = true;
+    root.replaceChildren(notice('没有访问订阅同步的权限。'));
+  } });
   const agentRead = readRegion(ctx, '节点信息', signal => ctx.api('/agents', { signal }), value => {
     agents = list(value);
     if (loaded && !dirty) draw();
@@ -264,5 +288,5 @@ export async function substorePage(ctx) {
   const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => { order = value.ids || []; if (loaded && !dirty) draw(); });
   void resourceRead.load(); if (ctx.can('agents.read')) void agentRead.load(); void orderRead.load();
   ctx.onRefresh(() => Promise.all([resourceRead.load(), ctx.can('agents.read') && agentRead.load(), orderRead.load()]));
-  return stack(counts.element, resourceRead.element, ctx.can('agents.read') && agentRead.element, orderRead.element, root);
+  return stack(toolbar, resourceRead.element, ctx.can('agents.read') && agentRead.element, orderRead.element, root);
 }

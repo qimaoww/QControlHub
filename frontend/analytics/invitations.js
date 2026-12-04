@@ -3,7 +3,7 @@ import { summaryStrip } from './summary-strip.js';
 import { nodeName } from './node-region.js';
 import { proxyIngressLabel } from "./proxy-ingresses.js";
 import { agentShareStatus, sharedPortsLabel } from '../modules/user-model.js';
-import { node, button, actions, stack, section, table, badge, muted, notice, pathID, list } from './ui.js';
+import { node, button, actions, stack, section, table, badge, muted, notice, field, filterbar, pathID, list } from './ui.js';
 import { bytes } from './operations.js';
 import { patch } from './live-dom.js';
 
@@ -12,7 +12,9 @@ export function quotaInvitations(ctx) {
   const model = data.quotaInvitations ||= { serial: 0, access: null, pending: false, openID: null, listeners: new Set() };
   const current = () => ctx.current() && ctx.state.data === data;
   model.access = null;
-  const stats = summaryStrip([['used', '已用 / 总额度'], ['nodes', '已授权节点'], ['instances', '共享实例']]);
+  const stats = summaryStrip([['used', '已用 / 总额度'], ['nodes', '授权节点'], ['instances', '共享实例']]);
+  const search = field('搜索本人共享', 'quota-search', '', { type:'search', placeholder:'节点名称、ID 或所有者', maxlength:200 });
+  const query = search.querySelector('input');
   const view = table(['授权节点', '权限与端口范围', '接入地址', '已用 / 总额度', '状态', '操作'], [], {
     label: '本人共享分配', emptyText: '暂无共享记录', rowKey: row => row.id,
   });
@@ -86,7 +88,10 @@ export function quotaInvitations(ctx) {
     const limits = active.reduce((sum, share) => sum + (share.limit_bytes || 0), 0);
     stats.update(model.access ? { used: `${bytes(used)} / ${active.some(share => !share.limit_bytes) ? '不限量' : bytes(limits)}`,
       nodes: new Set(active.map(share => share.agent_id)).size, instances: active.length } : {});
-    view.updateRows(shares.map(share => Object.assign([
+    const term = query.value.trim().toLowerCase();
+    const visible = shares.filter(share => [accessible.get(share.agent_id)?.name, share.agent_name, share.agent_id, share.owner_username]
+      .some(value => String(value || '').toLowerCase().includes(term)));
+    view.updateRows(visible.map(share => Object.assign([
       stack(shareNode(share), muted(`所有者 · ${share.owner_username || '管理员'}`)),
       stack(list(share.engines).join(' / ') || '未分配内核', muted(`端口 · ${sharedPortsLabel(share.ports)}`)),
       addresses(share), `${bytes(share.used_bytes)} / ${share.limit_bytes ? bytes(share.limit_bytes) : '不限量'}`,
@@ -143,7 +148,8 @@ export function quotaInvitations(ctx) {
     const previous = own().find(share => share.id === (model.openID || requested));
     if (previous && !model.pending) open(previous);
   });
-  const result = stack(stats.element, section('我使用的共享与额度', stack(view, feedback)));
+  query.addEventListener('input', drawCards);
+  const result = stack(filterbar(search, null, {summary:stats.element}), section('我使用的共享与额度', stack(view, feedback)));
   result.refresh = () => Promise.all([readAgents(), read(drawDetails)]);
   return result;
 }

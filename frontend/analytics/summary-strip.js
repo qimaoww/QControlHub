@@ -5,14 +5,14 @@ export function summaryStrip(choices, change) {
   const controls = choices.map(([id, label, tone]) => {
     const value = node('strong', {}, '—');
     const control = change
-      ? button('', () => change(id), { className: 'nm-stat', 'aria-pressed': 'false' })
+      ? button('', () => change(id), { className: 'nm-stat', 'aria-pressed': String(id === choices[0][0]) })
       : node('div', { className: 'nm-stat' });
     if (tone) control.dataset.tone = tone;
     control.append(muted(label), " ", value);
     return { id, control, value };
   });
   return {
-    element: node('div', { className: 'a-panel-stats a-summary-strip' }, controls.map(item => item.control)),
+    element: node('div', { className: 'a-panel-stats a-summary-strip', role: change ? 'group' : undefined }, controls.map(item => item.control)),
     update(values, active) {
       for (const { id, control, value } of controls) {
         const text = String(values[id] ?? '—');

@@ -621,7 +621,7 @@ export async function tasksPage(ctx) {
       ctx.state.data.taskFilters = values; draw(tasks);
     } finally { if (sequence === readSequence) filtering = false; }
   }, () => ({ status: "", agent_id: "", action: "", limit: String(defaultPageSize()) }));
-  filter.classList.add('a-task-filters');
+  filter.classList.add('a-task-filters', 'a-summary-toolbar');
   const preferenceFields = bindPreferenceFields(ctx, 'tasks', [filter], { restore: () => {
     preferencesAdopted = true; queryTouched = true;
     ctx.state.data.taskFilters = Object.fromEntries(new FormData(filter));
@@ -630,11 +630,13 @@ export async function tasksPage(ctx) {
   filter.addEventListener('reset', () => queueMicrotask(() => preferenceFields.save(Object.fromEntries(new FormData(filter)))));
   filter.addEventListener('input', () => { queryTouched = true; });
   filter.addEventListener('change', () => { queryTouched = true; });
-  const statusChoices = [['', '全部任务'], ['running', '执行中', 'warn'], ['succeeded', '成功', 'ok'], ['failed', '失败', 'bad']];
+  const statusChoices = [['', '全部'], ['running', '执行中', 'warn'], ['succeeded', '成功', 'ok'], ['failed', '失败', 'bad']];
   const stats = summaryStrip(statusChoices, key => {
     filter.elements.status.value = key;
     filter.elements.status.dispatchEvent(new Event('change', {bubbles:true}));
   });
+  stats.update({}, filter.elements.status.value);
+  filter.prepend(stats.element);
   let expanded = '';
   const failureRow = row => {
     if (expanded !== row.taskID || row.task.status !== 'failed') return null;
@@ -770,7 +772,7 @@ export async function tasksPage(ctx) {
   void initialRead.load();
   ctx.onRefresh(initialRead.load);
   poll(ctx, refresh, pollDelay);
-  return stack(stats.element, filterbar(filter), initialRead.element, refreshState, section(null, results));
+  return stack(filter, initialRead.element, refreshState, section(null, results));
 }
 
 export async function quotaPage(ctx) {

@@ -116,9 +116,9 @@ export const section = (title, content, tools, subtitle) => node("section", { cl
   (title || subtitle || tools) && node("div", { className: title ? "a-card-head" : "a-card-tools" },
     (title || subtitle) && node("div", {}, title && node("h2", {}, title), subtitle && node("p", {}, subtitle)), tools), content);
 // Compact query controls are separate from full editing forms and card content.
-export function filterbar(content, tools) {
+export function filterbar(content, tools, { summary } = {}) {
   if (content.tagName === "FORM") content.classList.add("a-filter-form");
-  return node("div", { className: "a-filterbar" }, content,
+  return node("div", { className: summary ? "a-filterbar a-summary-toolbar" : "a-filterbar" }, summary, content,
     content.tagName !== "FORM" && content.querySelectorAll("input,select").length > 1 ? actions(filterReset(content), tools) : tools);
 }
 export function filterReset(content) {

@@ -15,6 +15,7 @@ import { nodeMetrics } from './node-metrics.js';
 import { telemetryStore, binaryBytes as bytes } from './node-telemetry.js';
 import { nodeMonitor } from './node-monitor.js';
 import { nodeDeleteControl } from './node-delete.js';
+import { summaryStrip } from './summary-strip.js';
 import { publicAddressRows, manualConnectionAddressNote } from '../modules/agent-address-model.js';
 import { geoRegionDetails } from '../modules/region-model.js';
 import { coreInstallBlockReason } from '../modules/core-install-state.js';
@@ -91,13 +92,11 @@ export async function nodesPage(context) {
       scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - header;
     }
   }
-  const counts = ['节点总数','在线','离线'].map((label,i) => {
-    const value=['all','online','offline'][i];
-    return node('button',{type:'button',className:'nm-stat','aria-pressed':String(filter===value),'data-tone':value === 'online' ? 'ok' : value === 'offline' ? 'bad' : null,
-      onclick:()=>{filter=value;counts.forEach((el,n)=>el.setAttribute('aria-pressed',String(n===i)));activePaging().setPage(1);}},
-      muted(label),node('strong',{},'—'));
+  const stats = summaryStrip([['all','全部'], ['online','在线','ok'], ['offline','离线','bad']], value => {
+    filter = value;
+    activePaging().setPage(1);
   });
-  const summary = node('div',{className:'a-node-counts','aria-label':'节点数量'},counts);
+  stats.element.setAttribute('aria-label', '节点状态');
   bindPreferenceFields(ctx, 'nodes', [search], { restore: () => draw(true) });
   const dragging = bindNodeOrdering(ctx, results, {
     enabled: () => true,
@@ -280,7 +279,7 @@ export async function nodesPage(context) {
     if (!loaded) return;
     const online = agents.filter(a=>a.status==='online').length;
     const offline = agents.filter(a=>a.status==='offline').length;
-    [agents.length,online,offline].forEach((value,i)=>{const el=counts[i].lastElementChild;if(el.textContent!==String(value))el.textContent=String(value);});
+    stats.update({all:agents.length, online, offline}, filter);
     const all = shownAgents();
     const currentPaging = activePaging();
     const shown = currentPaging.slice(all);
@@ -877,12 +876,11 @@ export async function nodesPage(context) {
       box.addEventListener('close',()=>{if(ctx.current() && slot)placeSize();},{once:true});
     }
   },{glyph:'more',className:'a-node-more'});
-  const summaryRow = node('div',{className:'a-node-summary'},summary);
   const views = node('div',{className:'a-view-control'},cardToggle,listToggle);
   const tools = actions(desktopSize,ipVisibility,directoryButton,batchToggle,views,more);
-  const toolbar = node('div',{className:'a-probe-toolbar'},search,tools);
+  const toolbar = node('div',{className:'a-probe-toolbar a-summary-toolbar'},stats.element,search,tools);
   const phoneStatus = node('div',{className:'a-phone-status',hidden:true});
-  const page=stack(summaryRow,toolbar,phoneStatus,nodeRead.element,preferenceRead.element,pageSize.status,orderRead.element,refreshState,results,sizeFooter,pages);
+  const page=stack(toolbar,phoneStatus,nodeRead.element,preferenceRead.element,pageSize.status,orderRead.element,refreshState,results,sizeFooter,pages);
   page.classList.add('a-nodes-page');
   function placeControls() {
     const next = view === 'list' && phone.matches ? (shortLandscape.matches ? 'wide-phone' : 'phone') : 'standard';
@@ -891,21 +889,18 @@ export async function nodesPage(context) {
     const compact = next !== 'standard', landscape = next === 'wide-phone';
     page.classList.toggle('a-phone-node-list',compact);
     page.classList.toggle('a-phone-landscape',landscape);
-    summaryRow.hidden=compact;phoneStatus.hidden=!compact;toolbar.hidden=landscape;
+    phoneStatus.hidden=!compact;toolbar.hidden=landscape;
     more.hidden=!compact && !phone.matches && !directoryButton && !batchToggle && view!=='list';
     if (compact) {
-      phoneStatus.append(summary);
-      counts[0].classList.add('a-phone-total');
-      const headerItems = [counts[0]];
+      phoneStatus.append(stats.element);
+      const headerItems = [];
       if (landscape) headerItems.push(search,ipVisibility,views,more);
       else { toolbar.prepend(search);toolbar.append(ipVisibility,more);phoneStatus.append(views); }
       if (add) headerItems.push(add);
       ctx.pageActions(...headerItems);
     } else {
       ctx.pageActions(...(add ? [add] : []));
-      counts[0].classList.remove('a-phone-total');summary.prepend(counts[0]);
-      summaryRow.prepend(summary);
-      toolbar.prepend(search);tools.prepend(ipVisibility);tools.append(views,more);
+      toolbar.prepend(stats.element, search);tools.prepend(ipVisibility);tools.append(views,more);
     }
   }
   for (const query of [phone,shortLandscape,wideList]) query.addEventListener('change',()=>draw(true),{signal:ctx.signal});
