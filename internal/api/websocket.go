@@ -251,7 +251,9 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	taskReady := s.store.TaskReady(id)
 	diagReady := s.store.DiagnosticReady(id)
 	challengeReady := s.store.CertificateChallengeReady(id)
+	var diagnosticRenewal <-chan time.Time
 	reconcileDiagnostics := func() error {
+		diagnosticRenewal = nil
 		if !heartbeatReceived || !networkDiagnostics {
 			return nil
 		}
@@ -264,6 +266,9 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 			if err = writeWire(ctx, connection, core.WireMessage{Type: core.WireDiagnostics, Diagnostics: commands}); err != nil {
 				return err
 			}
+			// Renew active commands independently of progress notifications and
+			// the idle scan. Leave time for scheduling and transport delays.
+			diagnosticRenewal = time.After(core.DiagnosticCommandLease / 3)
 		}
 		return nil
 	}
@@ -647,6 +652,10 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 				slog.Error("dispatch signaled task for websocket", "agent_id", id, "error", err)
 				return
 			}
+		case <-diagnosticRenewal:
+			if err := reconcileDiagnostics(); err != nil {
+				return
+			}
 		case <-diagReady:
 			if err := reconcileDiagnostics(); err != nil {
 				return
@@ -656,8 +665,10 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 				return
 			}
 		case <-taskTicker.C:
-			if err := reconcileDiagnostics(); err != nil {
-				return
+			if diagnosticRenewal == nil {
+				if err := reconcileDiagnostics(); err != nil {
+					return
+				}
 			}
 			if !timeZoneAckDeadline.IsZero() && !time.Now().Before(timeZoneAckDeadline) {
 				_ = s.store.SetAgentTimeZoneStatus(ctx, id, timeZoneAckRevision, "failed", "Agent 响应超时，请重试")

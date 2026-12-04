@@ -11,6 +11,12 @@ const AgentFeatureNetworkDiagnostics = "network-diagnostics-v1"
 const WireDiagnostics = "diagnostics"
 const WireDiagnosticResult = "diagnostic_result"
 
+// DiagnosticCommandLease bounds how long an Agent can run without the
+// control plane rechecking access and renewing its command.
+const DiagnosticCommandLease = 10 * time.Second
+
+const MaxDiagnosticStderrBytes = 8 << 10
+
 // DiagnosticParameters are deliberately a closed command vocabulary.
 // Size is ICMP payload for ping, total packet length for trace/MTR and
 // application buffer/datagram length for iperf3.

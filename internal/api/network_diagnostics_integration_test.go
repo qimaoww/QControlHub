@@ -3,14 +3,60 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
+	"github.com/coder/websocket/wsjson"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
 func diagnosticTestParameters() core.DiagnosticParameters {
 	return core.DiagnosticParameters{Tool: "mtr", Protocol: "icmp", Provider: "disable-geoip", Count: 2, IntervalMS: 200, TimeoutMS: 200, MaxHops: 4, Size: 64, Port: 5201, Duration: 2, Streams: 1, Bandwidth: 1000000}
 }
+
+// A quiet probe may have no new result to wake the control plane. Renew its
+// command over the socket with time to spare before the Agent's watchdog.
+func TestNetworkDiagnosticRenewsQuietCommand(t *testing.T) {
+	db, ctx, admin, _, _ := newConfigScopeAPIFixture(t)
+	features := []string{core.AgentFeatureNetworkDiagnostics}
+	agent, key := enrollWSSAgentForUser(t, ctx, admin, db, "quiet-mtr", features)
+	caps := core.DiagnosticCapabilities{
+		Addresses: []string{"192.0.2.1"},
+		Tools:     map[string]core.DiagnosticTool{"nexttrace": {Version: "built-in"}},
+		Providers: map[string]string{"disable-geoip": ""},
+	}
+	heartbeat := core.HeartbeatRequest{Features: features, Diagnostics: &caps}
+	if err := db.Heartbeat(ctx, agent.ID, heartbeat); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateDiagnosticCapabilities(ctx, agent.ID, &caps); err != nil {
+		t.Fatal(err)
+	}
+	request := core.DiagnosticRequest{
+		RequestID: "quiet-mtr", TargetMode: "ip", Parameters: diagnosticTestParameters(),
+		Node1: core.DiagnosticEndpoint{AgentID: agent.ID, Address: caps.Addresses[0]},
+		Node2: core.DiagnosticEndpoint{Address: "192.0.2.2"},
+	}
+	var session core.DiagnosticSession
+	admin.call("POST", "/network-diagnostics", request, http.StatusCreated, &session)
+	server := httptest.NewServer(admin.handler)
+	defer server.Close()
+	conn := dialPublicIPProbeWSS(t, ctx, server.URL, agent.ID, key)
+	defer conn.CloseNow()
+	if err := wsjson.Write(ctx, conn, core.WireMessage{Type: core.WireHeartbeat, Heartbeat: &heartbeat}); err != nil {
+		t.Fatal(err)
+	}
+	frames := startWSSFrameReader(ctx, conn)
+	// The initial dispatch and the creation signal may both be ready. Leave the
+	// Agent silent across successive renewals to exercise the timer itself.
+	for range 4 {
+		message := readWSSFrameType(t, frames, core.WireDiagnostics, core.DiagnosticCommandLease*3/4)
+		if len(message.Diagnostics) != 1 || message.Diagnostics[0].SessionID != session.ID || message.Diagnostics[0].Role != "probe" {
+			t.Fatalf("unexpected renewed command: %+v", message.Diagnostics)
+		}
+	}
+}
+
 func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	db, ctx, admin, alice, bob := newConfigScopeAPIFixture(t)
 	a, _ := ownedConfigScopeAPIAgent(t, ctx, db, admin, "diagnostic-a")
@@ -84,6 +130,35 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	var session core.DiagnosticSession
 	alice.call("POST", "/network-diagnostics", request, 201, &session)
 	alice.call("POST", "/network-diagnostics", request, 201, nil)
+	// Consume creation notifications, then report one snapshot in each
+	// direction. Neither progress nor its replay should trigger dispatch.
+	for _, agent := range []core.Agent{a, b} {
+		select {
+		case <-db.DiagnosticReady(agent.ID):
+		default:
+			t.Fatal("missing creation signal")
+		}
+	}
+	for _, suffix := range []string{"-forward", "-reverse"} {
+		source := a.ID
+		if suffix == "-reverse" {
+			source = b.ID
+		}
+		progress := core.DiagnosticResult{ID: session.ID + suffix, State: "running", Sequence: 1, Output: json.RawMessage(`{"iteration":1,"stats":[]}`)}
+		for range 2 {
+			if err := db.CompleteDiagnosticCommand(ctx, source, progress); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, agent := range []core.Agent{a, b} {
+		select {
+		case <-db.DiagnosticReady(agent.ID):
+			t.Fatal("MTR progress triggered a command feedback loop")
+		default:
+		}
+	}
+
 	wrong := request
 	wrong.Parameters.Port = 5202
 	alice.call("POST", "/network-diagnostics", wrong, 409, nil)
@@ -110,7 +185,7 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 		if agent.ID == b.ID {
 			state = "failed"
 		}
-		r := core.DiagnosticResult{ID: c.ID, State: state, Cleaned: true, Output: json.RawMessage(`{"schema_version":1,"stats":[]}`)}
+		r := core.DiagnosticResult{ID: c.ID, State: state, Sequence: 2, Cleaned: true, Output: json.RawMessage(`{"schema_version":1,"stats":[]}`)}
 		if err = db.CompleteDiagnosticCommand(ctx, agent.ID, r); err != nil {
 			t.Fatal(err)
 		}

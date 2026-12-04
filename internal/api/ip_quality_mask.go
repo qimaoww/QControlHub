@@ -18,20 +18,17 @@ const ipQualityIPv4Token = `(?:[0-9]{1,3}\.){3}[0-9]{1,3}`
 var ipQualityAddressToken = regexp.MustCompile(`(?i)` + ipQualityFieldLabel + `|(?:[0-9a-f]{0,4}:){2,}(?:` + ipQualityIPv4Token + `|[0-9a-f]{0,4})|` + ipQualityIPv4Token)
 
 func maskIPQualityLines(lines []ipQualityLine) error {
-	var title string
 	var subject netip.Addr
 	var header ipQualityLine
 	columns := 0
 	for _, line := range lines {
 		columns = max(columns, ipQualityLineWidth(line))
-		label, value, ok := strings.Cut(strings.TrimSpace(line.visibleText()), "：")
-		if ok && (label == "IP质量体检报告" || label == "IP质量体检报告(Lite)") {
-			address, err := netip.ParseAddr(strings.TrimSpace(value))
+		if value, ok := ipQualityReportTitleAddress(line.visibleText()); ok {
+			address, err := netip.ParseAddr(value)
 			if err != nil || address.Zone() != "" || subject.IsValid() {
 				return errors.New("报告标题地址无效")
 			}
 			subject = address.Unmap()
-			title = label + "："
 			header = line
 		}
 	}
@@ -76,7 +73,7 @@ func maskIPQualityLines(lines []ipQualityLine) error {
 			offset = end
 		}
 	}
-	if value, ok := strings.CutPrefix(strings.TrimSpace(header.visibleText()), title); !ok || strings.TrimSpace(value) != masked {
+	if value, ok := ipQualityReportTitleAddress(header.visibleText()); !ok || value != masked {
 		return errors.New("无法隐藏报告标题地址")
 	}
 	// Keep the native centered title aligned with the report banner.
@@ -85,6 +82,17 @@ func maskIPQualityLines(lines []ipQualityLine) error {
 		header[0].text = strings.Repeat(" ", max(0, (columns-contentWidth)/2)) + header[0].text[padding:]
 	}
 	return nil
+}
+
+func ipQualityReportTitleAddress(text string) (string, bool) {
+	text, ok := strings.CutPrefix(strings.TrimSpace(text), "IP质量体检报告")
+	if !ok {
+		return "", false
+	}
+	// The detector emits this alternate title when it prints a Lite report.
+	text = strings.TrimPrefix(text, "(Lite)")
+	text, ok = strings.CutPrefix(text, "：")
+	return strings.TrimSpace(text), ok
 }
 
 func (line ipQualityLine) visibleText() string {

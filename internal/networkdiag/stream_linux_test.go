@@ -3,7 +3,9 @@
 package networkdiag
 
 import (
+	"bytes"
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -35,6 +37,22 @@ func TestIPerfStreamPreservesIncrementalAndFinalStatistics(t *testing.T) {
 		if _, err := (&iperfStreamWriter{}).Write([]byte(bad)); err == nil {
 			t.Fatal("accepted malformed/oversized stream")
 		}
+	}
+}
+
+func TestDiagnosticStderrDrainsNoisyChild(t *testing.T) {
+	// A full pipe must not turn warnings into a failed probe. Split the last
+	// line at the byte limit so no fragment of a credential is retained.
+	cmd := exec.Command("sh", "-c", "echo warning >&2 && cat >&2 && echo finished")
+	cmd.Stdin = strings.NewReader(strings.Repeat("x", core.MaxDiagnosticStderrBytes*4))
+	var stderr diagnosticStderr
+	var stdout bytes.Buffer
+	cmd.Stderr, cmd.Stdout = &stderr, &stdout
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if stderr.buffer.String() != "warning\n" || stdout.String() != "finished\n" {
+		t.Fatalf("stderr bytes = %d, stdout = %q", stderr.buffer.Len(), stdout.String())
 	}
 }
 
