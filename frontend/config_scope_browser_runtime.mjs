@@ -204,7 +204,8 @@ export async function testSubStoreScopeRuntime(preview = false) {
   const target=()=>document.querySelector('.a-main [name="target"]');
   const change=(control,value)=>{control.value=value;control.dispatchEvent(new Event("change",{bubbles:true}));};
   const settled=()=>waitFor(()=>!document.querySelector('#substore-scope-test[aria-busy=true]'),"Sub-Store operation did not settle");
-  const openSettings=async()=>{button("组设置").click();await waitFor(()=>document.querySelector('dialog[open] form [name="rename_remote"]'),"group editor did not open");return document.querySelector('dialog[open] form');};
+  const currentEdit=()=>button('编辑',document.querySelector(`[aria-label="订阅同步源"] [data-refresh-key="${CSS.escape(target().value)}"]`));
+  const openSettings=async()=>{currentEdit().click();await waitFor(()=>document.querySelector('dialog[open] form [name="rename_remote"]'),"group editor did not open");return document.querySelector('dialog[open] form');};
   assert(document.querySelector('[data-substore-region="shared"] img[src="/api/v1/region-flags/hk"]'),"saved node flag missing");
   await waitFor(()=>document.querySelector('[data-substore-region="alpha"] img[src="/api/v1/region-flags/sg"]'),"automatic flag missing");
   assert(row("cfg_charlie").textContent.includes("Charlie 节点")&&row("cfg_charlie").textContent.includes("charlie-tag"),"SS-Rust client name or inbound identity missing");
@@ -247,7 +248,7 @@ export async function testSubStoreScopeRuntime(preview = false) {
   const selected=row("cfg_current").querySelector('[name="selected"]');selected.checked=true;selected.dispatchEvent(new Event("change",{bubbles:true}));
   const name=row("cfg_current").querySelector('[name="name"]');name.value="我的双栈节点";name.dispatchEvent(new Event("input",{bubbles:true}));
   change(row("cfg_current").querySelector('[name="address"]'),"both");
-  button("组设置").click();assert(!document.querySelector('dialog[open]'),"group editor can discard pending selection changes");
+  currentEdit().click();assert(!document.querySelector('dialog[open]'),"group editor can discard pending selection changes");
   fixture.test.selectionFailure=true;button("保存所选节点").click();await settled();
   assert(row("cfg_current").querySelector('[name="name"]').value==="我的双栈节点"&&row("cfg_current").querySelector('[name="selected"]').checked&&!button("保存所选节点").disabled,"save failure lost draft or prevented retry");
   fixture.test.selectionFailure=false;
@@ -292,7 +293,7 @@ export async function testSubStoreScopeRuntime(preview = false) {
   assert(row("cfg_current").querySelector('[name="selected"]').disabled&&button("立即同步").disabled,"unsupported Mihomo security options remain syncable");
   assert(row("cfg_current").textContent.includes("请选择 URL"),"unsupported format reason hidden");fixture.dispose();
   const readonly=await subStoreFixture(false);
-  assert(!button("组设置")&&!button("移除选择")&&!button("保存所选节点"),"read-only user can edit sync groups");
+  assert(!button("编辑")&&!button("移除选择")&&!button("保存所选节点"),"read-only user can edit sync groups");
   assert([...document.querySelectorAll('[name="selected"],[name="name"],[name="address"]')].every(control=>control.disabled),"read-only controls enabled");
   assert(readonly.calls.every(call=>call.method==="GET"),"read-only rendering wrote settings");readonly.dispose();
 }

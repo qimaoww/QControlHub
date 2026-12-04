@@ -4,7 +4,7 @@ import { summaryStrip } from "./summary-strip.js";
 import { readRegion, loadingTable } from "./loading.js";
 import { editUserAllocations } from "./user-allocations.js";
 import { userPermissions, defaultPermissions, userActionRestriction } from "../modules/user-model.js";
-import { filterbar, node, button, actions, stack, grid, section, table, badge, field, muted, list, pathID, notice } from "./ui.js";
+import { filterbar, node, button, actions, stack, grid, section, table, statusBadge, field, muted, list, pathID, notice } from "./ui.js";
 import { bytes, date } from "./operations.js";
 import { patch } from "./live-dom.js";
 
@@ -101,8 +101,9 @@ export async function usersPage(ctx) {
       [user.username, user.display_name, user.role, user.role === "admin" ? "管理员" : "普通用户"].join(" ").toLowerCase().includes(text));
     const fresh = table(columns, visible.map(user => Object.assign([
       node("div", { className: "a-panel-identity" }, node("span", { className: "a-avatar", "aria-hidden":"true" }, user.username.slice(0,2).toUpperCase()),
-        stack(node("strong", {}, user.username), user.display_name && muted(user.display_name))), user.role === "admin" ? "管理员" : "普通用户",
-      badge(user.disabled ? "已停用" : "正常", user.disabled ? "warn" : "ok"),
+        node("span", { className:"a-record-line", title:[user.username, user.display_name].filter(Boolean).join(' · ') },
+          node("strong", {}, user.username), user.display_name && muted(user.display_name))), user.role === "admin" ? "管理员" : "普通用户",
+      statusBadge(user.disabled ? "已停用" : "正常", user.disabled ? "" : "ok"),
       user.allocations ? `${user.allocations.owned_nodes} 自有 · ${user.allocations.shared_nodes} 共享` : "—",
       user.allocations?.shared_nodes ? `${bytes(user.allocations.used_bytes)} / ${user.allocations.has_unlimited ? "不限量" : bytes(user.allocations.limit_bytes)}` : "—",
       date(user.last_login_at),

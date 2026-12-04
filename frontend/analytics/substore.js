@@ -6,12 +6,12 @@ import { subStoreSelectionPayload, subStoreAddressChoices, groupSubStoreProfiles
 import { savedNodeOrder } from "../modules/node-order.js";
 import { summaryStrip } from './summary-strip.js';
 import { nodeName } from "./node-region.js";
-import { bindSelectionSurface, node, button, actions, stack, section, table, badge, field, muted, list, pathID, query, notice } from "./ui.js";
+import { bindSelectionSurface, node, button, actions, stack, section, table, badge, statusBadge, field, muted, list, pathID, query, notice } from "./ui.js";
 import { date } from "./operations.js";
 
 export async function substorePage(ctx) {
   let resource, agents = [], loaded = false;
-  const counts = summaryStrip([['all','同步源'],['success','正常同步'],['failed','同步异常']]);
+  const counts = summaryStrip([['all','同步源'],['success','正常同步','ok'],['failed','同步异常','bad']]);
   const nodeLabel = (id, name) => {
     const agent = agents.find(item => item.id === id) || {id,name:name || id};
     const label = nodeName(ctx, agent);
@@ -25,6 +25,8 @@ export async function substorePage(ctx) {
   bindPreferenceFields(ctx, 'substore', [root]);
   let serial = 0, dirty = false, refreshView, viewTarget;
   const writable = ctx.can("settings.manage");
+  const create = writable && button("新建同步组", () => targetForm(), { tone: "primary", disabled:true });
+  if (create) ctx.pageActions(create);
   async function reload(targetID = resource?.target_id, remember = true) {
     const request = ++serial;
     const value = await ctx.api(query("/substore-sync", { target_id: targetID }));
@@ -55,6 +57,7 @@ export async function substorePage(ctx) {
     const box = ctx.dialog(target ? "编辑同步组" : "新建同步组", form);
   }
   function draw() {
+    if (create) create.disabled = false;
     const targets = list(resource?.targets);
     counts.update({all:targets.length, success:targets.filter(item=>item.last_sync_status==='success').length, failed:targets.filter(item=>item.last_sync_status==='failed').length});
     const target = list(resource.targets).find(item => item.id === resource.target_id);
@@ -79,9 +82,7 @@ export async function substorePage(ctx) {
         try { await reload(next); } finally { selectionFields.disabled = false; }
       });
     });
-    const tools = actions(writable && button("新建同步组", () => targetForm(), { tone: "primary" }),
-      writable && target && button("组设置", () => targetForm(target)),
-      writable && target && button("移除关联", async event => {
+    const disconnect = writable && target && button("移除关联", async event => {
         const control = event.currentTarget;
         if (dirty) { ctx.announce("请先保存同步选择。", "error"); return; }
         if (!await ctx.confirm("移除面板中的同步关系？Sub-Store 远端组会保留。", "移除关联", {tone:"danger",facts:[["同步组",target.display_name || target.subscription_name],["已选配置",target.selection_count || 0]]}) || !ctx.current()) return;
@@ -89,7 +90,7 @@ export async function substorePage(ctx) {
           await ctx.api(`/substore-sync/targets/${pathID(target.id)}`, { method: "DELETE" });
           await reload("");
         });
-      }, { tone: "danger" }));
+      }, { tone: "danger" });
     const search = field("搜索节点", "search", "", { type: "search" });
     const agentFilter = resourceField("节点", "agent", "", { options: [["", "全部节点"], ...[...new Map(profiles.map(profile => [profile.agent_id, profile.agent_name || profile.agent_id]))].map(([id,name])=>[id,nodeLabel(id,name)])] });
     const rows = node("div"), selectionFields = node("fieldset", { className: "a-form-fields" }, rows);
@@ -167,7 +168,7 @@ export async function substorePage(ctx) {
         ctx.announce(`已同步 ${result.node_count} 个节点`);
         await reload(target.id);
       });
-    }, { tone: "primary", disabled: !target || !resource.settings?.configured });
+    }, { disabled: !target || !resource.settings?.configured });
     if (save) save.addEventListener("mutationend", () => syncDraft());
     if (sync) sync.addEventListener("mutationend", () => syncDraft());
     syncDraft();
@@ -180,11 +181,12 @@ export async function substorePage(ctx) {
     const scopes = table(['同步源名称','目标端点','关联范围','最近同步','状态','操作'], targets.map(item => [
       item.display_name || item.subscription_name, resource.settings?.endpoint_hint || '—', (item.selection_count || 0) + ' 项配置',
       item.last_synced_at ? button(date(item.last_synced_at),()=>receipt(item)):'—',
-      badge(({success:'正常', failed:'同步异常'})[item.last_sync_status] || '尚未同步', ({success:'ok',failed:'bad'})[item.last_sync_status]),
+      statusBadge(({success:'正常', failed:'同步异常'})[item.last_sync_status] || '尚未同步', ({success:'ok',failed:'bad'})[item.last_sync_status]),
       actions(button(item.id===target?.id?'当前范围':'查看范围',()=>{
         const select=selectTarget.querySelector('select'); select.value=item.id;select.dispatchEvent(new Event('change',{bubbles:true}));
       },{disabled:item.id===target?.id}),writable && button('编辑',()=>targetForm(item))),
-    ]),{label:'订阅同步源'});
+    ]),{label:'订阅同步源',rowKey:(_, index)=>targets[index].id});
+    scopes.classList.add('a-substore-sources');
     function openRemote() {
       if (dirty) { ctx.announce("请先保存同步选择。", "error"); return; }
       preparedDialog(ctx, '关联远端现有组', ['远端组', '面板名称', '同步格式'], async local => {
@@ -221,12 +223,13 @@ export async function substorePage(ctx) {
       form.querySelector(':scope > .a-actions').prepend(test);
       const box = ctx.dialog("Sub-Store 连接设置", form);
     }
-    const fresh = stack(
-      section("Sub-Store", node("div", { className: "a-card-body" }, stack(scopes, selectTarget,
-        actions(writable && button('连接设置', connection), writable && button('关联远端现有组', openRemote, {disabled:!resource.settings?.configured})))), tools),
-      section("同步节点", stack(node("div", { className: "a-card-body" }, actions(search, agentFilter)), selectionFields,
-        node("div", { className: "a-card-body" }, actions(save, sync)))));
-    root.replaceChildren(...fresh.childNodes);
+    const fresh = section('同步源', stack(scopes,
+      node('div', {className:'a-card-body a-stack'},
+        node('div', {className:'a-card-tools'}, node('h2', {}, '同步节点'), actions(selectTarget, search, agentFilter)),
+        selectionFields, actions(save, sync))), actions(
+      writable && button('连接设置', connection),
+      writable && button('关联远端现有组', openRemote, {disabled:!resource.settings?.configured}), disconnect));
+    root.replaceChildren(fresh);
     refreshView = received => {
       profiles = received;
       baseline = JSON.stringify(subStoreSelectionPayload(profiles));
@@ -253,7 +256,7 @@ export async function substorePage(ctx) {
       if (list(available.targets).some(item => item.id === target)) await reload(target, false);
       else { resource = available; loaded = true; ctx.preferences?.patch('substore', { target: available.target_id || '' }); draw(); }
     } else await reload(target, false);
-  }, () => {}, { clear() { resource = null; loaded = false; root.replaceChildren(notice('没有访问订阅同步的权限。')); } });
+  }, () => {}, { clear() { resource = null; loaded = false; if (create) create.disabled = true; root.replaceChildren(notice('没有访问订阅同步的权限。')); } });
   const agentRead = readRegion(ctx, '节点信息', signal => ctx.api('/agents', { signal }), value => {
     agents = list(value);
     if (loaded && !dirty) draw();

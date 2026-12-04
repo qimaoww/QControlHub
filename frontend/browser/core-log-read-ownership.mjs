@@ -100,7 +100,7 @@ export async function testLogReadOwnership() {
     windows.get('alpha:2000').resolve(entries('alpha', 2000)); windows.clear(); await waitFor(ready, 'cached refresh did not settle');
     assert.equal(document.querySelector('[name=limit]').value, '2000', 'stored preferences replaced the current session window');
     assert.equal(document.querySelector('[name=agent_id]').value, 'alpha', 'stored preferences replaced the current node');
-    assert.ok([...document.querySelectorAll('[data-log-filters] button')].some(button => button.textContent === '恢复'), 'stored preferences resumed a paused session');
+    assert.equal(document.querySelector('.a-log-live[role=switch]').getAttribute('aria-checked'), 'false', 'stored preferences resumed a paused session');
     const search = document.querySelector('[data-log-filters] [name=q]');
     search.value = 'alpha'; search.dispatchEvent(new Event('input', { bubbles: true }));
     await waitFor(() => accountPreferences.values.logs.q === 'alpha', 'keyword edits were not remembered');

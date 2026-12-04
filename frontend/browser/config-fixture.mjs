@@ -413,7 +413,7 @@ export async function createConfigFixture(engine, options = {}) {
     const box=topDialog();
     if (box?.querySelector('h2')?.textContent==='任务详情') test.sawTaskDetails=true;
     if(!box||box.querySelector('form')||box.querySelector('h2')?.textContent==='任务详情'||box.dataset.answered)return;
-    const cancel=[...box.querySelectorAll('button')].find(control=>control.textContent==='取消');
+    const cancel=box.querySelector('.a-dialog-body button[autofocus]');
     if(!cancel)return;
     box.dataset.answered='1';
     test.confirmations.push({title:box.querySelector('h2')?.textContent,message:box.textContent});

@@ -56,5 +56,5 @@ export function actionMenu(title, controls) {
       if (e.target.closest('[role=menuitem]:not(:disabled)')) { close(); if (document.activeElement === document.body) anchor.focus(); }
     });
     focusable()[0]?.focus({preventScroll:true});
-  }, {glyph:'more', 'aria-label':title, 'aria-haspopup':'menu', 'aria-expanded':'false', className:'a-row-more'});
+  }, {glyph:'more', 'aria-label':title, 'aria-haspopup':'menu', 'aria-expanded':'false', className:'a-row-more', disabled:!items.length});
 }

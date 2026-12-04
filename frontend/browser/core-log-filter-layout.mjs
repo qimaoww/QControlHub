@@ -9,7 +9,7 @@ export async function testCoreLogFilterLayout({ testAPI }) {
   const root = document.querySelector('.a-main');
   const form = root.querySelector('[data-log-filters]');
   const button = text => [...form.querySelectorAll('button')].find(item => item.textContent === text);
-  if (button('暂停')) button('暂停').click();
+  document.querySelector('.a-log-live[aria-checked=true]')?.click();
   button('重置').click();
   const originalSources = testAPI.logSources, originalCounts = testAPI.logCounts;
   const engines = ['mihomo', 'xray', 'sing-box', 'ss-rust'];

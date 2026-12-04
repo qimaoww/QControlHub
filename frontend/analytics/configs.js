@@ -28,11 +28,15 @@ export async function archivePage(ctx) {
   let activeEngine = 'all', engineTouched = false;
   const stats = summaryStrip([['all','全部档案'], ...engines.map(id => [id,id])], id => { activeEngine = id; engineTouched = true; ctx.preferences?.patch('archive-config', {engine:id === 'all' ? '' : id}); draw(); });
   const agentFor = config => agents.find(agent => agent.id === config.agent_id) || {id:config.agent_id, name:config.agent_name || config.agent_id};
-  function updateNodeOptions() {
-    const selected = options.value;
+  function archiveAgents() {
     const choices = new Map(agents.map(agent => [agent.id,agent]));
     for (const item of items) if (item.agent_id && !choices.has(item.agent_id)) choices.set(item.agent_id,agentFor(item));
-    options.replaceChildren(options.querySelector('button'), node('option',{value:''},'全部节点'), ...Array.from(choices.values(), agent => node('option',{value:agent.id,'data-status':agent.status},nodeName(ctx,agent))));
+    return choices;
+  }
+  function updateNodeOptions() {
+    const selected = options.value;
+    const choices = archiveAgents(), peers = [...choices.values()];
+    options.replaceChildren(options.querySelector('button'), node('option',{value:''},'全部节点'), ...peers.map(agent => node('option',{value:agent.id,'data-status':agent.status},nodeName(ctx,agent,peers))));
     if (selected && !choices.has(selected)) {
       if (configsReady && agentsReady) ctx.preferences?.patch('archive-config', {agent:''});
       else options.append(node('option',{value:selected},'正在核对节点…'));
@@ -49,8 +53,9 @@ export async function archivePage(ctx) {
       [config.name,config.description,agentFor(config).name].some(value => value?.toLowerCase().includes(q)));
     stats.update(Object.fromEntries([['all',scope.length], ...engines.map(id => [id,scope.filter(config => config.engine === id).length])]), activeEngine);
     const visible = scope.filter(config => activeEngine === 'all' || config.engine === activeEngine);
-    patch(results, node("div", {}, table(["所属节点", "配置档案名称", "内核", "保存时间", "操作"], visible.map(config => [
-      config.agent_id ? nodeName(ctx,agentFor(config),agents) : muted('独立配置'),
+    const peers = [...archiveAgents().values()];
+    patch(results, node("div", {className:'a-archive-table'}, table(["所属节点", "配置档案名称", "内核", "保存时间", "操作"], visible.map(config => [
+      config.agent_id ? nodeName(ctx,agentFor(config),peers) : muted('独立配置'),
       node('span', {title:config.name}, config.name), badge(config.engine),
       savedAt(config.updated_at),
       actions(button("查看与编辑", () => edit(config)),

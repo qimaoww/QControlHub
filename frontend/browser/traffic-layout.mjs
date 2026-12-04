@@ -273,7 +273,7 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
 async function testTrafficScopeAndFormContracts(testAPI) {
   const originalPolicies = testAPI.trafficPolicies, originalEndpoints = testAPI.trafficEndpoints, originalAgents = testAPI.agents;
   testAPI.agents = originalAgents.map(agent => agent.id === 'bravo' ? { ...agent, capabilities: ['xray'] } : agent);
-  const button = text => [...document.querySelectorAll('.a-main button')].find(control => control.textContent === text);
+  const button = text => [...document.querySelectorAll('.a-main button, .a-top button')].find(control => control.textContent === text);
   const keys = () => [...document.querySelectorAll('.a-main [data-traffic-key]')].map(item => item.dataset.trafficKey);
   const foreign = { ...originalPolicies[0], id: 'foreign-policy', agent_id: 'bravo', port: 24443, is_current_user: false, owner_id: 'another-user', owner_name: '其他用户测试' };
   testAPI.trafficPolicies = [...originalPolicies, foreign];
@@ -413,7 +413,7 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   assert.equal(rows().length,1,'61st traffic record missing');
   assert.ok(!all.includes(rows()[0].dataset.trafficKey),'traffic final page repeats records');
   trafficPageButton('上一页').click();
-  const records = [...rows()].map(row => ({ key: row.dataset.trafficKey, total: row.querySelector('[data-column="累计流量"] strong').textContent, receive: row.querySelector('[data-column="累计接收"] .a-stack').firstChild.textContent, send: row.querySelector('[data-column="累计发送"] .a-stack').firstChild.textContent }));
+  const records = [...rows()].map(row => ({ key: row.dataset.trafficKey, total: row.querySelector('[data-column="累计流量"] strong').textContent, receive: row.querySelector('[data-column="累计接收"] .a-record-line').textContent, send: row.querySelector('[data-column="累计发送"] .a-record-line').textContent }));
   const view = name => [...document.querySelectorAll('.a-main button')].find(button => button.textContent === name);
   view('卡片').click();
   const cards = [...document.querySelectorAll('article[data-traffic-key]')];

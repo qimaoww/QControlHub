@@ -69,6 +69,7 @@ const icons = {
   "eye-off": '<path d="m3 3 18 18M10.6 5.1 12 5c6.5 0 10 7 10 7a19 19 0 0 1-3.1 3.9M6 6.5A20 20 0 0 0 2 12s3.5 7 10 7a12 12 0 0 0 5.5-1.5M10 10a3 3 0 0 0 4 4"/>',
   globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+  qr: '<rect x="3" y="3" width="6" height="6"/><rect x="15" y="3" width="6" height="6"/><rect x="3" y="15" width="6" height="6"/><path d="M15 15h3v3h3v3h-6zm6 0h.01M12 3h.01M3 12h.01M12 12h.01"/>',
   refresh: '<path d="M20 7v5h-5M4 17v-5h5m11 0a8 8 0 0 0-14-5m-2 5a8 8 0 0 0 14 5"/>',
   logout: '<path d="M10 4H5v16h5m-1-8h12m-4-4 4 4-4 4"/>',
 };
@@ -104,6 +105,7 @@ export function dragHandle(id, label, disabled = false) {
 }
 export const link = (label, href, tone = "") => node("a", { className: `a-button ${tone}`, href }, label);
 export const badge = (value, tone = "") => node("span", { className: `a-badge ${tone}` }, value);
+export const statusBadge = (value, tone = "") => node("span", { className: `a-badge a-status-badge ${tone}` }, value);
 export const actions = (...items) => node("div", { className: "a-actions" }, items);
 export const stack = (...items) => node("div", { className: "a-stack" }, items);
 export const grid = (...items) => node("div", { className: "a-grid" }, items);

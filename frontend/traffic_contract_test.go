@@ -16,7 +16,7 @@ func TestTrafficUsesOneNodeFilterSurface(t *testing.T) {
 		`!item.policy`, `button('设置配额', () => edit(null, value), { disabled: !policiesReady || !agentsReady })`,
 		`value.is_current_user === true`, `value.owner_name || '其他用户'`, `muted('共享实例')`,
 		`trafficPolicyEditable(value, agent, ctx.can)`,
-		`String(value.port)`, "`${value.port}`",
+		`String(value.port)`,
 	} {
 		if !strings.Contains(traffic, required) {
 			t.Errorf("native traffic scope/ownership/configured port flow missing %q", required)

@@ -4,18 +4,28 @@ import { summaryStrip } from "./summary-strip.js";
 import { apiDocsPage } from "./api-docs.js";
 import { loadingTable } from "./loading.js";
 import { userPermissions } from "../modules/user-model.js";
-import { node, icon, button, actions, stack, section, table, badge, field, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
+import { node, icon, button, actions, stack, section, table, badge, statusBadge, field, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
 import { date } from "./operations.js";
 import { patch } from "./live-dom.js";
+
+const keyColumns = ["名称", "前缀", "模式", "状态", "授权范围", "最近使用", "操作"];
+const keyStatus = {
+  active: ["有效", "ok"], expired: ["已过期", "warn"], disabled: ["已停用"], revoked: ["已吊销"],
+};
+const lastUsed = value => {
+  const timestamp = date(value);
+  const minute = timestamp.split(' · ', 1)[0].replace(/:\d{2}$/, '');
+  return node('time', { datetime: value, title: timestamp, className: 'a-ellipsis' }, minute);
+};
 
 function apiKeysPanel(ctx) {
   let resource = { items: [], read_permissions: [], permissions: [] }, sequence = 0, scopeView = null;
   let statusFilter = "", touched = false;
-  const stats = summaryStrip([["", "全部密钥"], ["active", "生效中"], ["revoked", "已吊销"]], status => {
+  const stats = summaryStrip([["", "全部密钥"], ["active", "生效中", "ok"], ["revoked", "已吊销"]], status => {
     touched = true; statusFilter = status; ctx.preferences?.patch("api", { status });
     if (!create.disabled) draw(); else stats.update({}, statusFilter);
   });
-  const results = node("div", {}, loadingTable(["名称", "前缀", "状态", "授权范围", "到期时间", "最近使用", "操作"], "API 密钥"));
+  const results = node("div", {}, loadingTable(keyColumns, "API 密钥"));
   const feedback = notice("正在读取 API 密钥…", "");
   const create = button("创建密钥", () => edit(), { tone: "primary", disabled: true });
   const retry = button("重新读取", () => void load());
@@ -37,13 +47,16 @@ function apiKeysPanel(ctx) {
       if (!ctx.current() || request !== sequence || error.name === "AbortError") return;
       feedback.textContent = `无法读取 API 密钥：${error.message}`; recovery.hidden = false;
       results.firstElementChild?.setReadError?.();
-      if (error.status === 401 || error.status === 403) { scopeView?.box.close(); results.replaceChildren(); results.hidden = true; resource = { items: [], read_permissions: [], permissions: [] }; create.disabled = true; stats.update({}, statusFilter); }
+      if ([401, 403, 404].includes(error.status)) { scopeView?.box.close(); results.replaceChildren(); results.hidden = true; resource = { items: [], read_permissions: [], permissions: [] }; create.disabled = true; stats.update({}, statusFilter); }
     } finally { if (request === sequence) results.removeAttribute("aria-busy"); }
   }
   const body = key => ({ name: key.name, permissions: key.permissions, ip_allowlist: key.ip_allowlist,
     mode: key.mode || "read_only", expires_at: key.expires_at, revision: key.revision, disabled: key.disabled });
   function scopeContent(key) {
     return stack(node("p", {}, node("strong", {}, key.name)),
+      node("dl", { className: "a-panel-facts" }, [
+        ["创建时间", date(key.created_at)], ["到期时间", key.expires_at ? date(key.expires_at) : "永不过期"],
+      ].map(([label, value]) => node("div", {}, node("dt", {}, label), node("dd", {}, value)))),
       section("业务权限", node("div", { className: "a-card-body" },
         list(key.permissions).length ? actions(...key.permissions.map(permission => labels[permission] ? badge(labels[permission]) : node("p", { className: "a-muted" }, permission))) : muted("未授予业务权限"))),
       section("来源 IP / CIDR", node("div", { className: "a-card-body a-stack" },
@@ -113,14 +126,15 @@ function apiKeysPanel(ctx) {
     const all = list(resource.items);
     stats.update({ "": all.length, active: all.filter(item => item.status === "active").length, revoked: all.filter(item => item.status === "revoked").length }, statusFilter);
     const items = all.filter(item => !statusFilter || item.status === statusFilter);
-    const fresh = table(["名称", "前缀", "状态", "授权范围", "到期时间", "最近使用", "操作"], items.map(key => [
-      stack(node("span", { className: "a-api-key-name", title: key.name }, key.name), muted(date(key.created_at))),
+    const fresh = table(keyColumns, items.map(key => [
+      node("span", { className: "a-api-key-name", title: key.name }, key.name),
       node("span", { className: "a-api-key-prefix", title: key.prefix }, `${key.prefix}…`),
-      stack(actions(badge(({ active: "有效", expired: "已过期", disabled: "已停用", revoked: "已撤销" })[key.status] || key.status,
-        ({ active: "ok", expired: "warn", disabled: "warn", revoked: "bad" })[key.status] || "")), muted(key.mode === "read_write" ? "读写" : "只读")),
-      stack(button(`${list(key.permissions).length} 项权限 ↗`, () => showScope(key.id), { className: "a-api-scope-link", "aria-haspopup": "dialog" }),
-        muted(list(key.ip_allowlist).length ? `${key.ip_allowlist.length} 个来源` : "来源 IP 不限制")),
-      key.expires_at ? date(key.expires_at) : "永不过期", date(key.last_used_at),
+      badge(key.mode === "read_write" ? "读写" : "只读"),
+      statusBadge(...(keyStatus[key.status] || [key.status || "未知"])),
+      node("span", { className: "a-api-scope" },
+        button(`${list(key.permissions).length} 项权限 ↗`, () => showScope(key.id), { className: "a-api-scope-link", "aria-haspopup": "dialog" }),
+        muted(list(key.ip_allowlist).length ? `${key.ip_allowlist.length} 个来源` : "不限 IP")),
+      lastUsed(key.last_used_at),
       !key.revoked_at && actions(button("编辑授权", () => edit(key)),
         actionMenu(`${key.name} 的密钥操作`, [
         button(key.disabled ? "启用" : "停用", event => void ctx.mutate(event.currentTarget, async () => {

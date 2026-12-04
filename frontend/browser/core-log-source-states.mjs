@@ -28,7 +28,7 @@ export async function testLogSourceStates() {
     history.replaceState(null, '', '#core-logs');
     startAnalytics({ app: document.querySelector('#log-source-state-test'), session });
     await waitFor(() => document.querySelector('[data-log-filters]') && !main().querySelector('[aria-busy=true]'), 'native source state page did not load');
-    if (button('暂停', main())) button('暂停', main()).click();
+    main().querySelector('.a-log-live[aria-checked=true]')?.click();
   };
   const refresh = async () => {
     button('刷新', document.querySelector('.a-top')).click();

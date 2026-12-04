@@ -118,7 +118,7 @@ const testAPI = {
 };
 window.__agentsBrowserTestAPI = testAPI;
 if (mode === "tasks-preview") {
-  location.hash = "#tasks";
+  if (!initialAnchor) location.hash = "#tasks";
   testAPI.retryConfig = { id: "cfg-preview", name: "VLESS · WebSocket · TLS", agent_id: "alpha", engine: "sing-box", version: 3,
     content: JSON.stringify({ log: { level: "info" }, inbounds: [{ type: "vless", tag: "vless-ws", listen: "127.0.0.1", listen_port: 21001, transport: { type: "ws", path: "/proxy" } }] }, null, 2) };
   testAPI.previewTasks = [{ id: "failed-tls", agent_id: "alpha", engine: "sing-box", action: "deploy", status: "failed", config_id: "cfg-preview", config_version: 2, attempt: 1,

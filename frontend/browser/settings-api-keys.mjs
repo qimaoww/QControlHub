@@ -115,16 +115,18 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     assert.equal(document.querySelectorAll('.a-api-workspace .a-card-head h2').length, 0, 'API page repeated its heading in the key card');
     assert.equal(document.querySelectorAll('.a-api-keys .a-button.primary').length, 0, 'key table contains a filled primary action');
     assert.equal(document.querySelectorAll('.a-top-inner .a-button.primary').length, 1, 'API page must have one filled primary action');
-    assert.ok(row('first').cells[3].textContent.includes('18 项权限') && row('first').cells[3].textContent.includes('2 个来源') && row('first').textContent.includes('只读'), 'API Key scope summary missing');
+    assert.equal([...row('first').cells].map(cell=>cell.dataset.column).join('|'), '名称|前缀|模式|状态|授权范围|最近使用|操作');
+    assert.ok(row('first').cells[4].textContent.includes('18 项权限') && row('first').cells[4].textContent.includes('2 个来源') && row('first').cells[2].textContent.includes('只读'), 'API Key scope summary missing');
     assert.ok(!row('first').textContent.includes('2001:db8:1234::/48'), 'full scope still expands the key row');
-    assert.ok(row('first').cells[0].textContent.includes('2026') && row('expired').textContent.includes('已过期') && row('disabled').textContent.includes('已停用'), 'key dates/statuses lost');
+    assert.equal(row('first').cells[0].textContent, key.name, 'key name contains separate metadata');
+    assert.ok(row('expired').textContent.includes('已过期') && row('disabled').textContent.includes('已停用'), 'key statuses lost');
     for (const id of ['first', 'expired', 'disabled', 'revoked']) {
-      const statusCell = row(id).cells[2], pill = statusCell.querySelector('.a-badge');
+      const statusCell = row(id).cells[3], pill = statusCell.querySelector('.a-status-badge');
       assert.equal(statusCell.querySelectorAll('.a-badge').length, 1, 'key mode still duplicates status pills');
-      const statusClass = { first: 'ok', expired: 'warn', disabled: 'warn', revoked: 'bad' }[id];
-      assert.ok(pill.classList.contains(statusClass), `API key status ${id} lacks its semantic dot`);
+      const statusClass = { first: 'ok', expired: 'warn' }[id];
+      assert.ok(pill && (statusClass ? pill.classList.contains(statusClass) : !pill.matches('.ok,.warn,.bad')), `API key status ${id} lacks its semantic color`);
       assert.ok(pill.getBoundingClientRect().width < 70, 'key status pill stretches across its column');
-      assert.ok(statusCell.querySelector('.a-muted').textContent === '只读', 'plain key mode missing');
+      assert.equal(row(id).cells[2].querySelector('.a-badge').textContent, '只读', 'key mode missing');
       for (const cell of row(id).cells) assert.ok(cell.scrollWidth <= cell.clientWidth + 1,
         `key metadata overlaps adjacent columns: ${id} ${cell.dataset.column} ${cell.scrollWidth}/${cell.clientWidth}`);
     }
@@ -136,6 +138,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     const initialReads = reads; button('刷新').click(); await waitFor(() => reads > initialReads, 'scope refresh did not start');
     scopeButton.click(); await waitFor(() => dialog()?.textContent.includes('future.scope.read'), 'scope details missing permissions');
     assert.ok(dialog().textContent.includes('192.0.2.10') && dialog().textContent.includes('2001:db8:1234::/48'), 'scope details omit sources');
+    assert.ok(dialog().textContent.includes('创建时间') && dialog().textContent.includes('到期时间'), 'scope details lost date information');
     const scopeDialog = dialog(), scopeScroll = tableScroll.scrollLeft;
     key.permissions = scopePermissions.slice(1);
     release(); gate = null; await waitFor(() => scopeButton.textContent === '17 项权限 ↗', 'scope refresh did not complete'); await settled();

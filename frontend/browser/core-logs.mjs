@@ -16,7 +16,7 @@ export async function testLargeLogRuntime({ testAPI }) {
   const initial = performance.now() - began;
   testAPI.agentsGate = null;
   releaseAgents();
-  logButton("暂停", "恢复").click();
+  liveSwitch().click();
   const compactLimit = document.querySelector('[data-log-filters] select[name="limit"]');
   compactLimit.value = "100"; compactLimit.dispatchEvent(new Event("change", { bubbles: true }));
   await waitFor(() => document.querySelector('.a-main')?.textContent.includes('400 条日志'), '100 entries per engine were globally truncated');
@@ -139,7 +139,7 @@ async function testStableLogRuntime({ testAPI }) {
     const reads = () => testAPI.calls.filter(call => call.path === "/core-logs").length;
     const before = reads();
     const responsesBefore = testAPI.logResponses.length;
-    logButton("暂停", "恢复").click();
+    liveSwitch().click();
     await waitFor(() => reads() >= before + 3, "continuous log polling did not run");
     assert.equal(document.activeElement, search, "live refresh preserves search focus");
     assert.equal(search.selectionStart, 4, "live refresh preserves the caret");
@@ -173,7 +173,7 @@ async function testStableLogRuntime({ testAPI }) {
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
     document.dispatchEvent(new Event("visibilitychange"));
     await waitFor(() => reads() > hiddenReads, "foregrounding revalidates immediately");
-    logButton("暂停", "恢复").click();
+    liveSwitch().click();
 
     logButton("重置").click();
     testAPI.longLogs = true;
@@ -200,7 +200,7 @@ async function testStableLogRuntime({ testAPI }) {
     // content-visibility resolves newly visible long rows on the next frame.
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const position = workspace.scrollTop;
-    logButton("暂停", "恢复").click();
+    liveSwitch().click();
     const pageReads = reads();
     await waitFor(() => reads() >= pageReads + 2, "long log background refresh missing");
     assert.match(document.querySelector(".a-main").textContent, /第 2 \/ 40 页/, "refresh preserves the page");
@@ -226,7 +226,7 @@ async function testStableLogRuntime({ testAPI }) {
     selection.removeAllRanges();
     assert.ok(Math.abs(anchor.getBoundingClientRect().top - anchorTop) < 2, `new logs must preserve the visible reading anchor: before=${anchorTop} after=${anchor.getBoundingClientRect().top}`);
     assert.match(document.querySelector(".a-main").textContent, /第 2 \/ 40 页/);
-    logButton("暂停", "恢复").click();
+    liveSwitch().click();
     location.hash = "#node-settings";
     await waitFor(() => !document.querySelector("[data-log-filters]"), "route leave did not stop logs");
     const leftReads = reads();
@@ -257,12 +257,16 @@ export async function testLogPreferenceRestoreRuntime({ testAPI }) {
   assert.equal(document.querySelector('[name="level"]').value, "warning", "the restored level filter must render as pressed");
   assert.equal(document.querySelector('[data-log-filters] input[name="q"]').value, "pressure entry 1999", "the restored keyword must fill the search box");
   assert.equal(document.querySelector('[data-log-filters] select[name="limit"]').value, "2000", "the restored window must select its option");
-  assert.equal(logButton("暂停", "恢复").textContent, "恢复", "a paused live stream must stay paused");
-  assert.match(document.querySelector("[data-log-refresh-label]").textContent, /自动更新已暂停/, "a restored pause must stay visible");
+  assert.equal(liveSwitch().getAttribute("aria-checked"), "false", "a paused live stream must stay paused");
+  assert.match(document.querySelector("[data-log-refresh-label]").textContent, /自动更新已暂停/, "a restored pause must remain reflected in the log status");
   assert.match(document.querySelector(".a-main").textContent, /1 条日志/);
   assert.match(document.querySelector("[data-log-entry] pre").textContent, /pressure entry 1999/);
-  logButton("暂停", "恢复").click();
+  liveSwitch().click();
   await waitFor(() => testAPI.uiPreferences?.values.logs.automatic === true, 'resuming the restored stream must be remembered');
+}
+
+function liveSwitch() {
+  return document.querySelector('.a-log-live[role="switch"]');
 }
 
 function logButton(...labels) {

@@ -1,4 +1,4 @@
-import {node, button, icon, muted, actions, link, pathID} from './ui.js';
+import {node, button, icon, muted, actions, link, pathID, statusBadge} from './ui.js';
 import {snapshot, binaryBytes, unitsPair, clockTime, rate, percent, plot} from './node-telemetry.js';
 import {date} from './operations.js';
 import {nodeName} from './node-region.js';
@@ -26,7 +26,9 @@ function setLevel(fill,value,ratio=false){
 const split=(a,b)=>bar(a+b>0?100*a/(a+b):0,true);
 function state(agent){
   const online=agent.status==='online',offline=agent.status==='offline';
-  return node('span',{className:'nm-state'+(online?' online':'')},node('i',{'aria-hidden':'true'}),online?'在线':offline?'离线':'未知');
+  const badge = statusBadge(online ? '在线' : offline ? '离线' : '未知', online ? 'ok' : offline ? 'bad' : '');
+  badge.classList.add('nm-state');
+  return badge;
 }
 const dataValue=(key,tag='b')=>node(tag,{'data-reading':key});
 const cardCapacity=(used,total)=>Number.isFinite(used) && Number.isFinite(total) && total>0 ? unitsPair(used,total) : null;

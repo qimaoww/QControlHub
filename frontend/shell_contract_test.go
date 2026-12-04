@@ -14,7 +14,7 @@ func TestSidebarNavigationUsesWorkflowOrderAndResponsiveGrouping(t *testing.T) {
 	}
 	navigation := content[start:end]
 	previous := -1
-	for _, group := range []string{`["概览"`, `["节点与配置"`, `["运维观测"`, `["系统与面板"`} {
+	for _, group := range []string{`["概览"`, `["节点与配置"`, `["运维"`, `["面板"`} {
 		position := strings.Index(navigation, group)
 		if position <= previous {
 			t.Errorf("native navigation group out of order: %q", group)

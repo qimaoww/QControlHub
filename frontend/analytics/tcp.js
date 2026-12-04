@@ -12,7 +12,7 @@ import { orderNodesBySavedOrder } from '../modules/node-order.js';
 import { diagnosticError } from '../modules/errors.js';
 import { patch, poll } from './live-dom.js';
 import { nodeName, nodeDialogContext } from './node-region.js';
-import { node, button, actions, stack, section, table, badge, field, muted, list, notice } from './ui.js';
+import { node, button, actions, stack, section, table, badge, statusBadge, field, muted, list, notice } from './ui.js';
 import { date, taskDetail } from './operations.js';
 
 export async function tcpPage(ctx) {
@@ -21,7 +21,7 @@ export async function tcpPage(ctx) {
   const drafts = ctx.state?.data ? (ctx.state.data.analyticsTCPDrafts ||= new Map()) : new Map();
   const submitting = new Set();
   const results = node('div');
-  const resultTable = loadingTable(['节点与内核', '状态', '拥塞与队列', '持久配置', '最近任务', '操作'], 'TCP 调优', { rowKey: row => row.refreshKey, motion: false, paginate: false, afterRow: row => row.detail });
+  const resultTable = loadingTable(['节点', '内核', '状态', '拥塞与队列', '最近任务', '操作'], 'TCP 调优', { rowKey: row => row.refreshKey, motion: false, paginate: false, afterRow: row => row.detail });
   results.append(resultTable);
   const paging = recordPages(() => draw());
   const pageSize = pageSizePreference(ctx, 'tcp', size => paging.setSize(size));
@@ -267,7 +267,7 @@ export async function tcpPage(ctx) {
     }
     refresh(); observe(refresh);
   }
-  function quickView(agent) {
+  function quickView(agent, persistence) {
     const metrics = agent.metrics?.bbr || {}, current = metrics.parameters || {};
     const cards = systemTCPPresets.map(preset => {
       const matches = Object.entries(preset.settings).every(([key,value]) => normalizeTCPValue(current[key]) === value);
@@ -280,6 +280,7 @@ export async function tcpPage(ctx) {
     });
     const keys = [...new Set(systemTCPPresets.flatMap(p=>Object.keys(p.settings)))].filter(key => !rules.find(rule => rule.key === key)?.tuple);
     const snapshot = node('div',{className:'a-tcp-snapshot'}, node('strong',{},'核心参数 · 当前值 / 保存值'),
+      muted(persistence),
       node('dl',{}, keys.map(key=>node('div',{},node('dt',{},key),node('dd',{className:tcpDrift(metrics,key)?'a-tcp-drift':''},normalizeTCPValue(current[key]) || '—', ' / ', normalizeTCPValue(metrics.configured_parameters?.[key]) || '—')))));
     return node('tr',{className:'a-expanded-detail','data-refresh-key':'quick-'+agent.id},node('td',{colspan:6},node('div',{className:'a-tcp-quick'},cards,snapshot)));
   }
@@ -294,9 +295,9 @@ export async function tcpPage(ctx) {
   const algorithm = field('拥塞算法','algorithm','',{options:[['','全部算法']]});
   const statuses = [['','全部状态'],['bbr','已启用 BBR'],['managed','托管持久化'],['attention','配置漂移 / 需关注'],['offline','节点离线']];
   const status = field('状态','status','',{options:statuses});
-  const search = field('搜索','search','',{type:'search',placeholder:'节点名、内核或算法'});
+  const search = field('搜索','search','',{type:'search',placeholder:'搜索节点、内核或算法'});
   const picker = filter.querySelector('select'), alg = algorithm.querySelector('select'), state = status.querySelector('select'), query = search.querySelector('input');
-  const stats = summaryStrip([['','可管理节点'], ...statuses.slice(1,4)], key => {
+  const stats = summaryStrip([['','可管理节点'], ['bbr','已启用 BBR','ok'], statuses[2], ['attention','需关注','warn']], key => {
     state.value = key;
     state.dispatchEvent(new Event('change',{bubbles:true}));
   });
@@ -333,9 +334,7 @@ export async function tcpPage(ctx) {
       alg.dataset.options = keys;
     }
     if (batch) batch.disabled = !rulesReady || !available.length;
-    const names = new Map();
     const records = available.map(agent => {
-      names.set(agent.name, (names.get(agent.name) || 0) + 1);
       const metrics = agent.metrics?.bbr || {}, current = systemBBRState(agent), task = latest.get(agent.id);
       const drift = Object.keys(metrics.configured_parameters || {}).some(key => tcpDrift(metrics,key));
       const flags = {managed:metrics.persistence === 'managed', bbr:/^bbr/.test(metrics.congestion_control), offline:agent.status !== 'online',
@@ -359,20 +358,26 @@ export async function tcpPage(ctx) {
         {className:'a-tcp-expand', 'data-tcp-expand':agent.id, 'aria-expanded':String(expanded === agent.id)});
       const hasDraft = Object.keys(drafts.get(agent.id) || {}).length > 0;
       const writable = owned(agent) && ctx.can('tasks.execute');
+      const persistence = drift ? '配置漂移' : flags.managed ? `托管 ${Object.keys(metrics.configured_parameters || {}).length} 项` : metrics.persistence === 'error' ? '配置冲突' : '未托管';
+      const diagnostic = metrics.error && '部分参数读取失败';
+      const nodeState = flags.offline ? statusBadge('离线', 'bad') : current.controllable ? statusBadge('在线', 'ok') : statusBadge(current.text, current.tone);
+      nodeState.title = [current.text, persistence, diagnostic, hasDraft && '有草稿'].filter(Boolean).join(' · ');
       const menu = actionMenu('更多操作', [button('查看系统参数',()=>parameters(agent.id)), task && ctx.can('tasks.read') &&
         button('任务详情',event=>void ctx.mutate(event.currentTarget,()=>taskDetail(ctx,task.id,{targetAgent:agent})))]);
       const row = [
-        stack(name, names.get(agent.name)>1 && muted(agent.id), muted([metrics.kernel_release,[agent.os,agent.arch].filter(Boolean).join('/')].filter(Boolean).join(' · '))),
-        stack(badge(current.controllable ? '在线' : current.text, current.controllable ? 'ok' : current.tone), metrics.error && muted('部分参数读取失败')),
+        name,
+        node('span', {title:[metrics.kernel_release, [agent.os,agent.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ')}, metrics.kernel_release || '—'),
+        node('span', {className:'a-record-line'}, nodeState, hasDraft && muted('有草稿')),
         node('code',{className:'a-tcp-congestion'},[metrics.congestion_control || '—',metrics.default_qdisc || '—'].join(' · ')),
-        actions(badge(drift ? '配置漂移' : flags.managed ? '托管 '+Object.keys(metrics.configured_parameters || {}).length+' 项' : metrics.persistence === 'error' ? '配置冲突' : '未托管', drift || metrics.persistence === 'error' ? 'warn' : ''), hasDraft && badge('有草稿')),
-        task ? stack(badge(taskLabel(task.status)),node('time',{className:'a-tcp-task-time',title:date(task.created_at)},date(task.created_at)),task.error && muted(diagnosticError(task.error))) : node('span',{className:'a-tcp-no-task'},'—'),
+        task ? node('span',{className:'a-record-line',title:task.error ? diagnosticError(task.error) : date(task.created_at)},
+          statusBadge(taskLabel(task.status), ({pending:'warn',running:'warn',succeeded:'ok',failed:'bad'})[task.status]),
+          node('time',{className:'a-tcp-task-time'},date(task.created_at))) : node('span',{className:'a-tcp-no-task'},'—'),
         actions(writable && button(flags.bbr ? '切换 CUBIC' : '启用 BBR',event=>void ctx.mutate(event.currentTarget,()=>action(agent.id,flags.bbr ? 'disable-bbr' : 'enable-bbr')),{
-          disabled:!editable(agent) || !hasTCPParameter(metrics.parameters,'net.core.default_qdisc') || !hasTCPParameter(metrics.parameters,'net.ipv4.tcp_congestion_control')}),
+          className:'a-tcp-toggle', disabled:!editable(agent) || !hasTCPParameter(metrics.parameters,'net.core.default_qdisc') || !hasTCPParameter(metrics.parameters,'net.ipv4.tcp_congestion_control')}),
           writable && button('参数调优',()=>editor(agent.id),{disabled:!editable(agent) || !rulesReady,'data-tcp-edit':agent.id}), menu)
       ];
       row.refreshKey = agent.id;
-      if (expanded === agent.id) row.detail = quickView(agent);
+      if (expanded === agent.id) row.detail = quickView(agent, persistence);
       return row;
     });
     resultTable.updateRows(rows);

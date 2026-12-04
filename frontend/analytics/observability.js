@@ -49,24 +49,26 @@ export async function logsPage(ctx) {
     page += direction; anchor = null; draw();
     view.root.querySelector(".a-table-scroll").scrollTop = 0;
   }
-  const summary = summaryStrip([["", "全部日志"], ["info", "信息"], ["warning", "警告"], ["error", "错误"]], level => {
+  const summary = summaryStrip([["", "全部日志"], ["info", "信息"], ["warning", "警告", "warn"], ["error", "错误", "bad"]], level => {
     controls.elements.level.value = level;
     controls.elements.level.dispatchEvent(new Event("change", { bubbles: true }));
   });
   let automaticTouched = false;
   const live = button("", toggleAutomatic, { className: "a-log-live", "aria-label": "实时更新", role: "switch" });
-  const toggle = button("", toggleAutomatic);
+  function reportStatus(message) {
+    status.textContent = message;
+    status.hidden = message === '正在实时更新' || message === '自动更新已暂停';
+  }
   function reflectAutomatic() {
     live.textContent = automatic ? "实时更新中" : "已暂停";
     live.setAttribute("aria-checked", String(automatic));
-    toggle.textContent = automatic ? "暂停" : "恢复";
     status.dataset.automatic = String(automatic);
   }
   function toggleAutomatic() {
     automaticTouched = true; automatic = !automatic;
     ctx.preferences?.patch('logs', { automatic }); remember(); reflectAutomatic();
     if (automatic) void poller.trigger(); else poller.stop();
-    if (!status.hasAttribute("aria-busy") && !failures) status.textContent = automatic ? "正在实时更新" : "自动更新已暂停";
+    if (!status.hasAttribute("aria-busy") && !failures) reportStatus(automatic ? "正在实时更新" : "自动更新已暂停");
   }
   reflectAutomatic();
   const exportLogs = button('导出日志', () => {
@@ -88,7 +90,7 @@ export async function logsPage(ctx) {
     button("重置", () => {
       for (const name of ["engine", "level", "q"]) controls.elements[name].value = "";
       preferenceFields.save({ engine: '', level: '', q: '' }); changed();
-    }), toggle);
+    }));
   collection.pending(sourceContext());
   function remember() {
     if (!ctx.current()) return;
@@ -198,11 +200,11 @@ export async function logsPage(ctx) {
     const today = date(Date.now()).split(" ")[0];
     view.update(records, record => {
       const {engine, agent, instance, message, tone, timestamp} = logFields(record);
-      const [absolute, relative] = timestamp.split(" · ");
+      const [absolute] = timestamp.split(" · ");
       const time = absolute.startsWith(today + " ") ? absolute.slice(today.length + 1) : absolute;
       return [
-        node("time", { datetime:record.logged_at, title:timestamp }, time, relative && muted(relative)),
-        badge(levelName(record.level), tone), nodeName(ctx,agent), stack(node("strong", {}, engine), muted(instance)),
+        node("time", { datetime:record.logged_at, title:timestamp }, time),
+        badge(levelName(record.level), tone), nodeName(ctx,agent), node('span', {className:'a-record-line',title:`${engine} · ${instance}`}, node("strong", {}, engine), muted(instance)),
         node("pre", {className:"a-log-message", tabindex:"0", "aria-label":`${agent.name} · ${engine} · 日志正文`}, message),
       ];
     }, !entries.length && readState === "loading" ? "正在读取日志…" : !entries.length && readState === "failed" ? "日志读取失败" :
@@ -228,7 +230,7 @@ export async function logsPage(ctx) {
     failures++; readState = "failed";
     if ([401, 403, 404].includes(failure.status)) { entries = []; sources = []; sourcesKnown = true; incomplete = false; data.analyticsLogAccessSignature = signature = ""; data.analyticsLogCache = cache = createCoreLogCache(); sourceOptions(); }
     error.textContent = redactDiagnostic(failure.message);
-    status.textContent = entries.length ? incomplete ? "补齐失败，当前仅显示部分日志" : "刷新失败，保留上次数据" : "读取失败，请重试";
+    reportStatus(entries.length ? incomplete ? "补齐失败，当前仅显示部分日志" : "刷新失败，保留上次数据" : "读取失败，请重试");
     draw();
   }
   async function readLogs() {
@@ -238,7 +240,7 @@ export async function logsPage(ctx) {
     status.setAttribute("aria-busy", "true");
     readState = "loading";
     error.textContent = "";
-    status.textContent = entries.length ? incomplete ? "已显示部分日志，正在补齐…" : "正在刷新日志…" : "正在读取日志…";
+    reportStatus(entries.length ? incomplete ? "已显示部分日志，正在补齐…" : "正在刷新日志…" : "正在读取日志…");
     draw();
     const directoryController = new AbortController();
     const abortDirectory = () => directoryController.abort();
@@ -268,8 +270,8 @@ export async function logsPage(ctx) {
         if (!current() || denied || coreLogScopeKey(filters) !== key) return;
         fresh = true; scope = key; entries = authorized(value); incomplete = partial; readState = partial ? "loading" : "ready";
         error.textContent = ""; draw();
-        status.textContent = partial ? "已显示最新日志，正在补齐所选窗口…" : directoryReady
-          ? automatic ? "正在实时更新" : "自动更新已暂停" : "日志已加载，正在读取来源状态…";
+        reportStatus(partial ? "已显示最新日志，正在补齐所选窗口…" : directoryReady
+          ? automatic ? "正在实时更新" : "自动更新已暂停" : "日志已加载，正在读取来源状态…");
       };
       const readWindow = () => {
         const params = new URLSearchParams({ limit: String(filters.limit) });
@@ -314,11 +316,11 @@ export async function logsPage(ctx) {
         else if (!fresh && scope !== key) {
           const cached = cache.preview(key);
           scope = key; entries = cached?.entries || []; incomplete = cached ? !cached.complete : false; page = 0; anchor = null;
-          if (entries.length) status.textContent = incomplete ? "已显示部分日志，正在补齐…" : "已显示缓存，正在刷新…";
+          if (entries.length) reportStatus(incomplete ? "已显示部分日志，正在补齐…" : "已显示缓存，正在刷新…");
         }
         if (windowComplete && coreLogScopeKey(filters) === key) {
           cache.set(key, entries);
-          status.textContent = automatic ? "正在实时更新" : "自动更新已暂停";
+          reportStatus(automatic ? "正在实时更新" : "自动更新已暂停");
         }
         draw();
       }).catch(failure => {
@@ -331,7 +333,7 @@ export async function logsPage(ctx) {
           collection.unavailable(sourceContext());
           if (windowComplete) {
             failures++; error.textContent = `来源状态读取失败，请刷新重试。${failure.message}`;
-            status.textContent = automatic ? "正在实时更新" : "自动更新已暂停";
+            reportStatus(automatic ? "正在实时更新" : "自动更新已暂停");
           }
         }
       }).finally(() => {
@@ -355,7 +357,7 @@ export async function logsPage(ctx) {
           const params = new URLSearchParams({ limit: String(filters.limit) });
           for (const name of ["agent_id", "instance_id", "user_id"]) if (filters[name]) params.set(name, filters[name]);
           result = await readCoreLogWindow(ctx.api, params, { signal, preview: filters.limit > 200, engines,
-            onPreview(value) { if (current()) { entries = authorized(value); incomplete = true; cache.set(coreLogScopeKey(filters), entries, { complete: false }); error.textContent = ""; draw(); status.textContent = "已显示最新日志，正在补齐所选窗口…"; } } });
+            onPreview(value) { if (current()) { entries = authorized(value); incomplete = true; cache.set(coreLogScopeKey(filters), entries, { complete: false }); error.textContent = ""; draw(); reportStatus("已显示最新日志，正在补齐所选窗口…"); } } });
         } else {
           if (window.status === "rejected") {
             if (fresh && incomplete && directoryReady) cache.set(key, entries, { complete: false });
@@ -377,7 +379,7 @@ export async function logsPage(ctx) {
       if (directoryReady) cache.set(scope, result);
       failures = sourceFailure ? failures + 1 : 0;
       error.textContent = sourceFailure ? `来源状态读取失败，请刷新重试。${sourceFailure.message}` : ""; draw();
-      status.textContent = directoryReady || sourceFailure ? automatic ? "正在实时更新" : "自动更新已暂停" : "日志已加载，正在读取来源状态…";
+      reportStatus(directoryReady || sourceFailure ? automatic ? "正在实时更新" : "自动更新已暂停" : "日志已加载，正在读取来源状态…");
     } catch (failure) {
       if (!current() || failure.name === "AbortError") return;
       showReadFailure(failure);

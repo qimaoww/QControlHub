@@ -1,4 +1,5 @@
 import { resourceField } from './resource-picker.js';
+import { actionMenu } from './action-menu.js';
 import { binaryBytes } from "./node-telemetry.js";
 import { nodeName, nodeDialogContext } from './node-region.js';
 import { panelDefaults, panelSettingOptions, taskFilterActions } from "../modules/runtime-defaults.js";
@@ -18,7 +19,7 @@ import { metricTrack } from './metric-track.js';
 import { orderNodesBySavedOrder, readOrderedNodes } from "../modules/node-order.js";
 import { diagnosticError, redactDiagnostic } from "../modules/errors.js";
 import { coreSourceLabel, taskRetryState, taskTiming } from "../modules/task-model.js";
-import { autoFilter, filterbar, node, button, actions, stack, grid, section, table, badge, field, code, muted, link, query, pathID, list, notice, copyText } from "./ui.js";
+import { autoFilter, filterbar, node, button, actions, stack, grid, section, table, badge, statusBadge, field, code, muted, link, query, pathID, list, notice, copyText } from "./ui.js";
 
 const byteFormatters = [0, 1].map(maximumFractionDigits => new Intl.NumberFormat("zh-CN", { maximumFractionDigits }));
 export const bytes = value => {
@@ -43,7 +44,7 @@ export function trafficDayRows(days, formatBytes = bytes) {
 }
 
 export const date = formatDate;
-export const status = value => badge(({ online: "在线", offline: "离线", active: "运行中", inactive: "已停止", unknown: "未知", activating: "启动中", deactivating: "停止中", pending: "准备中", running: "执行中", succeeded: "成功", failed: "失败", canceled: "已取消", accepted: "已接受", rejected: "已拒绝" })[value] || value || "未知",
+export const status = value => statusBadge(({ online: "在线", offline: "离线", active: "运行中", inactive: "已停止", unknown: "未知", activating: "启动中", deactivating: "停止中", pending: "准备中", running: "执行中", succeeded: "成功", failed: "失败", canceled: "已取消", accepted: "已接受", rejected: "已拒绝" })[value] || value || "未知",
   ["online", "active", "succeeded", "accepted"].includes(value) ? "ok" : ["pending", "running"].includes(value) ? "warn" : ["offline", "failed"].includes(value) ? "bad" : "");
 export const actionName = value => ({
   validate: "校验配置", deploy: "部署并重启", start: "启动服务", stop: "停止服务", restart: "重启服务", status: "查询状态",
@@ -175,9 +176,9 @@ export async function dashboardPage(ctx) {
   sampling.setAttribute("role", "status");
   const resourceGrid = node("div", { className: "a-dashboard-resources" });
   const networkMetrics = node('div', {className:'a-dashboard-network'});
-  const stat = (title, value, subtitle) => node("div", { className: "a-stat nm-stat", "data-refresh-key": title },
-    node("div", { className: "a-stat-heading" }, muted(title)), node("strong", {}, value), muted(subtitle));
-  const overviewGrid = node('div', { className: 'a-ops-stats a-panel-stats' });
+  const stat = (title, value, details) => node("div", { className: "a-stat nm-stat", "data-refresh-key": title, title:details },
+    muted(title), node("strong", {}, value));
+  const overviewGrid = node('div', { className: 'a-ops-stats a-panel-stats a-summary-strip' });
   function paintMetrics() {
     const m = readings.get("metrics") || {};
     const valid = kind => panelMetricUsage(m, kind) !== null;
@@ -204,9 +205,8 @@ export async function dashboardPage(ctx) {
   const businessState = muted("正在读取业务状态");
   businessState.setAttribute("role", "status");
   const overviewCard = node('section', {className:'a-dashboard-overview', 'aria-label':'运行概况'}, overviewGrid, businessState);
-  const nodeSummary = actions();
-  const nodeTable = table(["节点", "运行内核", "状态"], [], { label: "节点运行状态", emptyText: "尚未添加可访问的节点", paginate: 4, rowKey: row => row[0].querySelector("a").getAttribute("href") });
-  const nodes = can("agents.read") && section("节点运行状态", nodeTable, nodeSummary);
+  const nodeTable = table(["节点", "运行内核", "状态"], [], { label: "节点运行状态", emptyText: "尚未添加可访问的节点", paginate: 4, rowKey: row => row[0].getAttribute("href") });
+  const nodes = can("agents.read") && section("节点运行状态", nodeTable, actions(link("管理节点", "#node-settings")));
   const plot = responsiveChart([], ctx.signal);
   const trafficSummary = (receive, sent, caption = '接收与发送合计') => node('div', { className: 'a-stat', 'data-refresh-key': '月累计流量' },
     node('div', { className: 'a-stat-heading' }, muted('月累计流量')), node('strong', {}, receive == null ? '—' : bytes(receive + sent)), muted(caption),
@@ -279,12 +279,14 @@ export async function dashboardPage(ctx) {
       can('agents.read') ? stat('运行内核', knownRuntime ? fleet.running : '—', knownRuntime ? `共 ${fleet.installed} 个已安装实例` : '正在读取实例状态') : stat('节点配置', overview.node_configs ?? '—', '当前获授权的节点配置'),
       can('traffic.read') && stat(month === utcMonth() ? '本月累计流量' : '所选月累计流量', trafficTotals.querySelector('strong')?.textContent || '—', trafficPeriod.textContent),
       stat('进行中任务', overview.tasks_pending ?? '—', `排队 ${overview.tasks_queued ?? '—'} · 执行中 ${overview.tasks_running ?? '—'}`)));
-    patch(nodeSummary, actions(muted(`${online} 在线 · ${knownNodes ? Math.max(0, count-online) : '—'} 离线`), link("管理节点", "#node-settings")));
-    if (readings.has("agents") || states.get("agents") === "denied") nodeTable.updateRows(agents.map(agent => [
-      stack(node("a", { href: `#node-settings?agent=${pathID(agent.id)}` }, nodeName(ctx, agent, agents)), muted(date(agent.last_seen))),
-      Object.entries(agent.runtime || {}).filter(([, runtime]) => runtime.installed)
-        .map(([engine, runtime]) => [engine, runtime.version].filter(Boolean).join(' ')).join(' · ') || '—',
-      status(agent.status)]));
+    if (readings.has("agents") || states.get("agents") === "denied") nodeTable.updateRows(agents.map(agent => {
+      const engines = Object.entries(agent.runtime || {}).filter(([, runtime]) => runtime.installed)
+        .map(([engine, runtime]) => [engine, runtime.version].filter(Boolean).join(' ')).join(' · ') || '—';
+      return [
+        node("a", { href: `#node-settings?agent=${pathID(agent.id)}`, title:`最近在线 ${date(agent.last_seen)}` }, nodeName(ctx, agent, agents)),
+        node('span', {className:'a-ellipsis', title:engines}, engines), status(agent.status),
+      ];
+    }));
   }
   function paintTraffic() {
     const traffic = readings.get("traffic");
@@ -628,7 +630,7 @@ export async function tasksPage(ctx) {
   filter.addEventListener('reset', () => queueMicrotask(() => preferenceFields.save(Object.fromEntries(new FormData(filter)))));
   filter.addEventListener('input', () => { queryTouched = true; });
   filter.addEventListener('change', () => { queryTouched = true; });
-  const statusChoices = [['', '全部任务'], ['running', '执行中'], ['succeeded', '成功'], ['failed', '失败']];
+  const statusChoices = [['', '全部任务'], ['running', '执行中', 'warn'], ['succeeded', '成功', 'ok'], ['failed', '失败', 'bad']];
   const stats = summaryStrip(statusChoices, key => {
     filter.elements.status.value = key;
     filter.elements.status.dispatchEvent(new Event('change', {bubbles:true}));
@@ -642,7 +644,7 @@ export async function tasksPage(ctx) {
         button('复制日志', event => ctx.mutate(event.currentTarget, () => copyText(receipt)))), code(receipt))));
   };
   const results = node("div");
-  const taskTable = table(["操作", "节点", "执行对象", "状态", "创建时间", "操作"], [], {
+  const taskTable = table(["任务", "节点", "执行对象", "状态", "创建时间", "操作"], [], {
     label: "任务", rowKey: row => row.taskID, afterRow:failureRow, paginate:12,
     columnWidths:['14%','20%','12%','20%','16%','18%'],
   });
@@ -690,8 +692,8 @@ export async function tasksPage(ctx) {
       const retryState = taskRetryState(task);
       const canCancel = task.status === "pending" || (task.status === "running" && task.action === "network-diagnostic");
       return [
-        actionName(task.action), task.agent_id ? nodeName(ctx, agents.find(agent => agent.id === task.agent_id) || {id:task.agent_id, name:task.agent_id}, agents) : taskEngine(task) || "面板", taskEngine(task), node('div', {className:'a-task-status'}, status(task.status), muted(taskTiming(task)), retryState.missingConfigVersion && muted("缺少配置历史关联")), date(task.created_at),
-        node('div', { className: 'a-actions', 'data-task-id': task.id }, button("详情", () => void ctx.mutate(null, () => taskDetail(ctx, task.id))),
+        actionName(task.action), task.agent_id ? nodeName(ctx, agents.find(agent => agent.id === task.agent_id) || {id:task.agent_id, name:task.agent_id}, agents) : taskEngine(task) || "面板", taskEngine(task), node('div', {className:'a-task-status a-record-line', title:retryState.missingConfigVersion ? '缺少配置历史关联' : taskTiming(task)}, status(task.status), muted(taskTiming(task))), date(task.created_at),
+        node('div', { className: 'a-actions', 'data-task-id': task.id }, button("详情", () => void ctx.mutate(null, () => taskDetail(ctx, task.id))), actionMenu('任务操作', [
           task.status === 'failed' && button('失败回执', () => {
             expanded = expanded === task.id ? '' : task.id; draw(lastTasks);
           }, {'aria-expanded':String(expanded === task.id)}),
@@ -708,7 +710,7 @@ export async function tasksPage(ctx) {
               ctx.announce("已提交取消请求");
               draw(await ctx.api(query("/tasks", ctx.state.data.taskFilters || filters)));
             });
-          }, { tone: "danger" })),
+          }, { tone: "danger" })])),
       ];
     }, { taskID: task.id, task })));
   }

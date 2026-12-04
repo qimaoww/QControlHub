@@ -93,7 +93,7 @@ export async function nodesPage(context) {
   }
   const counts = ['节点总数','在线','离线'].map((label,i) => {
     const value=['all','online','offline'][i];
-    return node('button',{type:'button',className:'nm-stat','aria-pressed':String(filter===value),
+    return node('button',{type:'button',className:'nm-stat','aria-pressed':String(filter===value),'data-tone':value === 'online' ? 'ok' : value === 'offline' ? 'bad' : null,
       onclick:()=>{filter=value;counts.forEach((el,n)=>el.setAttribute('aria-pressed',String(n===i)));activePaging().setPage(1);}},
       muted(label),node('strong',{},'—'));
   });
@@ -877,10 +877,10 @@ export async function nodesPage(context) {
       box.addEventListener('close',()=>{if(ctx.current() && slot)placeSize();},{once:true});
     }
   },{glyph:'more',className:'a-node-more'});
-  const summaryRow = node('div',{className:'a-node-summary'},summary,add);
+  const summaryRow = node('div',{className:'a-node-summary'},summary);
   const views = node('div',{className:'a-view-control'},cardToggle,listToggle);
-  const tools = actions(ipVisibility,directoryButton,batchToggle,views,more);
-  const toolbar = node('div',{className:'a-probe-toolbar'},search,desktopSize,tools);
+  const tools = actions(desktopSize,ipVisibility,directoryButton,batchToggle,views,more);
+  const toolbar = node('div',{className:'a-probe-toolbar'},search,tools);
   const phoneStatus = node('div',{className:'a-phone-status',hidden:true});
   const page=stack(summaryRow,toolbar,phoneStatus,nodeRead.element,preferenceRead.element,pageSize.status,orderRead.element,refreshState,results,sizeFooter,pages);
   page.classList.add('a-nodes-page');
@@ -902,8 +902,9 @@ export async function nodesPage(context) {
       if (add) headerItems.push(add);
       ctx.pageActions(...headerItems);
     } else {
-      ctx.pageActions(); counts[0].classList.remove('a-phone-total');summary.prepend(counts[0]);
-      summaryRow.prepend(summary);if(add)summaryRow.append(add);
+      ctx.pageActions(...(add ? [add] : []));
+      counts[0].classList.remove('a-phone-total');summary.prepend(counts[0]);
+      summaryRow.prepend(summary);
       toolbar.prepend(search);tools.prepend(ipVisibility);tools.append(views,more);
     }
   }

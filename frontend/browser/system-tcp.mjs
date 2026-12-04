@@ -16,7 +16,14 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   if (preview) await new Promise(() => {});
   assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, 'TCP 页面横向溢出');
   assert.equal([...region().querySelectorAll('tbody tr')].map(row => row.dataset.refreshKey).join(','), 'alpha,delta,bravo,charlie', 'TCP 未按已保存顺序排列');
-  assert.match(card().querySelector('[data-column=状态]').textContent, /在线/); assert.match(card().querySelector('[data-column=拥塞与队列]').textContent, /bbr/); assert.match(card().textContent, /未托管/); assert.match(card().textContent, /fq_codel/);
+  const state = () => card().querySelector('[data-column=状态] .a-status-badge');
+  assert.match(state().textContent, /在线/); assert.match(state().title, /未托管/);
+  assert.match(card().querySelector('[data-column=拥塞与队列]').textContent, /bbr.*fq_codel/);
+  assert.equal([...region().querySelectorAll('th')].map(cell => cell.textContent).join('|'), '节点|内核|状态|拥塞与队列|最近任务|操作');
+  if (innerWidth <= 640) {
+    assert.equal(getComputedStyle(document.querySelector('.a-tcp-stats')).gridTemplateColumns.split(' ').length, 2);
+    assert.ok(!card().querySelector('[data-column=最近任务]').checkVisibility(), '空任务占用移动端空间');
+  }
   let lastEditor, lastDetails;
   const editor = () => { const active = [...document.querySelectorAll('dialog[open]')].find(box => box.querySelector('h2')?.textContent === 'TCP 参数调优'); if (active) lastEditor = active; return lastEditor; };
   const details = () => { const active = [...document.querySelectorAll('dialog[open]')].find(box => box.querySelector('h2')?.textContent === '系统参数'); if (active) lastDetails = active; return lastDetails; };
@@ -70,7 +77,7 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   await waitFor(() => /三个递增整数/.test(tcpError(editor())), '非法参数没有弹窗内提示'); await tcpSettle();
   assert.equal(tcpConfirmation(), null, '非法参数进入确认'); assert.equal(testAPI.tcpMutations.length, 0, '非法参数发出任务');
   edit('4096 262144 33554432'); assert.equal(tcpError(editor()), '', '修改后残留错误');
-  tcpClose(editor()); assert.match(card().textContent, /有草稿/); openEditor();
+  tcpClose(editor()); assert.match(state().title, /有草稿/); openEditor();
   assert.equal(field().value, '4096 262144 33554432', '重开丢失草稿');
   editor().querySelector('[data-panel-tab=buffers]').click();
   field().focus(); field().setSelectionRange(5, 11); const scrollBody = editor().querySelector('.a-tcp-group-body'); scrollBody.scrollTop = 120;
@@ -106,7 +113,7 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   assert.ok(tcpButton(card(), '切换 CUBIC').disabled); assert.match(card().textContent, /等待执行/);
   const agent = testAPI.agents.find(entry => entry.id === 'alpha');
   testAPI.tcpTasks[0].status = 'succeeded'; agent.metrics.bbr.parameters['net.ipv4.tcp_rmem'] = '4096 262144 33554432'; agent.metrics.bbr.persistence = 'managed'; agent.metrics.bbr.configured_parameters = { 'net.ipv4.tcp_rmem': '4096 262144 33554432' }; await refresh();
-  assert.match(card().textContent, /执行成功/); assert.match(card().textContent, /托管 1 项/); assert.ok(!tcpButton(card(), '切换 CUBIC').disabled);
+  assert.match(card().textContent, /执行成功/); assert.match(state().title, /托管 1 项/); assert.ok(!tcpButton(card(), '切换 CUBIC').disabled);
   openEditor(); edit('4096 524288 67108864'); tcpButton(editor(), '清空选择').click(); tcpCancel(await waitFor(tcpConfirmation, '清空未确认')); await delay(50);
   assert.equal(field().value, '4096 524288 67108864'); assert.ok(editor().matches(':modal'));
   testAPI.agentsFailure = true; tcpButton(editor(), '清空选择').click(); tcpAccept(await waitFor(tcpConfirmation, '清空未确认')); await delay(80);

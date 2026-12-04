@@ -137,7 +137,8 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(()=>nodes()?.querySelector("tbody a")?.textContent.includes("东京"),"saved node order ignored");
   await waitFor(()=>document.querySelector('[data-refresh-key="在线节点"] strong')?.textContent.replace(/\s/g,"") === "20/24", "dashboard KPI is not scoped to all nodes");
   const nodeSummary = nodes().querySelector('[aria-label="节点运行状态"]');
-  assert(/20 在线 · 4 离线/.test(nodes().textContent), "node summary count differs from the full fleet");
+  assert(summary.querySelector('[data-refresh-key="在线节点"]').title === '离线 4', 'node summary count differs from the full fleet');
+  assert(nodes().querySelector('.a-card-head a[href="#node-settings"]'), 'node management does not align with the section heading');
   const nodePages = nodes().querySelector('.a-pagination');
   assert(nodePages && !nodePages.hidden && nodePages.textContent.includes('共 24 条'), "dense dashboard nodes are not paginated by four");
   [...nodePages.querySelectorAll('button')].find(button => button.textContent === '下一页').click();

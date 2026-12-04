@@ -9,20 +9,26 @@ import { bindPreferenceFields } from "./preferences.js";
 import { readRegion, loadingTable, dialogContext } from "./loading.js";
 import { patch } from "./live-dom.js";
 import { certificateOrderPresentation, certificateOrderDiagnostic } from "../modules/certificate-order.js";
-import { filterbar, node, button, actions, stack, grid, section, table, badge, field, muted, list, pathID, notice, code } from "./ui.js";
+import { filterbar, node, button, actions, stack, grid, section, table, badge, statusBadge, field, muted, list, pathID, notice, code } from "./ui.js";
 import { date } from "./operations.js";
 
-const certStatus = value => badge(({ ready: "可用", issued: "已签发", queued: "排队中", running: "签发中", validating: "验证中", canceling: "取消中", retrying: "等待重试", pending: "等待签发", issuing: "签发中", failed: "失败", expired: "已过期", revoked: "已撤销",
-  waiting_dns: "等待 DNS", succeeded: "成功", canceled: "已取消", active: "有效", processing: "处理中" })[value] || value || "未知");
+const certStates = {
+  ready:['可用','ok'], issued:['已签发','ok'], succeeded:['成功','ok'], active:['有效','ok'],
+  queued:['排队中','warn'], running:['签发中','warn'], validating:['验证中','warn'], canceling:['取消中','warn'],
+  retrying:['等待重试','warn'], pending:['等待签发','warn'], issuing:['签发中','warn'], expired:['已过期','warn'],
+  waiting_dns:['等待 DNS','warn'], processing:['处理中','warn'], failed:['失败','bad'], revoked:['已撤销'], canceled:['已取消'],
+};
+const certStatus = value => statusBadge(...(certStates[value] || [value || '未知']));
 const sourceName = value => ({ acme: "ACME", import: "导入", "self-signed": "自签", caddy: "Caddy", node: "节点证书" })[value] || value;
 
 export async function certificatesPage(ctx) {
   let resource = { items: [] }, loaded = false, currentTab = 'list';
-  const results = node("div", {}, loadingTable(["名称 / 域名", "来源", "归属", "状态", "到期时间", "操作"], "证书"));
+  const columns = ['名称 / 域名','来源节点','签发方式','归属','状态','到期时间','操作'];
+  const results = node('div', {className:'a-certificate-inventory'}, loadingTable(columns, '证书'));
   const search = field("搜索证书", "search", "", { type: "search", placeholder: "证书名称、域名、来源或节点" });
   const nameFor = (id,name) => id || name ? nodeName(ctx, {id:id || '',name:name || id,...(!id?{region_code:''}:{})}) : '—';
   let selectedStatus = 'all', expanded = '', bindingRead = 0, bindingRows = null, bindingError = '';
-  const stats = summaryStrip([['all','全部证书'],['valid','有效'],['expiring','30 天内到期'],['failed','签发失败']], status => {
+  const stats = summaryStrip([['all','全部证书'],['valid','有效','ok'],['expiring','30 天内到期','warn'],['failed','签发失败','bad']], status => {
     selectedStatus = status;
     if (currentTab !== 'list') tabs.querySelector('[data-panel-tab="list"]').click();
     draw();
@@ -432,14 +438,15 @@ export async function certificatesPage(ctx) {
     const visible = scope.filter(cert => selectedStatus === 'all' || classify(cert) === selectedStatus);
     subviews.select(currentTab, list(resource.items), refresh === true);
     const records = visible.map(cert => {
-      const row = [stack(node('strong',{},cert.name), muted((cert.domains || []).join(' · '))),
+      const domains = list(cert.domains).join(' · ');
+      const row = [node('span',{className:'a-record-line',title:[cert.name,domains].filter(Boolean).join(' · ')}, node('strong',{},cert.name), domains && domains !== cert.name && muted(domains)),
         nameFor(cert.agent_id,cert.agent_name || cert.source_agent), sourceName(cert.source), cert.owned?'自有':'共享授权', certStatus(cert.status), date(cert.not_after),
         actions(button('部署绑定',()=>void expandBindings(cert.id),{'aria-expanded':String(expanded===cert.id)}),
         button('详情',event=>void readOnly(event.currentTarget,()=>detail(cert.id)),{'data-certificate-detail':cert.id}))];
       row.id = cert.id;
       return row;
     });
-    patch(results,node('div',{},table(['名称 / 域名','来源节点','签发方式','归属','状态','到期时间','操作'],records,{
+    patch(results,node('div',{className:'a-certificate-inventory'},table(columns,records,{
       label:'证书', rowKey:row=>row.id, afterRow:row=>{
         if (row.id !== expanded) return null;
         const body = bindingError ? actions(notice(bindingError),button('重试',()=>{expanded='';void expandBindings(row.id);}))
@@ -474,6 +481,7 @@ export async function certificatesPage(ctx) {
     subviews.select(id, list(resource.items));
   });
   const content = stack(stats.element, tabs, tools, initialRead.element, sections.map(([, , view]) => view));
+  content.classList.add('a-certificate-page');
   const syncCreate = () => content.querySelectorAll('[data-certificate-create]').forEach(control => { control.disabled = !resource.encryption_ready; });
   void initialRead.load(); ctx.onRefresh(initialRead.load);
   return content;

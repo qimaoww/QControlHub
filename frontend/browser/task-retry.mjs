@@ -63,7 +63,7 @@ export async function testEditedRetryDialog(preview = false) {
       Object.assign(task, originalTask, { status, config_version });
       await mount();
       assert.equal(document.querySelector('[data-retry]'), null, 'historical task offers an unbound ordinary retry');
-      assert.ok(document.querySelector('[aria-label="任务"]').textContent.includes('缺少配置历史关联'), 'historical task lacks association status');
+      assert.equal(document.querySelector('[aria-label="任务"] .a-task-status').title, '缺少配置历史关联', 'historical task lacks association status');
       assert.ok(button('编辑后重试'), 'historical task lost its editable recovery path');
       button('详情').click();
       const detail = await waitFor(() => box('任务详情') && !box('任务详情').querySelector('[aria-busy=true]') && box('任务详情'), 'historical task detail missing');
@@ -73,7 +73,7 @@ export async function testEditedRetryDialog(preview = false) {
       await settled(); detail.querySelector('[aria-label="关闭"]').click();
     }
     Object.assign(task, originalTask, { config_version: 3 }); await mount();
-    assert.ok(button('重试配置') && !document.querySelector('[aria-label="任务"]').textContent.includes('缺少配置历史关联'), 'versioned configuration retry is unavailable');
+    assert.ok(button('重试配置') && document.querySelector('[aria-label="任务"] .a-task-status').title !== '缺少配置历史关联', 'versioned configuration retry is unavailable');
     assert.equal(ordinaryRetries.length, 0, 'historical task submitted an ordinary retry');
     button('重试配置').click();
     let retryConfirmation = await waitFor(() => box('重试任务'), 'configuration retry confirmation missing');

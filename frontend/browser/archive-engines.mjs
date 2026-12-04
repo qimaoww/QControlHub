@@ -87,6 +87,16 @@ export async function testArchiveEnginesRuntime(preview = false) {
     assert.equal(form.elements.content.validity.valid, valid, "source validation");
     if (writable) { assert.equal(button("重置源码", form).disabled, !dirty, "source reset state"); assert.equal(form.querySelector('[type="submit"]').disabled, !valid, "save validity"); }
   };
+  if (preview && !new URLSearchParams(location.search).has('prepare')) {
+    agents = [
+      {id:'archive-sg-01', name:'新加坡出口', status:'online'},
+      {id:'archive-sg-02', name:'新加坡出口', status:'offline'},
+    ];
+    configs.push(...agents.map((agent, index) => ({
+      id:`archive-preview-${index + 1}`, agent_id:agent.id, name:`新加坡接入配置 ${index + 1}`,
+      engine:engines[index], content:configDefaults[engines[index]], version:1, updated_at:'2026-11-28T08:20:00Z',
+    })));
+  }
   await mount();
   if (preview) {
     if(new URLSearchParams(location.search).has("prepare")) {

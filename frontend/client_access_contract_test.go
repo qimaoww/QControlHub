@@ -13,16 +13,16 @@ func TestClientAccessUsesOneScopedNodeFilter(t *testing.T) {
 		`orderNodesBySavedOrder(list(value), ordering.ids())`, `filterClientAccessEntries`,
 		`agentFilter.querySelector('select').value`,
 		`loadClientDisplayFormat()`, `saveClientDisplayFormat`,
-		`button('参数详情', () => details(entry, item))`, `part.secret ? secret(part.label, part.value, false, check)`,
+		`button('参数详情', () => details(entry, item))`, `part.secret ? secret(part.label, part.value, false, check, active)`,
 		`type: 'password', readonly: true, autocomplete: 'off'`, `if (multiline) input.value = '••••••••'`,
-		`disabled: !exported.value`, `...exported.outputs.map(output => secret(`,
+		`disabled:!exported.value`, `...exported.outputs.map(output => secret(`,
 		`button('修改显示参数', () => display(entry, item))`, `dialogFor(entry)('修改显示参数'`, `nodeDialogContext(ctx, agentFor(entry)).dialog`,
 		`客户端地址协议栈`, `disabled: Boolean(item.address_overridden)`, `恢复自动识别`,
 		`config_id: entry.config_id, config_version: entry.config_version`,
 		`/agents/${pathID(entry.agent_id)}/client-address`, `address: '', profile: selector`,
 		`clientAccessRecordKey(entry, item)`, `clientAccessBatchExport(groups, requestedFormat)`, `button('复制全部节点'`, `button('复制全部协议'`,
-		`if (!ctx.current() || sequence !== readSequence) return`, `patch(result, node('div', {className:'a-stack a-access-results'}, cards))`,
-		`agent && ctx.can('agents.manage', agent)`, `ctx.signal.addEventListener('abort'`,
+		`if (!ctx.current() || signal?.aborted || sequence !== readSequence) return`, `patch(result, node('div', {className:'a-access-results'}, cards))`,
+		`ctx.can('agents.manage', agent)`, `ctx.signal.addEventListener('abort'`,
 	} {
 		if !strings.Contains(content, required) {
 			t.Errorf("native client access contract missing %q", required)

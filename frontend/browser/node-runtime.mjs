@@ -6,8 +6,8 @@ export async function testPortNamesAndRuntimeRefresh({ testAPI }) {
   await startNativeClients();
   const button=(text,root=document)=>[...root.querySelectorAll('button')].find(control=>control.textContent===text) || (root.matches?.('tr') && rowAction(root,text));
   const dialog=()=>[...document.querySelectorAll('dialog[open]')].at(-1);
-  const row=port=>[...document.querySelectorAll('[data-client-agent] tbody tr')].find(row=>row.cells[0].textContent.includes(`端口 ${port}`));
-  const name=port=>row(port)?.cells[2].querySelector('.a-stack')?.firstChild.textContent;
+  const row=port=>[...document.querySelectorAll('[data-client-agent] tbody tr')].find(row=>row.querySelector('.a-access-entry > .a-badge')?.textContent===String(port));
+  const name=port=>row(port)?.querySelector('.a-access-entry strong').textContent;
   const close=async()=>{const box=dialog();if(!box)return;box.querySelector('[aria-label=关闭]').click();await waitFor(()=>!box.isConnected,'client modal did not close');};
   const open=async port=>{await close();button('修改显示参数',row(port)).click();return dialog().querySelector('form');};
   const share=async port=>{await close();button('参数详情',row(port)).click();const value=dialog().querySelector('input[name=export]').value;await close();return value;};

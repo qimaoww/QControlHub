@@ -1,5 +1,5 @@
 import {dialogContext} from './loading.js';
-import {node,button,actions,stack,table,muted,list,pathID} from './ui.js';
+import {node,button,actions,stack,table,muted,notice,list,pathID} from './ui.js';
 import {date} from './operations.js';
 import {historyPoint,plot,percent,rate} from './node-telemetry.js';
 
@@ -19,9 +19,12 @@ export function nodeMetrics(ctx,agent) {
   const ranges=[[1,'1 小时'],[6,'6 小时'],[24,'24 小时'],[168,'7 天']];
   const tabs=node('div',{className:'nm-tabs','aria-label':'历史时间范围'});
   const content=node('div',{className:'nm-history'});
-  const box=ctx.dialog(agent.name+' · 指标历史',stack(tabs,content),{surface:'a-node-sheet a-history-sheet',glyph:'cpu'});
+  const progress=muted('正在读取指标…');
+  progress.setAttribute('role','status');
+  const error=notice('');
+  const box=ctx.dialog(agent.name+' · 指标历史',stack(tabs,progress,error,content),{surface:'a-node-sheet a-history-sheet',glyph:'cpu'});
   const local=dialogContext(ctx,box);
-  let hours=24,controller;
+  let hours=24,loadedHours,controller;
   const refresh=button('刷新指标',()=>void read());
   box.querySelector('.a-dialog-body').append(actions(refresh));
   box.addEventListener('close',()=>controller?.abort(),{once:true});
@@ -30,7 +33,10 @@ export function nodeMetrics(ctx,agent) {
     controller?.abort();controller=new AbortController();
     const signal=AbortSignal.any([ctx.signal,controller.signal]);
     for(const tab of tabs.children)tab.setAttribute('aria-pressed',String(+tab.dataset.hours===hours));
-    content.replaceChildren(muted('正在读取指标…'));refresh.disabled=true;
+    if(loadedHours!==hours)content.replaceChildren();
+    progress.hidden=false;
+    error.textContent='';
+    refresh.disabled=true;
     try {
       const end=Date.now(),points=[];
       let since=end-hours*3600000;
@@ -43,6 +49,7 @@ export function nodeMetrics(ctx,agent) {
         if(!(next>since))break;
         since=next;
       }
+      loadedHours=hours;
       if(!points.length){content.replaceChildren(muted('该时段暂无指标记录'));return;}
       const graphPoints=displayPoints(points);
       const graphs=[];
@@ -62,8 +69,17 @@ export function nodeMetrics(ctx,agent) {
       });
       content.replaceChildren(...panels,records);
       for(const [el,mode] of graphs)el.configure({points:graphPoints,mode});
-    } catch(e){if(!signal.aborted && local.current())content.replaceChildren(node('p',{role:'alert'},e.message));}
-    finally{if(!signal.aborted && local.current())refresh.disabled=false;}
+    } catch(e){
+      if(!signal.aborted && local.current()){
+        if([401,403,404].includes(e.status)){content.replaceChildren();loadedHours=undefined;}
+        error.textContent=e.message;
+      }
+    } finally{
+      if(!signal.aborted && local.current()){
+        progress.hidden=true;
+        refresh.disabled=false;
+      }
+    }
   }
   void read();
 }

@@ -33,7 +33,7 @@ func TestCoreLogsUseImmediateFiltersAndSidebarNodeScope(t *testing.T) {
 		`field("每内核上限", "limit"`, `coreLogFilterLimits.map`,
 		`controls.addEventListener("change", changed)`, `controls.elements.q.addEventListener("input"`,
 		`compositionend`, `!event.isComposing`, `requestAnimationFrame(changed)`,
-		`button("重置"`, `toggle.textContent = automatic ? "暂停" : "恢复"`,
+		`button("重置"`, `live.setAttribute("aria-checked", String(automatic))`,
 		`filterCoreLogEntries(entries, filters)`, `page * pageSize`,
 		`record.agent_id`, `source ? instanceLabel(source)`, `engineName(record.engine)`,
 		`date(record.logged_at)`, `redactDiagnostic(record.message)`,

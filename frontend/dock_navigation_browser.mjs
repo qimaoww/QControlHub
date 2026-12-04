@@ -93,6 +93,8 @@ try {
       await call("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 30, y: from + (to - from) * i / 8 }] }, page);
       await delay(12);
     }
+    // End the drag at rest so the next tap is not consumed by kinetic scrolling.
+    await delay(160);
     await call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }, page);
     await delay(200);
   };
@@ -161,8 +163,8 @@ try {
     if (scenario.role === 'admin') {
       assert.equal(shell.names.length, 20);
     } else {
-      assert.deepEqual(shell.names, ['仪表盘','节点','实时配置','证书管理','任务记录','核心日志','客户端连接',
-        'TCP 调优','IP 质量','API 密钥','共享与额度','外观主题']);
+      assert.deepEqual(shell.names, ['仪表盘','节点','实时配置','证书','任务','日志','客户端连接',
+        'TCP 调优','IP 质量','API','共享与额度','主题']);
       assert.ok(shell.clipped, 'long user name should be ellipsized');
     }
     if(scenario.width>896) assert.equal(shell.width,232);

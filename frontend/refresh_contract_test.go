@@ -81,7 +81,7 @@ func TestRefreshPathsUseStableViewsAndScopedCoordinators(t *testing.T) {
 			"'data-refresh-key':'detail-'+a.id",
 		},
 		"analytics/client-access.js": {
-			"if (!ctx.current() || sequence !== readSequence) return;",
+			"if (!ctx.current() || signal?.aborted || sequence !== readSequence) return;",
 			"patch(result, node('div'",
 			"row.key = clientAccessRecordKey(entry, item)",
 			"card.dataset.refreshKey = group.agent_id",

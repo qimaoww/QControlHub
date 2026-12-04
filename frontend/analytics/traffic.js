@@ -14,7 +14,7 @@ import { mergeTrafficPorts, orderTrafficItems, trafficCardIdentity, trafficPolic
 import { createNodeOrderSync, orderNodesBySavedOrder } from '../modules/node-order.js';
 import { accountStorage } from '../modules/account-storage.js';
 import { createPoller } from '../modules/poller.js';
-import { filterbar, node, button, dragHandle, actions, stack, section, badge, field, muted, list, pathID } from './ui.js';
+import { filterbar, node, button, dragHandle, actions, stack, section, statusBadge, field, muted, list, pathID } from './ui.js';
 import { bytes } from './operations.js';
 
 export async function trafficPage(ctx) {
@@ -234,10 +234,11 @@ export async function trafficPage(ctx) {
         writable && button(value.quota_enabled === false ? '设置配额' : '编辑配额', () => edit(value)),
         !item.policy && eligibleAgents([agent].filter(Boolean)).length > 0 && ctx.can('traffic.manage', agent) && button('设置配额', () => edit(null, value), { disabled: !policiesReady || !agentsReady }),
         dragHandle(item.key, `端口 ${value.port}`));
-      const state = () => item.policy ? badge(...policyStatus(value, agent)) : badge(policiesReady ? '等待同步' : '正在读取配额…', 'warn');
-      const identity = () => stack(nodeName(ctx, agent || { id: value.agent_id, name: value.agent_id, region_code: '' }), !value.is_current_user && muted(value.owner_name || '其他用户'), (value.shared_quota || value.share_id) && muted('共享实例'));
+      const state = () => item.policy ? statusBadge(...policyStatus(value, agent)) : statusBadge(policiesReady ? '等待同步' : '正在读取配额…', 'warn');
+      const identity = () => node('span', {className:'a-record-line'}, nodeName(ctx, agent || { id: value.agent_id, name: value.agent_id, region_code: '' }, agents),
+        !value.is_current_user && muted(value.owner_name || '其他用户'), (value.shared_quota || value.share_id) && muted('共享实例'));
       const cumulative = () => item.policy && value.used_bytes != null && Number.isFinite(Number(value.used_bytes)) ? bytes(value.used_bytes) : '—';
-      const quota = () => {
+      const quota = (compact = false) => {
         const shared = value.shared_quota, source = shared || value;
         const limit = Number(source.limit_bytes), used = Number(source.used_bytes);
         const limited = item.policy && (shared || value.quota_enabled !== false) && Number.isFinite(limit) && limit > 0;
@@ -253,9 +254,10 @@ export async function trafficPage(ctx) {
           track.setAttribute('aria-valuenow', String(Math.min(100, percent)));
           track.setAttribute('aria-valuetext', `${usage}${formatted}，${bytes(used)} / ${bytes(limit)}`);
         }
-        return stack(node('div', { className: 'a-stat-heading' },
-          muted(limited ? `${label} ${bytes(limit)}` : shared ? '共享配额不限量' : item.policy ? '未设置配额' : '等待同步'),
-          muted(available ? `${usage}${formatted}` : limited ? '用量待同步' : '')), track);
+        const caption = limited ? `${label} ${bytes(limit)}` : shared ? '共享配额不限量' : item.policy ? '未设置配额' : '等待同步';
+        const usedText = available ? `${usage}${formatted}` : limited ? '用量待同步' : '';
+        const captions = node('span', {className:compact ? 'a-traffic-quota-caption' : 'a-stat-heading', title:[caption, usedText].filter(Boolean).join(' · ')}, muted(caption), muted(usedText));
+        return compact ? node('span', {className:'a-traffic-quota-line'}, captions, available && track) : stack(captions, track);
       };
       const transfer = (label, counter, speed) => stack(muted(label), node('b', {}, item.policy ? bytes(value[counter]) : '—'), muted(item.policy ? `当前 ${bytes(rate(value[speed]))}/s` : '等待采样'));
       const [amount, unit = ''] = cumulative().split('\u00a0');
@@ -271,11 +273,11 @@ export async function trafficPage(ctx) {
           node('div', { className: 'a-probe-network' }, transfer('累计接收', 'received_bytes', 'receive_bps'), transfer('累计发送', 'sent_bytes', 'send_bps'))),
         node('div', { className: 'a-probe-footer' }, controls())), cells: () => [
         identity(),
-        stack(node('strong', {}, `${value.port}`), muted(`${value.engine} · ${protocolName(value.protocol)}`)),
-        item.policy ? actions(badge(...policyStatus(value, agent))) : badge(policiesReady ? '等待同步' : '正在读取配额…', 'warn'),
-        stack(node('strong', {}, cumulative()), quota()),
-        item.policy ? stack(bytes(value.received_bytes), muted(`${bytes(rate(value.receive_bps))}/s`)) : '—',
-        item.policy ? stack(bytes(value.sent_bytes), muted(`${bytes(rate(value.send_bps))}/s`)) : '—',
+        node('span', {className:'a-record-line'}, node('strong', {className:'a-badge'}, String(value.port)), muted(`${value.engine} · ${protocolName(value.protocol)}`)),
+        state(),
+        node('span', {className:'a-record-line'}, node('strong', {}, cumulative()), quota(true)),
+        item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(rate(value.receive_bps))}/s`}, bytes(value.received_bytes)) : '—',
+        item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(rate(value.send_bps))}/s`}, bytes(value.sent_bytes)) : '—',
         controls(),
       ] };
     }), reset, all.length ? '没有符合筛选条件的端口' : '暂无已部署端口，成功部署配置后显示流量监控');
@@ -288,7 +290,8 @@ export async function trafficPage(ctx) {
   const toolbar = filterbar(node('div', { className: 'a-filter-fields a-traffic-filters' }, agentFilter, search), actions(
     button('更多筛选', event => { advanced.hidden = !advanced.hidden; event.currentTarget.setAttribute('aria-expanded', String(!advanced.hidden)); }, { 'aria-expanded': 'false' }),
     button('管理', event => { manage.hidden = !manage.hidden; event.currentTarget.setAttribute('aria-expanded', String(!manage.hidden)); }, { 'aria-expanded': 'false' }),
-    addQuota));
+    results.tools));
+  if (addQuota) ctx.pageActions(addQuota);
   manage.append(
     ...(ctx.can('traffic.manage') ? [button('同步配置端口', event => {
       const control = event.currentTarget;

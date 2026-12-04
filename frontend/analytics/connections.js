@@ -176,11 +176,12 @@ export async function connectionsPage(ctx) {
     detailBox = box; detailKey = connectionKey(record);
   }
   ctx.signal.addEventListener("abort", () => detailBox?.close(), { once: true });
-  function observedTime(label, value) {
+  function recentObservation(record) {
+    const value = record.last_seen;
     const absolute = date(value);
     const calendarDay = filters.date.split("-").map(Number).join("/");
     const compact = filters.period === "day" && absolute.startsWith(calendarDay + " ") ? absolute.slice(calendarDay.length + 1) : absolute;
-    return node("time", { datetime: value, title: absolute }, label + " " + compact);
+    return node("time", { datetime: value, title: `最近 ${absolute} · 首次 ${date(record.first_seen)}` }, compact);
   }
   let paintedRecords, paintedSettings;
   function paint() {
@@ -199,8 +200,7 @@ export async function connectionsPage(ctx) {
       view.update(records, record => {
         const agent = sourceAgent(record.agent_id, record.agent_name);
         return [address(record.client_ip), locationCell(record), nodeName(ctx, agent), badge(engineName(record.engine)),
-          node("code", {}, observedPorts(record)), node("div", { className: "a-connection-times" },
-            observedTime("最近", record.last_seen), observedTime("首次", record.first_seen))];
+          node("code", {}, observedPorts(record)), recentObservation(record)];
       }, result ? "暂无记录" : loading ? "正在读取…" : "读取失败，请重试", connectionKey);
     }
     page.textContent = result ? `第 ${cursors.length + 1} 页 · 本页 ${records.length} 条` : "";
