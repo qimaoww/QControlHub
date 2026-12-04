@@ -13,19 +13,22 @@ import { filterbar, node, button, actions, stack, grid, section, table, badge, s
 import { date } from "./operations.js";
 
 const certStates = {
-  ready:['可用','ok'], issued:['已签发','ok'], succeeded:['成功','ok'], active:['有效','ok'],
+  ready:['可用','ok'], available:['可用','ok'], issued:['已签发','ok'], succeeded:['成功','ok'], active:['有效','ok'], valid:['有效','ok'],
   queued:['排队中','warn'], running:['签发中','warn'], validating:['验证中','warn'], canceling:['取消中','warn'],
-  retrying:['等待重试','warn'], pending:['等待签发','warn'], issuing:['签发中','warn'], expired:['已过期','warn'],
+  retrying:['等待重试','warn'], pending:['等待签发','warn'], issuing:['签发中','warn'], expiring:['即将到期','warn'], expired:['已过期','bad'],
   waiting_dns:['等待 DNS','warn'], processing:['处理中','warn'], failed:['失败','bad'], revoked:['已撤销'], canceled:['已取消'],
+  synced:['已同步','ok'], blocked:['同步受阻','warn'], unverified:['来源待确认','warn'], paused:['已暂停'],
+  detached:['已解除关联'], disabled:['未启用同步'], deleted:['已删除'], offline:['节点离线','warn'],
+  unsupported:['不支持','warn'], invalid:['无效','bad'],
 };
-const certStatus = value => statusBadge(...(certStates[value] || [value || '未知']));
+const certStatus = value => statusBadge(...(Object.hasOwn(certStates,value) ? certStates[value] : ['未知']));
 const sourceName = value => ({ acme: "ACME", import: "导入", "self-signed": "自签", caddy: "Caddy", node: "节点证书" })[value] || value;
 
 export async function certificatesPage(ctx) {
   let resource = { items: [] }, loaded = false, currentTab = 'list';
   const columns = ['名称 / 域名','来源节点','签发方式','归属','状态','到期时间','操作'];
   const results = node('div', {className:'a-certificate-inventory'}, loadingTable(columns, '证书'));
-  const search = field("搜索证书", "search", "", { type: "search", placeholder: "证书名称、域名、来源或节点" });
+  const search = field("搜索证书", "search", "", { type: "search", "aria-label": "搜索证书", placeholder: "证书名称、域名、来源或节点" });
   const nameFor = (id,name) => id || name ? nodeName(ctx, {id:id || '',name:name || id,...(!id?{region_code:''}:{})}) : '—';
   let selectedStatus = 'all', expanded = '', bindingRead = 0, bindingRows = null, bindingError = '';
   const stats = summaryStrip([['all','全部证书'],['valid','有效','ok'],['expiring','30 天内到期','warn'],['failed','签发失败','bad']], status => {
@@ -474,6 +477,7 @@ export async function certificatesPage(ctx) {
     button("节点证书来源", event => void readOnly(event.currentTarget, sources), { "data-certificate-sources-open": "" }),
     ...["acme", "import", "self-signed"].map(source => button(source === "acme" ? "申请证书" : source === "import" ? "导入证书" : "自签证书",
       () => void create(source).catch(error => { if (ctx.current() && error.name !== "AbortError") ctx.announce(error.message, "error"); }), { "data-certificate-create": source, disabled: !resource.encryption_ready, tone: source === "acme" ? "primary" : "" }))));
+  tools.classList.add('a-compact-filters');
   const tabs = panelSections(ctx, 'certificates', '证书分区', sections, id => {
     currentTab = id;
     tools.hidden = id !== 'list';

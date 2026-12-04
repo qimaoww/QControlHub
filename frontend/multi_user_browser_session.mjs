@@ -194,7 +194,7 @@ async function runSessions() {
   await evaluate(defaultPage, "window.__defaultDocument=true");
   const defaultLogin = async () => {
     await evaluate(defaultPage, `(() => {const form=document.querySelector('.a-login form');form.elements.username.value='default-theme-user';form.elements.token.value='config scope password fixture';form.requestSubmit()})()`);
-    await wait(defaultPage, "document.querySelector('.a-top h1')?.textContent==='外观主题' && !document.querySelector('[aria-busy=true]')");
+    await wait(defaultPage, "document.querySelector('.a-top h1')?.textContent==='主题' && !document.querySelector('[aria-busy=true]')");
   };
   await defaultLogin();
   let defaultIdentity = await evaluate(defaultPage, "fetch('/api/v1/auth/session').then(r=>r.json())");
@@ -264,7 +264,7 @@ async function runSessions() {
     const page = await createPage();
     await login(page, user);
     await evaluate(page, `location.hash=${JSON.stringify("#" + route)}`);
-    await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(route === "tasks" ? "任务记录" : "流量统计")} && !document.querySelector('[aria-busy=true]')`);
+    await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(route === "tasks" ? "任务" : "流量")} && !document.querySelector('[aria-busy=true]')`);
     assert.ok(await evaluate(page, "![...document.querySelectorAll('.a-main [role=alert]')].some(el=>el.textContent.trim())"));
     assert.ok(await evaluate(page, "document.documentElement.scrollWidth <= innerWidth + 1"));
     if (user === "traffic-reader") {
@@ -283,7 +283,7 @@ async function runSessions() {
     await evaluate(page, `(() => { const original=window.fetch; window.__certificateRelease=null; window.__certificateWaiting=false; window.fetch=async(...args)=>{const response=await original(...args);if(String(args[0]).endsWith('/certificate-http-nodes')){window.__certificateWaiting=true;await new Promise(done=>window.__certificateRelease=done);}return response;};[...document.querySelectorAll('.a-main button')].find(el=>el.textContent==='账号与认证授权').click();})()`);
     await wait(page, "window.__certificateWaiting");
     await evaluate(page, `location.hash=${JSON.stringify("#" + route)}`);
-    await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(route === "tasks" ? "任务记录" : "流量统计")} && !document.querySelector('[aria-busy=true]')`);
+    await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(route === "tasks" ? "任务" : "流量")} && !document.querySelector('[aria-busy=true]')`);
     await evaluate(page, "window.__certificateRelease()");
     await delay(100);
     assert.equal(await evaluate(page, "document.querySelectorAll('dialog[open]').length"), 0, "late certificate responses cannot reopen a dialog on another route");

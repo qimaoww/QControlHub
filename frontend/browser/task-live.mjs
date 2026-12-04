@@ -60,6 +60,9 @@ export async function testLiveTaskRuntime(preview = false) {
     startAnalytics({app:document.querySelector('#live-task-test'),session});
     await waitFor(()=>row('live-0'),'任务列表未加载');
     assert.ok(row('live-0').textContent.replace(/\s/g,'').includes('已运行1分'), '运行任务缺少真实耗时');
+    tasks[0].status = 'queued';
+    await refresh(() => row('live-0').querySelector('.a-task-status .a-status-badge.warn')?.textContent === '排队中');
+    tasks[0].status = 'running';
     assert.equal(settingsReads, 0, '任务只读账号读取了面板设置');
     const filter=document.querySelector('.a-main select[name=agent_id]');
     const filterButton=filter.closest('.a-field').querySelector('.a-resource-trigger');

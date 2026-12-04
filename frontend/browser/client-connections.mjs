@@ -81,6 +81,17 @@ export async function testClientConnectionsRuntime(preview = false) {
   const firstInput = document.activeElement;
   releaseFirstHistory(); holdHistory = null;
   await waitFor(() => body()?.textContent.includes("2001:0db8:85a3:0000:0000:8a2e:0370:7334"), "connection page did not load");
+  assert.ok(form().querySelector('.a-summary-toolbar > .a-summary-strip'), "connection counts are outside the filter toolbar");
+  const addressCode = body().querySelector('.a-connection-address code');
+  const addressText = document.createRange();
+  addressText.selectNodeContents(addressCode);
+  const cell = addressCode.closest('td');
+  const addressBounds = addressText.getBoundingClientRect(), cellBounds = cell.getBoundingClientRect();
+  assert.equal(getComputedStyle(addressCode).whiteSpace, 'nowrap', "connection IPv6 wraps");
+  assert.ok(addressBounds.right <= cellBounds.right + 1, "connection IPv6 overflows its cell");
+  if (getComputedStyle(cell).display === 'table-cell') {
+    assert.ok(cellBounds.width >= 340, "connection address column is narrower than 340px");
+  }
   assert.equal(orderRequests.length, 1, "first history must reuse the route's order request");
   assert.equal(document.activeElement, firstInput, "first history arrival replaced the active filter");
   assert.equal(regionRequests.length, 2, "node flags must share one region request per authorized node");

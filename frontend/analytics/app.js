@@ -27,19 +27,19 @@ const destinations = [
     ["archive-config", "配置档案", "config-archive", "configs.read"],
     ["client-access", "客户端接入", "plug", "client-access.read"],
     ["substore-sync", "订阅同步", "sync", "client-access.read"],
-    ["certificates", "证书管理", "shield", "certificates.read", "证书"],
+    ["certificates", "证书", "shield", "certificates.read"],
   ]],
   ["运维", [
-    ["tasks", "任务记录", "clipboard", "tasks.read", "任务"], ["core-logs", "核心日志", "terminal", "core-logs.read", "日志"],
+    ["tasks", "任务", "clipboard", "tasks.read"], ["core-logs", "日志", "terminal", "core-logs.read"],
     ["client-connections", "客户端连接", "connections", "core-logs.read"],
-    ["traffic", "流量统计", "chart", "traffic.read", "流量"],
-    ["notifications", "通知中心", "bell", "settings.read", "通知"],
-    ["system-bbr", "TCP 调优", "tcp", "system-bbr.read"], ["ip-quality", "IP 质量", "globe-check", "agents.read"], ["network-tools", "网络工具", "tools", "tasks.execute", "工具"],
+    ["traffic", "流量", "chart", "traffic.read"],
+    ["notifications", "通知", "bell", "settings.read"],
+    ["system-bbr", "TCP 调优", "tcp", "system-bbr.read"], ["ip-quality", "IP 质量", "globe-check", "agents.read"], ["network-tools", "工具", "tools", "tasks.execute"],
   ]],
   ["面板", [
-    ["api", "API 密钥", "braces", "agent-access.read", "API"],
+    ["api", "API", "braces", "agent-access.read"],
     ["settings", "面板设置", "cog", "settings.read"], ["users", "用户管理", "user-shield", "users.manage"],
-    ["my-quota", "共享与额度", "quota", "agent-access.read"], ["themes", "外观主题", "palette", "agent-access.read", "主题"],
+    ["my-quota", "共享与额度", "quota", "agent-access.read"], ["themes", "主题", "palette", "agent-access.read"],
   ]],
 ];
 const pageModules = {
@@ -391,10 +391,10 @@ export function startAnalytics({ app, session }) {
         const allowed = entries.filter(([id, , , permission]) => id === "themes" || can(permission) || id === "archive-config" && can("templates.read"));
         if (!allowed.length) return null;
         return node("div", { className: "a-nav-group" }, node("p", { className: "a-nav-label" }, group),
-          allowed.map(([id, title, glyph, , label = title]) => node("a", {
+          allowed.map(([id, title, glyph]) => node("a", {
             className: "a-nav-link", href: id === "archive-config" && !can("configs.read") ? "#templates" : `#${id}`, "aria-current": route === id ? "page" : null,
             onclick: () => drawer?.close(),
-          }, icon(glyph), label)));
+          }, icon(glyph), title)));
       })),
       node("div", { className: "a-user-footer" }, node("div", { className: "a-user" }, node("span", { className: "a-avatar" }, Array.from(username).slice(0, 2).join("").toUpperCase()),
         node("div", {}, node("strong", { title: username }, username), node("span", { className: "a-muted" }, role)),

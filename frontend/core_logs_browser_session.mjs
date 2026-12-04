@@ -229,7 +229,7 @@ try {
   }
   const [layoutWidth,layoutHeight] = mode.endsWith("mobile") ? [390,844] : [1920,1080];
   await call("Emulation.setDeviceMetricsOverride", {width:layoutWidth,height:layoutHeight,deviceScaleFactor:1,mobile:mode==="mobile"}, manager);
-  await evaluate(manager,"[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='暂停').click();window.scrollTo(0,0)");
+  await evaluate(manager,"document.querySelector('.a-log-live[role=switch][aria-checked=true]').click();window.scrollTo(0,0)");
   await screenshot(manager,"stream-paused");
   await evaluate(manager,"(()=>{const q=document.querySelector('[data-log-filters] [name=q]');q.value='unmatched layout fixture';q.dispatchEvent(new Event('input',{bubbles:true}))})()");
   await wait(manager,"!document.querySelector('[data-log-entry]')");
@@ -238,7 +238,7 @@ try {
   await wait(manager,"document.querySelectorAll('[data-log-entry]').length>0");
   const readFailureTasks = await api(manager,admin,"GET","/tasks?action=panel-failure&limit=500");
   await evaluate(manager,"window.__readBackfills=0;window.__readFetch=window.fetch;window.fetch=(...args)=>{if(String(args[0]).endsWith('/tasks/failures'))window.__readBackfills++;return window.__readFetch(...args);};");
-  await evaluate(manager,"window.__layoutFetch=window.fetch;window.fetch=(...args)=>String(args[0]).includes('/core-logs?')?Promise.resolve(new Response(JSON.stringify({error:'日志读取失败，请重试'}),{status:503,headers:{'Content-Type':'application/json'}})):window.__layoutFetch(...args);[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='恢复').click()");
+  await evaluate(manager,"window.__layoutFetch=window.fetch;window.fetch=(...args)=>String(args[0]).includes('/core-logs?')?Promise.resolve(new Response(JSON.stringify({error:'日志读取失败，请重试'}),{status:503,headers:{'Content-Type':'application/json'}})):window.__layoutFetch(...args);document.querySelector('.a-log-live[role=switch][aria-checked=false]').click()");
   await wait(manager,"document.querySelector('[data-log-refresh-label]').textContent.includes('刷新失败')");
   assert.ok(await evaluate(manager,"document.querySelectorAll('[data-log-entry]').length>0"));
   assert.equal(await evaluate(manager,"document.querySelectorAll('.a-toast.error').length"),0,"a local read failure produced a global operation notification");

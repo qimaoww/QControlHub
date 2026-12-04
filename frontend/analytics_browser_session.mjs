@@ -26,9 +26,9 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   };
   const identity = await login(page, "analytics-admin");
   await call("Page.navigate", { url: `${base}/assets/testdata/analytics-runtime.html#dashboard` }, page);
-  await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !document.querySelector('[aria-busy=true]')");
+  await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !!document.querySelector('.a-chart') && !document.querySelector('[aria-busy=true]')");
   assert.equal(await evaluate(page, `document.querySelectorAll('link[href*="app.css"],.workspace-main,.app-dock').length`), 0);
-  assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-dashboard-overview .a-stat-heading')].map(el=>el.textContent)"), ['在线节点','运行内核','本月累计流量','进行中任务']);
+  assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-dashboard-overview .nm-stat > .a-muted')].map(el=>el.textContent)"), ['在线节点','运行内核','本月累计流量','进行中任务']);
   assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-dashboard-resources .a-stat-heading')].map(el=>el.textContent)"), ['CPU 使用率','内存使用率','根目录磁盘']);
   assert.equal(await evaluate(page, "document.querySelectorAll('.a-dashboard-network [data-refresh-key]').length"), 2);
   assert.ok(await evaluate(page, "document.querySelector('.a-chart')?.getAttribute('aria-label').includes('流量')"));
@@ -48,7 +48,7 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
       const nav=window.__stableRail.querySelector('nav'),link=nav.querySelector('[href="#tasks"]');
       link.focus();nav.scrollTop=100;link.click();window.__railScroll=nav.scrollTop;
     })()`);
-    await wait(page, "document.querySelector('.a-top h1')?.textContent==='任务记录' && !document.querySelector('[aria-busy=true]')");
+    await wait(page, "document.querySelector('.a-top h1')?.textContent==='任务' && !document.querySelector('[aria-busy=true]')");
     assert.ok(await evaluate(page, `window.__stableRail===document.querySelector('.a-rail') && window.__stableTop===document.querySelector('.a-top') && Math.abs(document.querySelector('.a-rail nav').scrollTop-window.__railScroll)<1 && document.activeElement.matches('[href="#tasks"]')`), "route changes preserve rail identity, scroll and keyboard focus");
     await evaluate(page, "document.querySelector('.a-nav-toggle').click();location.hash='#archive-config'");
     await wait(page, "document.querySelector('.a-top h1')?.textContent==='配置档案' && !document.querySelector('[aria-busy=true]')");
@@ -57,7 +57,7 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     await wait(page, "!document.querySelector('[aria-busy=true]')");
     assert.ok(await evaluate(page, "window.__stableTop===document.querySelector('.a-top') && document.querySelector('.a-layout').classList.contains('a-collapsed')"));
     await evaluate(page, "document.querySelector('.a-nav-toggle').click();location.hash='#dashboard'");
-    await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !document.querySelector('[aria-busy=true]')");
+    await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !!document.querySelector('.a-chart') && !document.querySelector('[aria-busy=true]')");
   }
   const widths = mode === "mobile" ? [[390, 844], [844, 390], [768, 1024]] : [[1920, 1080], [3840, 2160], [1280, 900], [960, 800]];
   for (const [width, height] of widths) {
@@ -74,7 +74,7 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     if (width === 1920 || width === 3840 || width === 844) await screenshot(page, `analytics-dashboard-${width}x${height}`);
   }
   await call("Emulation.setDeviceMetricsOverride", { width: mode === "mobile" ? 390 : 1440, height: mode === "mobile" ? 844 : 1000, deviceScaleFactor: 1, mobile: mode === "mobile" }, page);
-  for (const [route, title] of [["settings", "面板设置"], ["users", "用户管理"], ["traffic", "流量统计"], ["ip-quality", "IP 质量"], ["certificates", "证书管理"], ["node-settings", "节点"], ["live-config", "实时配置"], ["access-control", "实时配置"], ["system-bbr", "TCP 调优"], ["substore-sync", "订阅同步"], ["tasks", "任务记录"], ["core-logs", "核心日志"], ["client-connections", "客户端连接"], ["client-access", "客户端接入"], ["my-quota", "共享与额度"], ["themes", "外观主题"], ["archive-config", "配置档案"]]) {
+  for (const [route, title] of [["settings", "面板设置"], ["users", "用户管理"], ["traffic", "流量"], ["ip-quality", "IP 质量"], ["certificates", "证书"], ["node-settings", "节点"], ["live-config", "实时配置"], ["access-control", "实时配置"], ["system-bbr", "TCP 调优"], ["substore-sync", "订阅同步"], ["tasks", "任务"], ["core-logs", "日志"], ["client-connections", "客户端连接"], ["client-access", "客户端接入"], ["my-quota", "共享与额度"], ["themes", "主题"], ["archive-config", "配置档案"]]) {
     await evaluate(page, `location.hash=${JSON.stringify("#" + route)}`);
     await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !document.querySelector('[aria-busy=true]')`);
     assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-main [role=alert]')].map(item=>item.textContent.trim()).filter(Boolean)"), [], `${route}: real API did not fail`);
@@ -82,9 +82,9 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     assert.equal(await evaluate(page, "document.querySelectorAll('.a-main > .a-heading, .a-main h1').length"), 0, `${route}: page title appears only in the top bar`);
     if (route === "core-logs" && mode === "desktop") {
       assert.ok(await evaluate(page, `(() => {
-        const controls=[...document.querySelectorAll('.a-filter-form .a-field input,.a-filter-form .a-field select,.a-filter-form button[type=submit]')].map(el=>el.getBoundingClientRect());
+        const controls=[...document.querySelectorAll('.a-log-toolbar .a-field :is(input,select,.a-resource-trigger):not([hidden])')].map(el=>el.getBoundingClientRect());
         const rows=new Map();controls.forEach(rect=>{const key=Math.round(rect.top/10);const row=rows.get(key)||[];row.push(rect.top);rows.set(key,row);});
-        return controls.length===6 && !document.querySelector('.a-filter-form button[type=submit]') && [...rows.values()].every(row=>Math.max(...row)-Math.min(...row)<2);
+        return controls.length===6 && !document.querySelector('.a-log-toolbar button[type=submit]') && [...rows.values()].every(row=>Math.max(...row)-Math.min(...row)<2);
       })()`), "complete log scope and content filters keep aligned rows without a confirmation button");
     }
     await screenshot(page, `analytics-${route}`);

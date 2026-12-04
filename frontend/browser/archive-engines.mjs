@@ -11,7 +11,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 export async function testArchiveEnginesRuntime(preview = false) {
   const records = { writes: [], templates: [], restores: [], tasks: [] }, configs = [], templates = [], revisions = new Map();
   let writable = true, executable = false, saveGate, readGate;
-  let agents=[];
+  let agents=[], agentReadGate;
   const nativeFetch = globalThis.fetch;
   let session;
   const api = async (path, options) => {
@@ -21,7 +21,7 @@ export async function testArchiveEnginesRuntime(preview = false) {
     if (method === "GET") {
       if (path === "/configs") { const snapshot = configs.map(item => ({ ...item })); if (readGate) await readGate.promise; return snapshot; }
       if (path === "/templates") return templates;
-      if (path === "/agents") return agents;
+      if (path === "/agents") { if (agentReadGate) await agentReadGate.promise; return agents; }
       if (path === "/preferences/node-order") return {ids:[],revision:1};
       const match = path.match(/^\/configs\/([^/]+)\/revisions(?:\/(\d+))?/);
       if (match) { const history = revisions.get(match[1]) || []; return match[2] ? history.find(item => item.version === Number(match[2])) : history; }
@@ -109,6 +109,28 @@ export async function testArchiveEnginesRuntime(preview = false) {
     return;
   }
   try {
+    agentReadGate = deferred();
+    agents = [
+      {id:'archive-hk', name:'接入节点', region_code:'HK'},
+      {id:'archive-jp', name:'接入节点', region_code:'US', labels:{region_code:'JP'}},
+    ];
+    const locatedConfigs = agents.map((agent, index) => ({
+      id:`regional-${index}`, name:`地域档案 ${index}`, agent_id:agent.id, agent_name:'旧名称',
+      engine:'mihomo', version:1, content:configDefaults.mihomo,
+    }));
+    configs.push(...locatedConfigs);
+    await mount();
+    const nodeCell = index => rowFor(locatedConfigs[index].name)?.querySelector('[data-column="所属节点"]');
+    await waitFor(() => nodeCell(0)?.textContent.includes('旧名称'), '档案等待目录时未显示保存的节点名');
+    agentReadGate.resolve(); agentReadGate = null;
+    await waitFor(() => nodeCell(0)?.querySelector('[data-region-code=HK]') &&
+      nodeCell(1)?.querySelector('[data-region-code=JP]'), '延迟到达的节点目录未回填真实旗标');
+    assert.equal(nodeCell(0).querySelector('.a-probe-id').textContent, 'archive-hk', '同名节点未按 ID 匹配');
+    assert.equal(nodeCell(1).querySelector('.a-probe-id').textContent, 'archive-jp', '同名节点旗标混淆');
+    configs.splice(0, locatedConfigs.length);
+    agents = [];
+    await mount();
+
     let box = create(), form = formOf(box);
     fill(form, "name", "My archive"); fill(form, "description", "Keep these notes");
     for (const engine of [...engines, ...engines.toReversed(), "xray", "ss-rust", "sing-box", "xray"]) {

@@ -183,13 +183,20 @@ export function apiPage(ctx) {
   const requestedDocs = location.hash === "#api-docs" || new URLSearchParams(location.hash.split("?")[1]).get("tab") === "docs";
   let selected = !canManage || requestedDocs ? "docs" : "keys";
   const content = node("div", {}), panels = new Map(), refreshes = new Map();
+  const workspace = node("div", { className: "a-api-workspace" }, content);
   const choices = [canManage && ["keys", "密钥"], ["docs", "接口规范"]].filter(Boolean);
   let tabTouched = false;
   const navigation = panelNavigation('API', choices, id => {
     tabTouched = true; ctx.preferences?.patch('api', {tab:id}); select(id);
   });
   navigation.element.classList.add('a-api-tabs');
-  ctx.pageHeadingExtras(navigation.element);
+  const compactHeader = window.matchMedia('(max-width: 768px)');
+  function placeNavigation() {
+    if (compactHeader.matches) workspace.prepend(navigation.element);
+    else ctx.pageHeadingExtras(navigation.element);
+  }
+  placeNavigation();
+  compactHeader.addEventListener('change', placeNavigation, { signal: ctx.signal });
   function select(id) {
     selected = id;
     const download = id === "docs" ? link("下载 openapi.json", "/api/v1/openapi.json") : link("下载管理 Skill", "/api/v1/management-skill");
@@ -217,5 +224,5 @@ export function apiPage(ctx) {
     const saved = ctx.preferences.get('api').tab;
     if (choices.some(([id]) => id === saved)) select(saved);
   });
-  return node("div", {className:"a-api-workspace"}, content);
+  return workspace;
 }

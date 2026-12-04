@@ -109,8 +109,16 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     assert.ok(section().textContent.includes('无法读取 API 密钥') && button('创建密钥').disabled, 'initial key failure has no scoped recovery');
     readError = 0; button('重新读取', section()).click(); await waitFor(() => row('first'), 'API Key retry failed'); await settled();
     assert.equal(document.querySelector('#panel-settings-form'), null, 'API page duplicated panel settings');
-    assert.equal(document.querySelector('.a-top-title')?.textContent, 'API 密钥', 'API page title missing from the shell');
-    assert.ok(document.querySelector('.a-top-title-extras .a-api-tabs'), 'API tabs are not beside the shell title');
+    assert.equal(document.querySelector('.a-top-title')?.textContent, 'API', 'API page title missing from the shell');
+    const compactHeader = matchMedia('(max-width: 768px)').matches;
+    const tabSlot = compactHeader ? '.a-api-workspace > .a-api-tabs' : '.a-top-title-extras > .a-api-tabs';
+    assert.ok(document.querySelector(tabSlot), 'API tabs are missing from their responsive toolbar');
+    assert.equal(document.querySelectorAll('.a-api-tabs').length, 1, 'API tabs are duplicated');
+    if (compactHeader) {
+      const strip = section().querySelector('.a-summary-strip');
+      assert.equal(getComputedStyle(strip).flexWrap, 'nowrap', 'API status counters wrap on mobile');
+      assert.equal(getComputedStyle(strip).overflowX, 'auto', 'API status counters cannot scroll on mobile');
+    }
     assert.equal(getComputedStyle(document.querySelector('.a-api-tabs')).flexDirection, 'row', 'API tabs are not a horizontal segmented control');
     assert.equal(document.querySelectorAll('.a-api-workspace .a-card-head h2').length, 0, 'API page repeated its heading in the key card');
     assert.equal(document.querySelectorAll('.a-api-keys .a-button.primary').length, 0, 'key table contains a filled primary action');
@@ -123,7 +131,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     for (const id of ['first', 'expired', 'disabled', 'revoked']) {
       const statusCell = row(id).cells[3], pill = statusCell.querySelector('.a-status-badge');
       assert.equal(statusCell.querySelectorAll('.a-badge').length, 1, 'key mode still duplicates status pills');
-      const statusClass = { first: 'ok', expired: 'warn' }[id];
+      const statusClass = { first: 'ok', expired: 'warn', revoked: 'bad' }[id];
       assert.ok(pill && (statusClass ? pill.classList.contains(statusClass) : !pill.matches('.ok,.warn,.bad')), `API key status ${id} lacks its semantic color`);
       assert.ok(pill.getBoundingClientRect().width < 70, 'key status pill stretches across its column');
       assert.equal(row(id).cells[2].querySelector('.a-badge').textContent, '只读', 'key mode missing');

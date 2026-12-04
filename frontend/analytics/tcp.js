@@ -28,7 +28,7 @@ export async function tcpPage(ctx) {
   const pageCount = muted('');
   const previous = button('上一页', () => paging.setPage(paging.page - 1));
   const next = button('下一页', () => paging.setPage(paging.page + 1));
-  const pages = node('div', { className: 'a-pagination', hidden: true }, pageCount, actions(previous, next));
+  const pages = node('div', { className: 'a-pagination', hidden: true }, pageCount, actions(pageSize.element, previous, next));
   const refreshStatus = muted('正在读取节点状态…');
   refreshStatus.setAttribute('role', 'status');
   function reportRefresh(message, warning = false) {
@@ -290,19 +290,18 @@ export async function tcpPage(ctx) {
     submit:(id,settings,baseline) => submit(id,'configure-tcp',settings,baseline),
     detail:(task,agent) => taskDetail(ctx,task.id,{targetAgent:agent}),
   }), {disabled:true,tone:'primary','data-tcp-batch':''});
-  ctx.pageActions(refreshStatus, ...(batch ? [batch] : []));
   const filter = resourceField('节点', 'agent_id', '', {options:[['','全部节点']]});
   const algorithm = field('拥塞算法','algorithm','',{options:[['','全部算法']]});
   const statuses = [['','全部状态'],['bbr','已启用 BBR'],['managed','托管持久化'],['attention','配置漂移 / 需关注'],['offline','节点离线']];
   const status = field('状态','status','',{options:statuses});
-  const search = field('搜索','search','',{type:'search',placeholder:'搜索节点、内核或算法'});
+  const search = field('搜索','search','',{type:'search',placeholder:'节点 / 内核 / 算法'});
   const picker = filter.querySelector('select'), alg = algorithm.querySelector('select'), state = status.querySelector('select'), query = search.querySelector('input');
   const stats = summaryStrip([['','全部'], ['bbr','BBR','ok'], ['managed','托管'], ['attention','漂移/关注','warn']], key => {
     state.value = key;
     state.dispatchEvent(new Event('change',{bubbles:true}));
   });
   stats.element.classList.add('a-tcp-stats');
-  const filters = node('div',{className:'a-tcp-filters'},filter,algorithm,status,search,pageSize.element);
+  const filters = node('div',{className:'a-tcp-filters'},filter,algorithm,status,search);
   picker.addEventListener('change', () => {
     selectionTouched = true;
     selectedID = picker.value;
@@ -391,11 +390,18 @@ export async function tcpPage(ctx) {
     const failed = [agentRead,taskRead,rulesRead,orderRead].some(read => !read.element.hidden && read.element.querySelector('[role=alert]'));
     if (failed) reportRefresh(agentRead.ready ? '刷新失败 · 保留上次数据' : '状态读取失败',true);
   }
-  ctx.onRefresh(refreshView);
-  poll(ctx, refreshView, 5000);
-  void refreshView();
   results.className = 'a-tcp-list';
   refreshStatus.className = 'a-tcp-live';
   const toolbar = node('div', {className:'a-summary-toolbar'}, stats.element, filters);
+  const compactHeader = window.matchMedia('(max-width: 768px)');
+  function placeRefreshStatus() {
+    if (compactHeader.matches) toolbar.append(refreshStatus);
+    ctx.pageActions(...(compactHeader.matches ? [] : [refreshStatus]), ...(batch ? [batch] : []));
+  }
+  placeRefreshStatus();
+  compactHeader.addEventListener('change', placeRefreshStatus, { signal: ctx.signal });
+  ctx.onRefresh(refreshView);
+  poll(ctx, refreshView, 5000);
+  void refreshView();
   return stack(toolbar, agentRead.element, taskRead.element, rulesRead.element, orderRead.element, pageSize.status, node('div',{className:'a-tcp-table'},results,pages));
 }

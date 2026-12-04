@@ -5,7 +5,7 @@ import { checkNodeAddress } from './analytics_node_address_browser.mjs';
 export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, wait, screenshot, api, identity, record, call }) {
   await checkAnalyticsTraffic({ page, mode, fixture, evaluate, wait, screenshot, api, identity, record });
   const agentID=fixture.analyticsAgent;
-  const navigate=async hash=>{await evaluate(page,`location.hash=${JSON.stringify(hash)}`);await wait(page,`location.hash===${JSON.stringify(hash)} && document.querySelector('.a-top h1')?.textContent===${JSON.stringify(hash.startsWith('#live-config')?'实时配置':hash==='#node-settings'?'节点':hash==='#client-access'?'客户端接入':hash==='#traffic'?'流量统计':hash==='#my-quota'?'共享与额度':'配置档案')} && !document.querySelector('[aria-busy=true]')`);};
+  const navigate=async hash=>{await evaluate(page,`location.hash=${JSON.stringify(hash)}`);await wait(page,`location.hash===${JSON.stringify(hash)} && document.querySelector('.a-top h1')?.textContent===${JSON.stringify(hash.startsWith('#live-config')?'实时配置':hash==='#node-settings'?'节点':hash==='#client-access'?'客户端接入':hash==='#traffic'?'流量':hash==='#my-quota'?'共享与额度':'配置档案')} && !document.querySelector('[aria-busy=true]')`);};
   const click=async(label,selector='dialog[open]')=>evaluate(page,`[...document.querySelectorAll(${JSON.stringify(selector+' button')})].find(button=>!button.closest('select')&&button.textContent===${JSON.stringify(label)}).click()`);
   const close=async()=>{await evaluate(page,"document.querySelectorAll('dialog[open]').forEach(box=>box.close())");try { await wait(page,"!document.querySelector('dialog[open],.a-motion-tail')"); }
     catch(error) { throw new Error(`${error.message}; dialog diagnostics: ${JSON.stringify(await evaluate(page, "({dialogs:[...document.querySelectorAll('dialog[open] h2')].map(el=>el.textContent),tails:document.querySelectorAll('.a-motion-tail').length,animations:document.getAnimations().map(animation=>({id:animation.id,state:animation.playState}))})"))}`); }
@@ -103,32 +103,41 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   };
   await checkAddresses();
   await checkNodeAddress({ page, fixture, evaluate, wait, screenshot, api, identity, record, mode, call });
-  const regionTrigger = `.a-node-card[data-agent-id="${agentID}"] .a-region-trigger`;
-  await evaluate(page, `document.querySelector(${JSON.stringify(regionTrigger)}).click()`);
-  await wait(page, "!!document.querySelector('dialog[open] [data-region-choice=JP]') && !document.querySelector('dialog[open] button[type=submit]').disabled");
-  assert.ok(await evaluate(page, "[...document.querySelectorAll('dialog[open] .a-region-options button')].every(button=>!button.textContent.includes('√')&&!button.textContent.includes('✓'))"));
+  const nodeCard = `.a-node-card[data-agent-id="${agentID}"]`;
+  const regionSettings = 'dialog[open][aria-label="节点设置"]';
+  const openRegionSettings = async () => {
+    await click('节点设置', nodeCard);
+    await evaluate(page, "document.querySelector('dialog[open] [data-ns-tab=node]').click()");
+    await wait(page, "document.querySelector('dialog[open] [name=region_mode]')?.checkVisibility()");
+  };
+  await openRegionSettings();
+  await evaluate(page, "document.querySelector('dialog[open] [aria-controls=ns-region-picker]').click()");
+  await wait(page, "document.querySelector('dialog[open] [data-region-choice=JP]')?.checkVisibility()");
+  assert.ok(await evaluate(page, "[...document.querySelectorAll('dialog[open] .ns-region-options button')].every(button=>!button.textContent.includes('√')&&!button.textContent.includes('✓'))"));
   assert.ok(await evaluate(page, "getComputedStyle(document.querySelector('dialog[open] [data-region-choice=JP] .a-probe-flag'),'::after').borderTopWidth==='1px'"), 'white flag fields keep a visible frame');
   await screenshot(page,'analytics-region-picker');
   await evaluate(page, "(() => {const input=document.querySelector('dialog[open] [name=region_search]');input.value='Germany';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
   assert.equal(await evaluate(page, "document.querySelectorAll('dialog[open] [data-region-choice]').length"),1);
   await evaluate(page, "document.querySelector('dialog[open] [data-region-choice=DE]').click()");
-  await evaluate(page, `window.__regionFetch=window.fetch;window.__regionFail=true;window.fetch=(url,options)=>window.__regionFail&&String(url).endsWith(${JSON.stringify('/agents/'+agentID+'/region')})&&options?.method==='PUT'?(window.__regionFail=false,Promise.resolve(new Response(JSON.stringify({error:'地区保存测试失败'}),{status:503,headers:{'Content-Type':'application/json'}}))):window.__regionFetch(url,options);document.querySelector('dialog[open] [name=region_search]').form.requestSubmit()`);
+  await evaluate(page, `window.__regionFetch=window.fetch;window.__regionFail=true;window.fetch=(url,options)=>window.__regionFail&&String(url).endsWith(${JSON.stringify('/agents/'+agentID+'/region')})&&options?.method==='PUT'?(window.__regionFail=false,Promise.resolve(new Response(JSON.stringify({error:'地区保存测试失败'}),{status:503,headers:{'Content-Type':'application/json'}}))):window.__regionFetch(url,options)`);
+  await click('保存更改', regionSettings);
   await wait(page, "!document.querySelector('[aria-busy=true]') && [...document.querySelectorAll('dialog[open] [role=alert]')].some(item=>item.textContent.includes('地区保存测试失败'))");
   assert.equal((await api(page,identity,'GET','/agents')).find(agent=>agent.id===agentID).labels.region_code,'JP','failed manual region save preserves confirmed server value');
   assert.ok(await evaluate(page, "document.querySelector('dialog[open] [data-region-choice=DE]').getAttribute('aria-pressed')==='true'"));
-  await evaluate(page, "document.querySelector('dialog[open] [name=region_search]').form.requestSubmit()");
-  await wait(page, `!document.querySelector('dialog[open],[aria-busy=true]') && !!document.querySelector('.a-node-card[data-agent-id="${agentID}"] .a-probe-flag[data-region-code=DE]')`);
+  await click('保存更改', regionSettings);
+  await wait(page, `!document.querySelector('[aria-busy=true]') && !!document.querySelector('${nodeCard} .a-probe-flag[data-region-code=DE]')`);
+  await click('关闭', '.ns-footer');
+  await wait(page, "!document.querySelector('dialog[open]')");
   assert.equal((await api(page,identity,'GET','/agents')).find(agent=>agent.id===agentID).labels.region_code,'DE');
   await navigate('#traffic');await navigate('#node-settings');
   assert.ok(await evaluate(page, `!!document.querySelector('.a-node-card[data-agent-id="${agentID}"] .a-probe-flag[data-region-code=DE]')`),'manual region survives remount');
-  await evaluate(page, `document.querySelector(${JSON.stringify(regionTrigger)}).click()`);
-  await wait(page, "!!document.querySelector('dialog[open] [name=region_search]')");
-  await evaluate(page, "(() => {const input=document.querySelector('dialog[open] [name=region_search]');input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
-  await wait(page, "!!document.querySelector('dialog[open] [data-region-choice=JP]') && !document.querySelector('dialog[open] button[type=submit]').disabled");
-  await click('恢复自动识别');
-  await evaluate(page, "document.querySelector('dialog[open] [name=region_search]').form.requestSubmit()");
-  await wait(page, "!document.querySelector('dialog[open],[aria-busy=true]')");
+  await openRegionSettings();
+  await evaluate(page, "(() => {const mode=document.querySelector('dialog[open] [name=region_mode]');mode.value='auto';mode.dispatchEvent(new Event('change',{bubbles:true}));})()");
+  await click('保存更改', regionSettings);
+  await wait(page, "!document.querySelector('[aria-busy=true]') && document.querySelector('dialog[open] .ns-footer button:last-child')?.disabled");
   assert.ok(!(await api(page,identity,'GET','/agents')).find(agent=>agent.id===agentID).labels?.region_code,'automatic mode clears only manual override');
+  await click('关闭', '.ns-footer');
+  await wait(page, "!document.querySelector('dialog[open]')");
   await api(page,identity,'PUT',`/agents/${agentID}/region`,{country_code:'JP'});
   await navigate('#traffic');await navigate('#node-settings');
   await evaluate(page, "window.fetch=window.__regionFetch;delete window.__regionFetch;delete window.__regionFail");
@@ -166,7 +175,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.equal(await evaluate(page, "document.querySelectorAll('dialog[open] input[type=checkbox]:checked').length"), 0);
   await evaluate(page, "document.querySelector('dialog[open] [aria-label=关闭]').click()");
   assert.equal(await evaluate(page,"document.querySelectorAll('.a-main input[type=checkbox]').length"),0);
-  await click('添加节点','.a-main');
+  await click('添加节点','.a-top');
   await wait(page,"!!document.querySelector('dialog[open] [name=name]') && !document.querySelector('[aria-busy=true]')");await screenshot(page,'analytics-enrollment');
   await evaluate(page,"(()=>{const form=document.querySelector('dialog[open] form');form.elements.name.value='独立主题添加验证';form.requestSubmit()})()");
   await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent==='QAgent 安装命令') && !document.querySelector('[aria-busy=true]')");
@@ -345,7 +354,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   // Filters query real endpoints without a confirmation button. Delay an old
   // response to exercise rapid changes and navigation during a pending query.
   await evaluate(page,"location.hash='#tasks'");
-  await wait(page,"document.querySelector('.a-top h1')?.textContent==='任务记录' && !!document.querySelector('.a-auto-filter') && !document.querySelector('[aria-busy=true]')");
+  await wait(page,"document.querySelector('.a-top h1')?.textContent==='任务' && !!document.querySelector('.a-auto-filter') && !document.querySelector('[aria-busy=true]')");
   assert.equal(await evaluate(page,"document.querySelectorAll('.a-auto-filter button[type=submit]').length"),0);
   await evaluate(page,`(() => {
     window.__queryFetch=window.fetch;window.__queryCalls=[];window.__oldQueryFinished=false;window.__oldQueryReady=false;
@@ -376,9 +385,9 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.equal(await evaluate(page,"document.querySelector('.a-auto-filter [name=limit]').value"),'100');
   await screenshot(page,'analytics-automatic-task-filter');
   await evaluate(page,"location.hash='#core-logs'");
-  await wait(page,"document.querySelector('.a-top h1')?.textContent==='核心日志' && !!document.querySelector('.a-auto-filter') && !document.querySelector('[aria-busy=true]')");
-  assert.equal(await evaluate(page,"document.querySelectorAll('.a-auto-filter button[type=submit]').length"),0);
-  await evaluate(page,"const input=document.querySelector('.a-auto-filter [name=q]');input.value='automatic filter';input.dispatchEvent(new Event('input',{bubbles:true}));location.hash='#archive-config'");
+  await wait(page,"document.querySelector('.a-top h1')?.textContent==='日志' && !!document.querySelector('[data-log-filters]') && !document.querySelector('[aria-busy=true]')");
+  assert.equal(await evaluate(page,"document.querySelectorAll('[data-log-filters] button[type=submit]').length"),0);
+  await evaluate(page,"const input=document.querySelector('[data-log-filters] [name=q]');input.value='automatic filter';input.dispatchEvent(new Event('input',{bubbles:true}));location.hash='#archive-config'");
   await wait(page,"document.querySelector('.a-top h1')?.textContent==='配置档案' && !document.querySelector('[aria-busy=true]')");
   record(`${mode}: automatic query filters, removed confirmation controls, delayed response isolation and navigation with pending debounce passed`);
 
@@ -387,7 +396,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.ok(!await evaluate(page,"[...document.querySelectorAll('button')].some(b=>b.textContent==='添加渠道')"),'panel settings do not contain notifications');
   assert.ok(!await evaluate(page,"/Webhook|通知渠道|通知规则|通知模板|投递记录/.test(document.querySelector('.a-main').textContent)"),'panel settings contain no notification configuration or status');
   await evaluate(page,"location.hash='#notifications'");
-  await wait(page,"document.querySelector('.a-top h1')?.textContent==='通知中心' && [...document.querySelectorAll('button')].some(b=>b.textContent==='添加渠道') && !document.querySelector('[aria-busy=true]')");
+  await wait(page,"document.querySelector('.a-top h1')?.textContent==='通知' && [...document.querySelectorAll('button')].some(b=>b.textContent==='添加渠道') && !document.querySelector('[aria-busy=true]')");
   assert.ok(await evaluate(page,"document.querySelector('.a-main').textContent.includes('原有 Webhook 默认签名')"),'notification signing status belongs to the notification page');
   await click('添加渠道','.a-main');
   await wait(page,"!!document.querySelector('dialog[open] select[name=type]')");

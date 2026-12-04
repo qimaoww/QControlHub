@@ -32,7 +32,7 @@ export async function checkAnalyticsObservability({ page, mode, evaluate, wait, 
   await wait(page, '!document.hidden');
   // Earlier workflows can persist a paused log view for this account.
   await wait(page, "['正在实时更新','自动更新已暂停'].includes(document.querySelector('[data-log-refresh-label]')?.textContent)");
-  await evaluate(page, "[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='恢复')?.click()");
+  await evaluate(page, "document.querySelector('.a-log-live[role=switch][aria-checked=false]')?.click()");
   await wait(page, "document.querySelector('[data-log-refresh-label]:not([aria-busy])')?.textContent==='正在实时更新'");
   await evaluate(page, 'new Promise(resolve=>requestAnimationFrame(()=>resolve(true)))');
   await evaluate(page, `window.__obsFetch=window.fetch;window.__obsRequests=0;window.__obsPending=0;window.fetch=async (...args)=>{const tracked=['core-log','client-connections','preferences/node-order'].some(part=>String(args[0]).includes(part));if(tracked){window.__obsRequests++;window.__obsPending++;}try{return await window.__obsFetch(...args);}finally{if(tracked)window.__obsPending--;}}`);
@@ -45,8 +45,8 @@ export async function checkAnalyticsObservability({ page, mode, evaluate, wait, 
   })()`);
   await wait(page, "window.__obsRequests>0 && window.__obsPending===0 && document.querySelector('.a-main').textContent.includes('正在实时更新')");
   assert.ok(await evaluate(page, "window.__logInput===document.querySelector('.a-main [name=q]') && document.activeElement===window.__logInput && window.__logInput.selectionStart===2 && window.__logInput.selectionEnd===7 && window.__logForm===window.__logInput.form && window.__logView===document.querySelector('.a-main [aria-label=内核日志]')"), "log refresh retains query focus, text selection, form and scroll region");
-  await evaluate(page, "[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='暂停').click()");
-  assert.ok(await evaluate(page, "document.querySelector('.a-main').textContent.includes('自动更新已暂停')"));
+  await evaluate(page, "document.querySelector('.a-log-live[role=switch][aria-checked=true]').click()");
+  assert.ok(await evaluate(page, "!!document.querySelector('.a-log-live[role=switch][aria-checked=false]')"));
   await sourceDialog("data-log-sources");
   await screenshot(page, "analytics-logs-paused");
   await visit("#client-connections", "客户端连接");

@@ -76,7 +76,7 @@ export async function testNodeListLayout({ testAPI }) {
     ...online, id: 'ipv6-' + index, name: 'IPv6 ' + index, metrics: { public_ipv6: value },
   }));
   const secondary = { ...online, id: 'second-dual', name: '第二个双栈节点', metrics: { ...online.metrics, public_ipv4: '9.9.9.9', public_ipv6: singleStack.at(-1).metrics.public_ipv6 } };
-  const dense = Array.from({length:16},(_,index)=>({...online,id:`dense-${String(index+1).padStart(2,'0')}`,
+  const dense = Array.from({length:16},(_,index)=>({...online,id:index<2 ? `ag_0${index+3}` : `dense-${String(index+1).padStart(2,'0')}`,
     name:index<2?'prod-tokyo-edge':index===2?'prod-tokyo-edge-very-long-unbroken-hostname-01':`dense-node-${index+1}`,
     region_code:'JP',metrics:{}}));
   testAPI.agents.push(...singleStack, secondary, ...dense);
@@ -102,6 +102,14 @@ export async function testNodeListLayout({ testAPI }) {
   list.click();
   const rowFor = id => document.querySelector('.nm-row[data-refresh-key="' + CSS.escape(id) + '"]');
   const row = await waitFor(() => rowFor(online.id), '节点列表未显示');
+  if (innerWidth >= 1280) {
+    for (const agent of dense.slice(0, 2)) {
+      const identity = rowFor(agent.id).querySelector('.nm-identity');
+      for (const item of identity.querySelectorAll('.a-probe-label strong, .a-probe-id')) {
+        assert.ok(item.scrollWidth <= item.clientWidth + 1, `节点身份被裁切：${item.textContent}（${item.clientWidth}/${item.scrollWidth}px）`);
+      }
+    }
+  }
   assert.ok(!row.textContent.includes('主实例'), '节点列表重复展示默认实例身份');
   assert.equal(rowFor(offline.id).querySelectorAll('.nm-track').length, 0, '离线节点仍有空进度条');
   assert.match(rowFor(offline.id).textContent, /最近在线/);

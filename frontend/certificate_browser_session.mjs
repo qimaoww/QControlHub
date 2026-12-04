@@ -175,6 +175,7 @@ try {
       if(path.endsWith('/certificates/${cert.id}')&&(!options.method||options.method==='GET')&&response.ok){
         const body=await response.json();
         body.certificate.source='acme';body.certificate.method=fixture.order.method||'dns-manual';body.orders=[structuredClone(fixture.order)];
+        if(fixture.certificateStatus)body.certificate.status=fixture.certificateStatus;
         return new Response(JSON.stringify(body),{status:200,headers:{'Content-Type':'application/json'}});
       }
       return response;
@@ -182,7 +183,16 @@ try {
   })()`);
   const detailText=()=>evaluate(a,"document.querySelector('dialog.a-dialog[open]:last-of-type').textContent");
   const refreshOrder=async patch=>{await evaluate(a,`Object.assign(window.certificateOrderFixture.order,${JSON.stringify(patch)})`);await click(a,'[data-certificate-refresh]');};
-  await refreshOrder({});await wait(a,"document.querySelector('dialog.a-dialog[open]:last-of-type').textContent.includes('尚未执行')");
+  for(const [state,label,tone] of [['valid','有效','ok'],['expiring','即将到期','warn'],['expired','已过期','bad']]){
+    await evaluate(a,`window.certificateOrderFixture.certificateStatus=${JSON.stringify(state)}`);
+    await refreshOrder({});
+    await wait(a,`document.querySelector('dialog[open] .a-cert-toolbar .a-status-badge.${tone}')?.textContent===${JSON.stringify(label)}`);
+  }
+  await evaluate(a,'delete window.certificateOrderFixture.certificateStatus');
+  await refreshOrder({});
+  // The order already says 尚未执行. Wait for the receipt of this refresh as
+  // well so the following focus assertion starts with an enabled control.
+  await wait(a,"document.querySelector('dialog[open] .a-cert-toolbar .a-status-badge.ok')?.textContent==='已签发' && document.querySelector('[data-certificate-refresh]:enabled') && document.querySelector('dialog.a-dialog[open]:last-of-type').textContent.includes('尚未执行')");
   assert.doesNotMatch(await detailText(),/第 0 次|v1/);
   await evaluate(a,"(() => {document.querySelector('[data-certificate-refresh]').focus();const content=document.querySelector('[data-certificate-id] .a-dialog-body');content.scrollTop=100;window.certificateScroll=content.scrollTop;window.certificateOrderFixture.order.status='running';window.certificateOrderFixture.order.stage='preparing';window.certificateOrderFixture.order.attempt=1;})()");
   await wait(a,"document.querySelector('dialog.a-dialog[open]:last-of-type').textContent.includes('首次执行中')");

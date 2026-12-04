@@ -32,7 +32,7 @@ func TestSPAConsoleSurfaceMatchesInitialRelease(t *testing.T) {
 		"analytics/live-config.js": {`保存历史`, `/revisions?limit=100`, `恢复此档案`, `配置源码`},
 		"analytics/operations.js":  {`export async function tasksPage`, `export function taskDetail`, `taskRetryState(task)`, `output.firstChild`},
 		"analytics/api-management.js": {
-			`label: "API 密钥"`, `button("创建密钥"`, `ctx.pageHeadingExtras(navigation.element)`,
+			`label: "API 密钥"`, `button("创建密钥"`, `ctx.pageHeadingExtras(navigation.element)`, `workspace.prepend(navigation.element)`,
 			`"/settings/api-keys"`, `field("模式", "mode"`,
 		},
 		"analytics/settings.js":         {`保存设置`, `ctx.pageActions(submit)`, `section("API"`},

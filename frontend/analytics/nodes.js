@@ -47,7 +47,7 @@ export async function nodesPage(context) {
 
   const canManage = agent => ctx.can('agents.manage', agent) && agent.can_manage !== false;
   const guard = createServiceActionGuard(ctx.can);
-  const search = field('搜索节点', 'search', '', { type: 'search', placeholder: '搜索名称、节点 ID 或 IP 地址' });
+  const search = field('搜索节点', 'search', '', { type: 'search', placeholder: '名称、节点 ID 或 IP' });
   search.prepend(icon('search'));
   const results = node('div', {className:'a-node-results'});
   let filter = 'all';

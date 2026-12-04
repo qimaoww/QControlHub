@@ -206,7 +206,7 @@ try {
       await drawer();
       const prefix=await evaluate(page,"document.querySelector('dialog.a-drawer[open]')?'dialog.a-drawer[open] ':'.a-layout>.a-rail '");
       await tap(page,`${prefix}.a-nav-link[href="#${route}"]`,scenario.touch);
-      await wait(page,`location.hash==='#${route}' && document.querySelector('.a-top-title')?.textContent===${JSON.stringify({'node-settings':'节点','core-logs':'核心日志',tasks:'任务记录'}[route])}`);
+      await wait(page,`location.hash==='#${route}' && document.querySelector('.a-top-title')?.textContent===${JSON.stringify({'node-settings':'节点','core-logs':'日志',tasks:'任务'}[route])}`);
       if(scenario.width<=896) await wait(page,"!document.querySelector('dialog.a-drawer')");
       assert.equal(await evaluate(page,"window.originalRail===document.querySelector('.a-layout>.a-rail')&&window.originalNav===originalRail.querySelector('nav')"),true,'route switch replaced stable shell');
       await drawer();await check(page,route,'tap after scrolling');
@@ -226,7 +226,7 @@ try {
     await delay(2300);
     assert.ok(await evaluate(page,"window.__agentsBrowserTestAPI.calls.filter(c=>c.path==='/tasks').length")>manual,'automatic task refresh did not reach API');
     await evaluate(page,"location.hash='#core-logs';setTimeout(()=>location.hash='#tasks',25);setTimeout(()=>location.hash='#dashboard',50);setTimeout(()=>location.hash='#tasks',75)");
-    await wait(page,"location.hash==='#tasks'&&document.querySelector('.a-top-title')?.textContent==='任务记录'&&document.querySelector('[data-task-id]')");
+    await wait(page,"location.hash==='#tasks'&&document.querySelector('.a-top-title')?.textContent==='任务'&&document.querySelector('[data-task-id]')");
     await drawer();await check(page,'tasks','rapid route changes');
     if(scenario.width<=896) {
       await tap(page,'dialog.a-drawer[open] button[title="关闭导航"]',scenario.touch);

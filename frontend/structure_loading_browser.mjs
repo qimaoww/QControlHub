@@ -30,11 +30,11 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   })()`;
   const script = await call('Page.addScriptToEvaluateOnNewDocument', { source }, page);
   const routes = [
-    ['dashboard', '仪表盘'], ['node-settings', '节点'], ['tasks', '任务记录'], ['my-quota', '共享与额度'],
-    ['archive-config', '配置档案'], ['themes', '外观主题'], ['certificates', '证书管理'], ['ip-quality', 'IP 质量'],
-    ['users', '用户管理'], ['notifications', '通知中心'], ['traffic', '流量统计'], ['settings', '面板设置'],
+    ['dashboard', '仪表盘'], ['node-settings', '节点'], ['tasks', '任务'], ['my-quota', '共享与额度'],
+    ['archive-config', '配置档案'], ['themes', '主题'], ['certificates', '证书'], ['ip-quality', 'IP 质量'],
+    ['users', '用户管理'], ['notifications', '通知'], ['traffic', '流量'], ['settings', '面板设置'],
     ['substore-sync', '订阅同步'], ['live-config', '实时配置'], ['system-bbr', 'TCP 调优'],
-    ['core-logs', '核心日志'], ['client-connections', '客户端连接'], ['client-access', '客户端接入'],
+    ['core-logs', '日志'], ['client-connections', '客户端连接'], ['client-access', '客户端接入'],
   ];
   for (const [route, title] of routes) {
     await call('Page.navigate', { url: `${base}/?structure=${route}#${route}` }, page);
@@ -69,13 +69,13 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     assert.ok(await evaluate(page, `![...document.querySelectorAll('.a-main [role=alert]')].some(el=>el.textContent.trim())`), `${alias}: legacy entry completes`);
   }
   await evaluate(page, `location.hash='#tasks'`);
-  await wait(page, `document.querySelector('.a-top h1')?.textContent==='任务记录' && !document.querySelector('[aria-busy=true]')`);
+  await wait(page, `document.querySelector('.a-top h1')?.textContent==='任务' && !document.querySelector('[aria-busy=true]')`);
   await evaluate(page, `location.hash='#themes'`);
-  await wait(page, `document.querySelector('.a-top h1')?.textContent==='外观主题' && !document.querySelector('[aria-busy=true]')`);
+  await wait(page, `document.querySelector('.a-top h1')?.textContent==='主题' && !document.querySelector('[aria-busy=true]')`);
   await evaluate(page, 'history.back()');
-  await wait(page, `document.querySelector('.a-top h1')?.textContent==='任务记录' && !!document.querySelector('.a-main th')`);
+  await wait(page, `document.querySelector('.a-top h1')?.textContent==='任务' && !!document.querySelector('.a-main th')`);
   await evaluate(page, 'history.forward()');
-  await wait(page, `document.querySelector('.a-top h1')?.textContent==='外观主题' && !!document.querySelector('.a-main .a-preview')`);
+  await wait(page, `document.querySelector('.a-top h1')?.textContent==='主题' && !!document.querySelector('.a-main .a-preview')`);
   record(`${mode}: legacy aliases, settings fallback, backward and forward navigation complete with their real page structure`);
   await call('Page.navigate', {url:`${base}/?structure=independent#node-settings`}, page);
   await wait(page, `window.__held?.some(read=>read.path.endsWith('/agents')) && !!document.querySelector('.a-main input[name=search]')`);
@@ -83,7 +83,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await wait(page, `!!document.querySelector('.a-main [data-agent-id]')`);
   assert.ok(await evaluate(page, `!!document.querySelector('[aria-busy=true]')`), 'node data fills while independent preferences/settings still wait');
   await evaluate(page, `location.hash='#themes'`);
-  await wait(page, `document.querySelector('.a-top h1')?.textContent==='外观主题' && !!document.querySelector('.a-main .a-preview')`);
+  await wait(page, `document.querySelector('.a-top h1')?.textContent==='主题' && !!document.querySelector('.a-main .a-preview')`);
   await evaluate(page, 'window.__releaseReads()');
   await wait(page, `!document.querySelector('[aria-busy=true]')`);
   assert.equal(await evaluate(page, `document.querySelectorAll('.a-main [data-agent-id]').length`), 0, 'late node results cannot populate another route');

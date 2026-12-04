@@ -21,15 +21,16 @@ const initial = engine => configDefaults[engine];
 
 
 export async function archivePage(ctx) {
-  let items = [], templates = [], agents = [], agentsReady = !ctx.can('agents.read');
+  let items = [], templates = [], agentsReady = !ctx.can('agents.read');
+  let agentsByID = new Map();
   const search = field('搜索档案', 'search', '', {type:'search', placeholder:'档案名、节点或备注'});
   const nodeFilter = resourceField('所属节点', 'agent', '', {options:[['','全部节点']]});
   const options = nodeFilter.querySelector('select');
   let activeEngine = 'all', engineTouched = false;
   const stats = summaryStrip([['all','全部'], ...engines.map(id => [id,id])], id => { activeEngine = id; engineTouched = true; ctx.preferences?.patch('archive-config', {engine:id === 'all' ? '' : id}); draw(); });
-  const agentFor = config => agents.find(agent => agent.id === config.agent_id) || {id:config.agent_id, name:config.agent_name || config.agent_id};
+  const agentFor = config => agentsByID.get(config.agent_id) || {id:config.agent_id, name:config.agent_name || config.agent_id, region_code:''};
   function archiveAgents() {
-    const choices = new Map(agents.map(agent => [agent.id,agent]));
+    const choices = new Map(agentsByID);
     for (const item of items) if (item.agent_id && !choices.has(item.agent_id)) choices.set(item.agent_id,agentFor(item));
     return choices;
   }
@@ -221,7 +222,7 @@ export async function archivePage(ctx) {
     content.prepend(recordsRead.element); void recordsRead.load();
   }
   function deliver(config) {
-    const eligible = list(agents).filter(agent =>
+    const eligible = [...agentsByID.values()].filter(agent =>
       (agent.supported_capabilities || agent.capabilities || []).includes(config.engine) &&
       (!config.agent_id || config.agent_id === agent.id));
     const targetLabel = agent => node('span',{},nodeName(ctx, agent), agent.shared_allocation ? ' · 当前账号共享实例' : ' · 当前账号主实例');
@@ -271,7 +272,7 @@ export async function archivePage(ctx) {
       node('strong',{},template.name), badge(template.engine), muted('更新于 ' + savedAt(template.updated_at)),
       actions(button("预览", () => ctx.dialog(template.name, sourcePreview(template.content,template.engine), { wide: true })),
         ctx.can("templates.write") && ctx.can("agent-config.write") && button("应用到节点", () => {
-          const eligible = list(agents).filter(agent => agent.status === "online" && agent.runtime?.[template.engine]?.installed &&
+          const eligible = [...agentsByID.values()].filter(agent => agent.status === "online" && agent.runtime?.[template.engine]?.installed &&
             (agent.capabilities || []).includes(template.engine));
           const form = ctx.form([
             resourceField("目标节点", "agent_id", "", { required: true, options: [["", "选择节点"], ...eligible.map(agent => [agent.id, nodeName(ctx,agent)])] }),
@@ -344,8 +345,9 @@ export async function archivePage(ctx) {
   const configRead = readRegion(ctx, '配置档案', signal => ctx.api('/configs', { signal }), value => { items = list(value); configsReady = true; updateNodeOptions(); draw(); }, { view: results, clear: () => { configsReady = false; items = []; updateNodeOptions(); draw(); } });
   const templateRead = readRegion(ctx, '配置模板', signal => ctx.api('/templates', { signal }), value => { templates = list(value); templatesReady = true; drawTemplates(); }, { view: templateResults, clear: () => { templates = []; drawTemplates(); } });
   const agentRead = readRegion(ctx, '节点选项', () => readOrderedNodes(ctx.api), value => {
-    agents = list(value); agentsReady = true; updateNodeOptions(); if (configsReady) draw(); if (templatesReady) drawTemplates();
-  }, { clear: () => { agents = []; agentsReady = false; updateNodeOptions(); if (configsReady) draw(); if (templatesReady) drawTemplates(); } });
+    agentsByID = new Map(list(value).map(agent => [agent.id,agent])); agentsReady = true;
+    updateNodeOptions(); if (configsReady) draw(); if (templatesReady) drawTemplates();
+  }, { clear: () => { agentsByID.clear(); agentsReady = false; updateNodeOptions(); if (configsReady) draw(); if (templatesReady) drawTemplates(); } });
   if (!templatesOnly) {
     const filters = bindPreferenceFields(ctx, 'archive-config', [search,nodeFilter], {restore:() => { updateNodeOptions(); if (configsReady) draw(); }});
     void filters.ready.then(() => {

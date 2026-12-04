@@ -40,7 +40,7 @@ export async function trafficPage(ctx) {
   results.tools.prepend(pageSize.element);
   const initial = ctx.state.data.analyticsTrafficFilters || {};
   const route = new URLSearchParams(location.hash.split('?')[1] || '');
-  const search = field('搜索端口', 'search', initial.search || '', { type: 'search', placeholder: '节点、名称、内核或端口' });
+  const search = field('搜索端口', 'search', initial.search || '', { type: 'search', 'aria-label': '搜索端口', placeholder: '节点、名称、内核或端口' });
   const scope = field('用户范围', 'scope', initial.scope || 'current', { options: [['current', '当前用户'], ['all', '全部获授权资源']] });
   let firstAgent = route.get('agent') || initial.agent || '';
   const agentFilter = resourceField('节点', 'agent', '', { options: [['', '全部节点']] });
@@ -283,7 +283,7 @@ export async function trafficPage(ctx) {
     }), reset, all.length ? '没有符合筛选条件的端口' : '暂无已部署端口，成功部署配置后显示流量监控');
   }
   const initialRead = readRegion(ctx, "端口流量", () => reload({ initial: true }), () => {}, {view:()=>firstTable});
-  const advanced = node('div', { className: 'a-filter-fields a-traffic-filters', hidden: true }, scope, engineFilter, statusFilter);
+  const advanced = node('div', { className: 'a-filter-fields a-traffic-filters a-compact-filters', hidden: true }, scope, engineFilter, statusFilter);
   const manage = actions();
   manage.hidden = true;
   const addQuota = ctx.can('traffic.manage') && button('添加配额', () => edit(), { tone: 'primary', disabled: true });
@@ -291,6 +291,7 @@ export async function trafficPage(ctx) {
     button('更多筛选', event => { advanced.hidden = !advanced.hidden; event.currentTarget.setAttribute('aria-expanded', String(!advanced.hidden)); }, { 'aria-expanded': 'false' }),
     button('管理', event => { manage.hidden = !manage.hidden; event.currentTarget.setAttribute('aria-expanded', String(!manage.hidden)); }, { 'aria-expanded': 'false' }),
     results.tools));
+  toolbar.classList.add('a-compact-filters');
   if (addQuota) ctx.pageActions(addQuota);
   manage.append(
     ...(ctx.can('traffic.manage') ? [button('同步配置端口', event => {

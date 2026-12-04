@@ -1,15 +1,23 @@
 import { assert, waitFor, delay } from './assertions.mjs';
-import { startNativeNodes } from './agent-detail-actions.mjs';
+import { openNodeSettings, startNativeNodes } from './agent-detail-actions.mjs';
 import { nodeRegionFlag } from '../analytics/node-region.js';
 
 export async function testRegionRuntime({ testAPI }) {
   await startNativeNodes();
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
   const card = () => document.querySelector('article.a-node-card[data-agent-id=alpha]');
-  const trigger = () => card()?.querySelector('.a-region-trigger');
+  const cardFlag = () => card()?.querySelector('.a-probe-flag');
   const flag = (root, code) => root?.querySelector(`img[src="/api/v1/region-flags/${code}"]`);
   const modal = () => [...document.querySelectorAll('dialog[open]')].at(-1);
   const form = () => modal()?.querySelector('form');
+  const mode = () => form().elements.region_mode;
+  const modeTo = value => {
+    mode().value = value;
+    mode().dispatchEvent(new Event('change', {bubbles:true}));
+  };
+  const changeRegion = () => form().querySelector('[aria-controls=ns-region-picker]');
+  const save = () => button('保存更改', modal());
+  const successfulSave = () => [...document.querySelectorAll('.a-toast')].some(item => item.textContent.includes('节点设置已保存'));
   const search = value => { form().elements.region_search.value = value; form().elements.region_search.dispatchEvent(new Event('input', { bubbles: true })); };
   const choice = code => form().querySelector(`[data-region-choice="${code}"]`);
   const navigate = async hash => {
@@ -18,38 +26,46 @@ export async function testRegionRuntime({ testAPI }) {
     location.hash = hash;
   };
   const open = async () => {
-    trigger().click();
-    await waitFor(() => form()?.elements.region_search && !form().querySelector('[type=submit]').disabled, '旗帜选择未打开');
+    openNodeSettings('alpha');
+    modal().querySelector('[data-ns-tab=node]').click();
+    await waitFor(() => mode()?.checkVisibility(), '节点基本资料未打开');
+  };
+  const picker = async () => {
+    if (mode().value !== 'manual') modeTo('manual');
+    else if (changeRegion().getAttribute('aria-expanded') === 'false') changeRegion().click();
+    await waitFor(() => choice('JP'), '旗帜选择未打开');
   };
   const close = async changed => {
     modal().querySelector('[aria-label=关闭]').click();
     if (changed) { await waitFor(() => modal()?.querySelector('h2')?.textContent === '放弃更改', '取消未保存选择缺少确认'); button('放弃更改', modal()).click(); }
     await waitFor(() => !modal(), '旗帜选择未关闭');
   };
-  await waitFor(() => flag(trigger(), 'cn'), '自动旗帜未显示');
+  await waitFor(() => flag(cardFlag(), 'cn'), '自动旗帜未显示');
   const initialHash = location.hash;
-  await open(); assert.equal(location.hash, initialHash, '点击旗帜改变节点路由');
+  await open(); await picker(); assert.equal(location.hash, initialHash, '打开地区设置改变节点路由');
   const title = modal().querySelector('h2'), closeButton = modal().querySelector('[aria-label=关闭]');
   assert.ok(title.scrollWidth <= title.clientWidth + 1 && title.getBoundingClientRect().right <= closeButton.getBoundingClientRect().left, '标题被挤压或遮挡关闭操作');
   for (const [code, name] of [['BO','玻利维亚'],['ES','西班牙'],['MX','墨西哥'],['RS','塞尔维亚'],['SV','萨尔瓦多']]) {
     search(name); assert.ok(choice(code), `${name}不在搜索结果`); choice(code).click();
-    await waitFor(() => [...form().querySelectorAll(`img[src="/api/v1/region-flags/${code.toLowerCase()}"]`)].some(image => image.complete && image.naturalWidth > 0), `${name}图片未加载`);
+    await waitFor(() => flag(form().querySelector('.ns-region-current'),code.toLowerCase())?.naturalWidth > 0, `${name}图片未加载`);
+    await picker();
   }
   search('japan'); assert.equal(form().querySelectorAll('[data-region-choice]').length, 1, '英文搜索未筛选'); choice('JP').click();
-  assert.ok(form().textContent.includes('当前选择 · 日本'), '选择预览未更新');
-  testAPI.regionSaveFailure = true; form().requestSubmit();
-  await waitFor(() => form().textContent.includes('服务暂不可用') && !form().querySelector('[type=submit]').disabled, '保存失败未提示或解锁');
+  assert.ok(flag(form().querySelector('.ns-region-current'), 'jp'), '选择预览未更新');
+  testAPI.regionSaveFailure = true; save().click();
+  await waitFor(() => form().textContent.includes('服务暂不可用') && !save().disabled, '保存失败未提示或解锁');
   assert.equal(choice('JP').getAttribute('aria-pressed'), 'true', '保存失败丢失选择');
-  assert.ok(flag(trigger(), 'cn'), '失败保存修改现有旗帜');
+  assert.ok(flag(cardFlag(), 'cn'), '失败保存修改现有旗帜');
   testAPI.regionSaveFailure = false;
   let releaseSave; testAPI.regionSaveGate = new Promise(resolve => { releaseSave = resolve; });
   const before = testAPI.calls.filter(call => call.method === 'PUT' && call.path.endsWith('/region')).length;
-  form().requestSubmit(); form().requestSubmit();
-  assert.ok(choice('JP').matches(':disabled'), '提交未锁定选择');
+  save().click(); save().click();
+  assert.ok(choice('JP').matches(':disabled') && form().querySelector('[type=submit]').disabled, '提交未锁定地区选择和表单');
+  await waitFor(() => testAPI.calls.filter(call => call.method === 'PUT' && call.path.endsWith('/region')).length > before, '保存未提交');
   assert.equal(testAPI.calls.filter(call => call.method === 'PUT' && call.path.endsWith('/region')).length, before + 1, '重复提交旗帜');
-  releaseSave(); await waitFor(() => !modal() && flag(trigger(), 'jp'), '保存旗帜未生效'); testAPI.regionSaveGate = null;
-  await open(); assert.equal(choice('JP').getAttribute('aria-pressed'), 'true', '重开丢失已保存选项');
-  button('恢复自动识别', modal()).click(); await close(true); assert.ok(flag(trigger(), 'jp'), '取消仍保存自动模式');
+  releaseSave(); await waitFor(() => successfulSave() && flag(cardFlag(), 'jp') && save().disabled, '保存旗帜未生效'); testAPI.regionSaveGate = null;
+  await close(false); await open(); await picker(); assert.equal(choice('JP').getAttribute('aria-pressed'), 'true', '重开丢失已保存选项');
+  modeTo('auto'); await close(true); assert.ok(flag(cardFlag(), 'jp'), '取消仍保存自动模式');
   await navigate('#client-access');
   await waitFor(() => flag(document.querySelector('[data-client-agent]'), 'jp'), '客户端未使用手动旗帜');
   const header = document.querySelector('[data-client-agent] h2');
@@ -57,34 +73,35 @@ export async function testRegionRuntime({ testAPI }) {
   const reads = testAPI.calls.filter(call => call.path === '/client-access').length;
   button('刷新', document.querySelector('.a-top')).click();
   await waitFor(() => testAPI.calls.filter(call => call.path === '/client-access').length > reads && flag(document.querySelector('[data-client-agent]'), 'jp'), '刷新丢失手动旗帜');
-  await navigate('#node-settings'); await waitFor(() => trigger(), '未返回节点');
-  await open(); button('恢复自动识别', modal()).click(); form().requestSubmit();
-  await waitFor(() => !modal() && flag(trigger(), 'cn'), '未恢复自动识别');
+  await navigate('#node-settings'); await waitFor(() => cardFlag(), '未返回节点');
+  await open(); modeTo('auto'); save().click();
+  await waitFor(() => flag(cardFlag(), 'cn') && save().disabled, '未恢复自动识别');
+  await close(false);
   assert.equal(testAPI.agents[0].labels.region_code, undefined, '恢复自动仍保留手动标签');
   await navigate('#client-access'); await waitFor(() => flag(document.querySelector('[data-client-agent]'), 'cn'), '客户端未恢复自动旗帜');
   // Clear only this lifetime's cache, then hold the real automatic lookup.
   window.dispatchEvent(new Event('pagehide'));
   let releaseLookup; testAPI.regionLookupGate = new Promise(resolve => { releaseLookup = resolve; });
-  await startNativeNodes(); await open();
-  assert.equal(form().elements.region_search.value, 'japan', 'reopened region search did not restore the account preference');
-  search(''); choice('SG').click(); form().requestSubmit();
-  await waitFor(() => !modal() && flag(trigger(), 'sg'), '延迟查询阻止手动保存');
+  await startNativeNodes(); await waitFor(() => cardFlag(), '节点刷新未显示');
+  await open(); await picker();
+  choice('SG').click(); save().click();
+  await waitFor(() => flag(cardFlag(), 'sg') && save().disabled, '延迟查询阻止手动保存');
   releaseLookup(); testAPI.regionLookupGate = null; await delay(100);
-  assert.ok(flag(trigger(), 'sg'), '迟到自动查询覆盖手动旗帜');
-  trigger().querySelector('img').dispatchEvent(new Event('error'));
-  assert.ok(trigger().textContent.includes('SG'), '图片失败未显示地区代号');
-  await open(); assert.equal(choice('SG').getAttribute('aria-pressed'), 'true', '图片失败丢失手动设置');
+  assert.ok(flag(cardFlag(), 'sg'), '迟到自动查询覆盖手动旗帜');
+  cardFlag().querySelector('img').dispatchEvent(new Event('error'));
+  assert.ok(cardFlag().textContent.includes('SG'), '图片失败未显示地区代号');
+  await close(false); await open(); await picker(); assert.equal(choice('SG').getAttribute('aria-pressed'), 'true', '图片失败丢失手动设置');
   search('no such region'); assert.ok(form().textContent.includes('没有匹配'), '无匹配缺少提示');
-  assert.ok(form().textContent.includes('当前选择 · 新加坡'), '搜索丢失选择');
+  assert.ok(form().querySelector('.ns-region-current').textContent.includes('新加坡'), '搜索丢失选择');
   search('香港'); assert.equal(form().querySelectorAll('[data-region-choice]').length, 1, '中文搜索未筛选');
   choice('HK').focus(); choice('HK').click(); assert.equal(choice('HK').getAttribute('aria-pressed'), 'true');
   await close(true);
-  testAPI.regionCatalogFailure = true; trigger().click();
+  testAPI.regionCatalogFailure = true; await open(); changeRegion().click();
   await waitFor(() => form()?.textContent.includes('服务暂不可用'), '目录失败缺少提示');
-  assert.ok(form().querySelector('[type=submit]').disabled, '目录读取失败允许保存');
-  testAPI.regionCatalogFailure = false; button('重试加载', modal()).click();
+  assert.ok(save().disabled, '目录读取失败允许保存');
+  testAPI.regionCatalogFailure = false; button('重新读取地区', modal()).click();
   search('');
-  await waitFor(() => choice('SG') && !form().querySelector('[type=submit]').disabled, '目录失败无法重试');
+  await waitFor(() => choice('SG'), '目录失败无法重试');
   assert.equal(choice('SG').getAttribute('aria-pressed'), 'true', '重试丢失选择');
   if (new URLSearchParams(location.search).has('preview')) {
     document.documentElement.dataset.regionPreview = 'ready';

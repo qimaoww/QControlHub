@@ -23,7 +23,7 @@ export function ipQualityPage(ctx) {
   const archiveStates = new Map();
   const loading = muted("正在读取检测记录…");
   loading.setAttribute("role", "status");
-  const dateField = field("检测日期", "date", "", { options: [["", "最新检测"]] });
+  const dateField = field("检测日期", "date", "", { "aria-label": "检测日期", options: [["", "最新检测"]] });
   const select = dateField.querySelector("select");
   // While account preferences are loading, only request the masked rendition.
   const maskField = field("报告 IP 脱敏", "mask_ip", Boolean(ctx.preferences), { type: "checkbox", role: "switch" });
@@ -35,7 +35,7 @@ export function ipQualityPage(ctx) {
     if (lastSnapshot) draw(lastSnapshot);
   });
   const reset = button("重置", () => { select.value = ""; preferenceFields.save({ date: "" }); void controller.load(ipQualityLatest); });
-  const filter = node("form", { className: "a-stack a-filter-form a-auto-filter a-ipq-filter", onsubmit(event) {
+  const filter = node("form", { className: "a-stack a-filter-form a-auto-filter a-ipq-filter a-compact-filters", onsubmit(event) {
     event.preventDefault(); void controller.load(select.value || ipQualityLatest);
   } }, node("fieldset", { className: "a-form-fields a-stack" }, dateField), maskField, actions(reset));
   select.addEventListener("change", () => void controller.load(select.value || ipQualityLatest));

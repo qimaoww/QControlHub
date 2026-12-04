@@ -79,7 +79,7 @@ export async function connectionsPage(ctx) {
       changed();
     }, { "data-period": value })));
   const toolbar = node("div", { className: "a-connection-toolbar" },
-    field("客户端来源 IP", "client_ip", filters.client_ip, { type: "search", placeholder: "搜索客户端来源 IP…" }),
+    field("客户端来源 IP", "client_ip", filters.client_ip, { type: "search", placeholder: "搜索来源 IP" }),
     resourceField("节点", "agent_id", filters.agent_id, { options: [["", "全部节点"], ...(filters.agent_id ? [[filters.agent_id, "正在读取…"]] : [])] }),
     resourceField("国家 / 地区", "country_code", filters.country_code, { searchLabel: "搜索国家 / 地区", options: [["", "全部国家 / 地区"], ...(filters.country_code ? [[filters.country_code, geoRegionDetails(filters.country_code)?.name || filters.country_code]] : [])] }),
     field("内核", "engine", filters.engine, { options: [["", "全部内核"], ...allEngines.map(value => [value, engineName(value)])] }),
@@ -91,8 +91,10 @@ export async function connectionsPage(ctx) {
       preferenceFields.save(cleared);
       changed();
     }));
-  const controls = node("form", { className: "a-connection-filters" }, period, toolbar,
+  const controls = node("form", { className: "a-connection-filters" }, period,
+    node("div", { className: "a-summary-toolbar" }, summary.element, toolbar),
     node("div", { className: "a-connection-aux" },
+      collection.trigger,
       field("包含非公网地址", "include_non_public", filters.include_non_public === "true", { type: "checkbox", role: "switch" }),
       muted("基于内核日志观测（不代表实时在线会话）"), status));
   function scopeLabel(separator = " ") { return filters.date + separator + (filters.period === "month" ? "所在月份" : "当天"); }
@@ -459,5 +461,5 @@ export async function connectionsPage(ctx) {
   void initialize();
   view.root.classList.add("nm-list", "a-connection-list");
   view.root.append(node("div", { className: "a-connection-pagination" }, page, actions(previous, next)));
-  return node("div", { className: "a-stack a-connection-page" }, node("div", { className: "a-connection-overview" }, summary.element, collection.trigger), controls, error, view.root);
+  return node("div", { className: "a-stack a-connection-page" }, controls, error, view.root);
 }

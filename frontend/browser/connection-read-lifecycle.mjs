@@ -121,7 +121,7 @@ export async function testConnectionReadLifecycle() {
     geography = 'complete'; await boot();
     await changedRead('agent_id', 'alpha');
     location.hash = '#themes';
-    await waitFor(() => document.title.startsWith('外观主题') && !form(), 'connection route did not leave');
+    await waitFor(() => document.title.startsWith('主题') && !form(), 'connection route did not leave');
     clockOffset = 31000; historyGate = deferred();
     const restoredGate = historyGate, beforeRestore = historyReads();
     location.hash = '#client-connections';
