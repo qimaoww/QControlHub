@@ -20,7 +20,10 @@ import { createRouteModuleLoader } from "../modules/route-loader.js";
 import { createRouteWarmup } from "../modules/route-warmup.js";
 
 const destinations = [
-  ["概览", [["dashboard", "仪表盘", "grid", "overview.read"]]],
+  ["概览", [
+    ["dashboard", "仪表盘", "grid", "overview.read"],
+    ["topology", "网络拓扑", "activity", ["agents.read", "traffic.read"]],
+  ]],
   ["节点与配置", [
     ["node-settings", "节点", "server", "agents.read"],
     ["live-config", "实时配置", "config-live", "agent-config.read"],
@@ -44,7 +47,7 @@ const destinations = [
 ];
 const pageModules = {
  'network-tools': ['network-tools','networkToolsPage'],
-  dashboard: ['dashboard', 'dashboardPage'], 'node-settings': ['agents', 'nodesPage'], tasks: ['tasks', 'tasksPage'],
+  dashboard: ['dashboard', 'dashboardPage'], topology: ['dashboard', 'topologyPage'], 'node-settings': ['agents', 'nodesPage'], tasks: ['tasks', 'tasksPage'],
   'my-quota': ['quota', 'quotaPage'], 'archive-config': ['archives', 'archivePage'], themes: ['themes', 'themePage'],
   certificates: ['certificates', 'certificatesPage'], 'ip-quality': ['ip-quality', 'ipQualityPage'], users: ['users', 'usersPage'],
   notifications: ['notifications', 'notificationsPage'], api: ['api-management', 'apiPage'],
@@ -73,6 +76,7 @@ export function startAnalytics({ app, session }) {
   const state = { session, data: {} };
   setStorageAccount(session);
   const can = createPermissionChecker(state);
+  const canOpen = permission => Array.isArray(permission) ? permission.some(can) : can(permission);
   const lifetime = new AbortController();
   bindResourcePickers(lifetime.signal);
   let sessionAbort = new AbortController();
@@ -388,7 +392,7 @@ export function startAnalytics({ app, session }) {
           node("span", { className: "a-site-name" }, state.data.settings?.panel_name || "QControlHub")),
         mobile && button("", () => drawer.close(), { glyph: "close", title: "关闭导航", "aria-label": "关闭导航", className: "a-icon-button a-drawer-close" })),
       node("nav", { "aria-label": "主导航" }, destinations.map(([group, entries]) => {
-        const allowed = entries.filter(([id, , , permission]) => id === "themes" || can(permission) || id === "archive-config" && can("templates.read"));
+        const allowed = entries.filter(([id, , , permission]) => id === "themes" || canOpen(permission) || id === "archive-config" && can("templates.read"));
         if (!allowed.length) return null;
         return node("div", { className: "a-nav-group" }, node("p", { className: "a-nav-label" }, group),
           allowed.map(([id, title, glyph]) => node("a", {
@@ -451,7 +455,7 @@ export function startAnalytics({ app, session }) {
       shellTitle = node("h1", { className: "a-top-title" }, title);
       pageHeadingExtras = node("div", { className: "a-top-title-extras" });
       const top = node("header", { className: "a-top" }, node("div", { className: "a-top-inner" },
-        navigationToggle, shellTitle, pageHeadingExtras, actions(pageActions = actions(), refreshButton = button("刷新", () => void refresh(), { glyph: "refresh" }))));
+        navigationToggle, shellTitle, pageHeadingExtras, actions(pageActions = actions(), refreshButton = button("刷新", () => void refresh(), { glyph: "refresh", className: "a-page-refresh" }))));
       work.replaceChildren(top, main);
       layout.replaceChildren(node("a", {
         href: "#content", className: "a-button a-skip",
@@ -617,7 +621,7 @@ export function startAnalytics({ app, session }) {
     });
     try {
       const permission = route === "archive-config" && location.hash.split("?")[0] === "#templates" ? "templates.read" : entry?.[3];
-      if (entry && route !== "themes" && !can(permission)) { stage.replaceChildren(notice("没有访问此页面的权限。")); return; }
+      if (entry && route !== "themes" && !canOpen(permission)) { stage.replaceChildren(notice("没有访问此页面的权限。")); return; }
       const descriptor = pageModules[route];
       if (!descriptor) {
         stage.replaceChildren(notice("页面不存在。"));

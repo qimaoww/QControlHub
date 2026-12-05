@@ -14,7 +14,8 @@ export async function run() {
   assert.doesNotMatch(nodes, /selectedFamily|className:'nm-family'|nm-copy/);
   assert.match(nodes, /copyText\(row.value,ctx.current\)/);
   assert.match(css, /--mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", "PingFang SC", "Microsoft YaHei", sans-serif;/);
-  assert.doesNotMatch(css, /(?:,|\s)monospace\s*[);}]/);
+  const globeEndpointFont = /^\.a-lm-name\.is-ext \{[^{}]+\}$/m;
+  assert.doesNotMatch(css.replace(globeEndpointFont, ""), /(?:,|\s)monospace\s*[);}]/);
   assert.match(css, /\.nm-endpoint \{[^}]*flex-direction:column[^}]*gap:4px[^}]*min-height:42px/);
   assert.match(css, /\.nm-ip-label \{[^}]*34px[^}]*#64748b[^}]*11\.5px[^}]*var\(--font-ui\)/);
   assert.match(css, /\.nm-ip-value \{[^}]*text-overflow:ellipsis[^}]*white-space:nowrap[^}]*#0f172a[^}]*12\.5px[^}]*var\(--font-ui\)/);

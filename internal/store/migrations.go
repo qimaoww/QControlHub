@@ -184,6 +184,14 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("refresh core log covering indexes: %w", err)
 		}
 	}
+	if appliedVersion < 111 {
+		if _, err := tx.Exec(ctx, `ALTER TABLE IF EXISTS dashboard_probe_pairs ADD COLUMN IF NOT EXISTS group_name varchar(40) NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("prepare dashboard probe group names: %w", err)
+		}
+		if err := migrateDashboardProbeGroupsTx(ctx, tx); err != nil {
+			return fmt.Errorf("migrate dashboard probe groups: %w", err)
+		}
+	}
 	if _, err := tx.Exec(ctx, schemaSQL); err != nil {
 		return fmt.Errorf("apply PostgreSQL schema v%d -> v%d after %s: %w", appliedVersion, currentSchemaVersion, time.Since(started).Round(time.Millisecond), err)
 	}

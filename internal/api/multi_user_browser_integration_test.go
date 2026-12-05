@@ -65,6 +65,24 @@ func TestMultiUserBrowserSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			completeConfigScopeAPITask(t, analyticsScope, db, analyticsDeploy)
+			// Give the dashboard genuine daily usage from the deployed listener.
+			policies, err := db.AgentPortTrafficPolicies(analyticsScope, analyticsAgent.ID)
+			if err != nil || len(policies) != 1 {
+				t.Fatalf("analytics traffic policy: %d policies, %v", len(policies), err)
+			}
+			policy := policies[0]
+			sampledAt := time.Now().UTC()
+			start, end, err := core.TrafficPeriodAt(policy.CycleAnchor, policy.Cycle, sampledAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.UpdatePortTrafficUsage(analyticsScope, analyticsAgent.ID, []core.PortTrafficUsage{{
+				PolicyID: policy.ID, ResetGeneration: policy.ResetGeneration,
+				ReceivedBytes: 3 << 20, SentBytes: 1 << 20, UsedBytes: 4 << 20,
+				PeriodStart: start, PeriodEnd: end, EnforcementAvailable: true,
+			}}, sampledAt); err != nil {
+				t.Fatal(err)
+			}
 			analyticsXray := enrollAnalyticsXray(t, analyticsScope, db)
 			// These two simulated Agents stay online during the complete browser
 			// journey, including the real 10s notification recovery interval.

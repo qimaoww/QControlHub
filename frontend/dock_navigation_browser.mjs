@@ -159,11 +159,12 @@ try {
     })()`);
     assert.ok(shell.groups && shell.fits && shell.navBottom<=shell.footerTop+1);
     assert.equal(shell.toggle,'收起侧栏');
+    assert.deepEqual(shell.names.slice(0, 2), ['仪表盘', '网络拓扑']);
     assert.equal(shell.names.includes('用户管理'),scenario.role==='admin');
     if (scenario.role === 'admin') {
-      assert.equal(shell.names.length, 20);
+      assert.equal(shell.names.length, 21);
     } else {
-      assert.deepEqual(shell.names, ['仪表盘','节点','实时配置','证书','任务','日志','客户端连接',
+      assert.deepEqual(shell.names, ['仪表盘','网络拓扑','节点','实时配置','证书','任务','日志','客户端连接',
         'TCP 调优','IP 质量','API','共享与额度','主题']);
       assert.ok(shell.clipped, 'long user name should be ellipsized');
     }
@@ -202,11 +203,12 @@ try {
       await wait(page,"!document.querySelector('dialog.a-drawer')");
       assert.equal(await evaluate(page,"document.activeElement.getAttribute('aria-label')"),'展开侧栏','Escape must restore toggle focus');
     }
-    for(const route of ['node-settings','core-logs','tasks']) {
+    const routeTitles = { topology: '网络拓扑', 'node-settings': '节点', 'core-logs': '日志', tasks: '任务' };
+    for(const [route, title] of Object.entries(routeTitles)) {
       await drawer();
       const prefix=await evaluate(page,"document.querySelector('dialog.a-drawer[open]')?'dialog.a-drawer[open] ':'.a-layout>.a-rail '");
       await tap(page,`${prefix}.a-nav-link[href="#${route}"]`,scenario.touch);
-      await wait(page,`location.hash==='#${route}' && document.querySelector('.a-top-title')?.textContent===${JSON.stringify({'node-settings':'节点','core-logs':'日志',tasks:'任务'}[route])}`);
+      await wait(page,`location.hash==='#${route}' && document.querySelector('.a-top-title')?.textContent===${JSON.stringify(title)}`);
       if(scenario.width<=896) await wait(page,"!document.querySelector('dialog.a-drawer')");
       assert.equal(await evaluate(page,"window.originalRail===document.querySelector('.a-layout>.a-rail')&&window.originalNav===originalRail.querySelector('nav')"),true,'route switch replaced stable shell');
       await drawer();await check(page,route,'tap after scrolling');

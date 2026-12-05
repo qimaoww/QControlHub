@@ -26,12 +26,12 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   };
   const identity = await login(page, "analytics-admin");
   await call("Page.navigate", { url: `${base}/assets/testdata/analytics-runtime.html#dashboard` }, page);
-  await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !!document.querySelector('.a-chart') && !document.querySelector('[aria-busy=true]')");
+  await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !!document.querySelector('.a-flux-svg') && !document.querySelector('[aria-busy=true]')");
   assert.equal(await evaluate(page, `document.querySelectorAll('link[href*="app.css"],.workspace-main,.app-dock').length`), 0);
-  assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-dashboard-overview .nm-stat > .a-muted')].map(el=>el.textContent)"), ['在线节点','运行内核','本月累计流量','进行中任务']);
-  assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-dashboard-resources .a-stat-heading')].map(el=>el.textContent)"), ['CPU 使用率','内存使用率','根目录磁盘']);
-  assert.equal(await evaluate(page, "document.querySelectorAll('.a-dashboard-network [data-refresh-key]').length"), 2);
-  assert.ok(await evaluate(page, "document.querySelector('.a-chart')?.getAttribute('aria-label').includes('流量')"));
+  assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-dash-kpi-head .a-con-label')].map(el=>el.textContent)"), ["在线节点", "运行内核", "节点速率", "任务"]);
+  assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-host-gauge .a-con-label')].map(el=>el.textContent)"), ["CPU", "内存", "磁盘"]);
+  assert.equal(await evaluate(page, "document.querySelectorAll('.a-edge-card .a-edge-jump').length"), 3);
+  assert.ok(await evaluate(page, "document.querySelector('.a-flux-svg')?.getAttribute('aria-label').includes('流量')"));
   await evaluate(page, "document.fonts.ready.then(()=>true)");
   assert.ok(await evaluate(page, `document.fonts.check('500 14px "Analytics Sans"')`));
   await call("DOM.enable", {}, page);
@@ -57,24 +57,24 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     await wait(page, "!document.querySelector('[aria-busy=true]')");
     assert.ok(await evaluate(page, "window.__stableTop===document.querySelector('.a-top') && document.querySelector('.a-layout').classList.contains('a-collapsed')"));
     await evaluate(page, "document.querySelector('.a-nav-toggle').click();location.hash='#dashboard'");
-    await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !!document.querySelector('.a-chart') && !document.querySelector('[aria-busy=true]')");
+    await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !!document.querySelector('.a-flux-svg') && !document.querySelector('[aria-busy=true]')");
   }
   const widths = mode === "mobile" ? [[390, 844], [844, 390], [768, 1024]] : [[1920, 1080], [3840, 2160], [1280, 900], [960, 800]];
   for (const [width, height] of widths) {
     await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: mode === "mobile" }, page);
     assert.ok(await evaluate(page, "document.documentElement.scrollWidth<=innerWidth+1"), `analytics ${width}x${height}: no page overflow`);
     await evaluate(page, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
-    assert.ok(await evaluate(page, "Math.abs(document.querySelector('.a-chart').viewBox.baseVal.width-document.querySelector('.a-chart-container').getBoundingClientRect().width)<1"), `${width}x${height}: chart measures its container`);
+    assert.ok(await evaluate(page, "Math.abs(document.querySelector('.a-flux-svg').viewBox.baseVal.width-document.querySelector('.a-flux-svg').getBoundingClientRect().width)<1"), `${width}x${height}: chart measures its container`);
 
     assert.ok(await evaluate(page, `(() => {
-      const chart=document.querySelector('.a-chart').getBoundingClientRect();
-      const labels=[...document.querySelectorAll('[data-chart-date]')].map(label=>label.getBoundingClientRect());
+      const chart=document.querySelector('.a-flux-svg').getBoundingClientRect();
+      const labels=[...document.querySelectorAll('.a-flux-tick-label')].map(label=>label.getBoundingClientRect());
       return labels.length>0 && labels.every((box,index)=>box.left>=chart.left && box.right<=chart.right && (!index || box.left>=labels[index-1].right));
     })()`), `${width}x${height}: date labels fit without overlap`);
     if (width === 1920 || width === 3840 || width === 844) await screenshot(page, `analytics-dashboard-${width}x${height}`);
   }
   await call("Emulation.setDeviceMetricsOverride", { width: mode === "mobile" ? 390 : 1440, height: mode === "mobile" ? 844 : 1000, deviceScaleFactor: 1, mobile: mode === "mobile" }, page);
-  for (const [route, title] of [["settings", "面板设置"], ["users", "用户管理"], ["traffic", "流量"], ["ip-quality", "IP 质量"], ["certificates", "证书"], ["node-settings", "节点"], ["live-config", "实时配置"], ["access-control", "实时配置"], ["system-bbr", "TCP 调优"], ["substore-sync", "订阅同步"], ["tasks", "任务"], ["core-logs", "日志"], ["client-connections", "客户端连接"], ["client-access", "客户端接入"], ["my-quota", "共享与额度"], ["themes", "主题"], ["archive-config", "配置档案"]]) {
+  for (const [route, title] of [["topology", "网络拓扑"], ["settings", "面板设置"], ["users", "用户管理"], ["traffic", "流量"], ["ip-quality", "IP 质量"], ["certificates", "证书"], ["node-settings", "节点"], ["live-config", "实时配置"], ["access-control", "实时配置"], ["system-bbr", "TCP 调优"], ["substore-sync", "订阅同步"], ["tasks", "任务"], ["core-logs", "日志"], ["client-connections", "客户端连接"], ["client-access", "客户端接入"], ["my-quota", "共享与额度"], ["themes", "主题"], ["archive-config", "配置档案"]]) {
     await evaluate(page, `location.hash=${JSON.stringify("#" + route)}`);
     await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !document.querySelector('[aria-busy=true]')`);
     assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-main [role=alert]')].map(item=>item.textContent.trim()).filter(Boolean)"), [], `${route}: real API did not fail`);
@@ -151,10 +151,11 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   });
 
   await call("Page.navigate", { url: `${base}/assets/testdata/analytics-runtime.html#dashboard` }, page);
-  await wait(page, "!!document.querySelector('.a-chart [data-series]') && !document.querySelector('[aria-busy=true]')");
-  await evaluate(page, "document.documentElement.style.setProperty('--ink','rgb(12, 34, 56)')");
-  assert.equal(await evaluate(page, "getComputedStyle(document.querySelector('.a-chart [data-series=received_bytes]')).stroke"), "rgb(12, 34, 56)");
-  await evaluate(page, "document.documentElement.style.removeProperty('--ink');document.querySelector('.a-chart-container').scrollIntoView({block:'center'})");
+  const receiveMark = ".a-flux-svg :is(.a-flux-line-rx, .a-flux-solo-rx)";
+  await wait(page, `!!document.querySelector(${JSON.stringify(receiveMark)}) && !document.querySelector('[aria-busy=true]')`);
+  await evaluate(page, "document.documentElement.style.setProperty('--dash-receive','rgb(12, 34, 56)')");
+  assert.equal(await evaluate(page, `getComputedStyle(document.querySelector(${JSON.stringify(receiveMark)})).stroke`), "rgb(12, 34, 56)");
+  await evaluate(page, "document.documentElement.style.removeProperty('--dash-receive');document.querySelector('.a-flux-plot').scrollIntoView({block:'center'})");
   await screenshot(page, "analytics-chart");
   await evaluate(page, "window.scrollTo(0,0)");
   record(`${mode}: measured chart widths, semantic theme tokens and nondefault account task pagination/refresh passed`);
