@@ -17,7 +17,9 @@ type NodeOrder struct {
 	Revision int64    `json:"revision"`
 }
 
-var nodeOrderID = regexp.MustCompile(`^agt_[a-f0-9]{16}$`)
+// The stored IDs can predate the current enrollment format. Both order APIs
+// validate their exact membership in the account's visible fleet before writing.
+var nodeOrderID = regexp.MustCompile(`^agt_[a-z0-9]+(?:_[a-z0-9]+)*$`)
 
 var ErrNodeOrderConflict = errors.New("node order revision changed")
 

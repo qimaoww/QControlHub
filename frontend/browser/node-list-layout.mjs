@@ -1,170 +1,275 @@
 import { assert, waitFor } from './assertions.mjs';
 
-function checkTextBounds(value, nextControl, expected) {
-  const bounds = value.getBoundingClientRect(), control = nextControl.getBoundingClientRect();
-  const range = document.createRange();
-  const text = document.createTreeWalker(value, NodeFilter.SHOW_TEXT);
-  while (text.nextNode()) {
-    range.selectNodeContents(text.currentNode);
-    const lines = [...range.getClientRects()].filter(line => line.width > 0);
-    assert.ok(lines.length, '地址片段未绘制');
-    for (const line of lines) {
-      assert.ok(line.left >= bounds.left - 1 && line.right <= bounds.right + 1 &&
-        line.top >= bounds.top - 1 && line.bottom <= bounds.bottom + 1, '地址片段被裁切：' + expected);
-      assert.ok(line.right <= control.left + 1, '地址与相邻按钮重叠：' + expected);
-    }
-  }
-  assert.ok(bounds.left >= -1 && control.right <= innerWidth + 1, '地址或复制按钮超出视口');
+const addressLine = (endpoint, family) => endpoint.querySelector(`[data-ip-family=${family}]`);
+const label = family => family === 'v4' ? 'IPv4' : 'IPv6';
+const box = element => element.getBoundingClientRect();
+
+function checkUIFont(element) {
+  const style = getComputedStyle(element);
+  assert.match(style.fontFamily, /^"?Analytics Sans"?, "?Inter"?,/);
+  assert.equal(style.fontVariantNumeric, 'tabular-nums');
 }
 
-function checkVisibleAddress(endpoint, expected) {
-  const value = endpoint.querySelector('.nm-ip-value');
-  const copy = endpoint.querySelector('.nm-copy');
-  assert.equal(value.textContent, expected, '地址与数据源不一致');
-  assert.ok(value.checkVisibility() && copy.checkVisibility(), '完整地址或复制按钮不可见');
-  checkTextBounds(value, copy, expected);
-  return copy;
+function checkEndpoint(endpoint, expected) {
+  const rows = Object.entries(expected);
+  assert.equal(endpoint.dataset.ipStack, rows.length === 2 ? 'dual' : rows[0]?.[0] || 'none');
+  assert.equal([...endpoint.querySelectorAll('[data-ip-family]')].map(row => row.dataset.ipFamily).join(), Object.keys(expected).join(),
+    '公网地址协议未按存在顺序展示');
+  assert.equal(endpoint.querySelectorAll('button').length, rows.length, '每个协议应只有一个可点击地址行');
+  assert.equal(endpoint.querySelectorAll('.nm-copy, svg').length, 0, '地址区残留复制图标');
+  if (!rows.length) assert.equal(endpoint.textContent, '暂无公网 IP');
+  checkUnframed(endpoint);
+  for (const [family, address] of rows) {
+    const line = addressLine(endpoint, family);
+    const name = line.querySelector('.nm-ip-label');
+    const value = line.querySelector('.nm-ip-value');
+    assert.equal(name.textContent, label(family));
+    assert.equal(box(name).width, 34, '协议标签列宽不一致');
+    assert.equal(value.textContent, address, '地址与数据源不一致');
+    assert.equal(line.title || line.dataset.aMotionTitle, `${address} · 点击复制`, '提示须保留完整地址和复制操作');
+    assert.ok(line instanceof HTMLButtonElement && line.checkVisibility() && line.getAttribute('aria-label').includes('点击复制'));
+    const style = getComputedStyle(value);
+    assert.equal(style.textOverflow, 'ellipsis', '长地址未设置省略号');
+    assert.equal(style.whiteSpace, 'nowrap', '公网地址必须单行显示');
+    assert.equal(style.fontSize, family === 'v4' ? '12.5px' : '12px');
+    assert.equal(style.fontWeight, family === 'v4' ? '600' : '500');
+    assert.ok(Math.abs(box(line).width - box(endpoint).width) <= 1 && box(value).right <= box(line).right + 1, '地址行未填满地址区或文字超出边界');
+    checkUIFont(name);
+    checkUIFont(value);
+    checkUnframed(name);
+    checkUnframed(line);
+  }
+  const v4 = addressLine(endpoint, 'v4'), v6 = addressLine(endpoint, 'v6');
+  if (v4 && v6) assert.equal(box(v6).top - box(v4).bottom, 4, '双栈地址未上下排列');
+  if (rows.length === 1) {
+    const { top, bottom } = box(addressLine(endpoint, rows[0][0]));
+    assert.ok(Math.abs(top - box(endpoint).top - (box(endpoint).bottom - bottom)) <= 1, '单栈地址未垂直居中');
+  }
 }
 
-function checkResponsiveColumns(rowFor, primary, secondary) {
-  const bounds = elements => [...elements].map(element => {
-    const { left, width } = element.getBoundingClientRect();
-    return { left, width };
-  });
-  const header = () => bounds(document.querySelectorAll('.nm-list thead th'));
-  const cells = row => bounds(row.querySelectorAll('.nm-ip, .nm-cpu .nm-track, .nm-mem .nm-track, .nm-disk .nm-track'));
-  function same(actual, expected, message) {
-    assert.equal(actual.length, expected.length, message);
-    actual.forEach(({ left, width }, i) => {
-      assert.ok(Math.abs(left - expected[i].left) <= 1 && Math.abs(width - expected[i].width) <= 1, message);
-    });
-  }
-  const switchFamily = (agent, family) => {
-    const initialHeader = header();
-    const others = [...document.querySelectorAll('.nm-row')].filter(row => row.dataset.refreshKey !== agent.id)
-      .map(row => [row.dataset.refreshKey, cells(row)]);
-    rowFor(agent.id).querySelector('.nm-ip [data-family=' + family + ']').click();
-    checkVisibleAddress(rowFor(agent.id).querySelector('.nm-ip .nm-endpoint'), agent.metrics[family === 'v4' ? 'public_ipv4' : 'public_ipv6']);
-    same(header(), initialHeader, '切换节点协议时表头移动');
-    for (const [id, before] of others) same(cells(rowFor(id)), before, '切换协议改变了其他节点的列宽或位置：' + id);
-    return cells(rowFor(agent.id));
+function checkUnframed(element) {
+  const style = getComputedStyle(element);
+  assert.equal(style.backgroundColor, 'rgba(0, 0, 0, 0)', '地址区残留背景块');
+  assert.equal(style.borderInlineStartWidth, '0px', '地址区残留外框');
+}
+
+async function checkToastLayout(count) {
+  const region = await waitFor(() => {
+    const container = document.querySelector('.a-toast-region:popover-open');
+    if (container?.children.length === count) return container;
+  }, '提示数量不正确');
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  await waitFor(() => [...region.children].every(card => !card.getAnimations().length), '提示动效未结束');
+  const compact = matchMedia('(max-width: 56rem)').matches;
+  const inset = compact ? 12 : 16;
+  const style = getComputedStyle(region);
+  const bounds = box(region);
+  assert.equal(style.position, 'fixed');
+  assert.equal(style.alignItems, 'flex-end');
+  assert.equal(style.right, `${inset}px`);
+  assert.equal(bounds.width, Math.min(compact ? 340 : 360, innerWidth - 2 * inset));
+  assert.ok(bounds.left >= 0 && bounds.right <= innerWidth);
+  assert.ok(bounds.top >= box(document.querySelector('.a-top')).bottom + inset, '提示盖住宿主顶栏');
+  const toolbar = box(document.querySelector('.a-probe-toolbar'));
+  assert.ok(bounds.top >= toolbar.bottom + inset, '提示盖住搜索工具栏');
+
+  const hit = element => {
+    const {left, top, width, height} = box(element);
+    return document.elementFromPoint(left + width / 2, top + height / 2);
   };
-  function expanded(actual, base) {
-    assert.equal(actual.length, 4, '节点行缺少地址或资源条');
-    assert.ok(actual[0].width > base[0].width, '切换到长 IPv6 后当前行地址列没有扩展：' + JSON.stringify({ base, actual }));
-    for (let i = 1; i < actual.length; i++) {
-      assert.ok(actual[i].width > 0 && actual[i].width < base[i].width, '当前行资源条未让出空间：' + JSON.stringify({ base, actual }));
+  assert.ok(bounds.right >= box(document.documentElement).right - inset && bounds.right <= innerWidth - inset);
+  for (const card of region.children) {
+    const rect = box(card);
+    assert.equal(rect.right, bounds.right, '提示未靠右对齐');
+    assert.ok(rect.left >= bounds.left && rect.bottom <= innerHeight, '提示越过容器或视口边界');
+    const close = card.querySelector('.a-toast-close');
+    assert.equal(hit(close)?.closest('button'), close, '关闭提示的按钮无法点击');
+    if (card.classList.contains('ok')) {
+      assert.ok(!hit(card.querySelector('.a-toast-message'))?.closest('.a-toast'), '成功提示拦住了下方操作');
     }
   }
-  const first = switchFamily(primary, 'v4'), second = switchFamily(secondary, 'v4');
-  const ipv4Text = rowFor(primary.id).querySelector('.nm-ip-value');
-  const wrapped = ipv4Text.offsetHeight > parseFloat(getComputedStyle(ipv4Text).lineHeight) * 1.5;
-  const firstIPv6 = switchFamily(primary, 'v6');
-  if (wrapped) same(firstIPv6, first, '最长 IPv4 占满本行空间后 IPv6 应在行内换行');
-  else expanded(firstIPv6, first);
-  expanded(switchFamily(secondary, 'v6'), second);
-  same(switchFamily(primary, 'v4'), first, '切回 IPv4 后第一行未恢复原位');
-  same(switchFamily(secondary, 'v4'), second, '切回 IPv4 后第二行未恢复原位');
+  const cards = [...region.children].map(box);
+  if (count === 2) {
+    assert.equal(cards[1].right, cards[0].right, '多条提示右边缘未对齐');
+    assert.equal(cards[1].top - cards[0].bottom, 8, '提示堆叠间距不正确');
+  } else {
+    assert.ok(cards[0].width < bounds.width, '短提示未随内容收缩');
+  }
+}
+
+function checkCardAlignment(cards) {
+  const parts = ['.nm-endpoint', '.nm-stage', 'qch-telemetry', '.nm-gauges', 'footer'];
+  const offsets = card => parts.map(part => box(card.querySelector(part)).top - box(card).top);
+  const first = offsets(cards[0]);
+  for (const card of cards) {
+    assert.equal(box(card.querySelector('.nm-endpoint')).height, 42, '地址区高度因协议状态而变化');
+    offsets(card).forEach((top, index) => {
+      assert.ok(Math.abs(top - first[index]) <= 1, '卡片区域未对齐：' + parts[index]);
+    });
+    const stage = card.querySelector('.nm-stage');
+    checkUnframed(stage);
+    const style = getComputedStyle(stage);
+    assert.equal(style.borderBlockStartWidth, '1px');
+    assert.equal(style.borderBlockEndWidth, '1px');
+    assert.equal(style.borderBlockStartColor, 'rgb(241, 245, 249)');
+    card.querySelectorAll('.nm-id strong, .nm-readings b, .nm-gauges b').forEach(checkUIFont);
+    const speed = getComputedStyle(card.querySelector('.nm-readings b'));
+    assert.equal(speed.fontSize, '15px');
+    assert.equal(speed.fontWeight, '600');
+  }
+}
+
+function checkListColumns(rows) {
+  const columns = ['.nm-ip','.nm-status','.nm-cpu','.nm-mem','.nm-disk','.nm-rx','.nm-tx'];
+  for (const row of rows) {
+    assert.ok(box(row.querySelector('.nm-ip')).width >= 290, '公网 IP 列不足 290px');
+    assert.equal(box(row).height, 54, '节点列表行高不一致');
+    for (const selector of columns) {
+      const cell = row.querySelector(selector);
+      if (!cell) continue;
+      const heading = box(document.querySelector('.nm-list thead ' + selector));
+      assert.ok(Math.abs(box(cell).left - heading.left) <= 1 && Math.abs(box(cell).width - heading.width) <= 1,
+        '节点列宽随地址变动或与表头错位：' + selector);
+    }
+  }
 }
 
 export async function testNodeListLayout({ testAPI }) {
-  const [online, offline] = testAPI.agents;
+  const [online, ipv4Only, offline] = testAPI.agents;
   const ipv4 = '198.123.234.123', ipv6 = '2001:4860:1234:5678:9abc:def0:1111:2222';
-  Object.assign(online, { status: 'online', metrics: { ...online.metrics, public_ipv4: ipv4, public_ipv6: ipv6, cpu_available: true, cpu_percent: 42 } });
+  Object.assign(online, { metrics: { ...online.metrics, public_ipv4: ipv4, public_ipv6: ipv6, cpu_available: true, cpu_percent: 42 } });
+  Object.assign(ipv4Only, { metrics: { public_ipv4: '9.9.9.9' } });
   Object.assign(offline, { status: 'offline', last_seen: '2025-01-01T00:00:00Z' });
   const singleStack = ['2400::1', '2001:4860:4860::8888', '2600:1234:5678:9abc:def0:1234:123.234.123.234'].map((value, index) => ({
     ...online, id: 'ipv6-' + index, name: 'IPv6 ' + index, metrics: { public_ipv6: value },
   }));
-  const secondary = { ...online, id: 'second-dual', name: '第二个双栈节点', metrics: { ...online.metrics, public_ipv4: '9.9.9.9', public_ipv6: singleStack.at(-1).metrics.public_ipv6 } };
+  const longIPv6 = singleStack.at(-1).metrics.public_ipv6;
+  const secondary = { ...online, id: 'second-dual', name: '第二个双栈节点', metrics: { ...online.metrics, public_ipv4: '1.1.1.1', public_ipv6: longIPv6 } };
   const dense = Array.from({length:16},(_,index)=>({...online,id:index<2 ? `ag_0${index+3}` : `dense-${String(index+1).padStart(2,'0')}`,
     name:index<2?'prod-tokyo-edge':index===2?'prod-tokyo-edge-very-long-unbroken-hostname-01':`dense-node-${index+1}`,
     region_code:'JP',metrics:{}}));
   testAPI.agents.push(...singleStack, secondary, ...dense);
+  const states = [[online.id, { v4: ipv4, v6: ipv6 }], [ipv4Only.id, { v4: ipv4Only.metrics.public_ipv4 }], [offline.id, {}],
+    ...singleStack.map(agent => [agent.id, { v6: agent.metrics.public_ipv6 }]),
+    [secondary.id, { v4: secondary.metrics.public_ipv4, v6: longIPv6 }]];
   location.hash = '#node-settings';
   const session = await (await fetch('/api/v1/auth/session')).json();
   (await import('../analytics/app.js')).startAnalytics({ app: document.querySelector('#app'), session });
   const list = await waitFor(() => document.querySelector('.a-view-control button:last-child:not(:disabled)'), '列表切换未就绪');
+  const cards = await waitFor(() => document.querySelector('.a-node-results .nm-grid'), '节点卡片未就绪');
   await document.fonts.ready;
-  for (const agent of singleStack) {
-    const card = await waitFor(() => document.querySelector('article[data-agent-id="' + agent.id + '"] .nm-endpoint'), '节点卡片未就绪');
-    checkVisibleAddress(card, agent.metrics.public_ipv6);
-  }
-  const cards = document.querySelector('.a-node-results .nm-grid');
-  const cardPages = document.querySelector('.a-nodes-page > .a-pagination');
-  assert.equal(cards.children.length,12,'节点卡片未按每页 12 项分页');
-  assert.ok(cardPages && !cardPages.hidden && cardPages.textContent.includes('共 24 条'),'24 个节点没有分页');
-  const duplicateCards=[...cards.querySelectorAll('.a-node-card')].filter(item=>item.querySelector('.nm-id strong')?.textContent==='prod-tokyo-edge');
-  assert.equal(duplicateCards.length,2,'重名节点未在同页展示');
-  assert.notEqual(duplicateCards[0].querySelector('.a-probe-id')?.textContent,duplicateCards[1].querySelector('.a-probe-id')?.textContent,'重名节点身份未区分');
-  cardPages.querySelectorAll('button')[1].click();
-  assert.equal(document.querySelector('.a-node-results .nm-grid').children.length,12,'节点第二页数量错误');
-  cardPages.querySelectorAll('button')[0].click();
-  list.click();
-  const rowFor = id => document.querySelector('.nm-row[data-refresh-key="' + CSS.escape(id) + '"]');
-  const row = await waitFor(() => rowFor(online.id), '节点列表未显示');
-  if (innerWidth >= 1280) {
-    for (const agent of dense.slice(0, 2)) {
-      const identity = rowFor(agent.id).querySelector('.nm-identity');
-      for (const item of identity.querySelectorAll('.a-probe-label strong, .a-probe-id')) {
-        assert.ok(item.scrollWidth <= item.clientWidth + 1, `节点身份被裁切：${item.textContent}（${item.clientWidth}/${item.scrollWidth}px）`);
-      }
-    }
-  }
-  assert.ok(!row.textContent.includes('主实例'), '节点列表重复展示默认实例身份');
-  assert.equal(rowFor(offline.id).querySelectorAll('.nm-track').length, 0, '离线节点仍有空进度条');
-  assert.match(rowFor(offline.id).textContent, /最近在线/);
-  const compact = matchMedia('(max-width:1024px)').matches;
-  assert.equal(row.querySelector('.nm-ip').checkVisibility(), !compact, '折叠行地址列未沿用节点列表布局');
-  if (compact) {
-    assert.match(row.querySelector('.nm-phone-meta').textContent, /双栈/);
-    assert.ok(row.querySelector('.nm-cpu b').checkVisibility(), '手机列表没有显示 CPU');
-  }
-  const detailsFor = id => document.getElementById('overview-' + id);
-  async function expand(id) {
-    if (!detailsFor(id)) rowFor(id).querySelector('.a-node-expand').click();
-    return waitFor(() => detailsFor(id), '节点详情未展开：' + id);
-  }
-  const endpoint = id => compact ? detailsFor(id).querySelector('.nm-mobile-ip .nm-endpoint') : rowFor(id).querySelector('.nm-ip .nm-endpoint');
-  const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  const cardFor = id => cards.querySelector(`article[data-agent-id="${CSS.escape(id)}"]`);
+  const cardEndpoint = id => cardFor(id).querySelector('.nm-endpoint');
+  for (const [id, expected] of states) checkEndpoint(cardEndpoint(id), expected);
+  checkCardAlignment(states.map(([id]) => cardFor(id)));
+  const longEndpoint = cardEndpoint(secondary.id);
+  const longText = addressLine(longEndpoint, 'v6').querySelector('.nm-ip-value');
+  longEndpoint.style.maxInlineSize = '180px';
+  assert.ok(longText.scrollWidth > longText.clientWidth, '窄地址区的长 IPv6 用例未验证实际截断');
+  longEndpoint.style.removeProperty('max-inline-size');
+  const tracks = getComputedStyle(cards).gridTemplateColumns.split(' ');
+  assert.equal(tracks.length, innerWidth >= 1760 ? 4 : innerWidth >= 1280 ? 3 : innerWidth >= 640 ? 2 : 1, '节点卡片列数不正确');
+  assert.ok(document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1, '节点卡片横向溢出');
+
+  const copyDescriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   let copied;
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { copied = value; } } });
+  async function checkCopy(control, value) {
+    copied = undefined;
+    control.click();
+    await waitFor(() => copied === value, '复制结果与对应协议不一致');
+  }
+  function checkMask(endpoint) {
+    const toggle = () => document.querySelector('.nm-ip-visibility');
+    toggle().click();
+    checkEndpoint(endpoint(), { v4: '198.123.*.*', v6: '2001:4860::****' });
+    assert.ok(![ipv4, ipv6].some(address => endpoint().outerHTML.includes(address)), '隐藏 IP 后仍可从地址元素读取原值');
+    toggle().click();
+    checkEndpoint(endpoint(), { v4: ipv4, v6: ipv6 });
+  }
   try {
-    for (const agent of singleStack) {
-      if (compact) await expand(agent.id);
-      const entry = endpoint(agent.id);
-      assert.equal(entry.dataset.ipStack, 'v6');
-      checkVisibleAddress(entry, agent.metrics.public_ipv6).click();
-      await waitFor(() => copied === agent.metrics.public_ipv6, '单栈地址复制不完整');
+    for (const [family, address] of Object.entries(states[0][1]))
+      await checkCopy(addressLine(cardEndpoint(online.id), family).querySelector('.nm-ip-value'), address);
+    await checkToastLayout(1);
+    testAPI.failNodeOrder = true;
+    try {
+      cardFor(online.id).querySelector('[data-node-drag]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      await checkToastLayout(2);
+    } finally {
+      testAPI.failNodeOrder = false;
+      document.querySelectorAll('.a-toast-close').forEach(control => control.click());
     }
-    if (compact) await expand(online.id);
-    for (const [family, expected] of [['v4',ipv4], ['v6',ipv6]]) {
-      const selector = endpoint(online.id).querySelector('[data-family=' + family + ']');
-      assert.ok(selector.checkVisibility(), '节点地址无法切换协议族');
-      assert.equal(selector.textContent, family === 'v4' ? 'IPv4' : 'IPv6');
-      selector.click();
-      const copy = checkVisibleAddress(endpoint(online.id), expected);
-      if (compact) {
-        const control = copy.getBoundingClientRect();
-        assert.ok(control.width >= 44 && control.height >= 44, '复制按钮触摸区域过小');
+    checkMask(() => cardEndpoint(online.id));
+
+    const cardPages = document.querySelector('.a-nodes-page > .a-pagination');
+    assert.equal(cards.children.length,12,'节点卡片未按每页 12 项分页');
+    assert.ok(cardPages && !cardPages.hidden && cardPages.textContent.includes('共 24 条'),'24 个节点没有分页');
+    const duplicateCards=[...cards.querySelectorAll('.a-node-card')].filter(item=>item.querySelector('.nm-id strong')?.textContent==='prod-tokyo-edge');
+    assert.equal(duplicateCards.length,2,'重名节点未在同页展示');
+    assert.notEqual(duplicateCards[0].querySelector('.a-probe-id')?.textContent,duplicateCards[1].querySelector('.a-probe-id')?.textContent,'重名节点身份未区分');
+    cardPages.querySelectorAll('button')[1].click();
+    assert.equal(cards.children.length,12,'节点第二页数量错误');
+    cardPages.querySelectorAll('button')[0].click();
+    list.click();
+    const rowFor = id => document.querySelector('.nm-row[data-refresh-key="' + CSS.escape(id) + '"]');
+    const row = await waitFor(() => rowFor(online.id), '节点列表未显示');
+    await document.fonts.ready;
+    if (innerWidth >= 1280) {
+      for (const agent of dense.slice(0, 2)) {
+        const identity = rowFor(agent.id).querySelector('.nm-identity');
+        for (const item of identity.querySelectorAll('.a-probe-label strong, .a-probe-id')) {
+          assert.ok(item.scrollWidth <= item.clientWidth + 1, `节点身份被裁切：${item.textContent}（${item.clientWidth}/${item.scrollWidth}px）`);
+        }
       }
-      copy.click();
-      await waitFor(() => copied === expected, '复制结果与所选地址不一致');
+    }
+    assert.ok(!row.textContent.includes('主实例'), '节点列表重复展示默认实例身份');
+    assert.equal(rowFor(offline.id).querySelectorAll('.nm-track').length, 0, '离线节点仍有空进度条');
+    assert.match(rowFor(offline.id).textContent, /最近在线/);
+    const compact = matchMedia('(max-width:1024px)').matches;
+    assert.equal(row.querySelector('.nm-ip').checkVisibility(), !compact, '折叠行地址列未沿用节点列表布局');
+    if (compact) {
+      assert.match(row.querySelector('.nm-phone-meta').textContent, /双栈/);
+      assert.ok(row.querySelector('.nm-cpu b').checkVisibility(), '手机列表没有显示 CPU');
+    }
+    const detailsFor = id => document.getElementById('overview-' + id);
+    const endpoint = id => compact ? detailsFor(id).querySelector('.nm-mobile-ip .nm-endpoint') : rowFor(id).querySelector('.nm-ip .nm-endpoint');
+    for (const [id, expected] of states) {
+      if (compact && !detailsFor(id)) {
+        rowFor(id).querySelector('.a-node-expand').click();
+        await waitFor(() => detailsFor(id), '节点详情未展开：' + id);
+      }
+      checkEndpoint(endpoint(id), expected);
+      for (const [family, address] of Object.entries(expected)) {
+        const line = addressLine(endpoint(id), family);
+        if (compact) {
+          assert.ok(box(line).width >= 44 && box(line).height >= 24, '移动端地址行点击区域过小');
+        }
+        await checkCopy(line, address);
+        assert.equal(Boolean(detailsFor(id)), compact, '复制地址改变了列表展开状态');
+      }
+      if (id === online.id) checkMask(() => endpoint(id));
     }
     if (compact) {
-      rowFor(online.id).querySelector('.a-node-expand').click();
-      await waitFor(() => !detailsFor(online.id), '节点详情未收起');
+      rowFor(secondary.id).querySelector('.a-node-expand').click();
+      await waitFor(() => !detailsFor(secondary.id), '节点详情未收起');
+    } else {
+      checkListColumns(states.map(([id]) => rowFor(id)));
+      assert.equal(row.querySelector('.nm-status').textContent, '在线', '在线状态列未对齐节点');
+      assert.equal(rowFor(offline.id).querySelector('.nm-status').textContent, '离线', '离线节点未区分');
+      assert.equal(box(row.querySelector('.a-probe-flag')).width, 22);
+      assert.equal(getComputedStyle(row.querySelector('.nm-status .nm-state')).fontStyle, 'normal');
+      assert.ok(box(row.querySelector('.nm-track')).width <= row.querySelector('.nm-cpu').clientWidth);
+      row.querySelectorAll('.nm-id strong, .nm-cpu b, .nm-rx strong, .nm-tx strong').forEach(checkUIFont);
+      for (const element of [row.querySelector('.nm-id strong'), row.querySelector('.nm-cpu b')]) {
+        const style = getComputedStyle(element);
+        const primaryFont = style.fontFamily.split(',')[0];
+        assert.ok(document.fonts.check(`${style.fontWeight} ${style.fontSize} ${primaryFont}`, element.textContent), '节点列表主字体未加载');
+      }
     }
+    const scroller = row.closest('.a-table-scroll');
+    assert.ok(scroller.scrollWidth <= scroller.clientWidth + 1, '节点列表内出现横向滚动');
+    assert.ok(document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1, '节点列表横向溢出');
   } finally {
-    if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard); else delete navigator.clipboard;
+    if (copyDescriptor) Object.defineProperty(navigator, 'clipboard', copyDescriptor); else delete navigator.clipboard;
   }
-  if (matchMedia('(min-width:56.01rem)').matches) {
-    assert.equal(row.querySelector('.nm-status').textContent, '在线', '在线状态列未对齐节点');
-    assert.equal(rowFor(offline.id).querySelector('.nm-status').textContent, '离线', '离线节点未区分');
-    assert.equal(row.querySelector('.a-probe-flag').getBoundingClientRect().width, 22);
-    assert.equal(getComputedStyle(row.querySelector('.nm-status .nm-state')).fontStyle, 'normal');
-    assert.ok(row.querySelector('.nm-track').getBoundingClientRect().width <= row.querySelector('.nm-cpu').clientWidth);
-    assert.ok([row.querySelector('.nm-id strong'),row.querySelector('.nm-cpu b')].every(el=>{ const style=getComputedStyle(el); return document.fonts.check(style.fontSize+' '+style.fontFamily); }));
-  }
-  if (!compact) checkResponsiveColumns(rowFor, online, secondary);
-  assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, '地址使页面横向溢出');
 }

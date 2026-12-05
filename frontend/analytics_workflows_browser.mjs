@@ -82,17 +82,29 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
     assert.ok(await evaluate(page, `(() => {
       const target=document.querySelector(${JSON.stringify(row)});
       return target.querySelector('.a-probe-flag').getAttribute('aria-label')==='日本' &&
-        target.querySelector('[data-ip-stack=dual]')?.querySelectorAll('[data-family]').length===2;
+        (${visibleEndpoint})?.querySelectorAll('[data-ip-family]').length===2;
     })()`), 'both address families and the resolved region belong to the API node');
-    for (const [family, value] of [['v4',agent.metrics.public_ipv4],['v6',agent.metrics.public_ipv6]]) {
-      await evaluate(page, `(${visibleEndpoint}).querySelector('[data-family=${family}]').click()`);
-      assert.equal(await evaluate(page, `(${visibleEndpoint}).querySelector('[data-ip-family=${family}] [dir]').textContent`),value);
+    for (const [family, value, key] of [['v4',agent.metrics.public_ipv4],['v6',agent.metrics.public_ipv6,'Enter'],['v4',agent.metrics.public_ipv4,'Space']]) {
+      const control = `(${visibleEndpoint}).querySelector('button[data-ip-family=${family}]')`;
+      assert.equal(await evaluate(page, `${control}.querySelector('.nm-ip-value').textContent`),value);
+      assert.ok(await evaluate(page, `${control}.getAttribute('aria-label').includes('点击复制') && !(${visibleEndpoint}).querySelector('svg, .nm-copy')`));
       assert.ok(await evaluate(page, "document.documentElement.scrollWidth<=innerWidth+1"));
-      await evaluate(page, `window.__ipCopyControl=(${visibleEndpoint}).querySelector('[data-ip-family=${family}] button');window.__ipCopyControl.click()`);
-      await wait(page,`(${visibleEndpoint}).querySelector('.nm-copy[data-copied]') && document.querySelector('.a-toast-region').textContent.includes('已复制')`);
+      await evaluate(page, "document.querySelectorAll('.a-toast [aria-label=关闭通知]').forEach(button=>button.click())");
+      if (key) {
+        await evaluate(page, `${control}.focus()`);
+        const params = {key:key === 'Space' ? ' ' : key, code:key, windowsVirtualKeyCode:key === 'Space' ? 32 : 13};
+        const text = key === 'Space' ? ' ' : '\r';
+        await call('Input.dispatchKeyEvent',{...params,type:'keyDown',text,unmodifiedText:text},page);
+        await call('Input.dispatchKeyEvent',{...params,type:'keyUp'},page);
+        assert.ok(await evaluate(page, `document.activeElement===${control}`), 'native address control retains keyboard focus');
+      } else {
+        const point = await evaluate(page, `(() => {const value=${control}.querySelector('.nm-ip-value');value.scrollIntoView({block:'center'});const r=value.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+        await call('Input.dispatchMouseEvent',{...point,type:'mousePressed',button:'left',clickCount:1},page);
+        await call('Input.dispatchMouseEvent',{...point,type:'mouseReleased',button:'left',clickCount:1},page);
+      }
+      await wait(page,`document.querySelector('.a-toast-region').textContent.includes('${family === 'v4' ? 'IPv4' : 'IPv6'} 已复制')`);
       const clipboard = await call('Runtime.evaluate', {expression:'navigator.clipboard.readText()',awaitPromise:true,returnByValue:true,userGesture:true},page);
-      assert.equal(clipboard.result.value,value,`${mode}: ${family} copy writes the exact API address to the real clipboard`);
-      assert.ok(await evaluate(page,"window.__ipCopyControl.getAttribute('aria-label').includes('复制') && !window.__ipCopyControl.textContent.includes('√') && !!window.__ipCopyControl.querySelector('svg')"));
+      assert.equal(clipboard.result.value,value,`${mode}: ${key || 'click'} writes the exact ${family} address to the real clipboard`);
     }
   };
   const captureAddresses = async label => {
@@ -145,7 +157,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await wait(page,"!!document.querySelector('.nm-list') && !document.querySelector('[aria-busy=true]')");
   await checkAddresses();
   await captureAddresses('analytics-dual-stack-list');
-  record(`${mode}: dual-stack cards/list retain both API addresses, switch address families, retain complete IPv6 and write exact IPv4/IPv6 to the real clipboard`);
+  record(`${mode}: dual-stack cards/list retain both API addresses and copy the exact IP by clicking the row or pressing Enter or Space`);
   await evaluate(page, `(() => { const image=document.querySelector('.a-probe-flag[data-region-code="JP"] img'); if(image) image.dispatchEvent(new Event('error')); })()`);
   assert.equal(await evaluate(page,"document.querySelector('.a-probe-flag[data-region-code=JP]').textContent"),'JP','flag failure keeps a readable region fallback');
   assert.ok(await evaluate(page,"!document.querySelector('.a-main input[type=checkbox], .a-probe-summary, .a-main h1')"));await screenshot(page,'analytics-probe-list');

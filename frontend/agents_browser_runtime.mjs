@@ -28,7 +28,7 @@ try {
   if (mode.startsWith('session-errors')) {
     const { testSessionErrors } = await import('./browser/session-errors.mjs');
     await testSessionErrors(new URLSearchParams(location.search).get('preview') || '');
-  } else if (mode === 'node-list-layout') {
+  } else if (mode.startsWith('node-list-layout')) {
     const { testNodeListLayout } = await import('./browser/node-list-layout.mjs');
     await testNodeListLayout(scenario);
   } else if (mode.startsWith('node-address')) {

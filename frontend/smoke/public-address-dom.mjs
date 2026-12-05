@@ -2,19 +2,24 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { clientAccessExport } from "../modules/client-access-model.js";
 export async function run() {
-// The selected protocol owns both the visible text and its copy action.
-// The browser list-layout test measures the visible IPv6 text at narrow widths.
+// Each address row is the copy control. The browser suite exercises every
+// stack in both views, including masking and keyboard activation.
 {
   const css = readFileSync(new URL("../analytics/theme.css", import.meta.url), "utf8");
   const nodes = readFileSync(new URL("../analytics/nodes.js", import.meta.url), "utf8");
-  assert.match(nodes, /node\('span',\{'data-family':item.cls,'data-selected':''\},item.label\)/);
-  assert.match(nodes, /button\(item.label,[\s\S]*?selectedFamily\.set\(agent.id, item.cls\)/);
+  assert.match(nodes, /for \(const row of rows\) \{/);
+  assert.match(nodes, /'data-ip-family':row.cls,'data-refresh-key':row.cls/);
+  assert.match(nodes, /node\('button',\{type:'button',className:'nm-endpoint-value'/);
+  assert.match(nodes, /title:`\$\{visible\} · 点击复制`/);
+  assert.doesNotMatch(nodes, /selectedFamily|className:'nm-family'|nm-copy/);
   assert.match(nodes, /copyText\(row.value,ctx.current\)/);
-  assert.match(css, /\.nm-family :is\(span,\.a-button\) \{[^}]*font:[^}]*var\(--font-ui\)/);
-  assert.match(css, /\.nm-endpoint-value \.nm-ip-value \{[^}]*font:[^}]*var\(--font-ui\)/);
-  assert.match(css, /\.nm-mobile-ip \.nm-ip-value \{[^}]*overflow-wrap:anywhere/);
-  assert.match(css, /\.nm-endpoint-value \.nm-copy \{[^}]*flex:0 0 24px/);
-  assert.match(css, /\.nm-mobile-ip \.nm-copy \{[^}]*min-height:44px/);
+  assert.match(css, /--mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", "PingFang SC", "Microsoft YaHei", sans-serif;/);
+  assert.doesNotMatch(css, /(?:,|\s)monospace\s*[);}]/);
+  assert.match(css, /\.nm-endpoint \{[^}]*flex-direction:column[^}]*gap:4px[^}]*min-height:42px/);
+  assert.match(css, /\.nm-ip-label \{[^}]*34px[^}]*#64748b[^}]*11\.5px[^}]*var\(--font-ui\)/);
+  assert.match(css, /\.nm-ip-value \{[^}]*text-overflow:ellipsis[^}]*white-space:nowrap[^}]*#0f172a[^}]*12\.5px[^}]*var\(--font-ui\)/);
+  assert.match(css, /\[data-ip-family=v6\] \.nm-ip-value \{[^}]*#334155[^}]*12px/);
+  assert.doesNotMatch(css, /\.nm-copy\b/);
 }
 
 // Native exports consume server-produced URIs. IPv6 brackets, hostname/IPv4

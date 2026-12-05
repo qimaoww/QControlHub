@@ -37,19 +37,12 @@ function updateReadings(card,p,cores) {
   const hasCores=Number.isInteger(cores) && cores>0;
   const memory=cardCapacity(p.memoryUsed,p.memoryTotal);
   const disk=cardCapacity(p.diskUsed,p.diskTotal);
-  const noResources=!hasCores && !memory && !disk &&
-    ![p.cpu,p.mem,p.disk].some(Number.isFinite);
-  const noNetwork=!Number.isFinite(p.rx) && !Number.isFinite(p.tx);
   const fields={
     rx:rate(p.rx),tx:rate(p.tx),cpu:percent(p.cpu),mem:percent(p.mem),disk:percent(p.disk),
     cores:hasCores ? cores+' 核' : '核数未上报',
     memory:memory ?? (p.archived?'容量未记录':'容量未上报'),
     capacity:disk ?? (p.archived?'容量未记录':'容量未上报'),
   };
-  if(noResources){
-    fields.cores='暂无资源数据';
-    fields.memory=fields.capacity='';
-  }
   for(const el of card.querySelectorAll('[data-reading]')){
     const value=fields[el.dataset.reading];
     if(el.textContent!==value)el.textContent=value;
@@ -58,14 +51,6 @@ function updateReadings(card,p,cores) {
   for(const el of card.querySelectorAll('[data-gauge] rect')){
     const v=p[el.closest('[data-gauge]').dataset.gauge];
     setLevel(el,v);
-  }
-  card.toggleAttribute('data-no-resources',noResources);
-  card.toggleAttribute('data-no-network',noNetwork);
-  const emptyReading=card.querySelector('.nm-no-samples');
-  if(emptyReading){
-    const message=noResources && noNetwork?'暂无采样':noResources?'暂无资源数据':noNetwork?'暂无实时速率':'';
-    emptyReading.textContent=message;
-    emptyReading.hidden=!message;
   }
 }
 export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,toggle,expanded,openHistory,peers=()=>[]}){
@@ -92,13 +77,11 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
     const article=node('article',{className:'a-node-card','data-agent-id':a.id},
       node('header',{},identity(a,''),state(a),dragControl(a)),
       addresses(a),
-      node('div',{className:'nm-stage'},node('div',{className:'nm-readings'},reading('rx','↓ 接收'),reading('tx','↑ 发送'),
+      node('div',{className:'nm-stage'},node('div',{className:'nm-readings'},reading('rx','接收'),reading('tx','发送'),
         node('div',{},muted('累计收发'),node('b',{'data-no-value':total==='—'},total))),
         plot(a.id,'net','card')),
       node('div',{className:'nm-gauges'},gauge('CPU','cpu','cores'),gauge('内存','mem','memory'),gauge('磁盘','disk','capacity')),
       node('footer',{},node('span',{className:'nm-seen'+(a.status==='online'?' online':''),title:date(a.last_seen)},[seen,a.can_manage===false?'共享实例':arch].filter(Boolean).join(' · ')),tools(a)));
-    const emptyReading=muted(''); emptyReading.classList.add('nm-no-samples'); emptyReading.hidden=true;
-    article.querySelector('footer').insertBefore(emptyReading,article.querySelector('footer').lastElementChild);
     updateReadings(article,p,m.cpu_cores);
     return article;
   }
@@ -112,7 +95,7 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
     const throughput=(label,value)=>node('div',{},muted(label),node('strong',{},rate(value)),
       Number.isFinite(value) && node('small',{},'MiB/s'));
     return node('section',{className:'a-list-detail nm-overview',id:'overview-'+a.id,'aria-label':a.name+' 运行概况'},
-      node('header',{},node('h3',{},'运行概况'),tools(a)),node('div',{className:'nm-mobile-ip'},addresses(a,{wrap:true})),
+      node('header',{},node('h3',{},'运行概况'),tools(a)),node('div',{className:'nm-mobile-ip'},addresses(a)),
       node('div',{className:'nm-panels'},
         node('section',{className:'nm-plot-card'},node('div',{className:'nm-chart-header'},node('h4',{},'网络吞吐'),
           node('span',{className:'nm-live'+(online && hasSamples?' on':'')},!online?'离线':hasSamples?'实时':'暂无采样')),
@@ -128,7 +111,7 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
             split(m.network_rx_bytes,m.network_tx_bytes),muted('磁盘 '+percent(p.disk)+' · '+unitsPair(p.diskUsed,p.diskTotal))))),
       node('div',{className:'nm-mobile-actions'},tools(a)));
   }
-  const columns=[['grip',''],['identity','节点'],['status','状态'],['ip','公网地址'],['cpu','CPU'],['mem','内存'],['disk','磁盘'],['rx','接收 MiB/s'],['tx','发送 MiB/s'],['commands','操作']];
+  const columns=[['grip',''],['identity','节点'],['ip','公网 IP'],['status','状态'],['cpu','CPU'],['mem','内存'],['disk','磁盘'],['rx','接收 MiB/s'],['tx','发送 MiB/s'],['commands','操作']];
   const cell=(key,content,attrs={})=>node('td',{className:'nm-'+key,...attrs},content);
   function table(shown,loading=false){
     const rows=loading?Array.from({length:5},()=>node('tr',{},columns.map(([key])=>cell(key,node('i',{className:'nm-skeleton'}))))):shown.flatMap(a=>{
@@ -140,7 +123,7 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
         if(e.target===e.currentTarget && ['Enter',' '].includes(e.key)){e.preventDefault();toggle(a);}
       },tabindex:'0','aria-expanded':String(open),'aria-controls':'overview-'+a.id},cell('grip',dragControl(a)),
       cell('identity',node('div',{},identity(a,a.can_manage===false?'共享实例':''),node('div',{className:'nm-phone-meta'},state(a),muted(net)))),
-      cell('status',state(a)),cell('ip',address),
+      cell('ip',address),cell('status',state(a)),
       on?[meter('cpu',p.cpu),meter('mem',p.mem),meter('disk',p.disk),cell('rx',rate(p.rx)),cell('tx',rate(p.tx))]:
         [cell('lastseen','最近在线 · '+relative(a),{colspan:3,title:date(a.last_seen)}),cell('norate','暂无实时速率',{colspan:2})],
       cell('commands',node('div',{},tools(a,true),toggleButton))),

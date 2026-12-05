@@ -163,69 +163,38 @@ export async function nodesPage(context) {
       catch (error) { if (ctx.current() && error.name !== 'AbortError') ctx.announce(`国家／地区已保存，节点刷新失败。\n${error.message}`, 'error'); }
     });
   }
-  let hideAddresses = false, copiedAddress = '', copyTimer;
+  let hideAddresses = false;
   const pendingCopies = new Set();
-  ctx.signal.addEventListener('abort',()=>clearTimeout(copyTimer),{once:true});
 
-  const selectedFamily = new Map();
-  function addresses(agent, {wrap = false} = {}) {
+  function addresses(agent) {
     const rows = addressRows(agent).filter(row => row.ok);
-    const row = rows.find(item => item.cls === selectedFamily.get(agent.id)) || rows[0];
     const note = manualConnectionAddressNote(agent.labels);
-    const bar = node('div', {className:'nm-endpoint', 'aria-label':'公网地址',
-      'data-ip-stack':rows.length === 2 ? 'dual' : row?.cls || 'none',
+    const bar = node('div', {className:'nm-endpoint', role:'group', 'aria-label':'公网 IP',
+      'data-ip-stack':rows.length === 2 ? 'dual' : rows[0]?.cls || 'none',
       title: note ? (hideAddresses ? '手动连接地址已隐藏' : note) : undefined,
       onclick:event => event.stopPropagation(), onpointerdown:event => event.stopPropagation()});
-    if (!row) {
-      bar.append(muted('暂无公网 IP'));
-      return bar;
-    }
-    const ipv6 = row.cls === 'v6';
-    const visible = !hideAddresses ? row.value : ipv6
-      ? row.value.split(':').slice(0,2).join(':').replace(/:+$/,'')+'::****'
-      : row.value.split('.').slice(0,2).join('.')+'.*.*';
-    const key = JSON.stringify([agent.id,row.cls,row.value]);
-    const copied = copiedAddress === key;
-    const family = node('div',{className:'nm-family',role:'group','aria-label':'地址协议'},rows.map(item => {
-      const active = item === row;
-      if (rows.length === 1) return node('span',{'data-family':item.cls,'data-selected':''},item.label);
-      return button(item.label, event => {
+    if (!rows.length) bar.append(muted('暂无公网 IP'));
+    for (const row of rows) {
+      const visible = !hideAddresses ? row.value : row.cls === 'v6'
+        ? row.value.split(':').slice(0,2).join(':').replace(/:+$/,'')+'::****'
+        : row.value.split('.').slice(0,2).join('.')+'.*.*';
+      const key = JSON.stringify([agent.id,row.cls,row.value]);
+      const copy = async event => {
         event.stopPropagation();
-        if (active) return;
-        selectedFamily.set(agent.id, item.cls);
-        renderSignature = undefined; draw(true);
-      },{'data-family':item.cls,'aria-pressed':String(active),'data-selected':active ? '' : undefined});
-    }));
-    const value = node('span',{className:'nm-ip-value',dir:'ltr','data-overflow-title':visible,title:visible});
-    if (ipv6 && !hideAddresses) {
-      // The inline flex layout needs one text run that can wrap between complete groups.
-      const text = wrap ? value : node('span');
-      for (const group of visible.match(/[^:.]+[:.]*|:+/g)) {
-        if (text.hasChildNodes()) text.append(node('wbr'));
-        text.append(group);
-      }
-      if (!wrap) value.append(text);
-    } else {
-      value.append(node('span',{className:'nm-ip-prefix','data-overflow-text':''},visible));
+        if (dragging.active() || pendingCopies.has(key) || (event.detail && window.getSelection()?.toString().trim())) return;
+        pendingCopies.add(key);
+        try {
+          await copyText(row.value,ctx.current);
+          if (ctx.current()) ctx.announce(row.label+' 已复制');
+        } catch {
+          if (ctx.current()) ctx.announce('复制失败，请重试。','error');
+        } finally { pendingCopies.delete(key); }
+      };
+      bar.append(node('button',{type:'button',className:'nm-endpoint-value','data-ip-family':row.cls,'data-refresh-key':row.cls,
+        title:`${visible} · 点击复制`, 'aria-label':`${row.label} ${visible}，点击复制`, onclick:copy},
+        node('span',{className:'nm-ip-label'},row.label),
+        node('span',{className:'nm-ip-value',dir:'ltr'},visible)));
     }
-    const copy = async event => {
-      event.stopPropagation();
-      if (dragging.active() || window.getSelection()?.toString().trim() || pendingCopies.has(key)) return;
-      pendingCopies.add(key);
-      try {
-        await copyText(row.value,ctx.current);
-        if (!ctx.current()) return;
-        copiedAddress=key; renderSignature=undefined; draw(true);
-        ctx.announce(row.label+' 已复制'); clearTimeout(copyTimer);
-        copyTimer=setTimeout(()=>{copiedAddress='';renderSignature=undefined;if(ctx.current())draw(true);},1500);
-      } catch {
-        if (ctx.current()) ctx.announce('复制失败，请重试。','error');
-      } finally { pendingCopies.delete(key); }
-    };
-    const line = node('div',{className:'nm-endpoint-value','data-ip-family':row.cls,onclick:copy},
-      value, button('',undefined,{glyph:copied?'check':'copy',className:'nm-copy',
-        'data-copied':copied || undefined,'aria-label':'复制 '+agent.name+' 的 '+row.label,title:'复制 '+row.label}));
-    bar.append(family,line);
     return bar;
   }
 
@@ -246,7 +215,7 @@ export async function nodesPage(context) {
     }
     catch (error) {
       if (error.status === 403 && ctx.current() && sequence === loadSequence) {
-        agents = []; selectedFamily.clear(); history.observe([]); draw(true);
+        agents = []; history.observe([]); draw(true);
         dialogUpdates.forEach(update => update());
       }
       throw error;
@@ -255,9 +224,8 @@ export async function nodesPage(context) {
     const existing = new Map(agents.map(agent => [agent.id, agent]));
     loaded = true;
     agents = received.map(agent => { const current = existing.get(agent.id); if (!current) return agent; for (const name of Object.keys(current)) if (!(name in agent)) delete current[name]; return Object.assign(current, agent); });
-    for (const id of selectedFamily.keys()) if (!agents.some(agent => agent.id === id)) selectedFamily.delete(id);
     history.observe(agents);
-    refreshState.textContent = ''; refreshState.hidden = true;
+    if (!refreshState.hidden) { refreshState.textContent = ''; refreshState.hidden = true; }
     draw(true);
     dialogUpdates.forEach(update => update());
   }
@@ -298,11 +266,16 @@ export async function nodesPage(context) {
       const {phoneNodeList,...rest}=window.history.state || {};
       window.history.replaceState(rest,'');
     }
-    pageSize.element.hidden = view !== 'list';
-    pages.hidden = currentPaging.last <= 1;
-    pageCount.textContent = currentPaging.summary();
-    previousPage.disabled = currentPaging.page <= 1; nextPage.disabled = currentPaging.page >= currentPaging.last;
-    cardToggle.setAttribute('aria-pressed',String(view==='cards'));listToggle.setAttribute('aria-pressed',String(view==='list'));
+    pageSize.element.toggleAttribute('hidden', view !== 'list');
+    pages.toggleAttribute('hidden', currentPaging.last <= 1);
+    const pageSummary = currentPaging.summary();
+    if (pageCount.textContent !== pageSummary) pageCount.textContent = pageSummary;
+    previousPage.toggleAttribute('disabled', currentPaging.page <= 1);
+    nextPage.toggleAttribute('disabled', currentPaging.page >= currentPaging.last);
+    if (cardToggle.getAttribute('aria-pressed') !== String(view === 'cards')) {
+      cardToggle.setAttribute('aria-pressed', String(view === 'cards'));
+      listToggle.setAttribute('aria-pressed', String(view === 'list'));
+    }
     // Only retain the current projection, within this page/account lifetime.
     // Include permissions and formatted time (including relative
     // age), so unchanged payloads never suppress a visible state transition.
@@ -699,8 +672,7 @@ export async function nodesPage(context) {
     box.setAttribute('aria-label','节点设置');
     function updateHeading(){
       patch(headerName,node('span',{className:'ns-heading'},nodeName(ctx,agent),status(agent.status)));
-      const endpoints=addressRows(agent).filter(row=>row.ok);
-      const endpoint=endpoints.find(row=>row.cls===selectedFamily.get(agent.id)) || endpoints[0];
+      const endpoint=addressRows(agent).find(row=>row.ok);
       const value=[agent.arch || agent.reported_arch || agent.platform_arch,endpoint ? hideAddresses?'公网地址已隐藏':endpoint.value : agent.id].filter(Boolean).join(' · ');
       if(metadata.textContent!==value)metadata.textContent=value;
     }
