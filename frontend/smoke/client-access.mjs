@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { clientAccessExport } from "../modules/client-access-model.js";
 
-import { clientAccessAddressChoices, clientAccessBatchExport, clientAccessRecordKey, filterClientAccessEntries, groupClientAccessEntries, normalizeClientAccessFilters } from "../modules/client-access-model.js";
+import { clientAccessAddressChoices, clientAccessBatchExport, clientAccessRecordKey, sharedClientAccessEntries, filterClientAccessEntries, groupClientAccessEntries, normalizeClientAccessFilters } from "../modules/client-access-model.js";
 
 // Inert on import. The runner owns ordering and the few shared read-only fixtures.
 export async function run() {
@@ -32,6 +32,12 @@ for (const format of ['url','mihomo']) {
   assert.equal(exported.outputs[1].value, native.profile.uri);
   assert.equal(exported.outputs[0].value, format === 'url' ? exportSample.profile.uri : exportSample.mihomo_yaml);
 }
+assert.equal(clientAccessExport(native,'sing-box').format,'sing-box JSON');
+assert.equal(clientAccessExport(native,'xray').outputs.length,0,'wrong engine JSON must not be offered');
+assert.equal(clientAccessExport(exportSample,'sing-box').outputs.length,0,'URI must not be relabeled JSON');
+const xrayExport = clientAccessExport(variants,'xray');
+assert.equal(xrayExport.outputs.length,1); assert.equal(xrayExport.outputs[0].name,'split');
+assert.equal(xrayExport.errors.length,1,'unsupported variant must remain visible');
 assert.ok(clientAccessExport({error:'missing credential',profile:exportSample.profile},'url').error);
 assert.equal(clientAccessExport({profile:{uri:'vless://uuid@host:443',uri_error:'use JSON'}},'url').value, '');
 const accessEntries = [
@@ -83,6 +89,12 @@ const batchEntries = [
   {...accessEntries[0], engine:'xray', config_id:'two', profiles:[{...accessEntries[0].profiles[0], ...variants}]},
   {...accessEntries[0], agent_id:'different', agent_name:accessEntries[0].agent_name, profiles:[{...accessEntries[0].profiles[0], ...yaml}]},
 ];
+const target = {agent:'one', instance:'share-a', engine:'xray', inbound:'duplicate', port:'443'};
+const scoped = {agent_id:target.agent, engine:target.engine, instance_id:target.instance,
+  profiles:[{tag:'duplicate', port:443}, {tag:'duplicate', port:444}, {tag:'another', port:443}]};
+const samePort = [scoped, {...scoped, instance_id:'share-b'}, {...scoped, agent_id:'two'}, {...scoped, engine:'mihomo'}];
+assert.deepEqual(sharedClientAccessEntries(samePort, target), [{...scoped, profiles:[scoped.profiles[0]]}]);
+assert.deepEqual(sharedClientAccessEntries(samePort, {...target,instance:'revoked'}), []);
 assert.notEqual(clientAccessRecordKey(batchEntries[0],batchEntries[0].profiles[0]),clientAccessRecordKey(batchEntries[1],batchEntries[1].profiles[0]));
 const batch = clientAccessBatchExport(groupClientAccessEntries([...batchEntries, batchEntries[0]]),'url');
 assert.equal(batch.outputs.length,4,'same tag/port and same name must retain distinct records and schemes');

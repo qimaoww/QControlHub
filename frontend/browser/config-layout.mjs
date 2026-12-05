@@ -2,6 +2,44 @@ import { readableConfigSource } from '../modules/code-format.js';
 import { testJSONEditor } from './json-editor.mjs';
 import { assert, delay, waitFor } from "./assertions.mjs";
 
+async function checkPendingRefresh() {
+  const fetchFixture = window.fetch;
+  const workspace = Promise.withResolvers(), order = Promise.withResolvers();
+  let workspaceRequested = false, orderRequested = false;
+  window.fetch = async (url, options) => {
+    const path = new URL(url, location.href).pathname;
+    if (path.endsWith('/workspace') && !workspaceRequested) {
+      workspaceRequested = true;
+      return workspace.promise;
+    }
+    if (path.endsWith('/preferences/node-order')) {
+      orderRequested = true;
+      await order.promise;
+    }
+    return fetchFixture(url, options);
+  };
+  const page = () => document.querySelector('.a-live-page');
+  const checkToolbar = () => assert.ok(Math.abs(page().querySelector('.a-live-target').getBoundingClientRect().top -
+    page().getBoundingClientRect().top) <= 1, '读取提示挤占节点工具栏');
+  try {
+    [...document.querySelectorAll('.a-top button')].find(b => b.textContent === '刷新').click();
+    await waitFor(() => workspaceRequested && orderRequested, '刷新未发起配置和排序读取');
+    checkToolbar();
+    workspace.resolve(Response.json({error:'节点配置暂时不可用'}, {status:503}));
+    const retry = await waitFor(() => [...page().querySelectorAll('button')].find(b => b.textContent === '重新读取' && b.checkVisibility()), '读取失败缺少重试');
+    assert.ok(page().querySelector('[role=alert]').checkVisibility(), '读取失败提示被隐藏');
+    retry.click();
+    await waitFor(() => page().querySelector('textarea[name=content]:not(:disabled)') && document.querySelector('.a-top .a-live-saved .a-save-state'), '重试未恢复工作区');
+    checkToolbar();
+    order.resolve();
+    await waitFor(() => !page().querySelector('[aria-busy=true]'), '排序读取未结束');
+    checkToolbar();
+  } finally {
+    order.resolve();
+    window.fetch = fetchFixture;
+  }
+}
+
 export async function testConfigLayoutRuntime({ testAPI }) {
   const styles = document.createElement("link"); styles.rel = "stylesheet"; styles.href = "/assets/analytics/theme.css";
   const styled = new Promise((resolve, reject) => { styles.onload = resolve; styles.onerror = reject; }); document.head.append(styles); await styled;
@@ -17,12 +55,13 @@ export async function testConfigLayoutRuntime({ testAPI }) {
   const input = (control, value) => { control.value = value; control.dispatchEvent(new Event("input", { bubbles: true })); };
   const confirm = async label => { const dialog = await waitFor(() => [...document.querySelectorAll("dialog[open]")].find(box => box.querySelector("h2")?.textContent === label && !box.querySelector('[aria-busy=true]')), `缺少确认：${label}`); return dialog; };
   const close = async dialog => { dialog.querySelector('[aria-label="关闭"]').click(); await waitFor(() => !dialog.open, "弹窗未关闭"); await delay(30); };
-  const cancel = async label => { const box = await confirm(label); button("取消", box).click(); await waitFor(() => !box.open, "确认未取消"); await delay(30); };
-  const accepts = async label => { const box = await confirm(label); button(label, box).click(); await waitFor(() => !box.open, "确认未接受"); await settled(); };
+  const cancel = async (label, action = "取消") => { const box = await confirm(label); button(action, box).click(); await waitFor(() => !box.open, "确认未取消"); await delay(30); };
+  const accepts = async (label, action = label) => { const box = await confirm(label); button(action, box).click(); await waitFor(() => !box.open, "确认未接受"); await settled(); };
   await settled();
   assert.equal(target().elements.engine.options.length, 4, "缺少已安装内核");
   assert.equal(document.querySelectorAll('.a-rail a[href="#agents"]').length, 0, "仍存在重复预设导航");
   if (!new URLSearchParams(location.search).has("preview")) {
+    await checkPendingRefresh();
     for (const [hash, agent, engine] of [
       ["#agents", "alpha", "xray"], ["#preset-node-bravo", "bravo", "xray"],
       ["#agent-config?agent=charlie&engine=sing-box", "charlie", "sing-box"],
@@ -37,8 +76,9 @@ export async function testConfigLayoutRuntime({ testAPI }) {
         assert.ok(configForm().querySelector("[type=submit]").disabled, "离线仍允许部署");
       }
     }
-    change(target().elements.engine, "sing-box"); await waitFor(() => target()?.elements.engine.value === "sing-box" && editor(), "切换内核失败"); await settled();
-    assert.equal(document.activeElement, target().elements.engine, "切换内核丢失选择框焦点");
+    const singBox = target().querySelector('[data-choice="sing-box"]');
+    singBox.focus(); singBox.click(); await waitFor(() => target()?.elements.engine.value === "sing-box" && editor(), "切换内核失败"); await settled();
+    assert.equal(document.activeElement, target().querySelector('[data-choice="sing-box"]'), "切换内核丢失分段按钮焦点");
     assert.ok(location.hash.includes("engine=sing-box"), "内核未写入安全链接");
     const source = editor(), original = source.value, draft = `${original}\n`;
     assert.ok(!source.readOnly && !root().querySelector("[data-config-preview]"), "完整源码不能直接编辑");
@@ -50,27 +90,28 @@ export async function testConfigLayoutRuntime({ testAPI }) {
       assert.equal(source.closest(".a-editor").getAnimations().length, 0, "工具操作重复播放源码动画");
     }
     const accessReads = testAPI.calls.filter(call => call.path === "/access-controls").length;
-    button("访问限制").click(); await delay(40);
+    button("更多").click();
+    button("访问限制",document.querySelector(".a-action-menu:popover-open")).click(); await delay(40);
     assert.equal(testAPI.calls.filter(call => call.path === "/access-controls").length, accessReads, "未保存源码仍读取可提交的访问限制");
     assert.equal(source.value, draft, "访问限制覆盖源码草稿");
     button("重置修改").click(); assert.equal(source.value, original); assert.ok(button("重置修改").disabled, "重置后仍显示待重置");
     input(source, draft); input(source, original); assert.ok(button("重置修改").disabled, "回到原值仍标记未保存");
     input(source, draft);
-    change(target().elements.agent, "bravo"); await cancel("离开页面");
+    change(target().elements.agent, "bravo"); await cancel("离开页面", "继续编辑");
     assert.equal(editor(), source); assert.equal(source.value, draft); assert.equal(target().elements.agent.value, "alpha", "取消节点切换显示错误目标");
-    change(target().elements.engine, "mihomo"); await cancel("离开页面");
+    change(target().elements.engine, "mihomo"); await cancel("离开页面", "继续编辑");
     assert.equal(target().elements.engine.value, "sing-box"); assert.equal(source.value, draft, "取消内核切换丢失草稿");
-    change(target().elements.engine, "mihomo"); await accepts("离开页面");
+    change(target().elements.engine, "mihomo"); await accepts("离开页面", "放弃并离开");
     assert.equal(target().elements.engine.value, "mihomo"); assert.equal(editor().value, testAPI.layoutConfigs.get("alpha-mihomo").content);
     change(target().elements.engine, "xray"); await settled(); await waitFor(() => target().elements.engine.value === "xray", "无法返回 Xray");
-    button("通用配置项").focus(); button("通用配置项").click();
+    button("源码",document.querySelector(".a-live-view")).click(); button("通用配置项").focus(); button("通用配置项").click();
     const common = await confirm("通用配置项");
     change(common.querySelector('[name="mutation"]'), "modify");
     await waitFor(() => common.querySelector('[name="fragment"]').value.includes("1.1.1.1"), "通用配置未通过字段 API 读取");
     assert.equal(editor().value, readableConfigSource(testAPI.layoutConfigs.get("alpha-xray").content,"xray"));
     common.dispatchEvent(new Event("cancel", { cancelable: true })); await waitFor(() => !common.open, "Escape 未关闭工具弹窗");
     assert.equal(document.activeElement, button("通用配置项"), "关闭工具未恢复焦点");
-    button("保存历史").click(); const history = await confirm("节点配置历史");
+    button("保存历史",document.querySelector(".a-top")).click(); const history = await confirm("节点配置历史");
     button("预览", history).click(); await waitFor(() => history.querySelector("pre")?.textContent.includes("inbounds"), "历史未从 API 读取预览"); await close(history);
     const form = configForm(), baseline = editor().value;
     input(form.elements.name, "源码保存后的名称"); input(form.elements.description, "保存后重置基线"); input(editor(), `${baseline}\n`);
@@ -134,23 +175,53 @@ export async function testConfigLayoutRuntime({ testAPI }) {
     change(target().elements.engine, "sing-box"); await waitFor(() => target()?.elements.engine.value === "sing-box" && editor(), "无效正文阻止离开"); await settled();
     await testJSONEditor({change,target,editor,settled,button});
   }
-  const workspace = editor().closest(".a-card"), frame = editor().getBoundingClientRect(), panel = workspace.getBoundingClientRect();
-  const inbound = root().querySelector('[aria-label="入站配置"]').getBoundingClientRect();
-  const heading = workspace.querySelector("h2");
-  const headingStyle = getComputedStyle(heading);
-  const headingContentHeight = heading.clientHeight - parseFloat(headingStyle.paddingTop) - parseFloat(headingStyle.paddingBottom);
-  assert.ok(headingContentHeight <= parseFloat(headingStyle.lineHeight) + 1, "源码标题被工具按钮挤压换行");
-  assert.ok(inbound.bottom <= panel.top + 1, "入站工具不在源码之前");
-  assert.ok(frame.width >= workspace.querySelector("form").clientWidth - 2, "源码被侧栏挤压");
-  assert.ok(workspace.querySelector(".a-card-head").contains(button("重置修改")), "重置不在源码操作区");
-  assert.ok(workspace.querySelector(".a-card-head").contains(button("格式化 JSON")), "格式化不在源码操作区");
-  assert.ok(button("添加入站") && button("保存历史"), "缺少入站或历史入口");
-  assert.equal(workspace.querySelectorAll('form > .a-actions button:not([type="submit"])').length, 0, "保存区混入源码工具");
-  for (const control of [...target().querySelectorAll("select"), ...workspace.querySelectorAll(".a-card-head button")]) {
-    const bounds = control.getBoundingClientRect(); assert.ok(bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth + 1, "选择器或源码工具溢出视口");
-    assert.ok(bounds.height >= (matchMedia("(pointer: coarse)").matches ? 44 : control.tagName === "SELECT" ? 40 : 36), "配置操作触摸尺寸不足");
+  button("可视化",document.querySelector(".a-live-view")).click();
+  const inbound = root().querySelector('[aria-label="入站配置"]');
+  assert.ok(inbound.checkVisibility() && button("添加入站") && button("保存历史",document.querySelector(".a-top")), "对象视图缺少入站或历史入口");
+  const compact = matchMedia('(max-width: 768px)').matches;
+  assert.ok(document.querySelector(compact ? '.a-live-mobile-view .a-live-view' : '.a-top-title-extras .a-live-view'));
+  assert.equal(target().querySelectorAll('label').length, 0, '工作区仍有浮动标签');
+  assert.equal(Math.round(target().querySelector('select[name=source]').getBoundingClientRect().height), 34);
+  assert.equal([...inbound.querySelectorAll('th')].map(item => item.textContent).join('/'), '端口/入站标签/监听/协议/状态/操作');
+  const outbound = root().querySelector(".a-outbound-inventory");
+  assert.equal([...outbound.querySelectorAll('th')].map(item => item.textContent).join('/'), '名称/类型/绑定入站/目标状态/操作');
+  const direct = outbound.querySelector('tbody tr');
+  assert.ok(direct?.cells[1].querySelector('.a-live-type') && direct.cells[3].querySelector('.a-status-badge.ok'), '缺少中性类型芯片或启用状态');
+  assert.equal([...direct.cells[4].querySelectorAll('button')].map(item => item.textContent).join('/'), '修改/停用/删除', '出站操作未直接展示');
+  for (const row of [inbound.querySelector('tbody tr'), direct]) {
+    const cell = row.cells[row.cells.length - 1];
+    const bounds = cell.getBoundingClientRect();
+    for (const control of cell.querySelectorAll('.a-actions > button')) {
+      const rect = control.getBoundingClientRect();
+      assert.equal(Math.round(rect.height), 30, '行内按钮高度不一致');
+      assert.ok(rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1, '行内操作超出操作列');
+    }
   }
-  assert.ok(frame.left - panel.left >= 16 && panel.right - frame.right >= 16, "源码贴住卡片边界");
+  const toolbar = target().closest(".a-live-target").getBoundingClientRect();
+  for (const card of [inbound.closest(".a-card"), root().querySelector(".a-outbound-inventory")]) {
+    const bounds = card.getBoundingClientRect();
+    assert.ok(Math.abs(bounds.left - toolbar.left) <= 1 && Math.abs(bounds.right - toolbar.right) <= 1,
+      "可视化列表未与节点工具栏对齐");
+  }
+  assert.ok(!root().querySelector(".a-live-source-preview").checkVisibility(), "可视化视图仍显示源码预览");
+  button("源码",document.querySelector(".a-live-view")).click();
+  const workspace=editor().closest(".a-card");
+  assert.ok(!inbound.checkVisibility() && workspace.querySelector('.a-live-source-preview').checkVisibility(), "对象与源码视图未独立切换");
+  assert.equal(workspace.querySelector(".a-live-source-preview pre").textContent,
+    readableConfigSource(editor().value, target().elements.engine.value), "切换后未展示当前源码");
+  const heading=workspace.querySelector("h2"), style=getComputedStyle(heading);
+  assert.ok(heading.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)<=parseFloat(style.lineHeight)+1,"源码标题换行");
+  const edit=button("编辑源码");
+  edit.focus(); edit.click();
+  const dialog=await confirm("编辑配置源码");
+  const inputField=dialog.querySelector('textarea[name=content]'), frame=inputField.getBoundingClientRect(), panel=dialog.getBoundingClientRect();
+  assert.ok(frame.width>0 && panel.right<=innerWidth+1 && frame.left>=panel.left+12 && frame.right<=panel.right-12,"源码编辑框溢出");
+  assert.ok(button("重置修改",dialog) && button("格式化 JSON",dialog),"编辑弹窗缺少重置或格式化");
+  for(const control of target().querySelectorAll('select')){
+    if(!control.checkVisibility())continue;
+    const bounds=control.getBoundingClientRect();assert.ok(bounds.left>=0 && bounds.right<=innerWidth+1,"选择器溢出视口");
+  }
+  await close(dialog);assert.equal(document.activeElement,edit,"关闭源码编辑器未返回入口");
   assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, "实时配置横向溢出");
   if (new URLSearchParams(location.search).has("preview")) await new Promise(() => {});
 }

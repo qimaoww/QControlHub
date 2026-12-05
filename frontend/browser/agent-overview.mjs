@@ -1,54 +1,59 @@
 import { assert, waitFor, delay } from './assertions.mjs';
-import { startNativeNodes } from './agent-detail-actions.mjs';
+import { openNodeSettings, startNativeNodes } from './agent-detail-actions.mjs';
 
 export async function testAgentOverview({ testAPI }) {
   await startNativeNodes();
   await testNativeAddressRefresh(testAPI);
   const button = text => [...document.querySelectorAll('button')].find(item => item.textContent === text);
-  const card = id => document.querySelector(`.a-probe[data-agent-id="${id}"]`);
+  const card = id => document.querySelector(`.a-node-card[data-agent-id="${id}"]`);
   const flag = await waitFor(() => card('alpha').querySelector('img[src="/api/v1/region-flags/cn"]'), '节点地区没有统一 SVG 旗帜');
   await waitFor(() => flag.complete && flag.naturalWidth > 0, '节点旗帜没有载入');
   assert.equal(flag.parentNode.getAttribute('aria-label'), '中国台湾', '节点地区无可读名称');
   assert.equal(flag.parentNode.title, '中国台湾 (TW)', '节点地区缺少名称及代号');
   await waitFor(() => card('bravo').querySelector('img[src="/api/v1/region-flags/sg"]'), '内联地区未渲染');
   assert.ok(!testAPI.calls.some(call => call.path === '/agents/bravo/region'), '已有内联地区仍逐节点查询');
-  const network = card('alpha').querySelector('.a-probe-network');
-  assert.ok(network.textContent.includes('/s') && network.textContent.includes('累计'), '节点丢失速率或累计流量');
+  const network = card('alpha').querySelector('.nm-readings');
+  assert.ok([...network.querySelectorAll('[data-reading]')].map(el=>el.dataset.reading).join(',')==='rx,tx' && network.textContent.includes('MiB/s') && network.textContent.includes('累计收发'), '节点丢失速率或累计流量');
   const stableCard = card('alpha'), search = document.querySelector('input[name=search]');
   search.focus(); search.value = 'ALPHA'; search.dispatchEvent(new Event('input', { bubbles: true }));
   search.setSelectionRange(1, 3);
   assert.equal(document.activeElement, search, `筛选前未取得焦点：${document.activeElement?.outerHTML}`);
   const filteredCard = card('alpha');
-  testAPI.agents[0].metrics.network_rx_bps = 2048;
+  testAPI.agents[0].metrics.network_rx_bps = 2 * 1048576;
   testAPI.agents[0].metrics.network_rx_bytes = 2 ** 30;
   button('刷新').click();
-  await waitFor(() => card('alpha').querySelector('.a-probe-network').textContent.includes('2\u00a0KB/s'), '网络速率未刷新');
+  await waitFor(() => card('alpha').querySelector('[data-reading=rx]').textContent === '2.00', '网络速率未刷新');
   assert.equal(card('alpha'), filteredCard, '刷新重建节点卡片');
   assert.equal(document.activeElement, search, `刷新丢失搜索焦点：${document.activeElement?.outerHTML}`);
   assert.equal(search.selectionStart, 1, '刷新丢失文本选择');
   assert.equal(search.value, 'ALPHA', '刷新重置筛选');
-  assert.ok(card('alpha').textContent.includes('累计 1\u00a0GB'), '累计收发量未刷新');
-  assert.ok(stableCard.isConnected, '搜索重建已存在卡片');
+  assert.equal(stableCard,filteredCard,'搜索重建已存在卡片');
   search.value = ''; search.dispatchEvent(new Event('input', { bubbles: true }));
   button('列表').click();
-  await waitFor(() => document.querySelector('.a-probe-list'), '列表视图未切换');
-  assert.ok(document.querySelector('.a-probe-list').textContent.includes('累计接收'), '列表缺少累计流量');
+  const list = await waitFor(() => document.querySelector('.nm-list .nm-row[data-refresh-key=alpha]')?.closest('.nm-list'), '列表视图未切换');
+  assert.ok(list.textContent.includes('接收 MiB/s'), '列表缺少接收速率');
+  const toggle = list.querySelector('[data-refresh-key=alpha] .nm-expand');
+  toggle.click();
+  const detail = await waitFor(()=>document.querySelector('#overview-alpha'),'展开后未显示运行概况');
+  assert.ok(detail.querySelector('.nm-panels').checkVisibility(),'运行概况不可见');
+  assert.ok(detail.querySelector('.nm-tile-flow').textContent.includes('1 GiB'),'累计接收未刷新');
+  toggle.click();
   await testNetworkLayout(testAPI);
   await testNodePageSizes(testAPI);
   await waitFor(() => !document.querySelector('#app[aria-busy=true]'), '视图保存未结束');
   testAPI.nodeView.revision++;
   button('卡片').click();
-  await waitFor(() => !document.querySelector('#app[aria-busy=true]') && document.querySelector('.a-toast.error')?.textContent.includes('冲突'), '视图并发冲突未反馈');
-  assert.ok(document.querySelector('.a-probe-list'), '冲突未采用服务端当前视图');
+  await waitFor(() => !document.querySelector('#app[aria-busy=true]') && [...document.querySelectorAll('[role=alert],.a-toast')].some(el=>el.textContent.includes('冲突')), '视图并发冲突未反馈');
+  assert.ok(document.querySelector('.nm-list'), '冲突未采用服务端当前视图');
   button('卡片').click(); await waitFor(() => card('alpha'), '卡片视图未恢复');
   assert.equal(testAPI.nodeView.view, 'cards', '视图未保存到 API');
   const stable = card('alpha');
   testAPI.agentsFailure = true; button('刷新').click();
-  await waitFor(() => document.querySelector('[role=status]')?.textContent.includes('更新失败'), '读取失败未保留状态');
+  await waitFor(() => [...document.querySelectorAll('[role=status],[role=alert]')].some(el=>el.textContent.includes('更新失败')), '读取失败未保留状态');
   assert.equal(card('alpha'), stable, '失败清空有效节点');
   await waitFor(() => !button('刷新').disabled, '失败后刷新未解锁');
   testAPI.agentsFailure = false; button('刷新').click();
-  await waitFor(() => document.querySelector('[role=status]')?.textContent === '正在实时更新', '节点读取未恢复');
+  await waitFor(() => card('alpha') && ![...document.querySelectorAll('[role=status],[role=alert]')].some(el => el.checkVisibility() && el.textContent.includes('更新失败')), '节点读取未恢复');
   await delay(20);
   assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, '节点列表横向溢出');
 }
@@ -58,49 +63,57 @@ async function testNativeAddressRefresh(testAPI) {
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   let copied;
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { copied = value; } } });
-  const card = () => document.querySelector('.a-probe[data-agent-id="alpha"]');
-  const row = (root, family) => root.querySelector(`[data-ip-family="${family}"]`);
-  const address = (root, family) => row(root, family)?.querySelector('[dir=ltr]').textContent;
-  const update = async (labels, metrics, ready) => {
-    testAPI.agents[0] = { ...original, labels, metrics: { ...original.metrics, ...metrics }, features: [...original.features, 'public-ip-probe-v1'] };
-    await waitFor(ready, 'native public address refresh did not converge');
+  const card = () => document.querySelector('.a-node-card[data-agent-id="alpha"]');
+  const endpoint = () => card()?.querySelector('.nm-endpoint');
+  const row = family => endpoint()?.querySelector(`[data-ip-family=${family}]`);
+  const address = (family = 'v4') => row(family)?.querySelector('[dir=ltr]')?.textContent;
+  const update = async (labels,metrics,ready) => {
+    testAPI.agents[0]={...original, labels, metrics:{...original.metrics,...metrics}, features:[...original.features,'public-ip-probe-v1']};
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(ready,'native public address refresh did not converge');
   };
   let settings;
+  const observations = async () => {
+    openNodeSettings('alpha');
+    settings=await waitFor(()=>document.querySelector('dialog.ns-dialog[open] .ns-observations')?.closest('dialog'),'实时观测未加载');
+    const text=settings.querySelector('.ns-observations').textContent;
+    settings.querySelector('[aria-label=关闭]').click();await waitFor(()=>!settings.isConnected,'节点设置未关闭');settings=null;return text;
+  };
   try {
-    const stable = card();
-    const hostname = 'node-' + 'edge'.repeat(18) + '.example.invalid';
-    await update({ ...original.labels, client_address: hostname }, { public_ipv4: '198.35.26.96', public_ipv6: '' }, () => card().textContent.includes(`手动连接地址：${hostname}`));
-    assert.equal(card(), stable, 'address refresh replaced the node card');
-    assert.ok(card().scrollWidth <= card().clientWidth + 1, 'long manual hostname overflows its node card');
-    assert.equal(address(card(), 'v4'), '198.35.26.96', 'manual hostname replaced the verified IP family');
-    assert.ok(!row(card(), 'v6'), 'unavailable IPv6 rendered as a detected address');
-    assert.equal(row(card(), 'v4').title, 'Agent 本地直连探测', 'probe origin missing');
-    card().querySelector('[aria-label="复制 ALPHA 的 IPv4：198.35.26.96"]').click();
-    await waitFor(() => copied === '198.35.26.96', 'native copy used the hostname instead of IPv4');
-    [...card().querySelectorAll('button')].find(button => button.textContent === '查看设置').click();
-    settings = await waitFor(() => document.querySelector('dialog[open] input[name=name]')?.closest('dialog'), 'node address details missing');
-    assert.ok(!settings.querySelector('[data-ip-family],.a-probe-network,.a-probe-meters'), '节点设置重复列表信息');
-    settings.querySelector('[aria-label=关闭]').click();
-    await waitFor(() => !settings.isConnected, 'node settings did not close'); settings = null;
-    await update({ ...original.labels, client_address: '93.184.216.34', public_ip: '2001:4860:4860::8888' }, { public_ipv4: '198.35.26.96', public_ipv6: '' }, () => address(card(), 'v4') === '93.184.216.34' && address(card(), 'v6') === '2001:4860:4860::8888');
-    assert.equal(row(card(), 'v4').title, '手动设置', 'manual source not identified');
-    assert.equal(row(card(), 'v6').title, '节点公网 IP');
-    assert.ok(!card().textContent.includes('手动连接地址：'), 'manual literal duplicated as a hostname note');
-    row(card(), 'v4').querySelector('button').click();
-    await waitFor(() => copied === '93.184.216.34', 'in-place copy retained the old IP');
-    assert.ok(row(card(), 'v4').querySelector('button').getAttribute('aria-label').endsWith('93.184.216.34'), 'copy accessible label retained stale IP');
-    const stableAddress = row(card(), 'v4');
-    await update(original.labels, { public_ipv4: '::ffff:0101:0101', public_ipv6: '' }, () => address(card(), 'v4') === '1.1.1.1');
-    assert.equal(row(card(), 'v4'), stableAddress, 'address refresh replaced the existing family row');
-    await update(original.labels, { public_ipv4: '172.69.135.152', observed_public_ip: '93.184.216.34', public_ipv6: '' }, () => address(card(), 'v4') === '93.184.216.34');
-    assert.equal(row(card(), 'v4').title, '已验证连接来源', 'relay probe did not use the verified connection fallback');
-    await update(original.labels, { public_ipv4: '104.22.17.83', observed_public_ip: '', public_ipv6: '' }, () => !row(card(), 'v4') && !row(card(), 'v6'));
-    assert.ok(card().textContent.includes('暂无公网 IP'), 'relay-only addresses masquerade as public IPs');
-    assert.ok(!card().querySelector('.a-ip-copy'), 'unavailable address retains a stale copy target');
-    await update(original.labels, { public_ipv4: '198.35.26.96', public_ipv6: '2001:4860:4860::8888' }, () => address(card(), 'v4') === '198.35.26.96' && !!row(card(), 'v6'));
-    assert.equal(row(card(), 'v6').title, 'Agent 探测（来源未知）', 'missing IPv6 evidence inferred a source');
-    await update(original.labels, { public_ipv4: '198.35.26.96', public_ipv6: '2001:4860:4860::8888', public_ipv6_source: 'agent-config' }, () => row(card(), 'v6')?.title === 'Agent 本地直连探测');
-    assert.ok(document.documentElement.scrollWidth <= innerWidth + 1 && card().scrollWidth <= card().clientWidth + 1, 'address content overflows');
+    const stable=card(), hostname='node-'+'edge'.repeat(18)+'.example.invalid';
+    await update({...original.labels,client_address:hostname},{public_ipv4:'198.35.26.96',public_ipv6:''},()=>endpoint()?.title.includes(hostname));
+    assert.equal(card(),stable,'address refresh replaced the node card');
+    assert.ok(card().scrollWidth<=card().clientWidth+1,'long manual hostname overflows card');
+    assert.equal(address(),'198.35.26.96');assert.equal(endpoint().dataset.ipStack,'v4');
+    assert.ok((await observations()).includes('Agent 本地直连探测'),'missing probe origin');
+    row('v4').click();await waitFor(()=>copied==='198.35.26.96','native copy changed address');
+    await update({...original.labels,client_address:'93.184.216.34',public_ip:'2001:4860:4860::8888'},{public_ipv4:'198.35.26.96',public_ipv6:''},()=>address()==='93.184.216.34'&&endpoint().dataset.ipStack==='dual');
+    const manual=await observations();assert.ok(manual.includes('手动设置')&&manual.includes('节点公网 IP'));
+    assert.equal(address('v6'),'2001:4860:4860::8888');
+    row('v4').click(); await waitFor(()=>copied==='93.184.216.34','in-place copy retains stale address');
+    assert.ok(row('v4').getAttribute('aria-label').includes('IPv4'));
+    const stableAddress=row('v4');
+    await update(original.labels,{public_ipv4:'::ffff:0101:0101',public_ipv6:''},()=>address()==='1.1.1.1');
+    assert.equal(row('v4'),stableAddress,'address refresh replaced existing family row');
+    await update(original.labels,{public_ipv4:'172.69.135.152',observed_public_ip:'93.184.216.34',public_ipv6:''},()=>address()==='93.184.216.34');
+    assert.ok((await observations()).includes('已验证连接来源'));
+    await update(original.labels,{public_ipv4:'104.22.17.83',observed_public_ip:'',public_ipv6:''},()=>endpoint()?.dataset.ipStack==='none');
+    assert.ok(endpoint().textContent.includes('暂无公网 IP')&&!endpoint().querySelector('button'));
+    await update(original.labels,{public_ipv4:'198.35.26.96',public_ipv6:'2001:4860:4860::8888'},()=>endpoint()?.dataset.ipStack==='dual');
+    assert.equal(address('v6'),'2001:4860:4860::8888');
+    assert.ok((await observations()).includes('Agent 探测（来源未知）'));
+    await update(original.labels,{public_ipv4:'198.35.26.96',public_ipv6:'2001:4860:4860::8888',public_ipv6_source:'agent-config'},()=>address('v6')==='2001:4860:4860::8888');
+    assert.ok((await observations()).includes('Agent 本地直连探测'));
+    const longIPv6='2001:4860:1234:5678:9abc:def0:1111:2222';
+    const focused=row('v6');
+    focused.focus({preventScroll:true});
+    await update(original.labels,{public_ipv4:'',observed_public_ip:'',public_ipv6:longIPv6},()=>endpoint()?.dataset.ipStack==='v6'&&address('v6')===longIPv6);
+    assert.ok(!row('v4'),'单栈仍有不可用的地址行');
+    assert.equal(row('v6'),focused,'公网地址状态变化替换了现有行');
+    assert.equal(document.activeElement,focused,'公网地址状态变化丢失了地址行焦点');
+    focused.click();await waitFor(()=>copied===longIPv6,'未完整复制 IPv6');
+    assert.ok(document.documentElement.scrollWidth<=innerWidth+1&&card().scrollWidth<=card().clientWidth+1,'address content overflows');
+    await update(original.labels,original.metrics,()=>row('v4'));
   } finally {
     settings?.close();
     testAPI.agents[0] = original;
@@ -108,57 +121,72 @@ async function testNativeAddressRefresh(testAPI) {
   }
   const refresh = [...document.querySelectorAll('.a-top button')].find(button => button.textContent === '刷新');
   refresh.click();
-  await waitFor(() => !refresh.disabled && address(card(), 'v4') === original.metrics.public_ipv4, 'address fixture did not restore');
+  await waitFor(() => !refresh.disabled && address() === original.metrics.public_ipv4, 'address fixture did not restore');
 }
 
 async function testNetworkLayout(testAPI) {
   const original = structuredClone(testAPI.agents[0]);
-  const rates = () => document.querySelector('.a-probe-rates');
-  const stable = rates(), row = stable.closest('tr');
-  const geometry = () => [row.getBoundingClientRect().height, ...[...row.cells].map(cell => cell.getBoundingClientRect().width)];
-  const initial = geometry();
-  const refresh = async () => {
-    document.dispatchEvent(new Event('visibilitychange'));
-    await delay(150);
-  };
-  for (const value of [0, 999, 1024, 1024 ** 3, 2 ** 64 - 1]) {
-    Object.assign(testAPI.agents[0].metrics, { network_rx_bps: value, network_tx_bps: value, network_rx_bytes: value, network_tx_bytes: value });
-    await refresh();
-    await waitFor(() => rates().textContent.includes(value === 0 ? '0\u00a0B' : value === 999 ? '999\u00a0B' : value === 1024 ? '1\u00a0KB' : value === 1024 ** 3 ? '1\u00a0GB' : 'TB'), '收发单位或数值未更新');
-    assert.equal(rates(), stable, '数值更新替换网络统计');
-    assert.equal(JSON.stringify(geometry()), JSON.stringify(initial), '数值增长导致表格布局跳动');
-    assert.equal(rates().children.length, 4, '缺少收发统计');
-    const edges = [...rates().children].map(pair => {
-      assert.equal(pair.children.length, 2, '统计标签与数值未分开');
-      const [label, value] = [...pair.children].map(item => item.getBoundingClientRect());
-      assert.ok(label.right <= value.left, '统计标签与数值重叠');
-      assert.ok(value.right <= rates().getBoundingClientRect().right + 1, '统计数值溢出');
-      return value.right;
-    });
-    assert.ok(edges.every(edge => Math.abs(edge - edges[0]) < 1), '速率与累计数值未对齐');
+  const row = () => document.querySelector('.nm-list tr[data-refresh-key=alpha]');
+  const rates = () => ['.nm-rx','.nm-tx'].map(selector=>row().querySelector(selector));
+  const stable = rates()[0];
+  const widths = () => [...row().cells].map(cell => cell.getBoundingClientRect().width);
+  await document.fonts.ready;
+  await Promise.allSettled(document.getAnimations().filter(animation => animation.id.startsWith('analytics-')).map(animation => animation.finished));
+  const initial = widths();
+  row().querySelector('[aria-label=展开详情]').click();
+  const details = () => document.querySelector('.a-node-detail-row');
+  const fact = label => details().querySelectorAll('.nm-tile-flow b')[label==='累计接收'?0:1].textContent.slice(2);
+  const focused = [...details().querySelectorAll('button')].find(control => control.checkVisibility() && !control.disabled);
+  assert.ok(focused,'节点详情缺少可用操作');
+  focused.focus();
+  assert.equal(document.activeElement, focused, '节点详情操作未取得焦点');
+  const refresh = () => document.dispatchEvent(new Event('visibilitychange'));
+  for (const value of [0,999,1024,1024 ** 3,2 ** 64 - 1]) {
+    Object.assign(testAPI.agents[0].metrics, {network_rx_bps:value,network_tx_bps:value,network_rx_bytes:value,network_tx_bytes:value});
+    refresh();
+    await waitFor(() => rates().every(cell => cell.textContent === (value/1048576).toFixed(2)), '收发速率未更新');
+    assert.equal(rates()[0], stable, '数值更新替换网络统计');
+    assert.equal(JSON.stringify(widths()), JSON.stringify(initial), '数值增长导致表格列跳动');
+    assert.equal(document.activeElement, focused, '刷新丢失详情焦点');
   }
   testAPI.agents[0].metrics.network_rx_bytes = undefined;
   testAPI.agents[0].metrics.network_tx_bytes = 0;
-  await refresh();
-  await waitFor(() => rates().children[2].lastChild.textContent === '—', '缺失累计值被当作零');
-  assert.equal(rates().children[3].lastChild.textContent, '0\u00a0B', '真实零值被当作缺失');
+  refresh();
+  await waitFor(() => fact('累计接收') === '—', '缺失累计值被当作零');
+  assert.equal(fact('累计发送'), '0 B', '真实零值被当作缺失');
   testAPI.agents[0].status = 'offline';
-  await refresh();
-  await waitFor(() => rates().children[0].lastChild.textContent === '—', '离线节点仍显示实时速率');
-  assert.equal(rates().children[3].lastChild.textContent, '0\u00a0B', '离线清空已上报累计值');
+  refresh();
+  await waitFor(() => row().querySelector('td[colspan="2"]')?.textContent === '暂无实时速率', '离线节点仍显示实时速率');
+  assert.equal(row().querySelectorAll('.nm-track').length, 0, '离线行仍显示实时资源轨道');
+  assert.equal(fact('累计发送'), '0 B', '离线清空已上报累计值');
   testAPI.agents[0].metrics.network_available = false;
-  await refresh();
-  await waitFor(() => [...rates().children].every(pair => pair.lastChild.textContent === '—'), '不可用指标仍显示累计值');
+  refresh();
+  await waitFor(() => fact('累计发送') === '—', '不可用指标仍显示累计值');
   testAPI.agents[0] = original;
-  await refresh();
-  await waitFor(() => rates().children[2].lastChild.textContent !== '—', '收发测试未恢复数据');
+  refresh();
+  await waitFor(() => fact('累计接收') !== '—', '收发测试未恢复数据');
+  row().querySelector('[aria-label=收起详情]').click();
+  await waitFor(() => !details(), '原行未收起详情');
 }
 
 async function testNodePageSizes(testAPI) {
   const original = testAPI.agents;
   const button = text => [...document.querySelectorAll('button')].find(control => control.textContent === text && control.checkVisibility());
-  const picker = () => document.querySelector('.a-main [name=page_size]');
-  const rows = () => [...document.querySelectorAll('.a-probe-list tbody tr')];
+  const picker = () => document.querySelector('.a-node-menu[open] [name=page_size], .a-main [name=page_size]');
+  async function withPicker(check) {
+    const compact = !document.querySelector('.a-main [name=page_size]')?.checkVisibility();
+    if (compact) {
+      button('更多操作').click();
+      await waitFor(() => document.querySelector('.a-node-menu[open] [name=page_size]'), '手机更多操作缺少每页数量');
+    }
+    assert.ok(picker().checkVisibility(), 'node page size is not reachable');
+    await check(picker());
+    if (compact) {
+      document.querySelector('.a-node-menu[open] [aria-label=关闭]').click();
+      await waitFor(() => !document.querySelector('.a-node-menu[open]') && picker(), '每页数量未返回列表');
+    }
+  }
+  const rows = () => [...document.querySelectorAll('.nm-list tbody tr')];
   const refresh = async count => {
     button('刷新').click();
     await waitFor(() => !button('刷新').disabled && rows().length === count, 'node page size did not settle');
@@ -168,7 +196,7 @@ async function testNodePageSizes(testAPI) {
   for (const count of [0,1,29,30,31,61]) {
     testAPI.agents = Array.from({length:count}, (_,index) => ({...structuredClone(original[0]), id:`page-node-${index}`, name:`分页节点 ${index}`}));
     await refresh(Math.min(30,count));
-    assert.ok(picker().checkVisibility(), 'single or empty node page hides page size');
+    await withPicker(control => assert.equal(control.value,'30'));
     if (count > 30) {
       const first = rows().map(row => row.dataset.refreshKey);
       button('下一页').click();
@@ -180,10 +208,10 @@ async function testNodePageSizes(testAPI) {
   button('下一页').click(); button('下一页').click();
   assert.equal(rows().length, 1, 'node final page wrong');
   testAPI.agents = testAPI.agents.slice(0,29); await refresh(29);
-  const choose = async size => {
-    picker().value=String(size); picker().dispatchEvent(new Event('change',{bubbles:true}));
+  const choose = size => withPicker(async control => {
+    control.value=String(size); control.dispatchEvent(new Event('change',{bubbles:true}));
     await waitFor(() => !picker().disabled, 'node preference save did not settle');
-  };
+  });
   await choose(50); assert.equal(testAPI.pageSizes.nodes.page_size,50);
   testAPI.pageSizeFailure=true; await choose(100); assert.equal(picker().value,'50');
   testAPI.pageSizeFailure=false; testAPI.pageSizes.nodes.revision++;
@@ -191,6 +219,6 @@ async function testNodePageSizes(testAPI) {
   await choose(100); assert.equal(testAPI.pageSizes.nodes.page_size,100);
   testAPI.agents=original;
   await startNativeNodes();
-  await waitFor(() => document.querySelector('.a-probe-list') && picker().value==='100', 'node preference did not survive reentry');
+  await waitFor(() => document.querySelector('.nm-list') && picker().value==='100', 'node preference did not survive reentry');
   await choose(30);
 }

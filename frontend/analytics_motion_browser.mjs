@@ -25,8 +25,9 @@ export async function checkAnalyticsMotion({ page, base, mode, call, evaluate, w
   try {
     for (let index=0; index<13; index++) seeded.push(await api(page,identity,"POST","/configs", {name:`动画列表验证 ${index}`,engine:"mihomo",content:"mixed-port: 7890\nmode: rule\n"},201));
     await evaluate(page, "[...document.querySelectorAll('.a-top button')].find(item=>item.textContent.includes('刷新')).click()");
-    await wait(page, "!document.querySelector('[aria-busy=true]') && !!document.querySelector('.a-pagination')");
-    await evaluate(page, "[...document.querySelectorAll('.a-pagination button')].find(item=>item.textContent==='下一页').click()");
+    const next = "[...document.querySelectorAll('.a-archive-table .a-pagination button:not(:disabled)')].find(item=>item.textContent==='下一页' && item.checkVisibility())";
+    await wait(page, `!document.querySelector('.a-top button[disabled]') && !!(${next})`);
+    await evaluate(page, `(${next}).click()`);
     await wait(page, "document.getAnimations().some(a=>a.id==='analytics-list')");
     assert.ok(await evaluate(page,"document.querySelector('.a-pagination').textContent.includes('第 2 / 2 页')"));
   } finally {
@@ -87,23 +88,23 @@ export async function checkAnalyticsMotion({ page, base, mode, call, evaluate, w
   assert.ok(await evaluate(page, "document.documentElement.scrollWidth<=innerWidth+1"));
   await screenshot(page, "analytics-motion-fields");
   await evaluate(page, "document.querySelector('dialog[open] [aria-label=关闭]').click()");
-  await evaluate(page, "document.querySelector('.a-top [aria-label=切换导航]').focus()");
+  await evaluate(page, "document.querySelector('.a-nav-toggle').focus()");
   await wait(page, "!!document.querySelector('.a-tooltip')");
-  await evaluate(page, "document.querySelector('.a-top [aria-label=切换导航]').blur()");
+  await evaluate(page, "document.querySelector('.a-nav-toggle').blur()");
   await wait(page, "!document.querySelector('.a-tooltip')");
   await navigate("tasks");
   await wait(page, "!document.getAnimations().some(a=>a.id.startsWith('analytics-'))");
   if (mode === "mobile") {
-    await evaluate(page, "document.querySelector('.a-top [aria-label=切换导航]').click()");
+    await evaluate(page, "document.querySelector('.a-nav-toggle').click()");
     await wait(page, "document.getAnimations().some(a=>a.id==='analytics-menu')");
-    await evaluate(page, "document.querySelector('.a-drawer [title=关闭导航]').click();document.querySelector('.a-top [aria-label=切换导航]').click()");
+    await evaluate(page, "document.querySelector('.a-drawer [title=关闭导航]').click();document.querySelector('.a-nav-toggle').click()");
     await wait(page, "!!document.querySelector('.a-drawer[open]') && !document.querySelector('.a-motion-tail')");
-    assert.equal(await evaluate(page, "document.querySelector('.a-top [aria-label=切换导航]').getAttribute('aria-expanded')"), "true", "a retired drawer cannot reset its replacement's state");
+    assert.equal(await evaluate(page, "document.querySelector('.a-nav-toggle').getAttribute('aria-expanded')"), "true", "a retired drawer cannot reset its replacement's state");
     await wait(page, "!document.getAnimations().some(a=>a.id==='analytics-menu')");
     await screenshot(page, "analytics-motion-navigation");
     await evaluate(page, "document.querySelector('.a-drawer [title=关闭导航]').click()");
     await wait(page, "!document.querySelector('dialog[open],.a-motion-tail')");
-    assert.ok(await evaluate(page, "document.activeElement.matches('.a-top [aria-label=切换导航]')"), "drawer close restores navigation focus even after interruption");
+    assert.ok(await evaluate(page, "document.activeElement.matches('.a-nav-toggle')"), "drawer close restores navigation focus even after interruption");
   }
   const count = await evaluate(page, "window.__analyticsMotion.filter(a=>a.id==='analytics-page').length");
   await evaluate(page, "[...document.querySelectorAll('.a-top button')].find(item=>item.textContent.includes('刷新')).click()");

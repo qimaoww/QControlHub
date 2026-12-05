@@ -1,4 +1,4 @@
-import { tcpButton, tcpClose, tcpConfirmation, tcpAccept, tcpCancel, tcpField, tcpSelected, tcpError, tcpSelectedKeys, tcpSettle } from "./system-tcp-controls.mjs";
+import { tcpButton, tcpClose, tcpConfirmation, tcpAccept, tcpCancel, tcpField, tcpSelected, tcpError, tcpSelectedKeys, tcpDiff, tcpSettle } from "./system-tcp-controls.mjs";
 import { assert, delay, waitFor } from "./assertions.mjs";
 
 const bbrSettings = {
@@ -85,7 +85,7 @@ export async function testSystemTCPPresets({ card, editor, openEditor, refresh, 
   editor().querySelector("form").requestSubmit();
   const confirmation = await waitFor(() => tcpConfirmation(), "预设提交没有请求确认");
   for (const [key, value] of Object.entries(bbrSettings))
-    assert.ok(confirmation.textContent.includes(`${key}: ${agent.metrics.bbr.parameters[key]} → ${value}`), `预设确认缺少参数差异：${key}`);
+    assert.ok(tcpDiff(confirmation,key) === `${agent.metrics.bbr.parameters[key]} → ${value}`, `预设确认缺少参数差异：${key}`);
   assert.ok(preset().disabled, "确认期间仍可改写预设草稿");
   await refresh();
   assert.ok(preset().disabled, "后台刷新解除了确认期间的预设锁定");
@@ -108,7 +108,7 @@ export async function testSystemTCPPresets({ card, editor, openEditor, refresh, 
   assert.equal(Object.keys(payload.tcp_settings).sort().join(","), Object.keys(bbrSettings).sort().join(","), "预设任务包含多余或遗漏的参数");
   for (const [key, value] of Object.entries(bbrSettings))
     assert.equal(payload.tcp_settings[key], value, `预设任务参数错误：${key}`);
-  assert.ok(tcpButton(card(), "自定义参数").disabled, "等待执行时仍允许编辑参数");
+  assert.ok(tcpButton(card(), "参数调优").disabled, "等待执行时仍允许编辑参数");
   await tcpSettle();
   testAPI.tcpTasks[0].status = "succeeded";
   await refresh();

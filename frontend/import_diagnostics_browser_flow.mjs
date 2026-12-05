@@ -93,7 +93,7 @@ async function run() {
   try {
     navigator.clipboard.writeText = async () => { throw new DOMException("fixture unexpected clipboard interruption", "AbortError"); };
     document.execCommand = () => { throw new DOMException("fixture unexpected fallback interruption", "AbortError"); };
-    button("复制诊断", failed).click();
+    button("复制日志", failed).click();
     const notification = await waitFor(() => {
       if (document.querySelector('#app[aria-busy=true]')) return;
       return [...document.querySelectorAll('.a-toast-region .a-toast')].find(card => !notices.has(card) && card.dataset.tone === 'error');

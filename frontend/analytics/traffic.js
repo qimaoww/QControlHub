@@ -1,18 +1,20 @@
+import { resourceField } from './resource-picker.js';
 import { bindPreferenceFields } from "./preferences.js";
 import { readRegion, loadingTable } from "./loading.js";
 import { trafficBatch } from './traffic-batch.js';
 import { trafficSync } from './traffic-sync.js';
+import { trafficMonth } from "./traffic-month.js";
 import { trafficDetails } from './traffic-details.js';
 import { trafficTable } from './traffic-table.js';
 import { metricTrack } from './metric-track.js';
 import { bindNodeOrdering } from './node-ordering.js';
 import { pageSizePreference } from './page-size.js';
-import { nodeName, nodeRegionFlag } from './node-region.js';
+import { nodeName, nodeRegionFlag, nodeDialogContext } from './node-region.js';
 import { mergeTrafficPorts, orderTrafficItems, trafficCardIdentity, trafficPolicyEditable, trafficCardOrderKey, eligibleAgents, policyStatus, policyStatusKey, trafficRateForDisplay, protocolName, dateInputValue, reusableTrafficSnapshot } from '../modules/traffic-model.js';
 import { createNodeOrderSync, orderNodesBySavedOrder } from '../modules/node-order.js';
 import { accountStorage } from '../modules/account-storage.js';
 import { createPoller } from '../modules/poller.js';
-import { filterbar, node, button, dragHandle, actions, stack, section, badge, field, muted, list, pathID } from './ui.js';
+import { filterbar, node, button, dragHandle, actions, stack, section, statusBadge, field, muted, list, pathID } from './ui.js';
 import { bytes } from './operations.js';
 
 export async function trafficPage(ctx) {
@@ -38,15 +40,16 @@ export async function trafficPage(ctx) {
   results.tools.prepend(pageSize.element);
   const initial = ctx.state.data.analyticsTrafficFilters || {};
   const route = new URLSearchParams(location.hash.split('?')[1] || '');
-  const search = field('搜索端口', 'search', initial.search || '', { type: 'search', placeholder: '节点、名称、内核或端口' });
+  const search = field('搜索端口', 'search', initial.search || '', { type: 'search', 'aria-label': '搜索端口', placeholder: '节点、名称、内核或端口' });
   const scope = field('用户范围', 'scope', initial.scope || 'current', { options: [['current', '当前用户'], ['all', '全部获授权资源']] });
   let firstAgent = route.get('agent') || initial.agent || '';
-  const agentFilter = field('节点', 'agent', '', { options: [['', '全部节点']] });
+  const agentFilter = resourceField('节点', 'agent', '', { options: [['', '全部节点']] });
   const engineFilter = field('内核', 'engine', initial.engine || '', { options: [['', '全部内核'], ...['mihomo', 'xray', 'sing-box', 'ss-rust']] });
   const statusFilter = field('状态', 'status', initial.status || '', { options: [['', '全部状态'], ['active', '已设置配额'], ['metering', '持续统计'], ['blocked', '已封禁'], ['waiting', '等待同步'], ['stopped', '服务已停止'], ['offline', '节点离线'], ['error', '监控异常']] });
   const controls = [search, scope, agentFilter, engineFilter, statusFilter];
   const refreshStatus = muted('');
   let readSequence = 0, readController, lastError = false;
+  const monthly = trafficMonth(ctx);
   const allItems = () => orderTrafficItems(mergeTrafficPorts(policies, endpoints), savedTrafficCardOrder(), ordering.ids());
   const dragging = bindNodeOrdering(ctx, results.root, {
     enabled: () => !document.querySelector('dialog.a-dialog[open]'),
@@ -79,14 +82,15 @@ export async function trafficPage(ctx) {
       const select = agentFilter.querySelector('select'), selected = firstAgent ?? select.value;
       firstAgent = null;
       const ordered = orderNodesBySavedOrder(agents, ordering.ids());
-      const fingerprint = JSON.stringify(ordered.map(agent => [agent.id, agent.name, agent.labels?.region_code, agent.region_code]));
+      const fingerprint = JSON.stringify(ordered.map(agent => [agent.id, agent.name, agent.labels?.region_code, agent.region_code, agent.status]));
       if (select.dataset.options !== fingerprint && !select.matches(':open')) {
         select.replaceChildren(select.querySelector('button'), node('option', { value: '' }, '全部节点'),
-          ...ordered.map(agent => node('option', { value: agent.id }, nodeName(ctx, agent))));
+          ...ordered.map(agent => node('option', { value: agent.id, 'data-status':agent.status }, nodeName(ctx, agent))));
         select.dataset.options = fingerprint;
       }
       if (!select.matches(':open')) {
         select.value = ordered.some(agent => agent.id === selected) ? selected : '';
+        monthly.filter(select.value);
         if (selected && !select.value) ctx.preferences?.patch('traffic', { agent: '' });
       }
   }
@@ -130,9 +134,9 @@ export async function trafficPage(ctx) {
       updateAgentFilter();
       refreshStatus.textContent = ''; lastError = false;
       if (details?.box.open) {
-        const policy = policies.find(value => value.id === details.policyID);
+        const policy = mergeTrafficPorts(policies, endpoints).find(item => item.policy?.id === details.policyID)?.policy;
         if (policy) details.update(policy, byID.get(policy.agent_id));
-        else { details.box.close(); ctx.announce('此端口已不可访问，请重新选择。', 'error'); }
+        else details.unavailable();
       }
       if (!dragging.active() && !document.querySelector('dialog.a-dialog[open]')) draw();
       return true;
@@ -141,8 +145,9 @@ export async function trafficPage(ctx) {
       if ([401, 403, 404].includes(error.status)) {
         delete data.analyticsTrafficSnapshot;
         readSequence++; readController.abort();
-        agents.length = policies.length = endpoints.length = 0; byID.clear();
-        details?.box.close(); draw();
+        agents.length = policies.length = endpoints.length = 0; byID.clear(); monthly.clear();
+        if (details?.box.open) details.unavailable();
+        draw();
       }
       if (!quiet) throw error;
       refreshStatus.textContent = [401, 403, 404].includes(error.status) ? '流量访问权限已变化' : policiesReady && endpointsReady ? '刷新失败，保留上次数据' : policiesReady || endpointsReady ? '部分数据读取失败，保留已读取的数据' : '流量读取失败，请重试'; refreshStatus.title = error.message;
@@ -164,7 +169,8 @@ export async function trafficPage(ctx) {
     const target = policy || endpoint;
     const available = (policy ? [byID.get(policy.agent_id)].filter(Boolean) : eligibleAgents(agents)).filter(agent => ctx.can('traffic.manage', agent));
     if (policy && !trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can)) return;
-    const agentSelect = field('节点', 'agent_id', target?.agent_id || available[0]?.id || '', { options: available.map(agent => [agent.id, agent.name]), disabled: !!policy, required: true });
+    const agentSelect = resourceField('节点', 'agent_id', target?.agent_id || available[0]?.id || '', { options: available.map(agent => [agent.id, nodeName(ctx, agent)]), disabled: !!policy, required: true });
+    for (const option of agentSelect.querySelectorAll('option')) { const state = byID.get(option.value)?.status; if (state) option.dataset.status = state; }
     const engineSelect = field('内核', 'engine', target?.engine || '', { options: [], required: true });
     function engines() {
       const input = engineSelect.querySelector('select'), selected = input.value || target?.engine;
@@ -182,7 +188,7 @@ export async function trafficPage(ctx) {
         field('周期', 'cycle', policy?.cycle || 'monthly', { options: [['monthly', '每月'], ['yearly', '每年']] }),
         field('周期起始日', 'cycle_anchor', dateInputValue(policy?.cycle_anchor || new Date()), { type: 'date', required: true, max: dateInputValue() }),
         field('配额（GiB）', 'limit_gb', policy?.quota_enabled === false ? 0 : (policy?.limit_bytes || 0) / 1024 ** 3, { type: 'number', min: 0, max: 8388607, step: 'any', hint: '填 0 则仅统计流量' })),
-      field('超额自动封禁', 'auto_block', policy?.auto_block ?? true, { type: 'checkbox' }),
+      field('超额自动封禁', 'auto_block', policy?.auto_block ?? true, { type:'checkbox', role:'switch' }),
     ], '保存配额', async (values, element) => {
       const limit = Math.round(Number(values.limit_gb) * 1024 ** 3);
       if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('请输入有效配额。');
@@ -211,11 +217,11 @@ export async function trafficPage(ctx) {
       quota: ['取消配额', '取消配额并解除自动封禁？此端口继续统计流量。', '', 'DELETE', '配额已取消'],
       monitoring: ['删除流量记录', '停止监控并永久删除此端口当前记录和每日历史？', '/monitoring', 'DELETE', '流量记录已删除'],
     }[kind];
-    if (!await ctx.confirm(options[1], options[0]) || !ctx.current()) return;
+    if (!await nodeDialogContext(ctx, byID.get(policy.agent_id) || {id:policy.agent_id, name:policy.agent_id}).confirm(options[1], options[0], {tone:'danger'}) || !ctx.current()) return;
     await ctx.mutate(control, async () => { await ctx.api(`/traffic-policies/${pathID(policy.id)}${options[2]}`, { method: options[3] }); await afterWrite(options[4]); });
   }
   function draw(reset = false) {
-    if (dragging.active() || !policiesReady && !endpointsReady) return;
+    if (details?.box.open || dragging.active() || !policiesReady && !endpointsReady) return;
     const all = allItems();
     const items = all.filter(item => matchesFilter(item.policy || item.endpoint));
     results.update(items.map(item => {
@@ -224,14 +230,15 @@ export async function trafficPage(ctx) {
       const sampledAt = value.last_collected_at || value.last_reported_at;
       const rate = number => value.enforcement_available === false ? 0 : trafficRateForDisplay(number, sampledAt, agent?.status);
       const controls = () => actions(
-        item.policy && button('统计详情', () => { details = trafficDetails(ctx, value, agent, { canManage: policy => trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can), change }); }),
+        item.policy && button('统计详情', () => { details = trafficDetails(ctx, value, agent, { canManage: policy => trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can), change, edit }); }),
         writable && button(value.quota_enabled === false ? '设置配额' : '编辑配额', () => edit(value)),
         !item.policy && eligibleAgents([agent].filter(Boolean)).length > 0 && ctx.can('traffic.manage', agent) && button('设置配额', () => edit(null, value), { disabled: !policiesReady || !agentsReady }),
         dragHandle(item.key, `端口 ${value.port}`));
-      const state = () => item.policy ? badge(...policyStatus(value, agent)) : badge(policiesReady ? '等待同步' : '正在读取配额…', 'warn');
-      const identity = () => stack(nodeName(ctx, agent || { id: value.agent_id, name: value.agent_id, region_code: '' }), !value.is_current_user && muted(value.owner_name || '其他用户'), (value.shared_quota || value.share_id) && muted('共享实例'));
+      const state = () => item.policy ? statusBadge(...policyStatus(value, agent)) : statusBadge(policiesReady ? '等待同步' : '正在读取配额…', 'warn');
+      const identity = () => node('span', {className:'a-record-line'}, nodeName(ctx, agent || { id: value.agent_id, name: value.agent_id, region_code: '' }, agents),
+        !value.is_current_user && muted(value.owner_name || '其他用户'), (value.shared_quota || value.share_id) && muted('共享实例'));
       const cumulative = () => item.policy && value.used_bytes != null && Number.isFinite(Number(value.used_bytes)) ? bytes(value.used_bytes) : '—';
-      const quota = () => {
+      const quota = (compact = false) => {
         const shared = value.shared_quota, source = shared || value;
         const limit = Number(source.limit_bytes), used = Number(source.used_bytes);
         const limited = item.policy && (shared || value.quota_enabled !== false) && Number.isFinite(limit) && limit > 0;
@@ -247,9 +254,10 @@ export async function trafficPage(ctx) {
           track.setAttribute('aria-valuenow', String(Math.min(100, percent)));
           track.setAttribute('aria-valuetext', `${usage}${formatted}，${bytes(used)} / ${bytes(limit)}`);
         }
-        return stack(node('div', { className: 'a-stat-heading' },
-          muted(limited ? `${label} ${bytes(limit)}` : shared ? '共享配额不限量' : item.policy ? '未设置配额' : '等待同步'),
-          muted(available ? `${usage}${formatted}` : limited ? '用量待同步' : '')), track);
+        const caption = limited ? `${label} ${bytes(limit)}` : shared ? '共享配额不限量' : item.policy ? '未设置配额' : '等待同步';
+        const usedText = available ? `${usage}${formatted}` : limited ? '用量待同步' : '';
+        const captions = node('span', {className:compact ? 'a-traffic-quota-caption' : 'a-stat-heading', title:[caption, usedText].filter(Boolean).join(' · ')}, muted(caption), muted(usedText));
+        return compact ? node('span', {className:'a-traffic-quota-line'}, captions, available && track) : stack(captions, track);
       };
       const transfer = (label, counter, speed) => stack(muted(label), node('b', {}, item.policy ? bytes(value[counter]) : '—'), muted(item.policy ? `当前 ${bytes(rate(value[speed]))}/s` : '等待采样'));
       const [amount, unit = ''] = cumulative().split('\u00a0');
@@ -265,40 +273,42 @@ export async function trafficPage(ctx) {
           node('div', { className: 'a-probe-network' }, transfer('累计接收', 'received_bytes', 'receive_bps'), transfer('累计发送', 'sent_bytes', 'send_bps'))),
         node('div', { className: 'a-probe-footer' }, controls())), cells: () => [
         identity(),
-        stack(node('strong', {}, `${value.port}`), muted(`${value.engine} · ${protocolName(value.protocol)}`)),
-        item.policy ? actions(badge(...policyStatus(value, agent))) : badge(policiesReady ? '等待同步' : '正在读取配额…', 'warn'),
-        stack(node('strong', {}, cumulative()), quota()),
-        item.policy ? stack(bytes(value.received_bytes), muted(`${bytes(rate(value.receive_bps))}/s`)) : '—',
-        item.policy ? stack(bytes(value.sent_bytes), muted(`${bytes(rate(value.send_bps))}/s`)) : '—',
+        node('span', {className:'a-record-line'}, node('strong', {className:'a-badge'}, String(value.port)), muted(`${value.engine} · ${protocolName(value.protocol)}`)),
+        state(),
+        node('span', {className:'a-record-line'}, node('strong', {}, cumulative()), quota(true)),
+        item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(rate(value.receive_bps))}/s`}, bytes(value.received_bytes)) : '—',
+        item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(rate(value.send_bps))}/s`}, bytes(value.sent_bytes)) : '—',
         controls(),
       ] };
     }), reset, all.length ? '没有符合筛选条件的端口' : '暂无已部署端口，成功部署配置后显示流量监控');
   }
   const initialRead = readRegion(ctx, "端口流量", () => reload({ initial: true }), () => {}, {view:()=>firstTable});
-  const advanced = node('div', { className: 'a-filter-fields a-traffic-filters', hidden: true }, scope, engineFilter, statusFilter);
+  const advanced = node('div', { className: 'a-filter-fields a-traffic-filters a-compact-filters', hidden: true }, scope, engineFilter, statusFilter);
   const manage = actions();
   manage.hidden = true;
   const addQuota = ctx.can('traffic.manage') && button('添加配额', () => edit(), { tone: 'primary', disabled: true });
   const toolbar = filterbar(node('div', { className: 'a-filter-fields a-traffic-filters' }, agentFilter, search), actions(
     button('更多筛选', event => { advanced.hidden = !advanced.hidden; event.currentTarget.setAttribute('aria-expanded', String(!advanced.hidden)); }, { 'aria-expanded': 'false' }),
     button('管理', event => { manage.hidden = !manage.hidden; event.currentTarget.setAttribute('aria-expanded', String(!manage.hidden)); }, { 'aria-expanded': 'false' }),
-    addQuota));
+    results.tools));
+  toolbar.classList.add('a-compact-filters');
+  if (addQuota) ctx.pageActions(addQuota);
   manage.append(
     ...(ctx.can('traffic.manage') ? [button('同步配置端口', event => {
       const control = event.currentTarget;
       if (control.disabled) return;
       control.disabled = true;
-      const box = trafficSync(ctx, { agentName: id => byID.get(id)?.name || id, matches: matchesFilter, onSaved: () => reload({ quiet: true }) });
+      const box = trafficSync(ctx, { agentByID: id => byID.get(id), matches: matchesFilter, onSaved: () => reload({ quiet: true }) });
       box.addEventListener('close', () => { control.disabled = false; }, { once: true });
     })] : []),
-    ...(ctx.can('traffic.manage') ? [button('批量操作', () => trafficBatch(ctx, policies.filter(policy => matchesFilter(policy) && trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can)), id => byID.get(id)?.name || id, () => reload({ quiet: true })))] : []));
+    ...(ctx.can('traffic.manage') ? [button('批量操作', () => trafficBatch(ctx, policies.filter(policy => matchesFilter(policy) && trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can)), id => byID.get(id), () => reload({ quiet: true })))] : []));
   const reset = [...toolbar.querySelectorAll('button')].find(button => button.textContent === '重置');
   reset?.replaceWith(button('重置', () => {
     const defaults = { search: '', scope: 'current', agent: '', engine: '', status: '' };
     for (const root of controls) { const input = root.querySelector('input,select'); input.value = defaults[input.name]; }
-    ctx.state.data.analyticsTrafficFilters = currentFilters(); preferenceFields.save(currentFilters()); draw(true);
+    ctx.state.data.analyticsTrafficFilters = currentFilters(); preferenceFields.save(currentFilters()); monthly.filter(''); draw(true);
   }));
-  for (const root of controls) root.addEventListener(root === search ? 'input' : 'change', () => { if (root === agentFilter) firstAgent = null; ctx.state.data.analyticsTrafficFilters = currentFilters(); draw(true); });
+  for (const root of controls) root.addEventListener(root === search ? 'input' : 'change', () => { if (root === agentFilter) {firstAgent = null; monthly.filter(agentFilter.querySelector('select').value);} ctx.state.data.analyticsTrafficFilters = currentFilters(); draw(true); });
   const preferenceFields = bindPreferenceFields(ctx, 'traffic', controls, {
     explicit: route.has('agent') ? ['agent'] : [],
     restore: () => { firstAgent = agentFilter.querySelector('select').value; data.analyticsTrafficFilters = currentFilters(); if (agentsReady) updateAgentFilter(); draw(true); },
@@ -315,11 +325,12 @@ export async function trafficPage(ctx) {
     if (!manageTouched && Object.hasOwn(saved, 'manage')) { manage.hidden = !saved.manage; manageToggle.setAttribute('aria-expanded', String(saved.manage)); }
     if (saved.view) results.restoreView(saved.view);
   });
-  ctx.onRefresh(() => reload({ quiet: true }));
+  ctx.onRefresh(() => Promise.all([reload({quiet:true}),monthly.load()]));
   const firstTable = loadingTable(['节点 / 归属', '端口 / 协议', '状态', '累计流量', '累计接收', '累计发送', '操作'], '端口流量');
   const firstRegion = section('端口流量', firstTable);
   results.root.hidden = true;
-  const content = stack(toolbar, advanced, manage, initialRead.element, pageSize.status, refreshStatus, firstRegion, results.root);
+  const content = stack(monthly.page, toolbar, advanced, manage, initialRead.element, pageSize.status, refreshStatus, firstRegion, results.root);
+  void monthly.load();
   void initialRead.load().finally(() => { if (ctx.current()) poller.start(); });
   content.classList.add('a-traffic-page');
   return content;

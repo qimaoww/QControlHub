@@ -1,7 +1,7 @@
 import { startAnalytics } from '../analytics/app.js';
-import { assert, waitFor, delay } from './assertions.mjs';
+import { rowAction, assert, waitFor, delay } from './assertions.mjs';
 
-export async function testSettingsAPIKeysRuntime() {
+export async function testSettingsAPIKeysRuntime({ preview = false, dense = false } = {}) {
   const nativeFetch = globalThis.fetch;
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   const session = { user_id: 'key-owner', username: 'key-owner', role: 'admin', csrf_token: 'key-fixture' };
@@ -10,7 +10,11 @@ export async function testSettingsAPIKeysRuntime() {
     permissions: scopePermissions, ip_allowlist: ['192.0.2.10', '2001:db8:1234::/48'], disabled: false,
     created_at: '2026-11-05T08:10:30Z', expires_at: '2027-01-01T12:34:56.123Z', last_used_at: '2026-11-06T09:20:30Z' };
   let keys = [key, ...['expired', 'disabled', 'revoked'].map((status, i) => ({ ...key, id: status, name: `历史密钥 ${i}${status === 'expired' ? 'x'.repeat(100) : ''}`, permissions: status === 'expired' ? [] : scopePermissions, status, disabled: status === 'disabled', revoked_at: status === 'revoked' ? key.created_at : null, ip_allowlist: [], expires_at: null }))];
-  let readError = 503, writeError = false, gate, release, copied, reads = 0;
+  if (dense) keys.push(...Array.from({length:16},(_,index)=>({...key,id:`dense-${String(index+1).padStart(2,'0')}`,
+    name:index===0?'生产自动化密钥':'自动化密钥 '+String(index+1).padStart(2,'0'),
+    prefix:`qch_live_${String(1000+index)}`,permissions:scopePermissions.slice(0,index%3?5:scopePermissions.length),
+    ip_allowlist:index%2?[]:['192.0.2.10'],status:'active',revoked_at:null,expires_at:index%2?null:key.created_at})));
+  let readError = 503, writeError = false, gate, release, copied, reads = 0, keepMounted = false;
   const writes = [];
   const response = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
   globalThis.fetch = async (url, options = {}) => {
@@ -40,9 +44,21 @@ export async function testSettingsAPIKeysRuntime() {
     else Object.assign(item, body, { revision: item.revision + 1, status: body.disabled ? 'disabled' : 'active' });
     return response(item);
   };
-  const button = (name, root = document) => [...root.querySelectorAll('button')].find(control => control.textContent === name);
-  const section = () => [...document.querySelectorAll('.a-main section')].find(item => item.querySelector('h2')?.textContent === 'API Key');
-  const row = id => [...section().querySelectorAll('tbody tr')].find(item => item.cells[0].textContent.includes(keys.find(key => key.id === id).name));
+  const button = (name, root = document) => [...root.querySelectorAll('button')].find(control => control.textContent.trim().replace(/\s*↗$/, '') === name) || (root.matches('tr') ? rowAction(root,name) : undefined);
+  const section = () => document.querySelector('.a-main .a-api-keys');
+  const row = id => {
+    const name = keys.find(key => key.id === id)?.name;
+    if (!name || !section()) return;
+    const pagination = section().querySelector('.a-pagination');
+    const controls = [...(pagination?.querySelectorAll('button') || [])];
+    while (controls[0] && !controls[0].disabled) controls[0].click();
+    let found = [...section().querySelectorAll('tbody tr')].find(item => item.cells[0].textContent.includes(name));
+    while (!found && controls[1] && !controls[1].disabled) {
+      controls[1].click();
+      found = [...section().querySelectorAll('tbody tr')].find(item => item.cells[0].textContent.includes(name));
+    }
+    return found;
+  };
   const dialog = () => [...document.querySelectorAll('dialog[open]')].at(-1);
   const form = () => dialog()?.querySelector('form');
   const input = (name, value) => { form().elements.namedItem(name).value = value; form().dispatchEvent(new Event('input', { bubbles: true })); };
@@ -56,19 +72,71 @@ export async function testSettingsAPIKeysRuntime() {
   }
   try {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { copied = value; } } });
+    if (preview) {
+      readError = 0;
+      await mount();
+      assert.equal(getComputedStyle(document.querySelector('.a-api-tabs')).flexDirection, 'row', 'API tabs are not a horizontal segmented control');
+      await waitFor(() => document.querySelector('.a-rail .a-site-name')?.textContent === 'QControlHub', 'default rail brand did not render');
+      await waitFor(() => section()?.querySelectorAll('tbody tr').length === 12, '20 API keys did not render');
+      if (innerWidth <= 640) {
+        const firstCard = row('first');
+        assert.equal(getComputedStyle(firstCard).display, 'grid', 'mobile API keys are not compact cards');
+        assert.equal(getComputedStyle(firstCard).gridTemplateColumns.split(' ').length, 2, 'mobile API key cards are not two columns');
+        assert.ok(firstCard.getBoundingClientRect().height <= 300, 'mobile API key card is too tall');
+        const visibleCards = [...section().querySelectorAll('tbody tr')].filter(item => {
+          const bounds = item.getBoundingClientRect(); return bounds.height > 0 && bounds.bottom <= innerHeight;
+        });
+        assert.ok(visibleCards.length >= 2, 'mobile viewport shows fewer than two API key cards');
+      }
+      const pager = section().querySelector('.a-pagination');
+      assert.ok(dense && pager?.textContent.includes('共 20 条'), '20 API keys are not paginated');
+      pager.querySelectorAll('button')[1].click();
+      await waitFor(() => row('dense-15'), 'second API key page did not render');
+      pager.querySelectorAll('button')[0].click();
+      await waitFor(() => row('first'), 'first API key page did not return');
+      const actions = row('first').cells[6].querySelector('.a-actions');
+      const editButton = [...actions.children].find(control => control.textContent === '编辑授权');
+      const moreButton = actions.querySelector('.a-row-more');
+      assert.ok(editButton && moreButton && Math.abs(editButton.getBoundingClientRect().top-moreButton.getBoundingClientRect().top)<=1,
+        'API key actions wrap into multiple rows');
+      assert.ok(document.documentElement.scrollWidth<=innerWidth+1, 'API key page overflows the viewport');
+      for(const cell of row('first').cells) assert.ok(cell.scrollWidth<=cell.clientWidth+1,
+        `API key content overflows ${cell.dataset.column}: ${cell.scrollWidth}/${cell.clientWidth}`);
+      keepMounted = true;
+      return;
+    }
     await mount();
-    assert.ok(section().textContent.includes('无法读取 API Key') && button('创建 Key', section()).disabled, 'initial key failure has no scoped recovery');
+    assert.ok(section().textContent.includes('无法读取 API 密钥') && button('创建密钥').disabled, 'initial key failure has no scoped recovery');
     readError = 0; button('重新读取', section()).click(); await waitFor(() => row('first'), 'API Key retry failed'); await settled();
     assert.equal(document.querySelector('#panel-settings-form'), null, 'API page duplicated panel settings');
-    assert.ok(row('first').cells[3].textContent.includes('18 项权限') && row('first').cells[3].textContent.includes('2 个来源') && row('first').textContent.includes('只读'), 'API Key scope summary missing');
+    assert.equal(document.querySelector('.a-top-title')?.textContent, 'API', 'API page title missing from the shell');
+    const compactHeader = matchMedia('(max-width: 768px)').matches;
+    const tabSlot = compactHeader ? '.a-api-workspace > .a-api-tabs' : '.a-top-title-extras > .a-api-tabs';
+    assert.ok(document.querySelector(tabSlot), 'API tabs are missing from their responsive toolbar');
+    assert.equal(document.querySelectorAll('.a-api-tabs').length, 1, 'API tabs are duplicated');
+    if (compactHeader) {
+      const strip = section().querySelector('.a-summary-strip');
+      assert.equal(getComputedStyle(strip).flexWrap, 'nowrap', 'API status counters wrap on mobile');
+      assert.equal(getComputedStyle(strip).overflowX, 'auto', 'API status counters cannot scroll on mobile');
+    }
+    assert.equal(getComputedStyle(document.querySelector('.a-api-tabs')).flexDirection, 'row', 'API tabs are not a horizontal segmented control');
+    assert.equal(document.querySelectorAll('.a-api-workspace .a-card-head h2').length, 0, 'API page repeated its heading in the key card');
+    assert.equal(document.querySelectorAll('.a-api-keys .a-button.primary').length, 0, 'key table contains a filled primary action');
+    assert.equal(document.querySelectorAll('.a-top-inner .a-button.primary').length, 1, 'API page must have one filled primary action');
+    assert.equal([...row('first').cells].map(cell=>cell.dataset.column).join('|'), '名称|前缀|模式|状态|授权范围|最近使用|操作');
+    assert.ok(row('first').cells[4].textContent.includes('18 项权限') && row('first').cells[4].textContent.includes('2 个来源') && row('first').cells[2].textContent.includes('只读'), 'API Key scope summary missing');
     assert.ok(!row('first').textContent.includes('2001:db8:1234::/48'), 'full scope still expands the key row');
-    assert.ok(row('first').cells[0].textContent.includes('2026') && row('expired').textContent.includes('已过期') && row('disabled').textContent.includes('已停用'), 'key dates/statuses lost');
+    assert.equal(row('first').cells[0].textContent, key.name, 'key name contains separate metadata');
+    assert.ok(row('expired').textContent.includes('已过期') && row('disabled').textContent.includes('已停用'), 'key statuses lost');
     for (const id of ['first', 'expired', 'disabled', 'revoked']) {
-      const statusCell = row(id).cells[2], pill = statusCell.querySelector('.a-badge');
+      const statusCell = row(id).cells[3], pill = statusCell.querySelector('.a-status-badge');
       assert.equal(statusCell.querySelectorAll('.a-badge').length, 1, 'key mode still duplicates status pills');
+      const statusClass = { first: 'ok', expired: 'warn', revoked: 'bad' }[id];
+      assert.ok(pill && (statusClass ? pill.classList.contains(statusClass) : !pill.matches('.ok,.warn,.bad')), `API key status ${id} lacks its semantic color`);
       assert.ok(pill.getBoundingClientRect().width < 70, 'key status pill stretches across its column');
-      assert.ok(statusCell.querySelector('.a-muted').textContent === '只读', 'plain key mode missing');
-      assert.ok([...row(id).cells].every(cell => cell.scrollWidth <= cell.clientWidth + 1), 'key metadata overlaps adjacent columns');
+      assert.equal(row(id).cells[2].querySelector('.a-badge').textContent, '只读', 'key mode missing');
+      for (const cell of row(id).cells) assert.ok(cell.scrollWidth <= cell.clientWidth + 1,
+        `key metadata overlaps adjacent columns: ${id} ${cell.dataset.column} ${cell.scrollWidth}/${cell.clientWidth}`);
     }
     assert.equal(row('revoked').cells[6].querySelector('button'), null, 'revoked key retains mutation controls');
     const scopeButton = button('18 项权限', row('first')), tableScroll = scopeButton.closest('.a-table-scroll');
@@ -78,9 +146,10 @@ export async function testSettingsAPIKeysRuntime() {
     const initialReads = reads; button('刷新').click(); await waitFor(() => reads > initialReads, 'scope refresh did not start');
     scopeButton.click(); await waitFor(() => dialog()?.textContent.includes('future.scope.read'), 'scope details missing permissions');
     assert.ok(dialog().textContent.includes('192.0.2.10') && dialog().textContent.includes('2001:db8:1234::/48'), 'scope details omit sources');
+    assert.ok(dialog().textContent.includes('创建时间') && dialog().textContent.includes('到期时间'), 'scope details lost date information');
     const scopeDialog = dialog(), scopeScroll = tableScroll.scrollLeft;
     key.permissions = scopePermissions.slice(1);
-    release(); gate = null; await waitFor(() => scopeButton.textContent === '17 项权限', 'scope refresh did not complete'); await settled();
+    release(); gate = null; await waitFor(() => scopeButton.textContent === '17 项权限 ↗', 'scope refresh did not complete'); await settled();
     assert.equal(dialog(), scopeDialog, 'refresh replaced scope dialog');
     assert.equal(button('17 项权限', row('first')), scopeButton, 'refresh replaced scope trigger');
     assert.equal(dialog().querySelector('.a-card-body .a-actions').children.length, 17, 'open scope retained stale permissions');
@@ -94,7 +163,7 @@ export async function testSettingsAPIKeysRuntime() {
     dialog().querySelector('[aria-label=关闭]').click(); await waitFor(() => !dialog(), 'empty scope did not close');
     button('18 项权限', row('revoked')).click(); await waitFor(() => dialog()?.textContent.includes('不限制'), 'revoked scope not readable');
     dialog().querySelector('[aria-label=关闭]').click(); await waitFor(() => !dialog(), 'revoked scope did not close');
-    button('创建 Key', section()).click(); await waitFor(() => form(), 'API Key create form missing');
+    button('创建密钥').click(); await waitFor(() => form(), 'API Key create form missing');
     input('name', '新建密钥'); input('ip_allowlist', '192.0.2.11\n2001:db8::/32');
     form().elements.namedItem('permission:tasks.read').checked = false;
     form().elements.namedItem('permission:agents.read').checked = true;
@@ -108,7 +177,7 @@ export async function testSettingsAPIKeysRuntime() {
     release(); gate = null; await waitFor(() => dialog()?.textContent.includes('密钥仅显示一次'), 'one-time key result missing'); await settled();
     assert.equal(writes.length, before + 1, 'duplicate key create request');
     assert.equal(writes.at(-1).body.permissions.join(','), 'agents.read'); assert.equal(writes.at(-1).body.ip_allowlist.join(','), '192.0.2.11,2001:db8::/32');
-    const secret = dialog().querySelector('pre'); button('复制 Key', dialog()).click(); await waitFor(() => copied, 'key copy failed'); await settled();
+    const secret = dialog().querySelector('pre'); button('复制密钥', dialog()).click(); await waitFor(() => copied, 'key copy failed'); await settled();
     assert.equal(copied, 'synthetic-one-time-key');
     dialog().querySelector('[aria-label=关闭]').click(); await waitFor(() => secret.textContent === '', 'closed key result retains secret');
     assert.ok(!document.body.textContent.includes(copied), 'key secret leaked into listing');
@@ -117,34 +186,34 @@ export async function testSettingsAPIKeysRuntime() {
     assert.equal(writes.at(-1).body.expires_at, '2027-01-01T12:34:56.123Z', 'unchanged expiry lost seconds');
     assert.equal(writes.at(-1).body.revision, 3, 'key edit lost revision');
     assert.equal(writes.at(-1).body.ip_allowlist.join(','), '192.0.2.10,2001:db8:1234::/48', 'key edit lost allowlist');
-    readError = 503; button('停用', row('first')).click(); await waitFor(() => section().textContent.includes('无法读取 API Key'), 'key readback failure missing'); await settled();
+    readError = 503; button('停用', row('first')).click(); await waitFor(() => section().textContent.includes('无法读取 API 密钥'), 'key readback failure missing'); await settled();
     assert.ok(row('first') && section().textContent.includes('已更新排查密钥'), 'transient read failure cleared valid keys');
     assert.equal(writes.at(-1).body.disabled, true); assert.equal(writes.at(-1).body.expires_at, key.expires_at);
     readError = 0; button('重新读取', section()).click(); await waitFor(() => button('启用', row('first')), 'key state retry did not refresh'); await settled();
     const count = writes.length; button('撤销', row('first')).click(); await waitFor(() => dialog(), 'key revoke confirmation missing');
     dialog().dispatchEvent(new Event('cancel', { cancelable: true })); dialog().close(); await delay(20);
     assert.equal(writes.length, count, 'canceling revoke mutated key');
-    button('撤销', row('first')).click(); await waitFor(() => dialog(), 'key revoke did not reopen'); button('撤销 API Key', dialog()).click();
+    button('撤销', row('first')).click(); await waitFor(() => dialog(), 'key revoke did not reopen'); button('撤销 API 密钥', dialog()).click();
     await waitFor(() => !row('first').cells[6].querySelector('button'), 'revoked key actions remain'); await settled();
     assert.equal(writes.at(-1).method, 'DELETE');
     // A denied read clears protected cached metadata; transient errors retain it.
-    readError = 503; button('停用', row('created')).click(); await waitFor(() => section().textContent.includes('无法读取 API Key'), 'key readback recovery missing'); await settled();
+    readError = 503; button('停用', row('created')).click(); await waitFor(() => section().textContent.includes('无法读取 API 密钥'), 'key readback recovery missing'); await settled();
     readError = 403; gate = new Promise(resolve => { release = resolve; });
     const deniedReads = reads; button('重新读取', section()).click(); await waitFor(() => reads > deniedReads, 'denied key refresh did not start');
     button('18 项权限', row('first')).click(); await waitFor(() => dialog()?.textContent.includes('future.scope.read'), 'scope did not reopen');
     release(); gate = null;
-    await waitFor(() => button('创建 Key', section()).disabled && !dialog(), 'denied key read retained protected details'); await settled();
+    await waitFor(() => button('创建密钥').disabled && !dialog(), 'denied key read retained protected details'); await settled();
     assert.equal(section().querySelector('tbody'), null, 'denied key read retained metadata');
     readError = 0; const beforeUser = reads;
     await mount({ ...session, user_id: 'shared-user', role: 'user', permissions: ['settings.read'] });
-    assert.equal(section(), undefined, 'ordinary/shared user received administrator keys'); assert.equal(reads, beforeUser, 'ordinary/shared user requested administrator keys');
+    assert.equal(section(), null, 'ordinary/shared user received administrator keys'); assert.equal(reads, beforeUser, 'ordinary/shared user requested administrator keys');
     gate = new Promise(resolve => { release = resolve; }); const old = reads;
     const mounting = mount(); await waitFor(() => reads > old, 'old account key read did not start');
     await mount({ ...session, user_id: 'readonly', role: 'user', permissions: ['settings.read'] }); release(); gate = null; await mounting; await delay(30);
-    assert.equal(section(), undefined, 'late administrator response entered readonly account');
+    assert.equal(section(), null, 'late administrator response entered readonly account');
     assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, 'settings page overflows');
   } finally {
-    release?.(); window.dispatchEvent(new Event('pagehide')); document.querySelectorAll('dialog').forEach(box => box.close());
+    release?.(); if (!keepMounted) window.dispatchEvent(new Event('pagehide')); document.querySelectorAll('dialog').forEach(box => box.close());
     globalThis.fetch = nativeFetch;
     if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard); else delete navigator.clipboard;
   }

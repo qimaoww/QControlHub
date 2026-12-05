@@ -5,7 +5,7 @@ import { node, icon, button, actions, section, field, muted, notice } from "./ui
 export function siteBrandingSettings(ctx, setDirty) {
   let saved = {}, draft = "", phase = "idle", reading = 0, ready = false;
   const mark = node("span", { className: "a-mark" }, icon("brand"));
-  const status = muted("已保存"); status.setAttribute("role", "status");
+  const status = muted(""); status.setAttribute("role", "status");
   const feedback = notice("");
   const upload = field("Logo 图片", "logo_file", "", { type: "file", accept: "image/png,image/jpeg", hint: "PNG / JPEG，最大 256 KiB" });
   const file = upload.querySelector("input");
@@ -37,7 +37,8 @@ export function siteBrandingSettings(ctx, setDirty) {
     save.disabled = !ready || !changed || phase === "saving" || phase === "reading";
     reset.disabled = !ready || phase === "saving" || (!draft && phase !== "reading");
     filename.textContent = file.files[0]?.name || "未选择图片";
-    status.textContent = !ready ? "正在读取全站 Logo…" : phase === "saving" ? "正在保存…" : phase === "reading" ? "正在读取图片…" : phase === "failed" ? "保存失败 · 预览尚未生效" : changed ? "未保存预览" : "已保存";
+    status.textContent = !ready ? "正在读取全站 Logo…" : phase === "saving" ? "正在保存…" : phase === "reading" ? "正在读取图片…" : phase === "failed" ? "保存失败 · 预览尚未生效" : changed ? "未保存预览" : "";
+    status.hidden = !status.textContent;
     renderSiteLogo(mark, draft);
   }
   file.addEventListener("change", async () => {
@@ -72,5 +73,5 @@ export function siteBrandingSettings(ctx, setDirty) {
   sync();
   const loading = readRegion(ctx, '全站 Logo', refresh, () => {}, { clear() { ready = false; saved = {}; draft = ''; sync(); } });
   void loading.load();
-  return { element: section('全站 Logo', node('div', { className: 'a-card-body a-stack' }, muted('登录页与所有账号统一使用。'), loading.element, form)), refresh: loading.load };
+  return { element: section('全站 Logo', node('div', { className: 'a-card-body a-stack' }, loading.element, form)), refresh: loading.load };
 }

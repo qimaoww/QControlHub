@@ -13,13 +13,13 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
   const dialog = () => document.querySelector('dialog[data-user-allocation][open]');
   const form = () => dialog()?.querySelector('form');
-  const row = id => [...dialog().querySelectorAll('tbody tr')].find(item => item.cells[0]?.textContent === testAPI.agents.find(agent => agent.id === id)?.name);
+  const row = id => [...dialog().querySelectorAll('tbody tr')].find(item => item.cells[0]?.querySelector('.a-probe-name strong')?.textContent === testAPI.agents.find(agent => agent.id === id)?.name);
   const status = id => row(id)?.cells[3].textContent;
   const change = (element, value) => { element.value = value; element.dispatchEvent(new Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); };
   const idle = () => waitFor(() => !document.querySelector('#app[aria-busy=true]'), '共享操作未结束');
   const openUser = async id => {
     await idle();
-    const user = [...document.querySelectorAll('.a-main tbody tr')].find(item => item.cells[0]?.textContent === id);
+    const user = [...document.querySelectorAll('.a-main tbody tr')].find(item => item.cells[0]?.querySelector('strong')?.textContent === id);
     button('共享资源', user).click();
     await waitFor(() => dialog()?.dataset.userAllocation === id, '用户分配未打开');
     await idle();

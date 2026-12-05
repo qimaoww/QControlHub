@@ -63,20 +63,21 @@ export async function testNativeInvitations() {
     assert.ok(cards().textContent.includes('待接受') && cards().textContent.includes('已撤销'), '邀请或撤销状态不正确');
     assert.ok(!button('接受邀请', cards()) && !button('拒绝邀请', cards()), '邀请决策未移入详情');
     assert.ok(!cards().querySelector('img'), '节点名称未转义');
-    const revoked = [...cards().querySelectorAll('.a-card')].find(card => card.querySelector('h2')?.textContent === '已撤销节点');
+    const revoked = cards().querySelector('tr[data-refresh-key="revoked"]');
+    assert.equal(revoked?.querySelector('td .a-probe-name strong')?.textContent, '已撤销节点', '撤销记录显示错误节点');
     assert.ok(revoked && !button('查看邀请', revoked) && !button('共享详情', revoked), '已撤销邀请仍可以接受或使用');
     assert.ok(cards().textContent.includes('21000-21100'), '连续端口未压缩');
     if (new URLSearchParams(location.search).get('preview') === 'invitations') { access.shares[0].agent_name = '香港 · 边缘节点'; access.shares[0].owner_username = 'alice'; access.shares[0].limit_bytes = 100 * 1024 ** 3; access.shares[0].used_bytes = 6.4 * 1024 ** 3; await reload(); }
     await open(); fits();
     if (new URLSearchParams(location.search).get('preview') === 'invitations') await new Promise(() => {});
     assert.ok(dialog().textContent.includes('mihomo / xray') && !dialog().querySelector('img'), '邀请条款内核或转义不正确');
-    const stableDialog = dialog(), stableTerms = dialog().querySelector('dl'), stableCard = cards().querySelector('.a-grid > .a-card');
+    const stableDialog = dialog(), stableTerms = dialog().querySelector('dl'), stableCard = cards().querySelector('tr[data-refresh-key=pending]');
     const range = document.createRange(); range.selectNodeContents(stableTerms.querySelector('dd'));
     getSelection().removeAllRanges(); getSelection().addRange(range); const selected = getSelection().toString();
     button('刷新', document.querySelector('.a-top')).click(); await delay(30);
     assert.equal(dialog(), stableDialog, '页面刷新替换邀请弹窗');
     assert.equal(dialog().querySelector('dl'), stableTerms, '页面刷新重建邀请条款');
-    assert.equal(cards().querySelector('.a-grid > .a-card'), stableCard, '页面刷新重建邀请卡片');
+    assert.equal(cards().querySelector('tr[data-refresh-key=pending]'), stableCard, '页面刷新重建邀请卡片');
     assert.equal(getSelection().toString(), selected, '页面刷新丢失条款文本选择');
     await close(); assert.equal(writes.length, 0, '关闭邀请产生决策');
     await open(); dialog().dispatchEvent(new Event('cancel', { cancelable: true }));

@@ -5,6 +5,11 @@ import { accountStorage } from "../modules/account-storage.js";
 export async function testTrafficLayoutRuntime({ testAPI }) {
     await startTrafficTheme();
     await testTrafficScopeAndFormContracts(testAPI);
+    const page = document.querySelector('.a-traffic-page');
+    assert.ok(page.querySelector('.a-panel-stats') && page.querySelector('input[name=month]'), '流量页缺少月度汇总或月份选择');
+    for (const title of ['节点月度流量','每日流量趋势']) {
+      assert.ok(![...page.querySelectorAll('h2')].some(heading => heading.textContent === title), '流量页仍显示'+title);
+    }
     const trafficReads = () => testAPI.calls.filter(call => call.path.startsWith('/traffic-policies') || call.path === '/traffic-endpoints').length;
     const revisit = async () => {
       location.hash = '#themes';
@@ -40,10 +45,14 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
     }));
     Object.assign(testAPI.trafficDays[0], { peak_sampled: true, peak_receive_bps: 0, peak_send_bps: 321 });
     Object.assign(testAPI.trafficDays[1], { undated_since: testAPI.trafficDays[0].day, undated_received_bytes: 42, undated_sent_bytes: 5 });
-    button('统计详情').click();
+    const detailTrigger = button('统计详情', document.querySelector('.a-traffic-list tbody tr'));
+    detailTrigger.focus();
+    detailTrigger.click();
     let detailDialog = await waitFor(() => active(), 'statistics dialog missing');
     assert.ok(!detailDialog.querySelector('h2').textContent.includes(':8443'), 'standalone port retains colon');
-    const diagnostic = detailDialog.querySelector('details');
+    const stats = detailDialog.querySelector('.a-disclosure');
+    assert.ok(stats.open, 'metering information should open with the dialog');
+    const diagnostic = stats.querySelector('details');
     assert.ok(!diagnostic.open, 'diagnostics must start collapsed');
     diagnostic.querySelector('summary').click();
     assert.ok(diagnostic.open && diagnostic.textContent.includes('single-protocol'), 'original diagnostic inaccessible');
@@ -72,7 +81,7 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
     await diagnose('dual accounting unavailable: outbound tags must be present and unique', '重复标签须修改配置，不能合并计数');
     await diagnose('dual accounting unavailable: outbounds[1].tag duplicates an earlier outbound; assign distinct tags and update the intended route targets', '使用不同标签并同步修改路由');
     await diagnose('<script>window.trafficInjected=true</script><img src=x onerror="window.trafficInjected=true">', '<script>');
-    assert.equal(detailDialog.querySelectorAll('script,img').length, 0, 'Agent diagnostic became executable markup');
+    assert.equal(detailDialog.querySelectorAll('script,img:not(.a-probe-flag > img[src^="/api/v1/region-flags/"])').length, 0, 'Agent diagnostic became executable markup');
     assert.ok(!window.trafficInjected, 'Agent diagnostic executed');
     policy.enforcement_error = ''; policy.enforcement_available = false;
     await waitFor(() => detailDialog.textContent.includes('暂未提供详细诊断'), 'unavailable accounting lacks fallback diagnostic');
@@ -87,13 +96,44 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
     policy.accounting.target_sent = 16384;
     await waitFor(() => detailDialog.textContent !== previous, 'open counters did not refresh');
     assert.ok(detailDialog.open, 'counter refresh closed dialog');
-    assert.ok(detailDialog.textContent.includes('不等同于本月总量'), 'metering generation counters confused with monthly totals');
+    assert.ok(detailDialog.textContent.includes('与月统计周期不同'), 'metering generation counters confused with monthly totals');
     for (const label of ['客户端至代理', '代理至客户端', '目标至代理', '代理至目标']) assert.ok(detailDialog.textContent.includes(label), `dual counter lost: ${label}`);
     policy.engine = 'mihomo'; policy.accounting.source = 'nft-dual';
     await waitFor(() => detailDialog.textContent.includes('双链路 · 范围受限'), 'Mihomo partial egress not identified');
-    assert.ok(detailDialog.textContent.includes('非全局单播目标仅计入口，出口不补算或翻倍'), 'Mihomo scope limitation missing');
+    assert.ok(detailDialog.textContent.includes('回环及非全局单播目标仅计入口'), 'Mihomo scope limitation missing');
+
+    const monthInput = detailDialog.querySelector('[name="month"]');
+    const dayPane = detailDialog.querySelector('.a-traffic-daily-pane');
+    const metering = detailDialog.querySelector('.a-traffic-accounting');
+    const samples = testAPI.trafficDays;
+    testAPI.trafficDetailFailure = { policyID: policy.id, status: 502, message: '流量明细读取失败' };
+    monthInput.value = '2026-10';
+    monthInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => !detailDialog.querySelector('.a-traffic-read-error').hidden, 'failed daily read was not shown locally');
+    assert.ok(metering.isConnected, 'daily read failure hid port accounting information');
+    testAPI.trafficDays = [];
+    testAPI.trafficDetailFailure = null;
+    detailDialog.querySelector('.a-traffic-read-error button').click();
+    await waitFor(() => !dayPane.textContent.includes('2026-11-01') && dayPane.textContent.includes('此月暂无流量记录'), 'retry did not return the empty state');
+    testAPI.trafficDays = [{ policy_id: policy.id, agent_id: policy.agent_id, day: `${utcMonth}-01`, received_bytes: 12, sent_bytes: 34, used_bytes: 46 }];
+    monthInput.value = utcMonth;
+    monthInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => dayPane.querySelectorAll('tbody tr').length === 1, 'successful read did not populate rows before permission changed');
+    testAPI.trafficDetailFailure = { policyID: policy.id, status: 403, message: '无权读取此月数据' };
+    policy.received_bytes++;
+    policy.last_collected_at = new Date().toISOString();
+    await waitFor(() => !detailDialog.querySelector('.a-traffic-read-error').hidden, 'authorization change did not display a local read error');
+    assert.equal(dayPane.querySelectorAll('tbody tr').length, 0, '403 retained rows from the previous authorization scope');
+    assert.ok(metering.isConnected, 'daily permission error hid port accounting information');
+    testAPI.trafficDetailFailure = null;
+    testAPI.trafficDays = samples;
+    policy.received_bytes--;
+    policy.last_collected_at = original.last_collected_at;
+    monthInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => dayPane.querySelectorAll('tbody tr').length, 'returning to the current month did not reload daily rows');
     delete policy.accounting; Object.assign(policy, original);
     await close(detailDialog);
+    assert.equal(document.activeElement, detailTrigger, 'closing the detail dialog must restore focus to its trigger');
     button('统计详情', document.querySelectorAll('.a-traffic-list tbody tr')[2]).click();
     detailDialog = await waitFor(() => active(), 'failure detail missing');
     assert.ok(detailDialog.textContent.includes('统计异常'), 'real accounting failure not rendered as error');
@@ -233,7 +273,7 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
 async function testTrafficScopeAndFormContracts(testAPI) {
   const originalPolicies = testAPI.trafficPolicies, originalEndpoints = testAPI.trafficEndpoints, originalAgents = testAPI.agents;
   testAPI.agents = originalAgents.map(agent => agent.id === 'bravo' ? { ...agent, capabilities: ['xray'] } : agent);
-  const button = text => [...document.querySelectorAll('.a-main button')].find(control => control.textContent === text);
+  const button = text => [...document.querySelectorAll('.a-main button, .a-top button')].find(control => control.textContent === text);
   const keys = () => [...document.querySelectorAll('.a-main [data-traffic-key]')].map(item => item.dataset.trafficKey);
   const foreign = { ...originalPolicies[0], id: 'foreign-policy', agent_id: 'bravo', port: 24443, is_current_user: false, owner_id: 'another-user', owner_name: '其他用户测试' };
   testAPI.trafficPolicies = [...originalPolicies, foreign];
@@ -304,19 +344,29 @@ async function startTrafficTheme(route = '#traffic', sessionOverride) {
   history.replaceState(null,'',route);
   const session=await(await fetch('/api/v1/auth/session')).json();
   startAnalytics({app:document.querySelector('#app'),session:sessionOverride || session});
-  await waitFor(()=>document.querySelector(route === '#traffic' ? '.a-traffic-page [data-traffic-key]' : '.a-probe'),'native theme did not load');
+  await waitFor(()=>document.querySelector(route === '#traffic' ? '.a-traffic-page [data-traffic-key]' : '.nm-list .nm-row, .a-node-card[data-agent-id]'),'native theme did not load');
 }
 async function fitDialog(dialog) {
   await Promise.all(dialog.getAnimations({subtree:true}).filter(animation=>animation.effect?.getTiming().iterations!==Infinity).map(animation=>animation.finished.catch(()=>{})));
   assert.ok(dialog.scrollWidth<=dialog.clientWidth+1,'quota dialog overflows horizontally');
   const bounds=dialog.getBoundingClientRect();
   assert.ok(bounds.top>=-1&&bounds.bottom<=innerHeight+1,'quota dialog outside viewport');
+  for(const select of dialog.querySelectorAll('select[hidden]')) {
+    const trigger = select.nextElementSibling;
+    assert.ok(trigger?.matches('button.a-resource-trigger') && trigger.checkVisibility(), 'quota node selector missing its visible control');
+  }
   for(const control of dialog.querySelectorAll('input,select,button')) {
+    if (control.closest('select[hidden]')) continue;
     control.scrollIntoView({block:'nearest'});
     const box=control.getBoundingClientRect();
     assert.ok(box.left>=bounds.left-1&&box.right<=bounds.right+1&&box.top>=0&&box.bottom<=innerHeight+1,'quota control unreachable');
   }
 }
+function trafficPageButton(label) {
+  const buttons = document.querySelectorAll('section:has(> .a-traffic-list) ~ .a-pagination button');
+  return [...buttons].find(control => control.textContent === label && control.checkVisibility());
+}
+
 export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   await startTrafficTheme();
   const key = index => `policy:${testAPI.trafficPolicies[index].id}`;
@@ -356,14 +406,14 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   const detail=document.querySelector('dialog[open]');
   assert.ok([...detail.querySelectorAll('button')].find(control=>control.textContent==='删除')?.classList.contains('danger'),'delete lost danger styling in details');
   detail.querySelector('[aria-label=关闭]').click();
-  [...document.querySelectorAll('.a-main button')].find(control=>control.textContent==='下一页').click();
+  trafficPageButton('下一页').click();
   assert.equal(rows().length,30,'dense final page lost records');inspect();
   assert.equal(new Set(all).size,60,'dense pagination repeats or drops records');
-  [...document.querySelectorAll('.a-main button')].find(control=>control.textContent==='下一页' && control.checkVisibility()).click();
+  trafficPageButton('下一页').click();
   assert.equal(rows().length,1,'61st traffic record missing');
   assert.ok(!all.includes(rows()[0].dataset.trafficKey),'traffic final page repeats records');
-  [...document.querySelectorAll('.a-main button')].find(control=>control.textContent==='上一页' && control.checkVisibility()).click();
-  const records = [...rows()].map(row => ({ key: row.dataset.trafficKey, total: row.querySelector('[data-column="累计流量"] strong').textContent, receive: row.querySelector('[data-column="累计接收"] .a-stack').firstChild.textContent, send: row.querySelector('[data-column="累计发送"] .a-stack').firstChild.textContent }));
+  trafficPageButton('上一页').click();
+  const records = [...rows()].map(row => ({ key: row.dataset.trafficKey, total: row.querySelector('[data-column="累计流量"] strong').textContent, receive: row.querySelector('[data-column="累计接收"] .a-record-line').textContent, send: row.querySelector('[data-column="累计发送"] .a-record-line').textContent }));
   const view = name => [...document.querySelectorAll('.a-main button')].find(button => button.textContent === name);
   view('卡片').click();
   const cards = [...document.querySelectorAll('article[data-traffic-key]')];
@@ -383,7 +433,7 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   assert.ok(document.querySelector('.a-main').textContent.includes('第 2 / 3 页'),'view switch lost page position');
 
   assert.ok(document.documentElement.scrollWidth<=innerWidth,'dense page overflows horizontally');
-  [...document.querySelectorAll('.a-main button')].find(button => button.textContent === '上一页').click();
+  trafficPageButton('上一页').click();
   const first = item(0), meter = first.querySelector('[role=meter]'), control = first.querySelector('button');
   control.focus();
   const original = structuredClone(testAPI.trafficPolicies[0]);
@@ -419,7 +469,7 @@ async function testTrafficPageSizes(testAPI) {
     testAPI.trafficPolicies = original.slice(0,count);
     await refresh(Math.min(30,count));
     assert.ok(picker().checkVisibility(), 'single or empty traffic page hides page size');
-    if (count===31) { button('下一页').click(); assert.equal(records().length,1); }
+    if (count===31) { trafficPageButton('下一页').click(); assert.equal(records().length,1); }
   }
   testAPI.trafficPolicies=original.slice(0,29); await refresh(29);
   const choose = async size => {

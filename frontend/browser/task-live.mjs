@@ -1,5 +1,5 @@
 import { startAnalytics } from '../analytics/app.js';
-import { assert, waitFor, delay } from './assertions.mjs';
+import { rowAction, assert, waitFor, delay } from './assertions.mjs';
 
 export async function testLiveTaskRuntime(preview = false) {
   const nativeFetch = globalThis.fetch, nativeNow = Date.now, nativeTimeout = window.setTimeout, nativeClearTimeout = window.clearTimeout;
@@ -33,7 +33,11 @@ export async function testLiveTaskRuntime(preview = false) {
     if (path.startsWith('/tasks/')) {
       if (options.method === 'DELETE') {
         assert.equal(new Headers(options.headers).get('X-QControlHub-CSRF'),'tasks-live-fixture','取消任务缺少 CSRF');
-        cancels++;tasks.find(task=>task.id===path.split('/')[2]).status='canceled';return reply({});
+        const target = tasks.find(item => item.id === path.split('/')[2]);
+        if (!target) return reply({error:'任务不存在'},404);
+        if (target.status !== 'pending' && !(target.id.startsWith('ndg_') && target.status === 'running'))
+          return reply({error:'只能取消等待执行的任务'},409);
+        cancels++;target.status='canceled';return reply({});
       }
       if (detailDenied) return reply({error:'任务详情访问已撤销'},detailDenied);
       const task = tasks.find(task=>task.id===path.split('/')[2]);
@@ -45,8 +49,9 @@ export async function testLiveTaskRuntime(preview = false) {
   };
   const styles = Object.assign(document.createElement('link'), { rel:'stylesheet', href:'/assets/analytics/theme.css' });
   document.head.append(styles); await new Promise((resolve,reject)=>{styles.onload=resolve;styles.onerror=reject;});
-  const button = (text, root=document)=>[...root.querySelectorAll('button')].find(item=>item.textContent===text);
+  const button = (text, root=document)=>[...root.querySelectorAll('button')].find(item=>item.textContent===text) || (root.matches?.('tr') && rowAction(root,text));
   const table = ()=>document.querySelector('[aria-label=任务]');
+  const readError = ()=>document.querySelector('.a-main .a-refresh-feedback [role=alert]');
   const row = id=>document.querySelector(`[data-task-id="${id}"]`)?.closest('tr');
   const refresh = async predicate => { const before=reads; button('刷新',document.querySelector('.a-top')).click(); await waitFor(()=>reads>before,'任务刷新未读取'); if(predicate) await waitFor(predicate,'任务刷新结果未呈现'); await delay(20); };
   try {
@@ -56,8 +61,12 @@ export async function testLiveTaskRuntime(preview = false) {
     startAnalytics({app:document.querySelector('#live-task-test'),session});
     await waitFor(()=>row('live-0'),'任务列表未加载');
     assert.ok(row('live-0').textContent.replace(/\s/g,'').includes('已运行1分'), '运行任务缺少真实耗时');
+    tasks[0].status = 'queued';
+    await refresh(() => row('live-0').querySelector('.a-task-status .a-status-badge.warn')?.textContent === '排队中');
+    tasks[0].status = 'running';
     assert.equal(settingsReads, 0, '任务只读账号读取了面板设置');
     const filter=document.querySelector('.a-main select[name=agent_id]');
+    const filterButton=filter.closest('.a-field').querySelector('.a-resource-trigger');
     assert.equal(agentReads,0,'任务只读账号读取了节点目录');
     assert.equal(orderReads,0,'任务只读账号读取了节点顺序');
     assert.equal(filter.options.length,3,'任务只读账号没有按已有任务提供节点选项');
@@ -65,20 +74,36 @@ export async function testLiveTaskRuntime(preview = false) {
     await waitFor(()=>!document.getAnimations().some(animation=>animation.id.startsWith('analytics-')), '任务列表入场未结束');
     const stable=row('live-12'), stableTable=table();
     const pageLabel=[...document.querySelectorAll('.a-pagination')].find(item=>item.textContent.includes('第 2 / 3 页'));
-    filter.focus();window.scrollTo({top:100,behavior:'instant'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const scroll=scrollY;
+    filterButton.focus();window.scrollTo({top:100,behavior:'instant'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const scroll=scrollY;
     tasks[12].status='succeeded';
     await refresh(()=>stable.textContent.includes('成功'));
     assert.equal(row('live-12'),stable,'刷新重建任务行');assert.equal(table(),stableTable,'刷新重建任务表格');
     assert.ok(pageLabel.textContent.includes('第 2 / 3 页'),'刷新重置任务分页');
-    assert.equal(document.activeElement,filter,'刷新丢失筛选焦点');assert.equal(scrollY,scroll,'刷新改变任务页面滚动');
+    assert.equal(document.activeElement,filterButton,'刷新丢失筛选焦点');assert.equal(scrollY,scroll,'刷新改变任务页面滚动');
     const range=document.createRange();range.selectNodeContents(stable.cells[1]);getSelection().removeAllRanges();getSelection().addRange(range);const selected=getSelection().toString();
     await refresh();assert.equal(getSelection().toString(),selected,'无变化刷新丢失任务文本选择');
+    const writes = [];
+    const observer = new MutationObserver(entries => writes.push(...entries));
+    observer.observe(stableTable, {subtree:true, childList:true, attributes:true, characterData:true});
+    try {
+      const before = reads;
+      clockOffset += 3000;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => reads > before, '相同数据轮询未读取');
+      await delay(20);
+      assert.equal(writes.length, 0, '数据相同的轮询写入了任务表格');
+    } finally {
+      observer.disconnect();
+      clockOffset = 0;
+    }
     tasks.reverse(); await refresh(()=>row('live-13')===stableTable.querySelector('tbody tr'));
     assert.ok(pageLabel.textContent.includes('第 2 / 3 页'),'排序后重置分页');
     const current=row('live-13');
-    failed=true; await refresh(()=>document.querySelector('.a-main [role=status]')?.textContent.includes('更新失败'));
+    const taskTop = stableTable.getBoundingClientRect().top;
+    failed=true; await refresh(()=>readError()?.textContent.includes('临时任务读取失败'));
     assert.equal(row('live-13'),current,'失败清空有效任务');failed=false;
-    await refresh(()=>document.querySelector('.a-main [role=status]')?.textContent==='正在实时更新');
+    await refresh(()=>!readError());
+    assert.equal(stableTable.getBoundingClientRect().top, taskTop, '失败与恢复挤动任务列表');
     button('详情',current).click();
     const box=await waitFor(()=>!document.querySelector('dialog[open] [aria-busy=true]') && document.querySelector('dialog[open] pre')?.closest('dialog'),'任务详情未打开');
     const output=box.querySelector('pre');
@@ -137,7 +162,7 @@ export async function testLiveTaskRuntime(preview = false) {
     filter.value='';filter.dispatchEvent(new Event('change',{bubbles:true}));
     await waitFor(()=>!table().hidden,'清除筛选没有恢复任务');
     denied=true;await refresh(()=>!document.querySelector('[data-task-id]'));
-    assert.ok(document.querySelector('.a-main [role=status]').textContent.includes('访问权限已变化'),'权限撤销没有说明');
+    assert.ok(document.querySelector('.a-main .a-refresh-feedback [role=alert]')?.textContent.includes('访问权限已变化'),'权限撤销没有说明');
     assert.ok(document.documentElement.scrollWidth<=innerWidth+1,'任务页面横向溢出');
     // The bootstrap settings supply the initial size and one dynamic poller.
     window.dispatchEvent(new Event('pagehide')); denied=false;tasks=Array.from({length:6},(_,index)=>task(index));
@@ -154,7 +179,7 @@ export async function testLiveTaskRuntime(preview = false) {
     document.body.replaceChildren(Object.assign(document.createElement('div'),{id:'task-preferences-test'}));
     startAnalytics({app:document.querySelector('#task-preferences-test'),session});
     await waitFor(()=>row('live-0'),'带设置的任务页面未加载');
-    await waitFor(()=>document.querySelector('.a-main input[name=limit]').value==='50' && row('live-0').cells[1].textContent==='节点 Alpha', '独立任务偏好与节点名称未读取');
+    await waitFor(()=>document.querySelector('.a-main input[name=limit]').value==='50' && row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent==='节点 Alpha', '独立任务偏好与节点名称未读取');
     assert.equal(document.querySelector('.a-main input[name=limit]').value,'50','任务条数未读取账号设置');
     assert.equal(settingsReads,1,'首次加载重复读取设置');
     await waitFor(()=>delays.at(-1)===5000, '设置晚到后轮询未采用账号间隔');
@@ -164,7 +189,7 @@ export async function testLiveTaskRuntime(preview = false) {
     assert.equal(agentReads,1,'首次任务读取重复加载节点目录');
     assert.equal(orderReads,1,'首次任务读取没有加载账号节点顺序');
     assert.equal(picker.options[1].value,'beta','任务节点筛选没有使用账号顺序');
-    assert.equal(row('live-0').cells[1].textContent,'节点 Alpha','任务列表没有显示授权节点名称');
+    assert.equal(row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent,'节点 Alpha','任务列表没有显示授权节点名称');
     assert.equal(row('live-1').cells[2].textContent,'QAgent','升级任务没有区分 Agent');
     assert.equal(row('live-2').cells[2].textContent,'IPQuality','IP 质量任务没有区分检测工具');
     assert.equal(row('live-3').cells[2].textContent,'BBR / TCP','TCP 任务没有区分系统操作');
@@ -184,28 +209,41 @@ export async function testLiveTaskRuntime(preview = false) {
     assert.equal(settingsReads,2,'设置缓存过期未重新读取');
     assert.equal(pollTimers.size,1,'缓存过期后创建了重复轮询计时器');
     assert.equal(agentReads,2,'节点目录缓存过期未重新读取');
-    assert.equal(row('live-0').cells[1].textContent,updatedName,'节点名称更新未应用到任务行');
+    assert.equal(row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent,updatedName,'节点名称更新未应用到任务行');
     assert.ok(document.documentElement.scrollWidth<=innerWidth+1,'超长节点名称导致任务页面溢出');
     assert.equal(document.querySelector('.a-main input[name=limit]').value,'50','设置更新覆盖当前查询');
     await refresh();assert.equal(settingsReads,2,'普通任务刷新重复读取未过期设置');
     assert.equal(agentReads,2,'普通任务刷新重复读取未过期节点目录');
     clockOffset=62000;settingsFailed=true;agentsStatus=503;
-    await refresh(()=>document.querySelector('.a-main [role=status]')?.textContent==='正在实时更新');
+    await refresh(()=>!readError());
     assert.ok(row('live-0'),'设置失败清空仍获授权的任务');
-    assert.equal(row('live-0').cells[1].textContent,updatedName,'节点目录临时失败清空有效名称');
+    assert.equal(row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent,updatedName,'节点目录临时失败清空有效名称');
     picker.value='alpha';picker.dispatchEvent(new Event('change',{bubbles:true}));
     await waitFor(()=>!document.querySelector('.a-filter-form[aria-busy]'),'节点筛选未结束');
     clockOffset=93000;agentsStatus=403;
-    await refresh(()=>row('live-0').cells[1].textContent==='alpha');
+    await refresh(()=>row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent==='alpha');
     assert.equal(picker.value,'alpha','节点目录权限撤销重置了任务查询');
     assert.ok(!picker.textContent.includes('节点 Alpha'),'节点目录权限撤销仍保留名称');
+    assert.ok(!button('取消',row('live-0')),'普通任务执行中仍显示取消');
     tasks[0].status='pending';await refresh(()=>row('live-0').textContent.includes('准备中'));
-    button('取消',row('live-0')).click();
+    const cancelPending = button('取消',row('live-0'));
+    assert.ok(cancelPending && !cancelPending.disabled,'等待执行的普通任务无法取消');
+    cancelPending.click();
     let confirmation=await waitFor(()=>document.querySelector('dialog[open]'),'取消任务没有确认');
     button('取消',confirmation).click();await delay(20);
     assert.equal(cancels,0,'放弃取消确认仍提交了请求');
     button('取消',row('live-0')).click();
     confirmation=await waitFor(()=>document.querySelector('dialog[open]'),'再次取消任务没有确认');
     button('取消任务',confirmation).click();await waitFor(()=>cancels===1&&row('live-0').textContent.includes('已取消'),'取消任务未更新结果');
+    const diagnosticID = 'ndg_live';
+    tasks.unshift({...task(0), id:diagnosticID, agent_id:'', engine:'', action:'network-diagnostic'});
+    picker.value='';picker.dispatchEvent(new Event('change',{bubbles:true}));
+    const diagnosticRow = await waitFor(()=>row(diagnosticID),'清除节点筛选后未显示运行中网络诊断');
+    const stopDiagnostic = button('取消',diagnosticRow);
+    assert.ok(stopDiagnostic && !stopDiagnostic.disabled,'运行中网络诊断无法停止');
+    stopDiagnostic.click();
+    confirmation=await waitFor(()=>document.querySelector('dialog[open]'),'停止网络诊断缺少确认');
+    button('取消任务',confirmation).click();
+    await waitFor(()=>cancels===2 && row(diagnosticID)?.textContent.includes('已取消'),'停止诊断未更新任务行');
   } finally { window.dispatchEvent(new Event('pagehide'));document.querySelectorAll('dialog').forEach(box=>box.close());globalThis.fetch=nativeFetch;Date.now=nativeNow;window.setTimeout=nativeTimeout;window.clearTimeout=nativeClearTimeout;styles.remove(); }
 }

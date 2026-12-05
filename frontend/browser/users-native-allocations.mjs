@@ -33,7 +33,7 @@ export async function testNativeAllocations({ button, dialog, input, row, modal,
     }) };
     return reply(access);
   };
-  const allocationRow = id => [...dialog().querySelectorAll('tbody tr')].find(item => item.cells[0]?.textContent === `${id} 节点`);
+  const allocationRow = id => [...dialog().querySelectorAll('tbody tr')].find(item => item.cells[0]?.querySelector('.a-probe-name strong')?.textContent === `${id} 节点`);
   const form = () => dialog()?.querySelector('form');
   const close = async () => { dialog().querySelector('[aria-label=关闭]').click(); await waitFor(() => !dialog(), '共享弹窗未关闭'); };
   const idle = () => waitFor(() => !document.querySelector('#native-users-test[aria-busy=true]'), '前次写入未结束');
@@ -58,7 +58,7 @@ export async function testNativeAllocations({ button, dialog, input, row, modal,
     button('分配节点', dialog()).click();
     same([...form().elements.agent_id.options].map(option => option.value), ['', 'new'], '已分配或自有节点可以重复分配');
     button('取消', dialog()).click();
-    await idle(); button('编辑分配', allocationRow('shared')).click(); fits();
+    await idle(); button('编辑分配', allocationRow('shared')).click(); await fits();
     if (new URLSearchParams(location.search).get('preview') === '1') await new Promise(() => {});
     assert.ok(form().querySelector('[name=engines][value="ss-rust"]:checked'), '不可用的已有内核被静默删除');
     input(form().elements.ports, '31007, invalid'); form().requestSubmit();
@@ -227,13 +227,13 @@ export async function testNativeAllocations({ button, dialog, input, row, modal,
     staleConfirm.dispatchEvent(new MouseEvent('click')); await delay(20);
     assert.equal(writes.length, beforeStaleConfirm, '旧账号确认撤销了以前的共享');
     await open();
-    await idle(); fits(); await close();
+    await idle(); await fits(); await close();
     directory[1].name = `香港边缘节点 · ${'long-node-name-without-spaces'.repeat(6)}`;
     access.shares[0].http_domains = [`${'verylonghostname'.repeat(12)}.example.test`];
-    await open(); fits();
+    await open(); await fits();
     const savedTable = dialog().querySelector('.a-table-scroll');
     if (innerWidth <= 640) assert.ok(savedTable.scrollWidth <= savedTable.clientWidth + 1, '手机分配列表仍需横向滚动');
-    button('编辑分配', dialog().querySelector('tbody tr')).click(); fits();
+    button('编辑分配', dialog().querySelector('tbody tr')).click(); await fits();
     assert.ok(dialog().querySelector('[aria-label=关闭]').getBoundingClientRect().right <= innerWidth, '长节点标题挤走关闭按钮');
     assert.equal(form().elements.domains.value, access.shares[0].http_domains[0], '长域名被截断或改变');
     await close();

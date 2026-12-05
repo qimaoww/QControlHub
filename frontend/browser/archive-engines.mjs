@@ -11,7 +11,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 export async function testArchiveEnginesRuntime(preview = false) {
   const records = { writes: [], templates: [], restores: [], tasks: [] }, configs = [], templates = [], revisions = new Map();
   let writable = true, executable = false, saveGate, readGate;
-  let agents=[];
+  let agents=[], agentReadGate;
   const nativeFetch = globalThis.fetch;
   let session;
   const api = async (path, options) => {
@@ -21,7 +21,7 @@ export async function testArchiveEnginesRuntime(preview = false) {
     if (method === "GET") {
       if (path === "/configs") { const snapshot = configs.map(item => ({ ...item })); if (readGate) await readGate.promise; return snapshot; }
       if (path === "/templates") return templates;
-      if (path === "/agents") return agents;
+      if (path === "/agents") { if (agentReadGate) await agentReadGate.promise; return agents; }
       if (path === "/preferences/node-order") return {ids:[],revision:1};
       const match = path.match(/^\/configs\/([^/]+)\/revisions(?:\/(\d+))?/);
       if (match) { const history = revisions.get(match[1]) || []; return match[2] ? history.find(item => item.version === Number(match[2])) : history; }
@@ -56,7 +56,15 @@ export async function testArchiveEnginesRuntime(preview = false) {
   };
   const styles = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/assets/analytics/theme.css" });
   const loaded = new Promise((resolve, reject) => { styles.onload = resolve; styles.onerror = reject; }); document.head.append(styles); await loaded;
-  const button = (label, scope = document) => [...scope.querySelectorAll("button")].find(control => control.textContent === label);
+  const button = (label, scope = document) => {
+    const find = root => [...root.querySelectorAll('button')].find(control => control.textContent === label);
+    const direct = find(scope);
+    if (direct || !scope.matches?.('tr')) return direct;
+    const more = scope.querySelector('.a-row-more');
+    if (!more) return;
+    more.click();
+    return find(document.querySelector('.a-action-menu:popover-open'));
+  };
   const settled = async () => { await waitFor(() => !document.querySelector('#archive-test[aria-busy="true"]'), "archive operation remained pending"); await delay(15); };
   const openDialog = title => [...document.querySelectorAll("dialog[open]")].find(box => box.querySelector("h2")?.textContent === title);
   const formOf = box => box.querySelector("form");
@@ -70,7 +78,7 @@ export async function testArchiveEnginesRuntime(preview = false) {
     await waitFor(() => document.querySelector('[aria-label="配置档案"]'), "actual analytics archive did not load"); await settled();
   };
   const create = () => { button("新建配置").click(); return openDialog("新建配置"); };
-  const rowFor = name => [...document.querySelectorAll('[aria-label="配置档案"] tbody tr')].find(row => row.cells[0].textContent === name);
+  const rowFor = name => [...document.querySelectorAll('[aria-label="配置档案"] tbody tr')].find(row => row.querySelector('[data-column="配置档案名称"]')?.textContent === name);
   const reopen = name => { button("查看与编辑", rowFor(name)).click(); return openDialog(name); };
   const check = (form, engine, content = configDefaults[engine], dirty = false, valid = true) => {
     assert.equal(form.elements.engine.value, engine, "selected engine"); assert.equal(form.elements.content.value, content, `${engine} source`);
@@ -79,6 +87,16 @@ export async function testArchiveEnginesRuntime(preview = false) {
     assert.equal(form.elements.content.validity.valid, valid, "source validation");
     if (writable) { assert.equal(button("重置源码", form).disabled, !dirty, "source reset state"); assert.equal(form.querySelector('[type="submit"]').disabled, !valid, "save validity"); }
   };
+  if (preview && !new URLSearchParams(location.search).has('prepare')) {
+    agents = [
+      {id:'archive-sg-01', name:'新加坡出口', status:'online'},
+      {id:'archive-sg-02', name:'新加坡出口', status:'offline'},
+    ];
+    configs.push(...agents.map((agent, index) => ({
+      id:`archive-preview-${index + 1}`, agent_id:agent.id, name:`新加坡接入配置 ${index + 1}`,
+      engine:engines[index], content:configDefaults[engines[index]], version:1, updated_at:'2026-11-28T08:20:00Z',
+    })));
+  }
   await mount();
   if (preview) {
     if(new URLSearchParams(location.search).has("prepare")) {
@@ -91,6 +109,28 @@ export async function testArchiveEnginesRuntime(preview = false) {
     return;
   }
   try {
+    agentReadGate = deferred();
+    agents = [
+      {id:'archive-hk', name:'接入节点', region_code:'HK'},
+      {id:'archive-jp', name:'接入节点', region_code:'US', labels:{region_code:'JP'}},
+    ];
+    const locatedConfigs = agents.map((agent, index) => ({
+      id:`regional-${index}`, name:`地域档案 ${index}`, agent_id:agent.id, agent_name:'旧名称',
+      engine:'mihomo', version:1, content:configDefaults.mihomo,
+    }));
+    configs.push(...locatedConfigs);
+    await mount();
+    const nodeCell = index => rowFor(locatedConfigs[index].name)?.querySelector('[data-column="所属节点"]');
+    await waitFor(() => nodeCell(0)?.textContent.includes('旧名称'), '档案等待目录时未显示保存的节点名');
+    agentReadGate.resolve(); agentReadGate = null;
+    await waitFor(() => nodeCell(0)?.querySelector('[data-region-code=HK]') &&
+      nodeCell(1)?.querySelector('[data-region-code=JP]'), '延迟到达的节点目录未回填真实旗标');
+    assert.equal(nodeCell(0).querySelector('.a-probe-id').textContent, 'archive-hk', '同名节点未按 ID 匹配');
+    assert.equal(nodeCell(1).querySelector('.a-probe-id').textContent, 'archive-jp', '同名节点旗标混淆');
+    configs.splice(0, locatedConfigs.length);
+    agents = [];
+    await mount();
+
     let box = create(), form = formOf(box);
     fill(form, "name", "My archive"); fill(form, "description", "Keep these notes");
     for (const engine of [...engines, ...engines.toReversed(), "xray", "ss-rust", "sing-box", "xray"]) {
@@ -137,7 +177,12 @@ export async function testArchiveEnginesRuntime(preview = false) {
     change(form.elements.engine, "ss-rust"); const archiveDraft = configDefaults["ss-rust"] + "\n"; fill(form, "content", archiveDraft);
     button("新建模板").click(); const templateBox = openDialog("新建模板"), templateForm = formOf(templateBox); fill(templateForm, "name", "My template");
     for (const engine of [...engines, "xray", "sing-box", "ss-rust"]) {
-      change(templateForm.elements.engine, engine); check(templateForm, engine); check(form, "ss-rust", archiveDraft, true);
+      const choice = templateForm.querySelector(`[aria-label="模板内核"] [data-choice="${engine}"]`);
+      choice.click();
+      assert.equal(choice.getAttribute("aria-pressed"), "true", "template engine choice did not activate");
+      assert.equal(templateForm.querySelector(".a-source-toolbar .a-badge").textContent, engine === "mihomo" ? "YAML" : "JSON");
+      assert.equal(button("格式化源码", templateForm).hidden, engine === "mihomo", "unsupported formatting action visible");
+      check(templateForm, engine); check(form, "ss-rust", archiveDraft, true);
       fill(templateForm, "content", configDefaults[engine] + "\n"); change(templateForm.elements.engine, engine === "mihomo" ? "xray" : "mihomo"); change(templateForm.elements.engine, engine);
       check(templateForm, engine, configDefaults[engine] + "\n", true); fill(templateForm, "content", configDefaults[engine]);
     }

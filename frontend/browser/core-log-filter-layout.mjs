@@ -5,24 +5,26 @@ import { assert, waitFor } from './assertions.mjs';
 // authorization, exact counts, local filtering and focus assertions remain.
 export async function testCoreLogFilterLayout({ testAPI }) {
   location.hash = '#core-logs';
-  await waitFor(() => document.querySelector('[data-log-filters]') && !document.querySelector('.a-main [aria-busy=true]'), '日志筛选未加载');
+  await waitFor(() => document.querySelector('[data-log-window=ready]'), '日志筛选未加载');
   const root = document.querySelector('.a-main');
   const form = root.querySelector('[data-log-filters]');
   const button = text => [...form.querySelectorAll('button')].find(item => item.textContent === text);
-  if (button('暂停更新')) button('暂停更新').click();
-  button('清除筛选').click();
+  document.querySelector('.a-log-live[aria-checked=true]')?.click();
+  button('重置').click();
   const originalSources = testAPI.logSources, originalCounts = testAPI.logCounts;
   const engines = ['mihomo', 'xray', 'sing-box', 'ss-rust'];
   const select = form.elements.engine;
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
   const refresh = async () => {
-    const before = testAPI.calls.length;
-    button('刷新').click();
-    await waitFor(() => testAPI.calls.length > before && !root.querySelector('[aria-busy=true]'), '日志筛选刷新未完成');
+    const trigger = [...document.querySelectorAll('.a-top button')].find(item => item.textContent === '刷新');
+    await waitFor(() => !trigger.disabled, '上次日志刷新未完成');
+    const before = testAPI.logResponses.length;
+    trigger.click();
+    await waitFor(() => !trigger.disabled && testAPI.logResponses.length > before, '日志筛选刷新未完成');
   };
   const change = (control, value) => { control.value = value; control.dispatchEvent(new Event('change', { bubbles: true })); };
-  const geometry = () => [...form.querySelectorAll('.a-form-grid > .a-field')].map(field => {
-    const control = field.querySelector('input,select');
+  const geometry = () => [...form.querySelectorAll(':scope > .a-field')].map(field => {
+    const control = field.querySelector('.a-resource-trigger,input:not([hidden]),select:not([hidden])');
     const bounds = control.getBoundingClientRect();
     return [bounds.x, bounds.y, bounds.width, bounds.height];
   });
@@ -40,13 +42,15 @@ export async function testCoreLogFilterLayout({ testAPI }) {
     await Promise.all(root.getAnimations({ subtree: true }).filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation => animation.finished.catch(() => {})));
     for (const value of [innerWidth]) {
       await frame();
-      const fields = [...form.querySelectorAll('.a-form-grid > .a-field')];
+      const fields = [...form.querySelectorAll(':scope > .a-field')];
+      assert.equal(fields.length, 6, '工具条必须保留六项筛选');
       const container = form.getBoundingClientRect();
+      if (container.width > 900) assert.equal(new Set(geometry().map(rect => rect[1])).size, 1, '桌面筛选没有排成一行');
       for (const field of fields) {
-        const label = field.querySelector('label').getBoundingClientRect();
-        const control = field.querySelector('input,select').getBoundingClientRect();
+        const label = field.querySelector('label');
+        const control = field.querySelector('.a-resource-trigger, input:not([hidden]), select:not([hidden])').getBoundingClientRect();
         assert.ok(control.left >= container.left - 1 && control.right <= container.right + 1, `筛选控件超出容器：${value}`);
-        assert.ok(Math.abs(control.left - label.left) < 1 && control.top >= label.bottom, '字段标签与控件未对齐');
+        assert.ok(label.control?.id && label.textContent.trim(), '筛选器缺失关联的无障碍标签');
         assert.ok(field.scrollWidth <= field.clientWidth + 1, '字段文字或控件溢出');
       }
       const geometryBefore = JSON.stringify(geometry());
@@ -69,8 +73,8 @@ export async function testCoreLogFilterLayout({ testAPI }) {
       assert.equal([...select.options].map(option => option.value).join(','), ['', ...available].join(','), '零日志时筛选项未遵守授权来源');
       change(select, available.at(-1) || '');
       assert.equal(select.selectedOptions.length, 1, '内核选择出现多个选中项');
-      button('清除筛选').click();
-      assert.equal(select.value, '', '清除筛选没有恢复全部获授权内核');
+      button('重置').click();
+      assert.equal(select.value, '', '重置没有恢复全部获授权内核');
     }
     const longUser = 'shared-user-without-spaces'.repeat(4);
     const longNode = '长节点名称'.repeat(30);
@@ -78,7 +82,7 @@ export async function testCoreLogFilterLayout({ testAPI }) {
     testAPI.logCounts = [1, 1, 1, 1];
     await refresh();
     change(form.elements.instance_id, 'shared-long');
-    await waitFor(() => !root.querySelector('[aria-busy=true]') && root.querySelector('[data-log-entry]')?.textContent.includes(longUser), '共享实例日志没有显示真实使用用户');
+    await waitFor(() => root.querySelector('[data-log-window=ready] [data-log-entry]')?.textContent.includes(longUser), '共享实例日志没有显示真实使用用户');
     assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, '长节点或用户名撑破日志页面');
     for (const heading of root.querySelectorAll('[data-log-entry] p')) assert.ok(heading.scrollWidth <= heading.clientWidth + 1, '长日志来源标签溢出');
     root.querySelector('[data-source-status]').click();

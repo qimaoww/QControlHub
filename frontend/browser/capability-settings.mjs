@@ -12,7 +12,13 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   const save = document.querySelector('.a-top [form="panel-settings-form"]');
   const status = () => form.querySelector('[role=status]').textContent;
   const changed = (name, value) => {
-    const input = form.elements.namedItem(name); input.value = value; input.dispatchEvent(new Event('input', { bubbles: true }));
+    const input = form.elements.namedItem(name);
+    if (input.closest('[hidden]')) {
+      const group = ['agent_heartbeat_interval_seconds','agent_offline_threshold_seconds'].includes(name) ? 'agents'
+        : name === 'client_connection_retention_days' ? 'retention' : name === 'acme_email' || name.startsWith('cnip_') ? 'certificates' : 'basics';
+      document.querySelector(`[data-panel-tab="${group}"]`).click();
+    }
+    input.value = value; input.dispatchEvent(new Event('input', { bubbles: true }));
   };
   const settled = async () => { await waitFor(() => !document.querySelector('#app[aria-busy=true]'), '设置提交未结束'); await delay(30); };
   const writes = () => testAPI.calls.filter(call => call.path === '/settings' && call.method === 'PUT').length;
@@ -32,7 +38,7 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   }
   assert.ok(save && save.form === form && !form.contains(save), '顶部保存按钮未关联完整表单');
   assert.equal(document.querySelectorAll('button[form="panel-settings-form"]').length, 1, '同一设置重复保存入口');
-  assert.ok(save.disabled, '未修改时仍要求保存'); assert.equal(status(), '已保存');
+  assert.ok(save.disabled, '未修改时仍要求保存'); assert.equal(status(), ''); assert.ok(form.querySelector('[role=status]').hidden);
   for (const ratio of [0, 0.5, 1]) {
     window.scrollTo(0, (document.documentElement.scrollHeight - innerHeight) * ratio); await delay(70);
     const rect = save.getBoundingClientRect();
@@ -57,7 +63,7 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   form.requestSubmit(); await waitFor(() => testAPI.settings.revision === 2, '默认能力未保存'); await settled();
   assert.equal(testAPI.settings.client_connection_retention_days, 45, '连接保留期未保存'); assert.equal(testAPI.settings.acme_email, 'certs@example.test', '邮箱未保存'); assert.equal(testAPI.settings.default_agent_engines.length, 0, '不允许关闭所有默认内核');
   assert.equal(testAPI.settings.cnip_source.ipv4_url, ipv4.value); assert.equal(testAPI.settings.cnip_source.ipv6_url, ipv6.value); assert.equal(testAPI.settings.cnip_source.format, 'auto');
-  assert.ok(save.disabled, '保存后仍要求保存'); assert.equal(status(), '已保存');
+  assert.ok(save.disabled, '保存后仍要求保存'); assert.equal(status(), ''); assert.ok(form.querySelector('[role=status]').hidden);
   changed('ui_font_scale', '110');
   changed('acme_email', ''); form.requestSubmit(); await waitFor(() => testAPI.settings.revision === 3, '邮箱清空未保存'); await settled(); assert.equal(testAPI.settings.acme_email, '');
   assert.equal(testAPI.settings.ui_font_scale, 110, '文字大小未按数字保存');
@@ -93,6 +99,23 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   form.requestSubmit(); await settled(); assert.ok(status().includes('保存失败'), '草稿刷新偷偷采用新修订编号');
   changed('panel_description', '后续输入'); await refresh();
   assert.equal(description.value, '其他会话的设置', '无草稿刷新未同步当前设置'); assert.ok(save.disabled);
+  document.querySelector('[data-panel-tab="proxies"]').click();
+  const proxy = await waitFor(() => [...document.querySelectorAll('[aria-label="代理入口"] button')].find(button => button.textContent === '管理组件'), '代理组件入口未加载');
+  proxy.click();
+  const manager = await waitFor(() => document.querySelector('dialog[open] .a-proxy-list'), '真实代理组件未打开');
+  assert.ok(manager.closest('dialog').querySelector('.a-dialog-head .a-probe-name'), '代理组件弹窗缺少目标节点旗帜');
+  manager.closest('dialog').querySelector('[aria-label=关闭]').click();
+  location.hash = '#themes';
+  const size = await waitFor(() => {
+    const target = document.querySelector('[data-scale="90"]');
+    return target && !target.disabled && target;
+  }, '字号选择未就绪');
+  size.click();
+  await waitFor(() => testAPI.settings.ui_font_scale === 90 && document.documentElement.style.fontSize === '90%', '主题页没有保存并应用字号');
+  const motion = document.querySelector('[name=motion]');
+  assert.ok(motion.checked, '无偏好时动效应默认开启');
+  motion.click();
+  await waitFor(() => !motion.checked && document.documentElement.dataset.themeMotion === 'off' && testAPI.uiPreferences.values.themes?.motion === false, '动效开关未保存或未立即生效');
   await testSettingsAPIKeysRuntime();
   if (new URLSearchParams(location.search).has('preview')) await new Promise(() => {});
 }

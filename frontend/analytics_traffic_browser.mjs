@@ -47,7 +47,10 @@ export async function checkAnalyticsTraffic({ page, mode, fixture, evaluate, wai
   assert.equal(await evaluate(page, "document.querySelector('.a-traffic-filters [name=agent]').value"), '', 'polling must not reapply a cleared route filter');
   await click('统计详情', row);
   await wait(page, "!!document.querySelector('dialog[open] [name=month]') && !document.querySelector('[aria-busy=true]')");
-  assert.ok(await evaluate(page, "document.querySelector('dialog[open]').textContent.includes('统计口径')"));
+  assert.deepEqual(await evaluate(page, `(() => {
+    const accounting = document.querySelector('dialog[open] .a-traffic-accounting');
+    return [accounting.open, [...accounting.querySelectorAll('dt')].some(term => term.textContent === '统计来源')];
+  })()`), [true, true]);
   await act( "const input=document.querySelector('dialog[open] [name=month]');input.value='2025-01';input.dispatchEvent(new Event('change',{bubbles:true}))");
   await wait(page, "!document.querySelector('[aria-busy=true]')");
   assert.ok(await evaluate(page, "!document.querySelector('dialog[open] [role=alert]')"), await evaluate(page, "document.querySelector('dialog[open]')?.innerText"));
@@ -86,7 +89,7 @@ export async function checkAnalyticsTraffic({ page, mode, fixture, evaluate, wai
   await act( "const input=document.querySelector('dialog[open] [name=limit_gb]');input.value='1';input.form.requestSubmit()");
   await wait(page, `!document.querySelector('dialog[open],[aria-busy=true]') && document.querySelector(${JSON.stringify(row)})?.textContent.includes('编辑配额')`);
   await screenshot(page, 'analytics-traffic-operations');
-  await click('添加配额', '.a-main');
+  await click('添加配额', '.a-top');
   await wait(page, "!!document.querySelector('dialog[open] [name=agent_id]')");
   await act(`window.__createdTraffic=null;window.fetch=async(url,options)=>{const response=await window.__trafficFetch(url,options);if(String(url).endsWith('/traffic-policies')&&options?.method==='POST'&&response.ok)window.__createdTraffic=await response.clone().json();return response};const form=document.querySelector('dialog[open] [name=agent_id]').form;form.elements.agent_id.value=${JSON.stringify(agentID)};form.elements.agent_id.dispatchEvent(new Event('change',{bubbles:true}));form.elements.name.value='待部署端口';form.elements.port.value='23997';form.elements.limit_gb.value='1';form.requestSubmit()`);
   await wait(page, "!!window.__createdTraffic && !document.querySelector('dialog[open],[aria-busy=true]')");

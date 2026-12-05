@@ -3,7 +3,8 @@ import { assert } from "./assertions.mjs";
 import { clientLayoutFixture } from "./client-layout.mjs";
 
 export function installAgentFixture(mode) {
-if (mode === "navigation-preview") mode = "tasks-preview";
+const navigationUser = mode === "navigation-preview-user" || new URLSearchParams(location.search).get("role") === "user";
+if (mode === "navigation-preview" || mode === "navigation-preview-user") mode = "tasks-preview";
 const initialAnchor = location.hash;
 const readPermissions = ["overview.read", "agents.read", "deployments.read", "client-access.read", "catalogs.read", "agent-config.read", "configs.read", "tasks.read", "settings.read", "audit.read", "metrics.read", "traffic.read", "templates.read", "core-logs.read"];
 const tcpRules = [
@@ -100,7 +101,7 @@ const testAPI = {
   deployments: [],
   savedConfigs: [],
   agentsFailure: false,
-  metricSamples: [],
+  metricSamples: new Map(),
   metricFailure: false,
   enrollmentRecords: [
     {
@@ -117,7 +118,7 @@ const testAPI = {
 };
 window.__agentsBrowserTestAPI = testAPI;
 if (mode === "tasks-preview") {
-  location.hash = "#tasks";
+  if (!initialAnchor) location.hash = "#tasks";
   testAPI.retryConfig = { id: "cfg-preview", name: "VLESS · WebSocket · TLS", agent_id: "alpha", engine: "sing-box", version: 3,
     content: JSON.stringify({ log: { level: "info" }, inbounds: [{ type: "vless", tag: "vless-ws", listen: "127.0.0.1", listen_port: 21001, transport: { type: "ws", path: "/proxy" } }] }, null, 2) };
   testAPI.previewTasks = [{ id: "failed-tls", agent_id: "alpha", engine: "sing-box", action: "deploy", status: "failed", config_id: "cfg-preview", config_version: 2, attempt: 1,
@@ -271,6 +272,8 @@ if (mode.startsWith("motion-cards")) {
 }
 if (mode.startsWith("motion-cards")) location.hash = initialAnchor || "#node-settings";
 else if (mode.startsWith("motion")) location.hash = "#node-settings";
+else if (mode.startsWith("api-layout")) location.hash = "#api";
+if (mode.startsWith("api-layout")) testAPI.settings = { panel_name: "QControlHub" };
 const layoutConfig = engine => engine === "mihomo" ? "log-level: info\nlisteners:\n  - name: socks-in\n    type: socks\n    port: 1080\n    listen: 0.0.0.0\nrules:\n  - MATCH,DIRECT\n" : engine === "ss-rust" ? JSON.stringify({server:"0.0.0.0",server_port:8388,method:"aes-256-gcm",password:"demo-not-a-real-secret",mode:"tcp_and_udp",fast_open:true,ipv6_first:false,timeout:300,unknown:{nested:[true,false,"fixture"],large:"9007199254740993"}}).replace(/"large":"9007199254740993"/,'"large":9007199254740993') : JSON.stringify({log:{loglevel:"warning"},dns:{servers:["1.1.1.1","8.8.8.8"]},inbounds:[{tag:"socks-in",listen:"127.0.0.1",...(engine==="xray"?{port:1080,protocol:"socks",settings:{auth:"noauth",udp:true}}:{listen_port:1080,type:"socks"})},{tag:"http-in",listen:"127.0.0.1",...(engine==="xray"?{port:8080,protocol:"http"}:{listen_port:8080,type:"http"})}],outbounds:[{tag:"direct",...(engine==="xray"?{protocol:"freedom"}:{type:"direct"})}],...(engine==="xray"?{routing:{domainStrategy:"AsIs",rules:[]}}:{route:{final:"direct"}})},null,2);
 if (mode.startsWith("motion")) testAPI.settings = { panel_name: "Motion preview", revision: 1, ui_font_scale: 100, default_agent_engines: ["mihomo", "sing-box"] };
 if (mode.startsWith("capabilities-settings")) {
@@ -408,7 +411,18 @@ window.fetch = async (input, options = {}) => {
   }
   if (method === "GET" && path === "/agent-access") return json({ isolated: false, revision: 1, shares: [] });
   if (mode.startsWith("traffic-layout") || mode.startsWith("motion")) {
-    if (path === "/traffic-usage") return json({days:testAPI.trafficDays || []});
+    if (path === "/traffic-usage") {
+      if (testAPI.trafficDetailFailure?.policyID === url.searchParams.get('policy_id')) {
+        return json({ error: testAPI.trafficDetailFailure.message }, testAPI.trafficDetailFailure.status);
+      }
+      const month = url.searchParams.get('month') || new Date().toISOString().slice(0,7);
+      const policy = url.searchParams.get('policy_id'), agent = url.searchParams.get('agent_id');
+      const days = testAPI.trafficDays || (testAPI.trafficPolicies || []).map(item => ({
+        agent_id:item.agent_id, policy_id:item.id, day:month + '-01',
+        received_bytes:item.received_bytes || 0, sent_bytes:item.sent_bytes || 0, used_bytes:item.used_bytes || 0,
+      }));
+      return json({month, timezone:'UTC', days:days.filter(day => (!policy || !day.policy_id || day.policy_id === policy) && (!agent || !day.agent_id || day.agent_id === agent))});
+    }
     if (path === "/traffic-policies") {
       const policies = (testAPI.trafficPolicies || []).map(policy => ({ deployment_confirmed: true, is_current_user: true, ...policy }));
       return json(url.searchParams.get('view') === 'page' ? { policies, agents: testAPI.agents.map(agent => ({id:agent.id,name:agent.name,region_code:agent.labels?.region_code || agent.region_code || '',status:agent.status,can_manage:agent.can_manage,capabilities:agent.capabilities})) } : policies);
@@ -444,6 +458,7 @@ window.fetch = async (input, options = {}) => {
       if (!testAPI.layoutConfigs.has(key)) testAPI.layoutConfigs.set(key, {id:`cfg-layout-${key}`,agent_id:agentID,engine,version:8,name:"节点实际配置",description:"",updated_at:"2026-11-05T10:00:00Z",content:layoutConfig(engine)});
       return json({agent:testAPI.agents.find(agent=>agent.id===agentID),config:testAPI.layoutConfigs.get(key),
         catalog:{fields:[{key:"dns",label:"DNS",scope:"global"}]},present_fields:{dns:true},
+        managed_objects:['xray','sing-box'].includes(engine) ? [{section:'outbounds',tag:'direct',kind:engine==='xray'?'freedom':'direct',enabled:true,inbound:false}] : [],
         inbound_rows:["socks-in","http-in"].map((tag,i)=>({tag,target_tag:tag,port:i?8080:1080})),
         inbound_targets:["socks-in","http-in"].map((tag,i)=>({tag,port:i?8080:1080,kind:i?"http":"socks"}))});
     }
@@ -489,8 +504,8 @@ window.fetch = async (input, options = {}) => {
       `mutation ${method} ${path} 缺少 CSRF 头`,
     );
   if (method === "GET" && path === "/auth/session")
-    return json(mode === "tasks-preview" && new URLSearchParams(location.search).get("role") === "user"
-      ? { role: "user", user_id: "navigation-user", permissions: ["overview.read", "agents.read", "agent-config.read", "core-logs.read", "tasks.read", "agent-access.read"], csrf_token: "browser-test-csrf" }
+    return json(mode === "tasks-preview" && navigationUser
+      ? { role: "user", user_id: "navigation-user", username:"operator-with-a-very-long-account-name-for-navigation", permissions: ["overview.read", "agents.read", "agent-config.read", "core-logs.read", "tasks.read", "agent-access.read"], csrf_token: "browser-test-csrf" }
       : mode === "uninstall-writeonly"
       ? { role: "user", permissions: ["agents.read", "tasks.execute", "metrics.read"], csrf_token: "browser-test-csrf" }
       : mode === "bbr-writeonly"
@@ -725,7 +740,7 @@ window.fetch = async (input, options = {}) => {
   }
   if (method === "GET" && path === "/enrollment-tokens") return json(testAPI.enrollmentRecords);
   if (method === "GET" && /^\/agents\/[^/]+\/configs$/.test(path)) return json(testAPI.savedConfigs.filter((item) => path.includes(item.agent_id)));
-  if (method === "GET" && path.startsWith("/metrics/")) return testAPI.metricFailure ? json({error:"temporary metric history failure"},503) : json(testAPI.metricSamples);
+  if (method === "GET" && path.startsWith("/metrics/")) return testAPI.metricFailure ? json({error:"temporary metric history failure"},503) : json(testAPI.metricSamples.get(path.slice('/metrics/'.length)) || []);
   if (method === "POST" && path === "/enrollment-tokens") {
     testAPI.lastEnrollmentRequest = JSON.parse(options.body);
     if (testAPI.enrollmentGate) await testAPI.enrollmentGate;

@@ -210,14 +210,14 @@ func Protocols(engine core.Engine) []Protocol {
 	if engine == core.EngineShadowsocksRust {
 		protocols := []Protocol{
 			{
-				Key: ProtocolShadowsocks, Name: "Shadowsocks", Badge: "SS",
+				Key: ProtocolShadowsocks, Group: "Shadowsocks", Name: "Shadowsocks", Badge: "SS",
 				Description: "Shadowsocks Rust 标准 AEAD 服务端，默认同时监听 TCP 与 UDP。",
 				Docs:        "https://shadowsocks.org/doc/configs.html", DefaultPort: 8388, Credential: "服务端密码",
 				Methods:    []string{"chacha20-ietf-poly1305", "aes-256-gcm", "aes-128-gcm"},
 				Transports: []string{"raw"}, IgnoresUsername: true, DefaultListen: "::",
 			},
 			{
-				Key: ProtocolSS2022, Name: "Shadowsocks 2022", Badge: "SS2022",
+				Key: ProtocolSS2022, Group: "Shadowsocks", Name: "Shadowsocks 2022", Badge: "SS2022",
 				Description: "Shadowsocks Rust 的 AEAD-2022 服务端，使用标准 Base64 PSK。",
 				Docs:        "https://shadowsocks.org/doc/configs.html", DefaultPort: 8388, Credential: "Base64 PSK",
 				Methods:    []string{"2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305"},
@@ -259,7 +259,7 @@ func Protocols(engine core.Engine) []Protocol {
 	}
 	protocols := []Protocol{
 		{
-			Key: ProtocolSS2022, Name: "Shadowsocks 2022", Badge: "SS2022",
+			Key: ProtocolSS2022, Group: "SS 2022", Name: "Shadowsocks 2022", Badge: "SS2022",
 			Description: "基于 BLAKE3 的现代 Shadowsocks 服务端，默认同时监听 TCP 与 UDP。",
 			Docs:        base + ssPath, DefaultPort: 8388, Credential: "Base64 PSK",
 			Methods:    []string{"2022-blake3-aes-256-gcm", "2022-blake3-aes-128-gcm", "2022-blake3-chacha20-poly1305"},
@@ -397,14 +397,26 @@ func Protocols(engine core.Engine) []Protocol {
 		protocols = append(protocols, singBoxPresetProtocols()...)
 		protocols = append(protocols, Protocol{Key: ProtocolVLESSTLS, Name: "VLESS-TLS · 自定义传输", Badge: "VLESS", Description: "兼容已有 VLESS 原生 TLS 配置；TCP、WebSocket、gRPC、HTTP/H2、HTTPUpgrade、QUIC。", Docs: base + vlessPath, DefaultPort: 443, Credential: "用户 UUID", Transports: []string{"raw", "websocket", "grpc", "http", "httpupgrade", "quic"}, TransportConfig: true, SupportsTLS: true, RequiresTLS: true, DefaultTLS: true})
 		protocols = append(protocols, Protocol{Key: ProtocolShadowsocks, Name: "Shadowsocks AEAD", Badge: "SS", Description: "传统 AEAD，TCP 与 UDP；与 Shadowsocks 2022 分别生成密码。", Docs: base + ssPath, DefaultPort: 8388, Credential: "用户密码", Methods: []string{"aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305"}, Transports: []string{"raw"}, IgnoresUsername: true})
-		for index := range protocols {
-			protocols[index].Group = map[string]string{ProtocolVLESS: "VLESS", ProtocolVMess: "VMess", ProtocolTrojan: "Trojan", ProtocolShadowsocks: "Shadowsocks", ProtocolSS2022: "Shadowsocks"}[nativeProtocol(protocols[index].Key)]
-			if protocols[index].Group == "" {
-				protocols[index].Group = "其他协议"
-			}
-		}
 		// Tailscale login/state and OpenVPN certificate lifecycle are not
 		// implemented yet. Keep their native source opaque, not preset-editable.
+	}
+	for i := range protocols {
+		p := &protocols[i]
+		switch nativeProtocol(p.Key) {
+		case ProtocolVLESS, ProtocolVLESSHTTP2Reality, ProtocolVLESSXHTTP, ProtocolVLESSEncPlain, ProtocolVLESSEncTCP, ProtocolVLESSEncXHTTP:
+			p.Group = "VLESS"
+		case ProtocolVMess:
+			p.Group = "VMess"
+		case ProtocolTrojan:
+			p.Group = "Trojan"
+		case ProtocolSS2022, ProtocolShadowsocks:
+			if engine == core.EngineSingBox {
+				p.Group = "Shadowsocks"
+			}
+		}
+		if p.Group == "" {
+			p.Group = p.Name
+		}
 	}
 	return protocols
 }

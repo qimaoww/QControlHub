@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { applyAppearance, formatDate } from "./analytics/appearance.js";
 import { startAnalytics } from "./analytics/app.js";
 import { createRouteWarmup } from "./modules/route-warmup.js";
-import { routeForHash, routeModuleNames } from "./modules/routes.js";
+import { canonicalRouteHash, routeForHash, routeModuleNames } from "./modules/routes.js";
 import { createServiceActionGuard, installedEngineCount } from "./modules/agent-service-state.js";
 
 // Importing the shipped runtime remains inert before it is mounted.
@@ -24,8 +24,13 @@ for (const [hash, route] of [
   ["#preset-node-a", "live-config"], ["#new-config", "archive-config"],
   ["#config-id", "archive-config"], ["#traffic-agent-a", "traffic"],
   ["#traffic-all", "traffic"], ["#system-bbr-agent-a", "system-bbr"],
-  ["#access-control-agent-a", "access-control"], ["#unknown", "dashboard"],
+  ["#access-control-agent-a", "live-config"], ["#access-control", "live-config"], ["#access-control-all", "live-config"], ["#unknown", "dashboard"],
 ]) assert.equal(routeForHash(hash), route);
+
+assert.equal(canonicalRouteHash("#access-control-agent-a?engine=xray"), "#live-config?view=objects&agent=a&engine=xray");
+assert.equal(canonicalRouteHash("#access-control-all?agent=b"), "#live-config?view=objects&agent=b");
+assert.equal(canonicalRouteHash("#access-control"), "#live-config?view=objects");
+assert.equal(canonicalRouteHash("#access-controls"), "#access-controls");
 
 let tasks = true, host = true;
 const agent = { id: "node" };

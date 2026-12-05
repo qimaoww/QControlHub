@@ -5,7 +5,7 @@ export async function testConfigRestrictionsRuntime(){
   for(const engine of ['xray','sing-box','mihomo','ss-rust'])for(const readonly of [false,true])for(const shared of [false,true]){
     const test=await createConfigFixture(engine,{readonly,shared});
     try{
-      assert(![...document.querySelectorAll('.a-rail a')].some(link=>link.getAttribute('href')==='#access-control'),'retired policy navigation remains');
+      assert(!document.querySelector('.a-rail [href^="#access-control"]'),'standalone policy navigation returned');
       test.select('second');test.click('access');await waitFor(()=>form()?.elements.block_mainland_source,'inbound policy did not open');
       const editor=form(),box=test.topDialog();
       assert(box.textContent.includes('second')&&box.textContent.includes('21002'),'policy selected another inbound');
@@ -51,5 +51,19 @@ export async function testConfigRestrictionsRuntime(){
       }
     }finally{test.dispose()}
   }
+  const page = await createConfigFixture('xray',{shared:true});
+  try {
+    location.hash = '#access-control-agent-node?engine=xray';
+    await waitFor(() => location.hash.startsWith('#live-config?view=objects') && page.row('second')?.checkVisibility(), 'legacy policy bookmark did not open the inbound list');
+    assert(document.querySelector('.a-rail [href="#live-config"][aria-current=page]'), 'live configuration not selected');
+    assert(document.querySelector('.a-main select[name=agent]').value === 'node', 'legacy node scope lost');
+    assert(!page.calls.some(call => call.path === '/access-controls'), 'navigation loaded the removed policy inventory');
+    page.select('second');page.click('access');
+    await waitFor(() => form()?.elements.block_mainland_source, 'inbound editor unavailable after legacy navigation');
+    assert(page.topDialog().textContent.includes('共享实例'), 'legacy navigation lost shared scope');
+    page.confirm = true; form().elements.block_mainland_source.click(); form().requestSubmit();
+    await waitFor(() => page.accessWrites?.length === 1, 'inbound policy not saved after legacy navigation');
+    assert(page.accessWrites[0].tag === 'second' && page.accessWrites[0].port === 21002, 'legacy navigation lost scoped target');
+  } finally { page.dispose(); }
   const late=await createConfigFixture('xray');let release;late.accessReadGate=new Promise(resolve=>{release=resolve});late.click('access');await pause();late.dispose();const next=await createConfigFixture('sing-box');release();await pause();assert(!form(),'previous account policy response entered new target');next.dispose();
 }

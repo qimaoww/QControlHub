@@ -1,4 +1,4 @@
-import { tcpButton, tcpConfirmation, tcpAccept, tcpCancel, tcpField, tcpSelected, tcpError, tcpSettle, tcpSelectedKeys } from "./system-tcp-controls.mjs";
+import { tcpButton, tcpConfirmation, tcpAccept, tcpCancel, tcpField, tcpSelected, tcpError, tcpSettle, tcpSelectedKeys, tcpDiff } from "./system-tcp-controls.mjs";
 import { assert, delay, waitFor } from "./assertions.mjs";
 
 export async function testSystemTCPSafety({ card, editor, openEditor, refresh, testAPI }) {
@@ -22,11 +22,8 @@ export async function testSystemTCPSafety({ card, editor, openEditor, refresh, t
   assert.match(error(), /未上报/, "失报参数没有在编辑器中提示");
   assert.equal(testAPI.tcpMutations.length, before, "失报参数仍提交了任务");
   const missingSelection = tcpSelected(editor(), mtuKey);
-  assert.ok(missingSelection.checked && !missingSelection.disabled, "失报参数的草稿必须保留并允许取消勾选");
-  missingSelection.checked = false;
-  missingSelection.dispatchEvent(new Event("change", { bubbles: true }));
-  assert.ok(missingSelection.disabled, "未上报的参数允许重新勾选");
-  assert.equal(tcpSelectedKeys(editor()).length, 7, "取消失报参数清除了其他草稿");
+  assert.ok(missingSelection.checked && missingSelection.disabled, "失报参数应保留草稿并禁用选择");
+  assert.equal(tcpSelectedKeys(editor()).length, 8, "失报清除了节点草稿");
   parameters[mtuKey] = mtu;
   await refresh();
   preset().click();
@@ -46,7 +43,7 @@ export async function testSystemTCPSafety({ card, editor, openEditor, refresh, t
   assert.equal(tcpField(editor(), bufferKey).value, "4096 65536 33554432", "参数变化覆盖了预设草稿");
   submit();
   const retry = await waitFor(confirmation, "参数变化后不能重新确认");
-  assert.ok(retry.textContent.includes(`${bufferKey}: 8192 131072 67108864 → 4096 65536 33554432`), "重新确认仍使用旧参数基线");
+  assert.ok(tcpDiff(retry,bufferKey) === "8192 131072 67108864 → 4096 65536 33554432", "重新确认仍使用旧参数基线");
   tcpCancel(retry);
   await waitFor(() => !preset().disabled, "取消重试后编辑器未解锁");
   parameters[bufferKey] = originalBuffer;
@@ -83,13 +80,13 @@ export async function testSystemTCPSafety({ card, editor, openEditor, refresh, t
   testAPI.tcpTasks = [];
   await refresh();
 
-  tcpButton(card(), "启用 BBR").click();
+  tcpButton(card(), "切换 CUBIC").click();
   const shortcutConfirmation = await waitFor(confirmation, "快捷操作没有请求确认");
   const qdisc = parameters["net.core.default_qdisc"];
   parameters["net.core.default_qdisc"] = "cake";
   await refresh();
   tcpAccept(shortcutConfirmation);
-  await waitFor(() => !tcpButton(card(), "启用 BBR").disabled, "快捷操作基线变化后仍锁定");
+  await waitFor(() => !tcpButton(card(), "切换 CUBIC").disabled, "快捷操作基线变化后仍锁定");
   assert.equal(testAPI.tcpMutations.length, before + 1, "快捷操作绕过了参数变化检查");
   parameters["net.core.default_qdisc"] = qdisc;
   await refresh();

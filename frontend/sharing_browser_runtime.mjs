@@ -55,7 +55,13 @@ export async function testAgentSharingRuntime() {
     document.body.replaceChildren(Object.assign(document.createElement('div'),{id:'native-sharing-test'}));
     history.replaceState(null,'','#my-quota');
     startAnalytics({app:document.querySelector('#native-sharing-test'),session});
-    await waitFor(()=>document.querySelector('.a-main')?.textContent.includes(agent.can_manage ? '共享 Agent 设置' : '暂无共享记录')&&!document.querySelector('.a-main [aria-busy=true]'),'共享与额度未加载');
+    await waitFor(() => {
+      const page = document.querySelector('.a-quota-page');
+      if (!page || page.querySelector('[aria-busy=true]')) return false;
+      return agent.can_manage
+        ? page.querySelector('[aria-label="可管理的共享 Agent"] [data-sharing-agent="own"]')?.checkVisibility()
+        : page.querySelector('[aria-label="本人共享分配"]')?.closest('section')?.innerText.includes('暂无共享记录');
+    }, '共享与额度未加载');
   };
   const dialog = () => [...document.querySelectorAll('dialog[open]')].at(-1);
   const form = () => dialog()?.querySelector('form');

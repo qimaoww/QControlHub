@@ -1,3 +1,4 @@
+import { openNodeSettings } from './agent-detail-actions.mjs';
 import { testProxyReports, testReopenedProxyTasks } from './node-proxies.mjs';
 import { assert, delay, waitFor } from './assertions.mjs';
 
@@ -14,19 +15,25 @@ export async function testNodeAddressRuntime({ testAPI, mode }) {
   const settle = async () => { await waitFor(() => !document.querySelector('#app[aria-busy=true]'), '地址保存未结束'); await delay(30); };
   const refresh = async () => { document.dispatchEvent(new Event('visibilitychange')); await delay(160); };
   const save = async (confirmAddress = true) => {
-    form.requestSubmit();
+    const submit = dialog.querySelector('.ns-footer button.primary');
+    assert.ok(!submit.hidden && !submit.disabled, '节点设置保存按钮不可用');
+    submit.click();
     if (confirmAddress) {
-    const confirm = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(box => box !== dialog), '缺少地址影响确认');
-    confirm.querySelector('.a-dialog-body .a-actions button:last-child').click();
+      const confirm = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(box => box !== dialog), '缺少地址影响确认');
+      confirm.querySelector('button.primary').click();
     }
     await settle();
   };
+  dialog.querySelector('[data-ns-tab=ports]').click();
   await testProxyReports(dialog, agent, refresh);
+  dialog.querySelector('[data-ns-tab=node]').click();
   assert.equal(picker.value, 'manual'); assert.equal(input.value, 'old.example');
   change(input, 'draft.example'); input.focus(); input.setSelectionRange(2, 6);
-  await delay(400); dialog.scrollTop = 100; const scroll = dialog.scrollTop;
+  const scrollArea = form.closest('[data-settings-panel]');
+  await delay(400); scrollArea.scrollTop = 100; const scroll = scrollArea.scrollTop;
+  if (scrollArea.scrollHeight > scrollArea.clientHeight) assert.ok(scroll > 0, '地址设置区域无法滚动');
   await refresh();
-  assert.equal(input.value, 'draft.example'); assert.equal(document.activeElement, input); assert.equal(input.selectionStart, 2); assert.equal(dialog.scrollTop, scroll);
+  assert.equal(input.value, 'draft.example'); assert.equal(document.activeElement, input); assert.equal(input.selectionStart, 2); assert.equal(scrollArea.scrollTop, scroll);
   testAPI.profileSaveFailure = true;
   await save(); assert.equal(input.value, 'draft.example'); assert.equal(agent.labels.client_address, 'old.example');
   assert.match(form.querySelector(':scope > .a-notice').textContent, /服务暂不可用/);
@@ -58,7 +65,7 @@ export async function testNodeAddressRuntime({ testAPI, mode }) {
   assert.equal(agent.labels.client_address, undefined);
   await refresh(); assert.equal(picker.value, 'auto');
   assert.equal(dialog.querySelector('[data-settings-panel=node]').querySelectorAll('button[type=submit]').length, 1, '节点设置未统一保存入口');
-  assert.equal(form.querySelector('[type=submit]').textContent, '保存并应用');
+  assert.equal(dialog.querySelector('.ns-footer button.primary').textContent, '保存更改');
   change(picker, 'manual'); change(input, 'combined.example');
   change(form.elements.name, '统一保存节点'); change(form.elements.mode, 'custom'); change(form.elements.time_zone, 'Asia/Tokyo');
   testAPI.timeZoneSaveFailure = true;
@@ -75,7 +82,6 @@ export async function testNodeAddressRuntime({ testAPI, mode }) {
   await testReopenedProxyTasks(agent, refresh);
   if (new URLSearchParams(location.search).has('preview')) {
     agent.can_manage = true; await refresh();
-    const control = [...document.querySelectorAll('article[data-agent-id=alpha] button')].find(button => button.textContent === '查看设置');
-    control.click(); await waitFor(() => document.querySelector('[data-node-address=alpha]'), '预览设置未打开');
+    openNodeSettings('alpha'); await waitFor(() => document.querySelector('[data-node-address=alpha]'), '预览设置未打开');
   }
 }

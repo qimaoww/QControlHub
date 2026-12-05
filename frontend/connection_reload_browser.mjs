@@ -62,7 +62,7 @@ try {
   const counts = () => evaluate('connectionFixture.counts()');
   const rows = `document.querySelectorAll('td[data-column="客户端来源 IP"] code').length`;
   const ready = `document.querySelector('.a-main')?.textContent.includes('已读取') && !document.querySelector('[aria-busy=true]')`;
-  const refresh = () => evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='刷新').click()`);
+  const refresh = () => evaluate(`[...document.querySelectorAll('.a-top button,.a-main button')].find(button=>button.textContent==='刷新' && !button.hidden).click()`);
   const change = (name, value) => evaluate(`(() => {const el=document.querySelector('.a-main form').elements[${JSON.stringify(name)}];el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   const reload = async () => {
     const previous = await evaluate('connectionFixture.document');
@@ -84,7 +84,7 @@ try {
   assert.equal(await evaluate(`document.querySelector('td[data-column="国家 / 地区"] [data-region-code=US] img').getAttribute('src')`), '/api/v1/region-flags/us');
   await change('country_code', 'CN'); await wait(ready);
   assert.equal(await evaluate(rows), 2);
-  assert.ok(await evaluate(`document.querySelector('.a-main').textContent.includes('独立 IP 2')`));
+  assert.ok(await evaluate(`[...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '独立 IP' && item.querySelector('strong')?.textContent === '2')`));
   const countryRead = await counts(); await reload(); await wait(ready);
   assert.equal((await counts()).reads, countryRead.reads, 'reload repeated a fresh country query');
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').value`), 'CN');
@@ -97,7 +97,7 @@ try {
   await configure({ failure: 0 }); await change('client_ip', '8.8.8.5');
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').value`), 'CN', 'consecutive filter change dropped the selected country');
   await wait(ready); assert.equal(await evaluate(rows), 1);
-  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='清除筛选').click()`); await wait(ready);
+  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重置').click()`); await wait(ready);
   await change('country_code', 'CN'); await wait(ready);
   await change('country_code', 'TW'); await wait(ready);
   assert.equal(await evaluate(rows), 1);
@@ -111,13 +111,13 @@ try {
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').options.length`), 2, 'retain the selected country even when the result is empty');
   await screenshot('country-empty-1920x1080');
   await configure({empty:false}); await refresh(); await wait(ready);
-  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='清除筛选').click()`); await wait(ready);
+  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重置').click()`); await wait(ready);
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').value`), '');
   await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='下一页').click()`); await wait(ready);
   await change('country_code', 'CN'); await wait(ready);
   assert.ok(await evaluate(`document.querySelector('.a-main').textContent.includes('第 1 页')`), 'country filter retained a previous query cursor');
   assert.equal(await evaluate(rows), 2);
-  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='清除筛选').click()`); await wait(ready);
+  await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重置').click()`); await wait(ready);
   await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='下一页').click()`); await wait(ready);
   assert.ok(await evaluate(`document.querySelector('.a-main').textContent.includes('第 2 页')`));
   const paged = await counts(); await reload(); await wait(ready);
@@ -149,7 +149,7 @@ try {
   assert.ok(!await evaluate(`document.querySelector('.a-main').textContent.includes('结果已过期')`));
   assert.equal(await evaluate(rows), 1); await screenshot('failed-1920x1080');
   await configure({ failure: 0, empty: true }); await refresh(); await wait(ready);
-  assert.equal(await evaluate(rows), 0); assert.ok(await evaluate(`document.querySelector('.a-main').textContent.includes('独立 IP 0')`));
+  assert.equal(await evaluate(rows), 0); assert.ok(await evaluate(`[...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '独立 IP' && item.querySelector('strong')?.textContent === '0')`));
   const empty = await counts(); await reload(); await wait(ready); assert.equal((await counts()).reads, empty.reads, 'empty success did not replace old snapshot');
   await screenshot('empty-1920x1080');
   await configure({ empty: false }); await refresh(); await wait(ready);

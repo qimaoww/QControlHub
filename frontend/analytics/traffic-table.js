@@ -12,8 +12,7 @@ export function trafficTable(columns, { view = 'cards', onViewChange = () => {},
   const records = muted('');
   const cardButton = button('卡片', () => setView('cards'), { 'aria-pressed': String(view === 'cards') });
   const listButton = button('列表', () => setView('list'), { 'aria-pressed': String(view === 'list') });
-  const tools = actions(cardButton, listButton);
-  const switcher = node('div', { className: 'a-probe-toolbar' }, records, tools);
+  const tools = node('div',{className:'a-view-control',role:'group','aria-label':'流量展示方式'},cardButton,listButton);
   let viewTouched = false;
   function setView(next, restoring = false) {
     if (!canSwitch()) return;
@@ -22,7 +21,7 @@ export function trafficTable(columns, { view = 'cards', onViewChange = () => {},
     view = next; cardButton.setAttribute('aria-pressed', String(view === 'cards')); listButton.setAttribute('aria-pressed', String(view === 'list'));
     onViewChange(view, restoring); rows.clear(); body.replaceChildren(); cards.replaceChildren(); paint();
   }
-  const empty = node('p', { className: 'a-empty' });
+  const empty = node('p', { className: 'a-empty', role:'status' });
   const count = muted('');
   let items = [];
   const paging = recordPages(() => paint());
@@ -30,7 +29,7 @@ export function trafficTable(columns, { view = 'cards', onViewChange = () => {},
   const previous = button('上一页', () => { paging.setPage(paging.page - 1); });
   const next = button('下一页', () => { paging.setPage(paging.page + 1); });
   const pages = node('div', { className: 'a-pagination' }, count, actions(previous, next));
-  const root = node('div', { className: 'a-stack' }, switcher, listSection, cards, empty, pages);
+  const root = node('div', { className: 'a-stack a-traffic-results' }, records, listSection, cards, empty, pages);
   function paint() {
     const paged = paging.slice(items);
     const visible = view === 'cards' ? items : paged;

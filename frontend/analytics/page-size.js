@@ -36,8 +36,8 @@ export function pageSizePreference(ctx, page, onChange) {
   return { element, status: read.element };
 }
 
-export function recordPages(onChange) {
-  let page = 1, size = 30, total = 0;
+export function recordPages(onChange, initialSize = 30) {
+  let page = 1, size = initialSize, total = 0;
   return {
     get page() { return page; }, get size() { return size; },
     get last() { return Math.max(1, Math.ceil(total / size)); },

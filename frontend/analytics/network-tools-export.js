@@ -1,6 +1,10 @@
+import { measurementNodeName, measurementText } from "./network-tools-privacy.js";
+
+import { redactDiagnostic } from "../modules/errors.js";
+
 // Export only the selected immutable measurement snapshot. Canvas drawing does
 // not capture the page, load remote media, or upload account/measurement data.
-export async function downloadMeasurementImage(session, rendered, hideSensitive, canContinue = () => true) {
+export async function downloadMeasurementImage(session, rendered, maskIPs, canContinue = () => true) {
   const styles = getComputedStyle(document.documentElement);
   const theme = Object.fromEntries(["ink", "soft-ink", "paper", "border", "tint"].map(key => [key, styles.getPropertyValue(`--${key}`).trim()]));
   const family = getComputedStyle(document.body).fontFamily;
@@ -8,57 +12,53 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
   const tool = {ping:"Ping",traceroute:"NextTrace",mtr:"NextTrace MTR",iperf3:"iperf3"}[p.tool];
   const states = {running:"执行中",preparing:"准备中",ready:"已就绪",stopping:"停止中",cleanup_pending:"等待确认资源回收",succeeded:"测量结束",failed:"失败",canceled:"已停止"};
   const state = value => states[value] || value;
-  const clean = value => {
-    let result = String(value);
-    if (hideSensitive) for (const ep of [req.node1,req.node2]) {
-      for (const secret of [ep.name,ep.address,ep.agent_id,ep.instance_id].filter(Boolean)) result=result.split(secret).join("已隐藏");
-    }
-    return result;
-  };
+  function endpointLines(ep) {
+    return [measurementNodeName(ep, maskIPs), measurementText(ep.address, maskIPs)].filter(Boolean);
+  }
+  function endpoints(reverse) {
+    const first = endpointLines(req.node1);
+    const second = endpointLines(req.node2);
+    reverse = reverse || p.reverse;
+    return {type:"endpoints", items:[["来源", reverse ? second : first], ["目标", reverse ? first : second]]};
+  }
   const blocks = [];
-  blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:state(session.state),time:new Date(session.created_at).toLocaleString("zh-CN"),private:hideSensitive});
+  blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:state(session.state),time:new Date(session.created_at).toLocaleString("zh-CN"),private:maskIPs});
   const parameters = p.tool === "iperf3"
     ? [["测试时长",`${p.duration} s`],["并发流",String(p.streams)],["目标端口",String(p.port)],[p.protocol==="udp"?"UDP 数据报":"缓冲区",`${p.size} 字节`]]
     : [[p.tool==="mtr"?"轮数":p.tool==="traceroute"?"每跳探测":"探测次数",String(p.count)],["间隔",`${p.interval_ms} ms`],["单次超时",`${p.timeout_ms} ms`],[p.tool==="ping"?"ICMP 负载":"总包长",`${p.size} 字节`],
       ...(["traceroute","mtr"].includes(p.tool)?[["最大跳数",String(p.max_hops)],["IP 查询提供方",p.provider],...(p.protocol!=="icmp"?[["目标端口",String(p.port)]]:[])]:[])];
+  if (p.reverse) parameters.push(["方向","反向测速"]);
   if (session.byte_limit>0) parameters.push(["共享流量预算",`${session.byte_limit/1048576} MiB`]);
   blocks.push({type:"facts",items:parameters});
   const measurements=Object.values(session.results || {}).filter(r=>!r.id.endsWith("-server"));
   for (const r of measurements) {
     const reverse=r.id.endsWith("-reverse");
-    const from=reverse?req.node2:req.node1,to=reverse?req.node1:req.node2;
-    const endpoint=(ep,label)=>hideSensitive?[label]:[...new Set([ep.name,ep.address].filter(Boolean))];
     blocks.push({type:"direction",title:reverse?"回程":"去程",status:r.stage==="installing"?"正在安装诊断工具":state(r.state)});
-    blocks.push({type:"endpoints",items:[
-      ["来源",endpoint(from,reverse?"节点2":"节点1")],
-      ["目标",endpoint(to,reverse?"节点1":req.target_mode==="ip"?"自定义 IP":"节点2")],
-    ]});
+    blocks.push(endpoints(reverse));
     const host=rendered.querySelector(`[data-measurement-result="${CSS.escape(r.id)}"] [data-export-output]`);
     // Read all DOM data and semantic colors before any asynchronous font work.
     // Refreshing the measurement cannot alter this fixed export snapshot.
-    const pathStatus=host?.querySelector(".a-tools-path-status");
-    if(pathStatus) blocks.push({type:"note",parts:[...pathStatus.children].map(el=>({text:clean(el.innerText.trim()),color:getComputedStyle(el).color}))});
+    const pathStatus = host?.dataset.pathStatus;
+    if (pathStatus) blocks.push({type:"note", parts:[{text:pathStatus,color:theme["soft-ink"]}]});
     const metrics=[...host?.querySelectorAll(".a-tools-metrics > div") || []].map(el=>({
       label:el.querySelector("dt").textContent.trim(), value:el.querySelector(".a-tools-metric-value").textContent.trim(), unit:el.querySelector(".a-tools-metric-unit").textContent.trim(),
     }));
     if(metrics.length) blocks.push({type:"metrics",items:metrics});
-    if (r.error && !hideSensitive) blocks.push({type:"note",parts:[{text:clean(r.error),color:theme["soft-ink"]}]});
+    const error = r.error || r.output?.error;
+    if (error && session.state !== "canceled" && error !== "测量已停止") blocks.push({type:"note",parts:[{text:measurementText(redactDiagnostic(error),maskIPs),color:theme["soft-ink"]}]});
     const tables=[...host?.querySelectorAll("table") || []];
     for (const table of tables) {
       const headings=[...table.querySelectorAll("thead th")].map(c=>c.textContent.trim());
-      const rows=[...table.querySelectorAll("tbody tr")].map(row=>[...row.cells].map((cell,col)=>{
-        // Address cells can contain reverse DNS and location metadata. Remove
-        // the entire cell in privacy mode, including those secondary lines.
-        if(hideSensitive && ["地址","响应地址","响应主机"].includes(headings[col])) return [{text:cell.textContent.trim()==="*"?"*":"已隐藏",color:theme["soft-ink"]}];
+      const rows=[...table.querySelectorAll("tbody tr")].map(row=>[...row.cells].map(cell=>{
         const stack=cell.firstElementChild?.classList.contains("a-stack")?cell.firstElementChild:null;
-        return [...(stack?stack.children:[cell])].map(el=>({text:clean(el.innerText.trim()),color:getComputedStyle(el.querySelector('[class*="a-trace-"]') || el).color}));
+        return [...(stack?stack.children:[cell])].map(el=>({text:measurementText(el.textContent.trim(),maskIPs),color:getComputedStyle(el.querySelector('[class*="a-trace-"]') || el).color}));
       }));
       const title=p.tool==="ping"?"延迟统计":p.tool==="traceroute"?"路由明细":p.tool==="mtr"?"逐跳统计":headings[0].includes("时间段")?"测速过程":"发送端与接收端汇总";
       blocks.push({type:"table",title,headings,rows});
     }
     if(!tables.length && !metrics.length) blocks.push({type:"note",parts:[{text:r.stage==="installing"?"正在安装诊断工具":r.state==="running"?"等待探测结果":"尚无结果",color:theme["soft-ink"]}]});
   }
-  if(!measurements.length) blocks.push({type:"note",parts:[{text:session.state==="preparing"?"等待 Agent 执行":"尚无结果",color:theme["soft-ink"]}]});
+  if(!measurements.length) blocks.push(endpoints(false), {type:"note",parts:[{text:session.state==="preparing"?"等待 Agent 执行":"尚无结果",color:theme["soft-ink"]}]});
   if(p.tool==="iperf3" && req.target_mode!=="ip") {
     const server=session.results?.[session.id+"-server"];
     if(server) blocks.push({type:"note",parts:[{text:server.cleaned?"服务端已回收":["succeeded","failed","canceled","cleanup_pending","stopping"].includes(session.state)?"服务端回收尚未确认":server.state==="ready"?"服务端已就绪":"服务端准备中",color:theme["soft-ink"]}]});
@@ -129,7 +129,7 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
         ctx.font=font(16);
         text(block.status,width-pad-ctx.measureText(block.status).width,y+14,16,theme["soft-ink"]);
         text(block.time,pad,y+56,15,theme["soft-ink"]);
-        if(block.private) text("已脱敏",width-pad-70,y+56,15,theme["soft-ink"]);
+        if(block.private) text("IP 已隐藏",width-pad-ctx.measureText("IP 已隐藏").width,y+56,15,theme["soft-ink"]);
         rule(y+86);break;
       case "facts": {
         let rowY=y;
@@ -160,6 +160,6 @@ export async function downloadMeasurementImage(session, rendered, hideSensitive,
   if(!blob) throw new Error("图片生成失败");
   if(!canContinue()) return;
   const url=URL.createObjectURL(blob),link=document.createElement("a");
-  link.href=url;link.download=`${p.tool}-${new Date(session.created_at).toISOString().replace(/[:.]/g,"-")}${hideSensitive?"-redacted":""}.png`;
+  link.href=url;link.download=`${p.tool}-${new Date(session.created_at).toISOString().replace(/[:.]/g,"-")}${maskIPs?"-redacted":""}.png`;
   link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }

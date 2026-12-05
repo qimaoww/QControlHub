@@ -18,7 +18,9 @@ const child = spawn(process.env.QCH_CHROME_BIN || "chromium", ["--headless=new",
 const report = [];
 const record = message => { report.push(message); console.log(message); };
 let socket;
-const timer = setTimeout(() => child.kill("SIGKILL"), 120000);
+// The full multi-user journey includes both the 20-route layout matrix and
+// real API writes. Individual CDP and assertion waits retain their own limits.
+const timer = setTimeout(() => child.kill("SIGKILL"), 180000);
 try {
   await runSessions();
 } finally {
@@ -289,7 +291,17 @@ async function runSessions() {
       await call("Page.navigate", { url: `${base}/assets/testdata/analytics-runtime.html#traffic` }, page);
       await wait(page, "!!document.querySelector('.a-traffic-page [data-traffic-key]') && !document.querySelector('[aria-busy=true]')");
       assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-traffic-filters [name=agent] option')].map(option=>option.value).filter(Boolean)"), [fixture.owned[user]], "traffic-only account receives authorized node metadata without agents.read");
-      assert.equal(await evaluate(page, "[...document.querySelectorAll('.a-main button')].filter(button=>['添加配额','编辑配额','设置配额','清零','删除','同步配置端口','批量操作'].includes(button.textContent)).length"), 0, "read-only traffic identity has no mutation controls");
+      assert.deepEqual(await evaluate(page, `(() => {
+        const mutations = ['添加配额','编辑配额','设置配额','清零','删除','同步配置端口','批量操作'];
+        const forbidden = root => [...root.querySelectorAll('button,a')].filter(el => mutations.includes(el.textContent)).map(el => el.textContent);
+        const visible = forbidden(document.querySelector('.a-main'));
+        for (const trigger of document.querySelectorAll('.a-main tbody .a-row-more')) {
+          trigger.click();
+          const menu = document.querySelector('.a-action-menu:popover-open');
+          if (menu) { visible.push(...forbidden(menu)); menu.hidePopover(); }
+        }
+        return visible;
+      })()`), [], "read-only traffic identity has no direct or menu mutation controls");
       await screenshot(page, "analytics-traffic-reader");
     }
   }
@@ -323,8 +335,10 @@ async function runSessions() {
     agents = await api(page, session, "GET", "/agents");
     assert.ok(agents.some(agent => agent.id === fixture.shared && !agent.can_manage));
     await evaluate(page, "location.hash='#node-settings'");
-    await wait(page, "document.querySelectorAll('[data-agent-id]').length===2");
-    assert.equal(await evaluate(page, "[...document.querySelectorAll('[data-agent-id]')].find(el=>el.textContent.includes('本人共享实例'))?.querySelectorAll('[title=共享]').length || 0"), 0,
+    await wait(page, "document.querySelectorAll('.a-node-card[data-agent-id]').length===2");
+    const sharedCard = `.a-node-card[data-agent-id="${fixture.shared}"]`;
+    assert.ok(await evaluate(page, `!!document.querySelector(${JSON.stringify(sharedCard)}).querySelector('a[href*="instance="]')`));
+    assert.equal(await evaluate(page, `document.querySelector(${JSON.stringify(sharedCard)}).querySelectorAll('[title=共享],button[aria-label="节点设置"]').length`), 0,
       "a shared instance never exposes host sharing management");
   }
   record(`${mode}: owned nodes isolated; pending shares denied, accepted shares visible without host management`);
@@ -351,22 +365,28 @@ async function runSessions() {
   const nextA = await api(a, alice, "PUT", `/agents/${fixture.shared}/configs/mihomo`, { ...configA, content: fixture.contentA + "\n# edited by A\n" });
   record(`${mode}: private workspaces and tasks; duplicate submit reused B task; foreign task access/cancel denied`);
 
+  async function openRetryAction(page) {
+    const action = `[data-retry="${taskA.id}"]`, more = `[data-task-id="${taskA.id}"] .a-row-more`;
+    await wait(page, `!!document.querySelector(${JSON.stringify(action + ', ' + more)})`);
+    await evaluate(page, `if (!document.querySelector(${JSON.stringify(action)})) document.querySelector(${JSON.stringify(more)}).click()`);
+    await wait(page, `document.querySelector(${JSON.stringify(action)})?.matches(':enabled') && document.querySelector(${JSON.stringify(action)}).checkVisibility()`);
+  }
   if (baseline) {
     const before = await createPage(baseline);
     await login(before, "alice");
     await evaluate(before, "location.hash='#tasks'");
-    await wait(before, `!!document.querySelector('[data-retry="${taskA.id}"]')`);
+    await openRetryAction(before);
     await evaluate(before, `document.querySelector('[data-retry="${taskA.id}"]').click()`);
     await wait(before, "!!document.querySelector('dialog[open]')");
     assert.ok(await evaluate(before, "document.querySelector('dialog[open] .a-dialog-body').textContent.includes('当前配置')"));
     await screenshot(before, "before");
   }
   await evaluate(a, "location.hash='#tasks'");
-  await wait(a, `!!document.querySelector('[data-retry="${taskA.id}"]')`);
+  await openRetryAction(a);
   assert.equal(await evaluate(a, `document.querySelector('[data-retry="${taskA.id}"]').textContent`), "重试配置");
   await evaluate(a, `document.querySelector('[data-retry="${taskA.id}"]').click()`);
   await wait(a, "!!document.querySelector('dialog[open]')");
-  assert.ok(await evaluate(a, "document.querySelector('dialog[open] .a-dialog-body').textContent.includes('配置已有更新')"));
+  assert.ok(await evaluate(a, "document.querySelector('dialog[open] .a-dialog-body').textContent.includes('配置已更新时请编辑后重试或重新部署')"));
   assert.ok(await evaluate(a, "!document.querySelector('dialog[open] .a-dialog-body').textContent.includes('安装稳定版')"));
   await screenshot(a, "after");
   await evaluate(a, "[...document.querySelectorAll('dialog[open] button')].find(el=>el.textContent==='重试任务').click()");

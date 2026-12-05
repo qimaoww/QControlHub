@@ -166,7 +166,8 @@ export function createAnalyticsMotion(scope) {
         play(content, [{ opacity: 1 }, { opacity: 0 }], { duration: 100, name: "dialog-content-exit", easing: "ease-out", settled() { content.style.visibility = "hidden"; } });
       play(clone, [{ opacity: 1, translate, scale }, { opacity: 1, offset: .6 }, { opacity: drawer ? 1 : 0, translate: drawer ? "-100% 0" : "0 8px", scale: drawer ? "1" : ".98" }],
         { duration: drawer ? 220 : 180, name: "dialog-exit", easing: exitEase, settled() { clone.style.visibility = "hidden"; } });
-      play(host, [{ backgroundColor: getComputedStyle(host).backgroundColor }, { backgroundColor: "rgba(24,24,27,0)" }],
+      host.style.backgroundColor = getComputedStyle(element, "::backdrop").backgroundColor;
+      play(host, [{ backgroundColor: host.style.backgroundColor }, { backgroundColor: "transparent" }],
         { delay: drawer ? 100 : 120, duration: 140, name: "exit", easing: "ease-out", settled() { [...clone.children].forEach(stop); stop(clone); host.remove(); tails.delete(host); } });
     } else play(host, [{ opacity: 1 }, { opacity: 0 }], { duration: 160, name: "exit", easing: exitEase,
       settled() { host.remove(); tails.delete(host); } });
@@ -210,7 +211,7 @@ export function createAnalyticsMotion(scope) {
   function hideTip() {
     scope.clearTimer(tipTimer);
     if (tooltipOwner) {
-      tooltipOwner.setAttribute('title', tooltipOwner.dataset.aMotionTitle || "");
+      if (!tooltipOwner.hasAttribute('data-overflow-title')) tooltipOwner.setAttribute('title', tooltipOwner.dataset.aMotionTitle || "");
       delete tooltipOwner.dataset.aMotionTitle;
       if (tooltipOwner.dataset.aMotionDescription === "true") tooltipOwner.removeAttribute("aria-description");
       delete tooltipOwner.dataset.aMotionDescription;
@@ -220,13 +221,19 @@ export function createAnalyticsMotion(scope) {
   }
   function showTip(owner) {
     hideTip();
-    const text = owner?.getAttribute("title");
+    const overflowTitle = owner?.getAttribute("data-overflow-title");
+    if (overflowTitle != null) {
+      const measured = owner.querySelector('[data-overflow-text]');
+      if (!measured || measured.scrollWidth <= measured.clientWidth) return;
+    }
+    const text = overflowTitle ?? owner?.getAttribute("title");
     if (!text || !owner.isConnected || owner.closest('[hidden],[inert]')) return;
     const modal = document.querySelector('dialog:modal');
     if (modal && !modal.contains(owner)) return;
     tooltipOwner = owner; owner.dataset.aMotionTitle = text; owner.removeAttribute("title");
     if (!owner.hasAttribute("aria-description")) { owner.setAttribute("aria-description", text); owner.dataset.aMotionDescription = "true"; }
     tooltip = document.createElement("div"); tooltip.className = "a-tooltip";
+    tooltip.toggleAttribute('data-overflow-tip', overflowTitle != null);
     tooltip.setAttribute("role", "tooltip"); tooltip.setAttribute("popover", "manual"); tooltip.textContent = text;
     document.body.append(tooltip);
     try { tooltip.showPopover(); } catch { hideTip(); return; }
@@ -253,17 +260,17 @@ export function createAnalyticsMotion(scope) {
       // Deferring this makes the complete form flash before its fade-in starts.
       const drawer = element.classList.contains("a-drawer");
       play(element, drawer ? [{ translate: "-100% 0" }, { translate: "0 0" }] :
-        [{ opacity: 0, translate: "0 12px", scale: ".975" }, { opacity: 1, translate: "0 0", scale: "1" }],
+        [{ opacity: 0, translate: "0 var(--a-dialog-enter-offset, 12px)", scale: ".975" }, { opacity: 1, translate: "0 0", scale: "1" }],
       { name: drawer ? "menu" : "dialog", duration: drawer ? 360 : 300 });
     } else { retire(element, { modal: true }); stop(element); }
   }, { capture: true });
   scope.listen(document, "pointerover", event => {
     if (event.pointerType === "touch") return;
-    const owner = event.target.closest?.('[title]');
+    const owner = event.target.closest?.('[title],[data-overflow-title]');
     if (owner) { scope.clearTimer(tipTimer); tipTimer = scope.timer(() => showTip(owner), 240); }
   });
   scope.listen(document, "focusin", event => {
-    const owner = event.target.closest?.('[title]');
+    const owner = event.target.closest?.('[title],[data-overflow-title]');
     if (owner) { scope.clearTimer(tipTimer); tipTimer = scope.timer(() => showTip(owner), 100); }
   });
   for (const event of ["pointerout", "focusout", "pointerdown", "keydown"])
@@ -313,6 +320,7 @@ export function createAnalyticsMotion(scope) {
   });
   const observer = new MutationObserver(records => {
     if (tooltipOwner && !tooltipOwner.isConnected) hideTip();
+    if (tooltipOwner?.hasAttribute('data-overflow-title') && tooltipOwner.dataset.overflowTitle !== tooltip.textContent) hideTip();
     if (tooltipOwner?.hasAttribute('title')) {
       const text = tooltipOwner.getAttribute('title');
       tooltipOwner.dataset.aMotionTitle = text; tooltipOwner.removeAttribute('title');

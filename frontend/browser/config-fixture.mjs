@@ -413,7 +413,7 @@ export async function createConfigFixture(engine, options = {}) {
     const box=topDialog();
     if (box?.querySelector('h2')?.textContent==='任务详情') test.sawTaskDetails=true;
     if(!box||box.querySelector('form')||box.querySelector('h2')?.textContent==='任务详情'||box.dataset.answered)return;
-    const cancel=[...box.querySelectorAll('button')].find(control=>control.textContent==='取消');
+    const cancel=box.querySelector('.a-dialog-body button[autofocus]');
     if(!cancel)return;
     box.dataset.answered='1';
     test.confirmations.push({title:box.querySelector('h2')?.textContent,message:box.textContent});
@@ -424,13 +424,36 @@ export async function createConfigFixture(engine, options = {}) {
   await waitFor(()=>document.querySelector('.a-main form [name=content]')&&!appRoot.querySelector('[aria-busy=true]'),'analytics live workspace did not load');
   let selected='first';
   const row = tag => [...appRoot.querySelectorAll('.a-port-list tbody tr')].find(row=>row.textContent.includes(tag));
-  const clickButton = (label, scope=appRoot) => {const control=[...scope.querySelectorAll('button')].find(control=>control.textContent===label);control?.click();return control;};
+  const findButton=(root,label)=>[...root.querySelectorAll('button')].find(control=>control.textContent===label);
+  const rowMenu=item=>{
+    findButton(item,'更多')?.click();
+    return document.querySelector('.a-action-menu:popover-open');
+  };
+  const rowLabels=item=>{
+    const menu=rowMenu(item);
+    if(!menu)return [];
+    const labels=[...menu.querySelectorAll('button')].map(b=>b.textContent);
+    menu.hidePopover();
+    return labels;
+  };
+  const clickButton = (label, scope=appRoot) => {
+    let control=findButton(scope,label);
+    if(!control && scope.matches('tr')){
+      const menu=rowMenu(scope);
+      if(menu){control=findButton(menu,label);if(!control)menu.hidePopover();}
+    }
+    control?.click();return control;
+  };
   const click = kind => {
     if(kind==='history')return clickButton('保存历史');
     if(kind==='advanced')return clickButton('通用配置项');
     if(kind==='add')return clickButton('添加入站');
     const item=row(selected);if(!item)return null;
-    if (kind === 'toggle') return clickButton('停用', item) || clickButton('启用', item);
+    if (kind === 'toggle') {
+      const control = findButton(item,'停用') || findButton(item,'启用');
+      control?.click();
+      return control;
+    }
     return clickButton({modify:'修改',delete:'删除',access:'访问限制',outbound:'出站'}[kind]||kind,item);
   };
   const settle = async (count=test.writes.length+1) => {
@@ -441,7 +464,7 @@ export async function createConfigFixture(engine, options = {}) {
   const submit = intent => {const form=topDialog()?.querySelector('form');assert(form,'expected actual analytics form');if(form.elements.intent)form.elements.intent.value=intent||'deploy';form.requestSubmit();};
   const reenter = async () => {const before=test.calls.filter(call=>call.path.endsWith('/workspace')).length;clickButton('刷新',appRoot);await waitFor(()=>test.calls.filter(call=>call.path.endsWith('/workspace')).length>before&&!appRoot.querySelector('[aria-busy=true]'),'workspace refresh failed');};
   const dispose = () => {window.dispatchEvent(new Event('pagehide'));controller.abort();observer.disconnect();document.querySelectorAll('dialog.a-dialog').forEach(box=>box.close());styles.remove();globalThis.fetch=nativeFetch;state.data={};};
-  Object.assign(test,{state,agent,root:appRoot,row,topDialog,clickButton,click,select:tag=>{selected=tag;},selectCommon:()=>{},common:()=>click('advanced'),reenter,dispose,settle,submit,
+  Object.assign(test,{state,agent,root:appRoot,row,rowMenu,rowLabels,topDialog,clickButton,click,select:tag=>{selected=tag;},selectCommon:()=>{},common:()=>click('advanced'),reenter,dispose,settle,submit,
     setAgentContent:value=>{agentContent=value;},workspace,primaryField,secondaryField,extraField,saved:()=>saved,revisions,restores:[]});
   return test;
 }

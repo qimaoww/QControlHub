@@ -1,15 +1,23 @@
+import { actionMenu } from './action-menu.js';
 import { bindPreferenceFields } from "./preferences.js";
+import { summaryStrip } from "./summary-strip.js";
 import { readRegion, loadingTable } from "./loading.js";
 import { editUserAllocations } from "./user-allocations.js";
 import { userPermissions, defaultPermissions, userActionRestriction } from "../modules/user-model.js";
-import { filterbar, node, button, actions, stack, grid, section, table, badge, field, muted, list, pathID, notice } from "./ui.js";
-import { date } from "./operations.js";
+import { filterbar, node, button, actions, stack, grid, section, table, statusBadge, field, muted, list, pathID, notice } from "./ui.js";
+import { bytes, date } from "./operations.js";
 import { patch } from "./live-dom.js";
 
 export async function usersPage(ctx) {
   let users = [], loaded = false;
-  const results = node("div", {}, loadingTable(["用户名", "显示名称", "角色", "状态", "最近登录", "操作"], "用户"));
-  const query = field("搜索用户", "query", "", { type: "search", placeholder: "用户名或显示名称" });
+  const columns = ["用户", "角色", "状态", "节点 / 共享数", "共享额度使用", "最近登录", "操作"];
+  const results = node("div", {}, loadingTable(columns, "用户"));
+  const query = field("搜索用户", "query", "", { type: "search", placeholder: "用户名、显示名称或角色" });
+  query.classList.add('a-user-search');
+  let role = "", roleTouched = false;
+  const counts = summaryStrip([["", "全部"], ["admin", "管理员"], ["user", "普通用户"]], value => {
+    role = value; roleTouched = true; ctx.preferences?.patch("users", { role }); draw();
+  });
   let refreshSequence = 0;
   async function refresh() { const sequence = ++refreshSequence, result = list(await ctx.api("/users")); if (ctx.current() && sequence === refreshSequence) { users = result; loaded = true; draw(); } }
   const pendingActions = new Set();
@@ -18,7 +26,7 @@ export async function usersPage(ctx) {
     pendingActions.add(user.id); control.disabled = true;
     try { await run(); }
     catch (error) { if (ctx.current() && error.name !== "AbortError") ctx.announce(error.message, "error"); }
-    finally { pendingActions.delete(user.id); if (ctx.current()) draw(); }
+    finally { pendingActions.delete(user.id); control.disabled = false; if (ctx.current()) draw(); }
   }
   function edit(user = null) {
     const checks = userPermissions.map(([permission, label]) => field(label, `permission:${permission}`,
@@ -68,20 +76,45 @@ export async function usersPage(ctx) {
       box.close();
     };
   }
+  function resetPassword(user) {
+    const passwordField = field("新密码", "password", "", { type:"password", autocomplete:"new-password", required:true, minlength:12, maxlength:72 });
+    const repeatField = field("确认新密码", "password_repeat", "", { type:"password", autocomplete:"new-password", required:true });
+    const password = passwordField.querySelector("input"), repeat = repeatField.querySelector("input");
+    const validate = () => repeat.setCustomValidity(repeat.value && password.value !== repeat.value ? "两次输入的密码不一致。" : "");
+    for (const input of [password,repeat]) input.addEventListener("input",validate);
+    const form = ctx.form([passwordField,repeatField], "确认重置", async ({ password, password_repeat }) => {
+        if (password !== password_repeat) throw new Error("两次输入的密码不一致。");
+        await ctx.api(`/users/${pathID(user.id)}`, { method: "PUT", body: { password } });
+        if (!ctx.current()) return;
+        form.reset(); box.close(); ctx.announce("密码已重置"); await refresh();
+      });
+    const box = ctx.dialog(`重置密码 · ${user.username}`, form, { glyph: "shield", surface:"a-password-reset" });
+    form.dataset.sensitive = "";
+    box.addEventListener("close", () => form.reset(), { once: true });
+  }
   function draw() {
     if (!loaded) return;
     const text = query.querySelector("input").value.toLowerCase();
-    const visible = users.filter(user =>
-      [user.username, user.display_name].join(" ").toLowerCase().includes(text));
-    const fresh = table(["用户名", "显示名称", "角色", "状态", "最近登录", "操作"], visible.map(user => Object.assign([
-      user.username, user.display_name || "—", user.role === "admin" ? "管理员" : "普通用户",
-      badge(user.disabled ? "已停用" : "正常", user.disabled ? "warn" : "ok"), date(user.last_login_at),
+    const admins = users.filter(user => user.role === "admin").length;
+    counts.update({ "": users.length, admin: admins, user: users.length - admins }, role);
+    const visible = users.filter(user => (!role || user.role === role) &&
+      [user.username, user.display_name, user.role, user.role === "admin" ? "管理员" : "普通用户"].join(" ").toLowerCase().includes(text));
+    const fresh = table(columns, visible.map(user => Object.assign([
+      node("div", { className: "a-panel-identity" }, node("span", { className: "a-avatar", "aria-hidden":"true" }, user.username.slice(0,2).toUpperCase()),
+        node("span", { className:"a-record-line", title:[user.username, user.display_name].filter(Boolean).join(' · ') },
+          node("strong", {}, user.username), user.display_name && muted(user.display_name))), user.role === "admin" ? "管理员" : "普通用户",
+      statusBadge(user.disabled ? "已停用" : "正常", user.disabled ? "" : "ok"),
+      user.allocations ? `${user.allocations.owned_nodes} 自有 · ${user.allocations.shared_nodes} 共享` : "—",
+      user.allocations?.shared_nodes ? `${bytes(user.allocations.used_bytes)} / ${user.allocations.has_unlimited ? "不限量" : bytes(user.allocations.limit_bytes)}` : "—",
+      date(user.last_login_at),
       actions(button("编辑", () => edit(user), { disabled: pendingActions.has(user.id) }),
-        user.role !== "admin" && button("共享资源", () => editUserAllocations(ctx, user), { disabled: pendingActions.has(user.id) }),
+        user.role !== "admin" ? button("共享资源", () => editUserAllocations(ctx, user), { disabled: pendingActions.has(user.id) }) : node('span', {className:'a-user-action-spacer','aria-hidden':'true'}),
+        actionMenu(`${user.username} 的账号操作`, [
+        button("重置密码", () => resetPassword(user), { disabled: pendingActions.has(user.id) }),
         button(user.disabled ? "启用" : "停用", event => void accountAction(user, event.currentTarget, async () => {
           const reason = !user.disabled && userActionRestriction(user, ctx.session, "disable");
           if (reason) throw new Error(reason);
-          if (!await ctx.confirm(`确定${user.disabled ? "启用" : "停用"}账号 ${user.username}？`, user.disabled ? "启用用户" : "停用用户") || !ctx.current()) return;
+          if (!await ctx.confirm(`确定${user.disabled ? "启用" : "停用"}账号 ${user.username}？`, user.disabled ? "启用用户" : "停用用户", { tone: user.disabled ? "primary" : "danger", facts: [["账号", user.username], ["当前状态", user.disabled ? "已停用" : "正常"]] }) || !ctx.current()) return;
           await ctx.mutate(null, async () => {
             await refresh();
             if (!ctx.current()) return;
@@ -97,8 +130,8 @@ export async function usersPage(ctx) {
         button("永久删除", event => void accountAction(user, event.currentTarget, async () => {
           const reason = userActionRestriction(user, ctx.session, "delete");
           if (reason) throw new Error(reason);
-          if (!await ctx.confirm(`永久删除 ${user.username}？账号与私有数据将删除，自有节点和主机资源转入管理员管理。`, "永久删除用户") || !ctx.current()) return;
-          if (!await ctx.confirm("确认永久删除？此操作无法恢复。", "确认永久删除") || !ctx.current()) return;
+          if (!await ctx.confirm(`永久删除 ${user.username}？账号与私有数据将删除，自有节点和主机资源转入管理员管理。`, "永久删除用户", { tone: "danger", facts: [["账号", user.username], ["显示名称", user.display_name || "—"]] }) || !ctx.current()) return;
+          if (!await ctx.confirm("确认永久删除？此操作无法恢复。", "确认永久删除", { tone: "danger", facts: [["账号", user.username]] }) || !ctx.current()) return;
           await ctx.mutate(null, async () => {
             await refresh();
             if (!ctx.current()) return;
@@ -114,7 +147,7 @@ export async function usersPage(ctx) {
             ctx.announce("用户已永久删除");
             await refresh();
           });
-        }), { tone: "danger", disabled: pendingActions.has(user.id) || Boolean(userActionRestriction(user, ctx.session, "delete")), title: userActionRestriction(user, ctx.session, "delete") })),
+        }), { tone: "danger", disabled: pendingActions.has(user.id) || Boolean(userActionRestriction(user, ctx.session, "delete")), title: userActionRestriction(user, ctx.session, "delete") })])),
     ], { id: user.id })), { label: "用户", rowKey: row => row.id });
     if (results.firstChild) patch(results.firstChild, fresh);
     else results.append(fresh);
@@ -125,6 +158,12 @@ export async function usersPage(ctx) {
   ctx.pageActions(button("创建用户", () => edit(), { tone: "primary" }));
   ctx.onRefresh(loading.load);
   bindPreferenceFields(ctx, "users", [query], { restore: draw });
-  return stack(filterbar(query), loading.element,
+  void ctx.preferences?.ready().then(() => {
+    if (!ctx.current() || roleTouched) return;
+    role = ctx.preferences.get("users").role || ""; draw();
+  });
+  const page = stack(filterbar(query, null, { summary: counts.element }), loading.element,
     section(null, results));
+  page.classList.add('a-users-page');
+  return page;
 }

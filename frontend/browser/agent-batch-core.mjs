@@ -13,6 +13,7 @@ export async function testBatchCoreUpdates({ testAPI, form }) {
   assert.ok(form.elements.custom_version.closest('.a-field').hidden, '稳定版不应显示指定版本');
   assert.ok(form.elements['batch:charlie'].disabled, '离线节点仍允许更新内核');
   const confirm = async label => {
+    if (box.dataset.batchPhase === 'result') nativeBatchButton('返回选择', box).click();
     form.requestSubmit();
     const dialog = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(item => item !== box), '内核更新没有确认');
     assert.ok(dialog.textContent.includes(label), '确认没有目标版本');
@@ -42,7 +43,7 @@ export async function testBatchCoreUpdates({ testAPI, form }) {
   testAPI.pendingTasks[next++].fail('temporary core update failure'); await idle();
   change('custom_version', 'v9.9.9'); change('action', 'restart');
   assert.ok(form.elements.release_channel.closest('.a-field').hidden && !form.elements.custom_version.required, '普通服务操作仍要求版本');
-  const row = alpha.closest('tr'); nativeBatchButton('重试提交', row).click();
+  const row = alpha.closest('tr'); nativeBatchButton('重试此项', row).click();
   await waitFor(() => testAPI.pendingTasks.length === next + 1, '更新失败重试未提交');
   assert.equal(JSON.stringify(testAPI.pendingTasks[next].payload), JSON.stringify(original), '重试未保留原动作及版本');
   testAPI.pendingTasks[next++].ok({ id: 'core-retry' }); await idle();

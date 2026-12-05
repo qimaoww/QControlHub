@@ -94,13 +94,13 @@ export async function testEnrollmentLayoutRuntime({ mode, testAPI }) {
   await waitFor(() => modal()?.querySelector('h2')?.textContent === 'QAgent 安装命令', '未勾选时不能生成命令');
   assert.equal(testAPI.lastEnrollmentRequest.admin_hidden, false, '未勾选权限改变'); await idle(); await close();
   testAPI.enrollmentRecords = [{ id: 'enr-alpha', name: `上海边缘节点-${'long-name-'.repeat(9)}`, reusable: true, used_count: 2, command_available: true }];
-  box = await open(); assert.ok(box.querySelector('details').open, '已有记录未默认展开');
+  box = await open(); assert.ok(!box.querySelector('details').open, '历史记录挤占新增表单'); box.querySelector('summary').click();
   assert.equal(box.querySelectorAll('tbody tr').length, 1, '已有记录丢失'); fits(box);
   const reads = testAPI.calls.filter(call => call.path === '/enrollment-tokens/enr-alpha/command').length;
   const created = testAPI.calls.filter(call => call.method === 'POST' && call.path === '/enrollment-tokens').length;
   let previous;
   for (let index = 0; index < 3; index++) {
-    if (index) box = await open();
+    if (index) { box = await open(); box.querySelector('summary').click(); }
     button('安装命令', box).click();
     await waitFor(() => modal()?.querySelector('h2')?.textContent === 'QAgent 安装命令', '已有命令未显示');
     const command = modal().querySelector('pre').textContent;
@@ -118,6 +118,7 @@ export async function testEnrollmentLayoutRuntime({ mode, testAPI }) {
   const nodeDeletesBefore = testAPI.calls.filter(call => call.method === 'DELETE' && call.path.startsWith('/agents/')).length;
   const tasksBefore = testAPI.calls.filter(call => call.method === 'POST' && call.path === '/tasks').length;
   box = await open();
+  box.querySelector('summary').click();
   const remove = button('删除记录', box);
   const deletesBefore = deletionCount();
   const deletionConfirmation = async () => {

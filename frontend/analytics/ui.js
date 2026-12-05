@@ -1,3 +1,4 @@
+import { actionMenu } from "./action-menu.js";
 import { listen, patch } from "./live-dom.js";
 import { currentTheme } from "../modules/theme-lifecycle.js";
 let fieldID = 0;
@@ -21,6 +22,9 @@ export function bindSelectionSurface(root, { selector, active = () => true, pres
   root.addEventListener('keydown', toggle, { capture: true, signal });
 }
 const icons = {
+  'circle-check': '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>',
+  'circle-minus': '<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>',
+  'circle-help': '<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .7-1.5 1-1.5 2.5M12 17h.01"/>',
   "config-live": '<path d="M4 4h16v16H4zM8 8h8M8 12h3m3 0h2M8 16h8"/><circle cx="13" cy="12" r="2"/>',
   "config-archive": '<path d="M3 4h18v5H3zM5 9v12h14V9M9 13h6M9 17h6"/>',
   "plug": '<path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>',
@@ -38,7 +42,16 @@ const icons = {
   "quota": '<path d="M4 4h16v16H4zM4 10h16M10 10v10M7 7h.01M13 14h4m-4 3h2"/>',
   "tools": '<path d="m14 5 5 5m-4-7a6 6 0 0 0-7 7l-5 7a3 3 0 0 0 4 4l7-7a6 6 0 0 0 7-7l-4 4-4-4z"/>',
 
+  network: '<rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M12 8v4M5 16v-4h14v4"/>',
+  book: '<path d="M3 4h5c2 0 3.4.7 4 2 1-1.3 2.5-2 4.5-2H21v14h-4.5c-2 0-3.5.6-4.5 2-1-1.4-2.5-2-4.5-2H3zM12 6v14"/>',
+  checklist: '<path d="m3 6 2 2 3-4m3 3h10M3 15l2 2 3-4m3 3h10"/>',
   brand: '<path d="M3 12h4l3-7 4 14 3-7h4"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+  chevron: '<path d="m9 5 7 7-7 7"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  cpu: '<rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
+  more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   server: '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>',
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zm0 0v6h6M8 13h8m-8 4h8"/>',
@@ -52,7 +65,11 @@ const icons = {
   palette: '<path d="M12 3a9 9 0 1 0 0 18h1.5a1.5 1.5 0 0 0 1.1-2.5 1.5 1.5 0 0 1 1.1-2.5H18a3 3 0 0 0 3-3 10 10 0 0 0-9-10zM7.5 12h.01M10 7.5h.01M15 7.5h.01M17.5 12h.01"/>',
   menu: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  "eye-off": '<path d="m3 3 18 18M10.6 5.1 12 5c6.5 0 10 7 10 7a19 19 0 0 1-3.1 3.9M6 6.5A20 20 0 0 0 2 12s3.5 7 10 7a12 12 0 0 0 5.5-1.5M10 10a3 3 0 0 0 4 4"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+  qr: '<rect x="3" y="3" width="6" height="6"/><rect x="15" y="3" width="6" height="6"/><rect x="3" y="15" width="6" height="6"/><path d="M15 15h3v3h3v3h-6zm6 0h.01M12 3h.01M3 12h.01M12 12h.01"/>',
   refresh: '<path d="M20 7v5h-5M4 17v-5h5m11 0a8 8 0 0 0-14-5m-2 5a8 8 0 0 0 14 5"/>',
   logout: '<path d="M10 4H5v16h5m-1-8h12m-4-4 4 4-4 4"/>',
 };
@@ -88,6 +105,7 @@ export function dragHandle(id, label, disabled = false) {
 }
 export const link = (label, href, tone = "") => node("a", { className: `a-button ${tone}`, href }, label);
 export const badge = (value, tone = "") => node("span", { className: `a-badge ${tone}` }, value);
+export const statusBadge = (value, tone = "") => node("span", { className: `a-badge a-status-badge ${tone}` }, value);
 export const actions = (...items) => node("div", { className: "a-actions" }, items);
 export const stack = (...items) => node("div", { className: "a-stack" }, items);
 export const grid = (...items) => node("div", { className: "a-grid" }, items);
@@ -98,9 +116,9 @@ export const section = (title, content, tools, subtitle) => node("section", { cl
   (title || subtitle || tools) && node("div", { className: title ? "a-card-head" : "a-card-tools" },
     (title || subtitle) && node("div", {}, title && node("h2", {}, title), subtitle && node("p", {}, subtitle)), tools), content);
 // Compact query controls are separate from full editing forms and card content.
-export function filterbar(content, tools) {
+export function filterbar(content, tools, { summary } = {}) {
   if (content.tagName === "FORM") content.classList.add("a-filter-form");
-  return node("div", { className: "a-filterbar" }, content,
+  return node("div", { className: summary ? "a-filterbar a-summary-toolbar" : "a-filterbar" }, summary, content,
     content.tagName !== "FORM" && content.querySelectorAll("input,select").length > 1 ? actions(filterReset(content), tools) : tools);
 }
 export function filterReset(content) {
@@ -168,7 +186,7 @@ export function autoFilter(ctx, fields, load, resetValues = {}) {
 }
 export const notice = (message, tone = "error") => node("p", { className: `a-notice ${tone}`, role: tone === "error" ? "alert" : "status" }, message);
 
-export function table(columns, rows, { emptyText, paginate = 12, label = "记录", rowKey, motion = true, columnWidths, loading = false, portList = false } = {}) {
+export function table(columns, rows, { emptyText, paginate = 12, label = "记录", rowKey, afterRow, motion = true, columnWidths, loading = false, portList = false, inlineActions = false } = {}) {
   const groupRole = portList ? "rowgroup" : undefined;
   const body = node("tbody", {role:groupRole});
   const scroll = node("div", { className: "a-table-scroll", tabindex: "0", role: "region", "aria-label": label },
@@ -184,18 +202,31 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
   let page = 1;
   function show(value, animate = motion) {
     page = Math.max(1, Math.min(last, value));
-    const offset = (page - 1) * size;
-    const visible = rows.slice(offset, offset + size).map((row, index) => {
+    const start = (page - 1) * size;
+    const rendered = rows.slice(start, page * size).flatMap((row, index) => {
       const cells = typeof row === "function" ? row() : row;
-      return node("tr", {role:portList && "row", "data-refresh-key":rowKey?.(row, offset + index)},
-        cells.map((cell, index) => node("td", {"data-column":columns[index], role:portList && "cell",
-          "data-label":portList && columns[index]}, cell ?? "—")));
+      const attrs = {role:portList && "row", "data-refresh-key":rowKey?.(row, start + index)};
+      let column = 0;
+      const record = node("tr", attrs, cells.map(cell => {
+        const td = cell instanceof HTMLTableCellElement ? cell : node("td", {}, cell ?? "—");
+        td.dataset.column = columns[column];
+        const controls = td.firstElementChild;
+        if (!inlineActions && columns[column] === "操作" && controls?.matches(".a-actions") && controls.children.length > 2 &&
+            document.body.dataset.page !== "node-settings" && [...controls.children].every(el => el.matches("button,a")) &&
+            !controls.querySelector(".a-row-more")) {
+          controls.replaceChildren(actionMenu(label+"操作", [...controls.children]));
+        }
+        if (portList) { td.setAttribute("role","cell"); td.dataset.label = columns[column]; }
+        column += td.colSpan;
+        return td;
+      }));
+      return [record, afterRow?.(row)];
     });
-    patch(body, node("tbody", {role:groupRole}, visible));
+    patch(body, node("tbody", {role:groupRole}, rendered));
     const summary = `共 ${rows.length} 条 · 第 ${page} / ${last} 页`;
     if (count.textContent !== summary) count.textContent = summary;
-    previous.disabled = page === 1;
-    next.disabled = page === last;
+    previous.toggleAttribute('disabled', page === 1);
+    next.toggleAttribute('disabled', page === last);
     if (animate) currentTheme("analytics")?.motion?.list(body);
   }
   show(1);
@@ -207,13 +238,22 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
   const result = node("div", {className:portList ? "a-port-list" : undefined}, noRows, scroll, pagination);
   if (loading) result.dataset.readingTable = '';
   result.setReadError = () => { noRows.textContent = '尚未读取到数据'; noRows.hidden = rows.length > 0; scroll.hidden = false; };
-  result.tableState = { signature: JSON.stringify([columns, paginate, label, columnWidths, emptyText, portList]), rows, rowKey };
-  result.setLoading = value => { loading = value; if (value) result.dataset.readingTable = ''; else delete result.dataset.readingTable; noRows.textContent = loading ? '正在读取…' : emptyText || '暂无记录'; noRows.hidden = rows.length > 0; scroll.hidden = !rows.length && !loading; };
-  result.updateRows = value => { rows = value; result.tableState.rows = value; if (!paginate) size = Math.max(1, rows.length); last = Math.max(1, Math.ceil(rows.length / size)); show(page, false); pagination.hidden = last <= 1; result.setLoading(false); };
+  result.tableState = { signature: JSON.stringify([columns, paginate, label, columnWidths, emptyText, portList, inlineActions]), rows, rowKey, afterRow };
+  result.setLoading = value => {
+    loading = value;
+    result.toggleAttribute('data-reading-table', loading);
+    const text = loading ? '正在读取…' : emptyText || '暂无记录';
+    if (noRows.textContent !== text) noRows.textContent = text;
+    noRows.toggleAttribute('hidden', rows.length > 0);
+    scroll.toggleAttribute('hidden', !rows.length && !loading);
+  };
+  result.updateRows = value => { rows = value; result.tableState.rows = value; if (!paginate) size = Math.max(1, rows.length); last = Math.max(1, Math.ceil(rows.length / size)); show(page, false); pagination.toggleAttribute('hidden', last <= 1); result.setLoading(false); };
   result.reconcileTable = fresh => {
     if (result.tableState.signature !== fresh.tableState?.signature) return false;
     rowKey = fresh.tableState.rowKey;
+    afterRow = fresh.tableState.afterRow;
     result.tableState.rowKey = rowKey;
+    result.tableState.afterRow = afterRow;
     result.updateRows(fresh.tableState.rows); return true;
   };
   return result;

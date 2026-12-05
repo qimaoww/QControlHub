@@ -28,6 +28,9 @@ try {
   if (mode.startsWith('session-errors')) {
     const { testSessionErrors } = await import('./browser/session-errors.mjs');
     await testSessionErrors(new URLSearchParams(location.search).get('preview') || '');
+  } else if (mode.startsWith('node-list-layout')) {
+    const { testNodeListLayout } = await import('./browser/node-list-layout.mjs');
+    await testNodeListLayout(scenario);
   } else if (mode.startsWith('node-address')) {
     const { testNodeAddressRuntime } = await import('./browser/node-address.mjs');
     await testNodeAddressRuntime(scenario);
@@ -68,6 +71,9 @@ try {
   } else if (mode.startsWith("dashboard")) {
     const { testDashboardRuntime } = await import("./dashboard_browser_runtime.mjs");
     await testDashboardRuntime(mode, new URLSearchParams(location.search).has("preview"));
+  } else if (mode.startsWith("api-layout")) {
+    const { testSettingsAPIKeysRuntime } = await import("./browser/settings-api-keys.mjs");
+    await testSettingsAPIKeysRuntime({ preview:new URLSearchParams(location.search).has("preview"), dense:true });
   } else if (mode === "sharing" || mode === "sharing-mobile") {
     const { testAgentSharingRuntime } = await import("./sharing_browser_runtime.mjs");
     await testAgentSharingRuntime();
@@ -141,7 +147,7 @@ try {
     await testPopupRuntime(scenario, new URLSearchParams(location.search).has('preview'));
   } else if (mode.startsWith('motion')) {
     await testMotionRuntime(scenario, new URLSearchParams(location.search).has('preview'));
-  } else if (mode === 'navigation-preview') {
+  } else if (mode === 'navigation-preview' || mode === 'navigation-preview-user') {
     const session = await (await fetch('/api/v1/auth/session')).json();
     const { startAnalytics } = await import('./analytics/app.js');
     startAnalytics({ app: document.querySelector('#app'), session });

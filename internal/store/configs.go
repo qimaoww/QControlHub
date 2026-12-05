@@ -174,7 +174,7 @@ func (s *Store) ListConfigs(ctx context.Context) ([]core.Config, error) {
 	ownerWhere := ownerClause(ctx, "owner_id", &args)
 	rows, err := s.pool.Query(ctx, `
 		SELECT id,COALESCE(agent_id,''),name,description,engine,content,version,created_at,updated_at,owner_id
-		FROM configs WHERE deleted_at IS NULL AND agent_id IS NULL`+ownerWhere+` ORDER BY updated_at DESC`, args...)
+		FROM configs WHERE deleted_at IS NULL AND agent_id IS NULL`+ownerWhere+` ORDER BY updated_at DESC,id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

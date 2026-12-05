@@ -89,6 +89,13 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 		endpoints[n.AgentID] = core.DiagnosticEndpoint{AgentID: n.AgentID, InstanceID: n.InstanceID, Address: n.Capabilities.Addresses[0]}
 	}
 	request := core.DiagnosticRequest{RequestID: "first", Node1: endpoints[a.ID], Node2: endpoints[b.ID], Parameters: diagnosticTestParameters(), Bidirectional: true}
+	reverse := request
+	reverse.RequestID = "native-reverse"
+	reverse.Bidirectional = false
+	reverse.Parameters.Tool = "iperf3"
+	reverse.Parameters.Protocol = "tcp"
+	reverse.Parameters.Reverse = true
+	alice.call("POST", "/network-diagnostics", reverse, http.StatusConflict, nil)
 	for _, size := range []int{-1, 27, 1501} {
 		invalid := request
 		invalid.Parameters.Size = size
@@ -230,6 +237,28 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	alice.call("GET", "/tasks/"+external.ID, nil, 200, &task)
 	if external.State != "succeeded" || task.Status != core.TaskSucceeded {
 		t.Fatal("custom target result/task not accessible to source creator")
+	}
+	// Only the client needs to accept --reverse. The receiving node retains its listener role.
+	restored.Tools["iperf3"] = core.DiagnosticTool{Version: "3.20", Reverse: true}
+	if err := db.UpdateDiagnosticCapabilities(ctx, a.ID, &restored); err != nil {
+		t.Fatal(err)
+	}
+	var reverseSession core.DiagnosticSession
+	alice.call("POST", "/network-diagnostics", reverse, http.StatusCreated, &reverseSession)
+	if !reverseSession.Request.Parameters.Reverse {
+		t.Fatal("reverse direction was lost on admission")
+	}
+	alice.call("POST", "/network-diagnostics/"+reverseSession.ID+"/stop", nil, http.StatusNoContent, nil)
+	for _, agent := range []core.Agent{a, b} {
+		stops, err := db.AgentDiagnosticCommands(ctx, agent.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, stop := range stops {
+			if err := db.CompleteDiagnosticCommand(ctx, agent.ID, core.DiagnosticResult{ID: stop.ID, State: "canceled", Cleaned: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	// A shared user's diagnostic key needs execution/read permissions, never
 	// host administration. Revoking it stops both ends through reconciliation.

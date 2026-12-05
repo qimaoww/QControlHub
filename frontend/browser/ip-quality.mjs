@@ -28,6 +28,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
     Info: { ASN: "64500", Organization: "Example Network <script>alert(1)</script>", Region: { Name: "日本", Code: "JP" }, City: { Name: "东京" } },
     Type: { Usage: { IPinfo: "Hosting", ipapi: "Business" } },
     Score: { IPQS: "null", SCAMALYTICS: "0", ipapi: "0.47%", DBIP: "1" },
+    Notes: { "203.0.113.1": `来源IP:${ip}；原始检测备注` },
     Factor: { Proxy: { IPinfo: false, IPQS: null }, VPN: { IPinfo: true } },
     Media: { Netflix: { Status: "Yes", Region: "JP", Type: "Native" }, ChatGPT: { Status: "Failed", Region: "", Type: "" } },
     Mail: { Port25: false, Gmail: false, DNSBlacklist: { Total: 439, Clean: 411, Marked: 28, Blacklisted: 0 } },
@@ -157,7 +158,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
   if (readonly) assert.equal(run(), null, "partial read exposed a read-only mutation");
   else assert.ok(run()?.disabled, "partial read enabled a mutation");
   releaseHistory();
-  await waitFor(() => card()?.querySelectorAll("img").length === 2 && settled(), "IP quality page did not load");
+  await waitFor(() => card()?.querySelectorAll("img.a-report-image").length === 2 && settled(), "IP quality page did not load");
   if (preview) return;
   assert.ok(fixture.calls.filter(call => call.path === "/ip-quality").every(call => !new URLSearchParams(call.search).has("date")), "latest view requested a single day");
   assert.equal(selectedDate().value, "", "latest view was presented as today's results");
@@ -167,7 +168,20 @@ export async function testIPQualityRuntime(mode, preview = false) {
   assert.equal(sidebarLink("quality-shared"), undefined, "shared host was exposed");
   assert.equal(sidebarLink("quality-a").getAttribute("aria-pressed"), "true", "selected node is not highlighted");
   assert.equal(document.querySelectorAll("[data-ip-quality-panel]").length, 1, "multiple nodes rendered");
-  const images = [...card().querySelectorAll("img")];
+  const assertReportLayout = families => {
+    const panels = [...card().querySelectorAll("section[data-family]")];
+    assert.equal(panels.map(panel => panel.dataset.family).join(","), families.join(","), "each visible family should have exactly one archive");
+    assert.ok(panels.every(panel => panel.querySelector("img.a-report-image")), "an extra report panel is visible");
+    assert.ok(!card().textContent.includes("流媒体与 AI 解锁") && !card().textContent.includes("风控数据库评分"), "duplicate report summary is visible");
+  };
+  const familyOptions = [...card().querySelectorAll('[aria-label="报告协议"] button')];
+  for (const family of ["4", "6"]) {
+    familyOptions.find(button => button.textContent === "IPv" + family).click();
+    assertReportLayout([family]);
+  }
+  familyOptions.find(button => button.textContent === "双栈总览").click();
+  assertReportLayout(["4", "6"]);
+  const images = [...card().querySelectorAll("img.a-report-image")];
   for (const image of images) image.scrollIntoView({ block: "center", behavior: "instant" });
   await waitFor(() => images.every(image => image.complete && image.naturalWidth > 0), "inline archives did not load");
   assert.ok(images.every(image => image.src.startsWith(location.origin + "/api/v1/ip-quality/")), "preview fetched upstream report");
@@ -176,7 +190,13 @@ export async function testIPQualityRuntime(mode, preview = false) {
   const maskSwitch = main().querySelector('[role="switch"][name="mask_ip"]');
   assert.equal(maskSwitch.checked, false, "new account should see the original report");
   maskSwitch.click();
-  const maskedImages = [...card().querySelectorAll("img")];
+  assertReportLayout(["4", "6"]);
+  assert.ok(!card().innerHTML.includes('203.0.113.1') && !card().innerHTML.includes('2001:0db8:1234:5678:90ab:cdef:1234:5678'), 'masked page retained the original address');
+  const rawButton = () => [...card().querySelectorAll('button')].find(button => button.textContent === '原始报告');
+  assert.ok(rawButton().disabled, 'masked mode exposes raw JSON');
+  rawButton().click();
+  assert.ok(!document.querySelector('dialog[open] pre') && !card().textContent.includes('Example Network'), 'masked mode rendered free-form provider data');
+  const maskedImages = [...card().querySelectorAll("img.a-report-image")];
   for (const image of maskedImages) {
     assert.ok(!images.includes(image), "old report remained visible during masking");
     assert.equal(new URL(image.src).searchParams.get("mask_ip"), "true");
@@ -186,15 +206,25 @@ export async function testIPQualityRuntime(mode, preview = false) {
   }
   await waitFor(() => maskedImages.every(image => image.complete && image.naturalWidth), "masked reports failed to load");
   await refresh();
-  assert.equal(card().querySelector("img"), maskedImages[0], "refresh replaced the masked report");
+  assert.equal(card().querySelector("img.a-report-image"), maskedImages[0], "refresh replaced the masked report");
   maskSwitch.click();
-  images.splice(0, images.length, ...card().querySelectorAll("img"));
+  images.splice(0, images.length, ...card().querySelectorAll("img.a-report-image"));
   for (const image of images) {
     assert.ok(!new URL(image.src).searchParams.has("mask_ip"));
     assert.ok(!new URL(image.closest("section").querySelector("a[download]").href).searchParams.has("mask_ip"));
     image.scrollIntoView({block:"center",behavior:"instant"});
   }
   await waitFor(() => images.every(image => image.complete && image.naturalWidth), "original reports failed to reload");
+  rawButton().click();
+  const original = await waitFor(() => document.querySelector('dialog[open] pre'), 'original report is unavailable');
+  assert.ok(original.textContent.includes('203.0.113.1') && original.textContent.includes('2001:0db8:1234:5678:90ab:cdef:1234:5678'), 'unmasked JSON lost the original address spelling');
+  maskSwitch.checked = true;
+  maskSwitch.dispatchEvent(new Event('change',{bubbles:true}));
+  assert.ok(!original.closest('dialog')?.open && !original.textContent, 'enabling masking left an original report visible');
+  maskSwitch.click();
+  images.splice(0,images.length,...card().querySelectorAll('img.a-report-image'));
+  for (const image of images) image.scrollIntoView({block:'center',behavior:'instant'});
+  await waitFor(() => images.every(image => image.complete && image.naturalWidth), 'unmasked archives did not recover after closing raw JSON');
   await testIPQualitySVG(images);
   const reports = images.map(image => image.getBoundingClientRect());
   for (const [index, rect] of reports.entries()) {
@@ -217,7 +247,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
   await delay(5100);
   await waitFor(() => reads() > beforeFocus, "date interaction stopped polling");
   assert.equal(document.activeElement, selectedDate(), "polling stole date focus");
-  assert.equal(card().querySelector("img"), images[0], "polling replaced report");
+  assert.equal(card().querySelector("img.a-report-image"), images[0], "polling replaced report");
   if (!readonly) {
     for (const id of ["quality-b", "quality-c"]) {
       sidebarLink(id).click(); await waitFor(() => panel(id), "node switch failed");
@@ -230,7 +260,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
   }
   await goDate(yesterday);
   assert.ok(card().textContent.includes("失败"), "historical failure missing");
-  assert.equal(card().querySelector("img"), null, "historical date retained another day's image");
+  assert.equal(card().querySelector("img.a-report-image"), null, "historical date retained another day's image");
   assert.equal(sidebar().querySelectorAll(".a-ipq-node").length, 1, "history includes unrecorded nodes");
   assert.equal(run(), null, "history can submit checks"); assert.equal(schedule(), null, "history can change schedule");
   assert.ok(!card().textContent.includes("在线"), "historical record presented current presence");
@@ -265,7 +295,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
     releaseCreate();
     await waitFor(() => card().textContent.includes(requestID), "creation failure lost request ID");
     assert.ok(!run().disabled, "creation failure blocked retry");
-    assert.equal(card().querySelectorAll("img").length, 2, "creation failure erased successful report");
+    assert.equal(card().querySelectorAll("img.a-report-image").length, 2, "creation failure erased successful report");
     assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, "long error overflowed viewport");
     fixture.createGate = fixture.createFailure = null;
     run().click(); await confirm();
@@ -275,8 +305,8 @@ export async function testIPQualityRuntime(mode, preview = false) {
     assert.ok(!card().textContent.includes(requestID), "successful creation retained prior error");
     assert.ok(card().textContent.includes("上次成功检测"));
     assert.equal(card().querySelector("time").dateTime, `${reportDay}T06:05:00Z`);
-    assert.equal(card().querySelectorAll("img").length, 2);
-    assert.ok(card().querySelector("img").src.includes("quality-task/archives"), "pending task claimed previous archive");
+    assert.equal(card().querySelectorAll("img.a-report-image").length, 2);
+    assert.ok(card().querySelector("img.a-report-image").src.includes("quality-task/archives"), "pending task claimed previous archive");
     fixture.records[0].status = "running"; fixture.records[0].started_at = new Date(Date.now()-83000).toISOString();
     await refresh(); assert.ok(card().textContent.includes("已执行 1 分") && card().textContent.includes("数分钟"), "running timing/guidance missing");
     assert.equal(card().querySelector('[role="progressbar"]'), null, "invented task percentage");
@@ -308,6 +338,6 @@ export async function testIPQualityRuntime(mode, preview = false) {
   login.elements.username.value = "fixture-user"; login.elements.token.value = "fixture-password";
   login.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
   await waitFor(() => panel("quality-a") && settled(), "second account page did not load");
-  releaseOld(); await delay(30); assert.equal(card().querySelector("img"), null, "obsolete response restored first account report");
+  releaseOld(); await delay(30); assert.equal(card().querySelector("img.a-report-image"), null, "obsolete response restored first account report");
   fixture.records = priorRecords; await refresh();
 }

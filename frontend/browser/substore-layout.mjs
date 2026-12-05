@@ -1,17 +1,40 @@
 import { assert } from "./assertions.mjs";
 
 export function testSubStoreCardLayout() {
-  const table = document.querySelector('[aria-label="同步节点"]');
-  assert.ok(table, "同步节点表未加载");
-  assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, "Sub-Store 页面横向溢出");
-  for (const row of table.querySelectorAll("tbody tr")) {
+  const page = document.querySelector(".a-substore-page");
+  const groups = page.querySelector(".a-substore-scopes");
+  const nodes = page.querySelector(".a-substore-nodes");
+  const toolbar = page.querySelector(".a-substore-toolbar");
+  const stats = toolbar.querySelector(".a-summary-strip");
+  const nodeFilters = nodes.querySelector(".a-substore-node-filters");
+  const nodeActions = nodes.querySelector(".a-substore-node-actions");
+  assert.equal(groups.nextElementSibling, nodes, "同步组与同步节点没有分成两张卡");
+  assert.equal(stats.children.length, 4, "缺少同步组统计状态");
+  assert.equal(stats.getBoundingClientRect().height, 34, "统计条未保持 34px 单行");
+  assert.equal(nodeActions.parentElement, nodes.firstElementChild, "保存和同步未放在节点卡头部");
+  assert.ok(!toolbar.querySelector("label") && !nodeFilters.querySelector("label"), "筛选器仍含浮动标签");
+  assert.ok(getComputedStyle(nodeFilters.querySelector("input")).height === "32px", "节点筛选条高度错误");
+  assert.ok(document.documentElement.scrollWidth <= innerWidth, "订阅同步页面横向溢出");
+
+  const current = groups.querySelector("tbody tr:has([aria-current=true])");
+  assert.ok(current && getComputedStyle(current).boxShadow.includes("3px"), "缺少当前同步组高亮");
+  const receipt = current.querySelector(".a-substore-receipt");
+  assert.ok(receipt && getComputedStyle(receipt).borderTopWidth === "0px", "最近同步时间仍有输入框边框");
+  const desktop = getComputedStyle(current).display === "table-row";
+  if (desktop) assert.equal(current.getBoundingClientRect().height, 46, "同步组行高偏离 46px");
+  for (const row of nodes.querySelectorAll("tbody tr")) {
     const frame = row.getBoundingClientRect();
-    assert.ok(row.cells[1].getBoundingClientRect().width >= 240, "长节点名称被其他列挤压");
-    for (const control of row.querySelectorAll("input:not([type=checkbox]),select,button.a-button")) {
+    const engine = row.querySelector(".a-substore-engine");
+    assert.equal(getComputedStyle(engine.parentElement).flexDirection, "row", "内核与入站未同行");
+    assert.equal(getComputedStyle(engine, "::before").content, "none", "内核芯片含状态圆点");
+    const ready = row.querySelector(".a-status-badge.ok");
+    if (ready) {
+      assert.equal(ready.getBoundingClientRect().height, 22, "可同步状态未使用 22px 微胶囊");
+      if (desktop) assert.equal(frame.height, 48, "普通同步节点未保持 48px 行高");
+    }
+    for (const control of row.querySelectorAll("input,select,button")) {
       const box = control.getBoundingClientRect();
-      assert.ok(box.width >= 48, "同步参数被挤压");
-      assert.ok(box.left >= frame.left - 1 && box.right <= frame.right + 1, "同步参数溢出所属来源");
-      assert.ok(box.height >= (matchMedia("(pointer:coarse)").matches ? 44 : 36), `同步操作尺寸不足：${control.tagName}/${box.height}/${matchMedia("(pointer:coarse)").matches}`);
+      assert.ok(box.left >= frame.left - 1 && box.right <= frame.right + 1, "同步参数溢出所属记录");
     }
   }
 }

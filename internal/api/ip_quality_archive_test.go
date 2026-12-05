@@ -413,17 +413,20 @@ func TestIPQualityMaskedReport(t *testing.T) {
 		{"2001:db8::1", "2001:0DB8:0:0:0:0:0:1", "2001:db8:0:*:*:*:*:*"},
 		{"2001:db8:1:2:3:4::", "2001:db8:1:2:3:4:0:0", "2001:db8:1:*:*:*:*:*"},
 	} {
-		text := "IP质量体检报告：" + test.title + "\n出口 " + test.copy + " [" + test.copy + "]\nIP:" + test.copy + "\nsource:" + test.copy + "\n时间 12:34:56"
-		svg, err := renderIPQualitySVG(text, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "IP质量体检报告：" + test.want + "\n出口 " + test.want + " [" + test.want + "]\nIP:" + test.want + "\nsource:" + test.want + "\n时间 12:34:56"
-		if got := strings.Join(ipQualityRenderedLines(string(svg)), "\n"); got != want {
-			t.Fatalf("masked report = %q, want %q", got, want)
+		for _, title := range []string{"IP质量体检报告：", "IP质量体检报告(Lite)："} {
+			text := title + test.title + "\n出口 " + test.copy + " [" + test.copy + "]\nIP:" + test.copy + "\nsource:" + test.copy + "\n时间 12:34:56"
+			svg, err := renderIPQualitySVG(text, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := title + test.want + "\n出口 " + test.want + " [" + test.want + "]\nIP:" + test.want + "\nsource:" + test.want + "\n时间 12:34:56"
+			if got := strings.Join(ipQualityRenderedLines(string(svg)), "\n"); got != want {
+				t.Fatalf("masked report = %q, want %q", got, want)
+			}
 		}
 	}
-	for _, text := range []string{"", "unknown report 203.0.113.42", "IP质量体检报告：unknown", "IP质量体检报告：fe80::1%eth0"} {
+	for _, text := range []string{"", "unknown report 203.0.113.42", "IP质量体检报告：unknown", "IP质量体检报告：fe80::1%eth0",
+		"IP质量体检报告(Lite)：unknown", "IP质量体检报告：203.0.113.1\nIP质量体检报告(Lite)：203.0.113.2"} {
 		if content, err := renderIPQualitySVG(text, true); err == nil || content != nil {
 			t.Fatalf("masked renderer returned content for unusable source %q", text)
 		}
