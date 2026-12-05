@@ -967,6 +967,13 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
   });
 }
 
+// Nodes can carry a display name and a short identifier, such as “东京 · JP-01”.
+export function shortProbeNodeName(name) {
+  const full = String(name || "").trim();
+  const parts = full.split(/\s*[·|]\s*/);
+  return parts.at(-1) || full;
+}
+
 export function summarizeProbeGroups(groups = []) {
   const stats = {
     total: groups.length,

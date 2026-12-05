@@ -1,5 +1,5 @@
 import { patch } from "./live-dom.js";
-import { createSVGEl } from "./dashboard-panel.js";
+import { createSVGEl, monotonePath } from "./dashboard-panel.js";
 import { node, statusBadge } from "./ui.js";
 
 // Presentation primitives of the simplified dashboard: tabular figures,
@@ -64,10 +64,11 @@ function traceViz(viz) {
   const svg = createSVGEl("svg", { class: "a-con-trace", viewBox: "0 0 120 22", preserveAspectRatio: "none", "aria-hidden": "true" });
   svg.append(createSVGEl("line", { x1: 0, y1: 21.5, x2: 120, y2: 21.5, class: "a-con-trace-base", "vector-effect": "non-scaling-stroke" }));
   const peak = Math.max(1, ...values) * 1.25;
-  const points = values.map((value, index) => `${(index / (values.length - 1) * 120).toFixed(1)} ${(20 - value / peak * 18).toFixed(1)}`);
+  const points = values.map((value, index) => [index / (values.length - 1) * 120, 20 - value / peak * 18]);
+  const path = monotonePath(points, 0, 22);
   svg.append(
-    createSVGEl("path", { d: `M0 22 L${points.join(" L")} L120 22 Z`, class: "a-con-trace-area" }),
-    createSVGEl("path", { d: `M${points.join(" L")}`, class: "a-con-trace-line", "vector-effect": "non-scaling-stroke" }));
+    createSVGEl("path", { d: `${path} L120 22 L0 22 Z`, class: "a-con-trace-area" }),
+    createSVGEl("path", { d: path, class: "a-con-trace-line", "vector-effect": "non-scaling-stroke" }));
   return svg;
 }
 

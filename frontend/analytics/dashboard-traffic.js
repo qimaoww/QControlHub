@@ -3,7 +3,7 @@ import {
   niceTrafficScaleMax, rankDashboardTrafficView, summarizeDashboardTrafficRange, utcMonth,
 } from "../modules/dashboard-model.js";
 import { figure, progressBar, quantityParts, readout } from "./dashboard-console.js";
-import { createSVGEl } from "./dashboard-panel.js";
+import { createSVGEl, monotonePath } from "./dashboard-panel.js";
 import { patch } from "./live-dom.js";
 import { nodeRegionFlag } from "./node-region.js";
 import { bindPreferenceFields } from "./preferences.js";
@@ -60,46 +60,7 @@ function createPeriodTab([value, label], onSelect) {
 
 const legendKey = (mark, label) => span("a-flux-key", span(`a-flux-mark ${mark}`), label);
 
-// Fritsch-Carlson monotone cubic Bezier path: silky smooth curves that never
-// overshoot below zero or above local peaks.
-function monotonePath(points) {
-  const n = points.length;
-  if (!n) return "";
-  if (n === 1) return `M${fixed(points[0][0])} ${fixed(points[0][1])}`;
-  if (n === 2) return `M${fixed(points[0][0])} ${fixed(points[0][1])} L${fixed(points[1][0])} ${fixed(points[1][1])}`;
-  const dx = new Array(n - 1);
-  const dy = new Array(n - 1);
-  const slope = new Array(n - 1);
-  for (let i = 0; i < n - 1; i++) {
-    dx[i] = points[i + 1][0] - points[i][0];
-    dy[i] = points[i + 1][1] - points[i][1];
-    slope[i] = dx[i] ? dy[i] / dx[i] : 0;
-  }
-  const tangents = new Array(n);
-  tangents[0] = slope[0];
-  tangents[n - 1] = slope[n - 2];
-  for (let i = 1; i < n - 1; i++) {
-    if (slope[i - 1] * slope[i] <= 0) {
-      tangents[i] = 0;
-    } else {
-      const w1 = 2 * dx[i] + dx[i - 1];
-      const w2 = dx[i] + 2 * dx[i - 1];
-      tangents[i] = (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i]);
-    }
-  }
-  const parts = [`M${fixed(points[0][0])} ${fixed(points[0][1])}`];
-  for (let i = 0; i < n - 1; i++) {
-    const [x0, y0] = points[i];
-    const [x1, y1] = points[i + 1];
-    const h = dx[i] / 3;
-    const c1y = Math.max(PLOT_TOP, Math.min(PLOT_BASE, y0 + tangents[i] * h));
-    const c2y = Math.max(PLOT_TOP, Math.min(PLOT_BASE, y1 - tangents[i + 1] * h));
-    parts.push(`C${fixed(x0 + h)} ${fixed(c1y)}, ${fixed(x1 - h)} ${fixed(c2y)}, ${fixed(x1)} ${fixed(y1)}`);
-  }
-  return parts.join(" ");
-}
-
-// Slim 4px rounded pill track with emerald receive + cool slate send segments.
+// Relative total for the ranked node. The dialog shows its receive/send split.
 function laneBar(item, scale, width) {
   const safeW = Math.max(80, Math.round(width));
   const r = (LANE_BAR / 2).toFixed(1);
@@ -112,22 +73,10 @@ function laneBar(item, scale, width) {
   svg.append(createSVGEl("rect", { x: 0, y: 0, width: safeW, height: LANE_BAR, rx: r, class: "a-flux-lane-track" }));
   if (item.used <= 0) return svg;
   const totalLen = Math.max(4, (item.used / Math.max(scale, item.used)) * safeW);
-  const rxLen = (item.received / item.used) * totalLen;
-  const txLen = totalLen - rxLen;
-  if (txLen >= 1.5 && rxLen >= 1.5) {
-    const gap = 1.5;
-    const rxW = Math.max(2, rxLen - gap / 2);
-    const txX = rxW + gap;
-    const txW = Math.max(2, totalLen - txX);
-    svg.append(
-      createSVGEl("rect", { x: 0, y: 0, width: fixed(rxW), height: LANE_BAR, rx: r, class: "a-flux-lane-rx" }),
-      createSVGEl("rect", { x: fixed(txX), y: 0, width: fixed(txW), height: LANE_BAR, rx: r, class: "a-flux-lane-tx" }),
-    );
-  } else if (rxLen >= txLen) {
-    svg.append(createSVGEl("rect", { x: 0, y: 0, width: fixed(totalLen), height: LANE_BAR, rx: r, class: "a-flux-lane-rx" }));
-  } else {
-    svg.append(createSVGEl("rect", { x: 0, y: 0, width: fixed(totalLen), height: LANE_BAR, rx: r, class: "a-flux-lane-tx" }));
-  }
+  svg.append(createSVGEl("rect", {
+    x: 0, y: 0, width: fixed(totalLen), height: LANE_BAR, rx: r,
+    class: item.used >= scale ? "a-flux-lane-total is-top" : "a-flux-lane-total",
+  }));
   return svg;
 }
 
@@ -240,8 +189,8 @@ function appendCurves(svg, segments, { gradId, faded = false }) {
     }
     const rxPts = seg.map(pt => [pt.x, pt.rxY]);
     const txPts = seg.map(pt => [pt.x, pt.txY]);
-    const rxLine = monotonePath(rxPts);
-    const txLine = monotonePath(txPts);
+    const rxLine = monotonePath(rxPts, PLOT_TOP, PLOT_BASE);
+    const txLine = monotonePath(txPts, PLOT_TOP, PLOT_BASE);
     if (!faded) {
       const firstX = fixed(rxPts[0][0]);
       const lastX = fixed(rxPts.at(-1)[0]);
@@ -502,9 +451,9 @@ function rangeSummary(view, period, activeSource, bytes, failed) {
     inlineStat("peak", "峰值", bytes(summary.peakBytes), single ? "" : shortDay(summary.peakDay)),
   ];
 
-  return el("div", "a-flux-summary",
+  return node("div", { className: "a-flux-summary", role: "group", "aria-label": ctxLabel, title: ctxLabel },
     el("div", "a-flux-summary-main",
-      el("div", "a-flux-summary-ctx", span("a-con-label", ctxLabel), statusPill),
+      statusPill,
       el("div", "a-flux-summary-hero",
         figure(quantityParts(bytes(summary.total)), "a-con-fig a-flux-hero-fig"),
         summaryDuplex(summary, bytes))),

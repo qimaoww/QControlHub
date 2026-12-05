@@ -29,7 +29,7 @@ function pulseBars(buckets) {
   for (let index = 0; index < 24; index++) {
     const flows = slice[index - (24 - slice.length)]?.flows || 0;
     const size = flows > 0 ? Math.max(2.5, flows / peak * 24) : 1.5;
-    const tone = flows <= 0 ? "is-zero" : flows === peak ? "is-peak" : "";
+    const tone = flows <= 0 ? "is-zero" : index >= 21 ? "is-recent" : "";
     svg.append(createSVGEl("rect", {
       x: index * 4,
       y: (27 - size).toFixed(1),
@@ -55,11 +55,11 @@ function edgeRowNode(model, viz = null) {
     "data-state": model.state || "ready",
   },
     node("div", { className: "a-edge-item-main", "data-refresh-key": "main" },
-      node("div", { className: "a-edge-item-head", "data-refresh-key": "head" },
-        node("span", { className: "a-con-label", "data-refresh-key": "label" }, model.label),
-        pillNode),
-      figure(model.figure, "a-con-fig a-edge-fig"),
-      subs.length ? node("div", { className: "a-edge-item-subs", "data-refresh-key": "subs" }, subs) : null),
+      node("span", { className: "a-con-label", "data-refresh-key": "label" }, model.label),
+      node("div", { className: "a-edge-item-readout", "data-refresh-key": "reading" },
+        figure(model.figure, "a-con-fig a-edge-fig"),
+        pillNode,
+        subs.length ? node("div", { className: "a-edge-item-subs", "data-refresh-key": "subs" }, subs) : null)),
     node("div", { className: "a-edge-item-viz", "data-refresh-key": "viz" }, viz),
     jump);
 }
@@ -83,7 +83,7 @@ function connectionRow(data, state) {
     label: "入站连接",
     href: "#client-connections",
     hrefLabel: "明细",
-    figure: [String(pulse.flows), "\u00a0活跃流"],
+    figure: [String(pulse.flows), ""],
     subs,
   }, pulseBars(pulse.buckets)];
 }
@@ -115,7 +115,7 @@ function certificateRow(data, state) {
     pill,
     href: "#certificates",
     hrefLabel: "管理",
-    figure: [String(summary.valid), "\u00a0有效"],
+    figure: [String(summary.valid), ""],
     subs,
   }, null];
 }
@@ -125,7 +125,7 @@ function qualityRow(data, state) {
   const summary = summarizeIPQualityFleet(data);
   const pass = summary.total ? summary.succeeded / summary.total * 100 : 0;
   const subs = [];
-  if (summary.total) subs.push({ text: `通过率 ${Math.round(pass)}%`, tone: "" });
+  if (summary.total) subs.push({ text: `${Math.round(pass)}% 通过`, tone: "ok" });
   if (summary.running) subs.push({ text: `进行中 ${summary.running}`, tone: "" });
   if (!summary.total) subs.push({ text: "暂无检测记录", tone: "" });
 
@@ -145,7 +145,7 @@ function qualityRow(data, state) {
     pill: summary.failed ? { text: `异常 ${summary.failed}`, tone: "bad" } : null,
     href: "#ip-quality",
     hrefLabel: "记录",
-    figure: [String(summary.total), "\u00a0已检测"],
+    figure: [String(summary.total), ""],
     subs,
   }, viz];
 }

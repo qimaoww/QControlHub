@@ -4,6 +4,7 @@ import {
   domainGroupForProbeGroup,
   filterAndSortProbeGroups,
   resolveSelectedProbeGroup,
+  shortProbeNodeName,
   summarizeProbeGroups,
 } from "../modules/dashboard-model.js";
 import { readout } from "./dashboard-console.js";
@@ -32,7 +33,7 @@ import {
 } from "./dashboard-topo-shared.js";
 
 import { listen, patch } from "./live-dom.js";
-import { badge, button, empty, muted, node, notice, section, table } from "./ui.js";
+import { badge, button, empty, muted, node, notice, section, statusBadge, table } from "./ui.js";
 
 const VALID_TOPO_DOMAINS = new Set([
   "all",
@@ -70,6 +71,7 @@ const keyed = (key, el) => {
 };
 
 const keyedBadge = (text, tone, refreshKey) => keyed(refreshKey, badge(text, tone));
+const keyedStatus = (text, tone, refreshKey) => keyed(refreshKey, statusBadge(text, tone));
 
 function directionLabel(dir) {
   if (dir === "forward") return "去程";
@@ -77,10 +79,14 @@ function directionLabel(dir) {
   return "双向";
 }
 
-function groupKindLabel(group) {
-  if (group.isExternal) return "自定义 IP";
-  if (group.isMultiHop) return `${group.nodes.length} 站多跳`;
-  return "双节点";
+function renderStageTitle(group, title, key) {
+  const first = shortProbeNodeName(group?.nodes[0]?.name);
+  const last = shortProbeNodeName(group?.nodes.at(-1)?.name);
+  const endpoints = first && last ? `${first} ${group.bidirectional ? "⇄" : "→"} ${last}` : "";
+  return node("div", { className: "a-lm-stage-title", title: group?.routeText, "data-refresh-key": key },
+    node("strong", { className: "a-lm-stage-name" }, group ? group.groupName : title),
+    group ? node("span", { className: "a-lm-stage-count" }, `${group.nodes.length} 站 · ${group.hopCount} 跳`) : null,
+    endpoints ? node("span", { className: "a-lm-stage-route" }, endpoints) : null);
 }
 
 const NBSP = String.fromCharCode(160);
@@ -193,15 +199,13 @@ function groupSubject(group, metricDir = "both", {
       refreshKey: "gdot",
     }) : null,
     showName ? railText("gname", "a-con-link-name", group.groupName) : null,
-    keyedBadge(status.label, status.tone, "status"),
+    keyedStatus(status.label, status.tone, "status"),
     !showName && !group.autoEnabled ? railText("paused", "a-con-link-alert", "已暂停") : null,
     !showName && !ready && group.availability.reason ? railText("reason", "a-con-link-alert", group.availability.reason) : null,
     !showName && group.overall.error ? railText("error", "a-topo-err-inline", group.overall.error) : null,
   ];
   const meta = showName
     ? node("div", { className: "a-topo-inspector-meta", "data-refresh-key": "meta" },
-        node("span", {}, groupKindLabel(group)),
-        node("span", { className: "a-topo-meta-sep", "aria-hidden": "true" }, "·"),
         node("span", { className: group.autoEnabled ? "" : "is-warn" }, group.autoEnabled ? `自动 ${group.autoIntervalSeconds}s` : "自动已暂停"),
       )
     : null;
@@ -219,14 +223,32 @@ function groupSubject(group, metricDir = "both", {
   return { head, meta, alert, rows };
 }
 
-function railTrace(group, sampledText = "") {
+function sampleAge(timestamp) {
+  const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(timestamp)) / 1000));
+  if (seconds < 60) return `${seconds}秒前`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}分钟前`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}小时前`;
+  return `${Math.floor(seconds / 86400)}天前`;
+}
+
+function sampleTime(timestamp, formatDate) {
+  return Number.isFinite(Date.parse(timestamp))
+    ? node("time", {
+        className: "a-con-link-time",
+        datetime: timestamp, title: formatDate(timestamp), "data-refresh-key": "sampled",
+      }, sampleAge(timestamp))
+    : null;
+}
+
+function railTrace(group, time) {
   const trace = renderLinkTrace(group);
   if (!trace) return null;
   return node("div", { className: "a-con-link-trace", "data-refresh-key": "trace" },
     trace.svg,
-    node("div", { className: "a-con-link-trace-meta" },
-      railText("range", "a-con-note", `近 ${trace.count} 次`),
-      sampledText ? railText("sampled", "a-con-note a-con-link-time", sampledText) : null,
+    node("div", { className: "a-con-link-trace-meta a-con-note" },
+      railText("range", "", `近 ${trace.count} 次`),
+      time ? node("span", { "aria-hidden": "true" }, "·") : null,
+      time,
     ));
 }
 
@@ -252,10 +274,14 @@ function makeNativeSelect({ name, ariaLabel, options, value, onChange, refreshKe
 
 function groupMetricText(group, metricDir = "both") {
   const flags = { running: group.running, ready: group.availability.ready };
+  const { forward, reverse } = group.overall;
   if (metricDir === "reverse") {
-    return group.bidirectional ? formatDirBadgeMetric(group.overall.reverse, flags) : "单向";
+    return group.bidirectional ? formatDirBadgeMetric(reverse, flags) : "单向";
   }
-  return formatDirBadgeMetric(group.overall.forward, flags);
+  if (metricDir === "both" && group.bidirectional && reverse?.lossPercent > (forward.lossPercent ?? 0)) {
+    return formatDirBadgeMetric({ ...forward, lossPercent: reverse.lossPercent }, flags);
+  }
+  return formatDirBadgeMetric(forward, flags);
 }
 
 export function createDashboardTopologySection(ctx, {
@@ -529,6 +555,7 @@ export function createDashboardTopologySection(ctx, {
   statusNode.setAttribute("role", "status");
   const headerBadges = node("div", { className: "a-topo-head-badges" });
   const headerActions = node("div", { className: "a-actions a-topo-head-actions" });
+  const controlsHost = isStandalonePage ? node("div", { className: "a-topo-controls", hidden: true }) : null;
   const bodyHost = node("div", { className: "a-card-body a-topo-body" });
   let cardEl = null;
 
@@ -1088,56 +1115,54 @@ export function createDashboardTopologySection(ctx, {
     return button("立即探测", act("run"), { className: "a-topo-mini-btn", disabled: !group.availability.ready, "data-refresh-key": `run-${group.id}` });
   };
 
-  const renderGroupActionButtons = (group, { includeDelete = true } = {}) => {
+  const renderGroupActionButtons = (group) => {
     if (!canExecuteProbes()) return [];
-    const items = [
+    return [
       group.running
         ? button("停止", (e) => void probeController.mutatePair(group.raw, e.currentTarget, "stop"), {
-            className: "a-button a-topo-op-btn",
+            className: "a-topo-op-btn",
             title: "停止当前探测",
             "data-refresh-key": `stop-${group.id}`,
           })
-        : button("探测", (e) => void probeController.mutatePair(group.raw, e.currentTarget, "run"), {
-            className: "a-button a-topo-op-btn",
-            tone: group.availability.ready ? "primary" : "",
+        : button("立即探测", (e) => void probeController.mutatePair(group.raw, e.currentTarget, "run"), {
+            className: "a-topo-op-btn",
             disabled: !group.availability.ready,
             title: group.availability.reason || "立即发起一次手动探测",
             "data-refresh-key": `run-${group.id}`,
           }),
       button(group.autoEnabled ? "暂停" : "开启", (e) => void probeController.mutatePair(group.raw, e.currentTarget, "toggle"), {
-        className: "a-button a-topo-op-btn",
+        className: "a-topo-op-btn",
         title: group.autoEnabled ? "暂停自动探测" : "开启自动探测",
         "data-refresh-key": `toggle-${group.id}`,
       }),
       button("编辑", () => probeController.openEdit(group.raw), {
-        className: "a-button a-topo-op-btn",
+        className: "a-topo-op-btn",
         title: "编辑监测组配置",
+        "aria-haspopup": "dialog",
         "data-refresh-key": `edit-${group.id}`,
       }),
-    ];
-    if (includeDelete) {
-      items.push(button("删除", (e) => void probeController.mutatePair(group.raw, e.currentTarget, "delete"), {
-        className: "a-button a-topo-op-btn",
+      button("删除", (e) => void probeController.mutatePair(group.raw, e.currentTarget, "delete"), {
+        className: "a-topo-op-btn",
         tone: "danger",
         title: "删除该监测组",
         "data-refresh-key": `delete-${group.id}`,
-      }));
-    }
-    return items;
+      }),
+    ];
   };
 
   const renderDashboardRightRail = (group) => {
     const subject = railSubject(group, focusedItemKey, "both");
-    const sampledAt = group.overall.sampledAt;
+    const time = sampleTime(group.overall.sampledAt, date);
+    const trace = focusedItemKey ? null : railTrace(group, time);
     const foot = [
-      sampledAt ? railText("sampled", "a-con-note a-con-link-time", date(sampledAt)) : null,
+      !trace && time ? node("span", { className: "a-con-note" }, time) : null,
       focusedItemKey ? button("取消聚焦", () => toggleFocus(focusedItemKey), { className: "a-topo-mini-btn", "data-refresh-key": "topo-unfocus" }) : null,
       focusedItemKey ? null : railProbeButton(group),
     ];
     return node("div", { className: "a-con-link-rail", "data-refresh-key": "topo-inspect" },
       node("div", { className: "a-con-link-head", "data-refresh-key": "head" }, subject.head),
       subject.rows,
-      focusedItemKey ? null : railTrace(group),
+      trace,
       node("div", { className: "a-con-link-foot", "data-refresh-key": "foot" }, foot));
   };
 
@@ -1198,7 +1223,7 @@ export function createDashboardTopologySection(ctx, {
               pinnedSlot,
             })
           : node("span", { className: `a-topo-dot is-${status.tone || "idle"}`, "aria-hidden": "true" }),
-        node("span", { className: "a-con-link-item-name" }, group.groupName),
+        node("span", { className: "a-con-link-item-name", title: group.groupName }, group.groupName),
       ),
       node("span", { className: `a-con-link-item-metric${status.tone ? ` is-${status.tone}` : ""}` }, metric));
       if (onHoverGroup) {
@@ -1321,7 +1346,7 @@ export function createDashboardTopologySection(ctx, {
 
     const stage = node("div", { className: "a-lm-stage", "data-refresh-key": "lm-stage" },
       node("div", { className: "a-lm-stage-head", "data-refresh-key": "lm-dash-head" },
-        node("span", { className: "a-lm-stage-title", "data-refresh-key": "lm-dash-badge" }, activeGroup.routeText),
+        renderStageTitle(activeGroup, "", "lm-dash-badge"),
         renderGlobeOverlayTools({ compact: true }),
       ),
       map,
@@ -1370,6 +1395,7 @@ export function createDashboardTopologySection(ctx, {
     const btn = node("button", {
       type: "button",
       className: "a-topo-inspector-jump",
+      title: g.groupName,
       "data-refresh-key": `${keyPrefix}-${g.id}`,
       onclick: () => setTopoSelectedGroup(g.groupName, { showOverview: false }),
     },
@@ -1392,14 +1418,13 @@ export function createDashboardTopologySection(ctx, {
         const hovered = groups.find(g => g.groupName === fleetHoverGroup);
         if (hovered) {
           const subject = railSubject(hovered, "", topoMetricDir, { showName: true, detailed: true, showColorDot: true });
-          const sampledStr = hovered.overall.sampledAt ? date(hovered.overall.sampledAt) : "";
           return node("div", { className: "a-topo-inspector", "data-refresh-key": "topo-inspector" },
             node("div", { className: "a-con-link-head", "data-refresh-key": "head" }, subject.head),
             subject.meta,
             subject.alert,
             node("p", { className: "a-con-note a-topo-inspector-route", "data-refresh-key": "route" }, hovered.routeText),
             node("div", { className: "a-topo-inspector-metrics", "data-refresh-key": "metrics" }, subject.rows),
-            railTrace(hovered, sampledStr),
+            railTrace(hovered, sampleTime(hovered.overall.sampledAt, date)),
             node("div", { className: "a-con-link-foot", "data-refresh-key": "foot" },
               railText("hint", "a-con-note", "点击进入单链分析"),
             ),
@@ -1452,14 +1477,14 @@ export function createDashboardTopologySection(ctx, {
       return node("div", { className: "a-topo-inspector", "data-refresh-key": "topo-inspector" },
         node("div", { className: "a-con-link-head", "data-refresh-key": "head" },
           railText("ftitle", "a-con-link-name", domainTitle),
-          keyedBadge(fStats.alertCount > 0 ? `告警 ${fStats.alertCount}` : "正常", fStats.alertCount > 0 ? "bad" : "ok", "fstat"),
+          keyedStatus(fStats.alertCount > 0 ? `告警 ${fStats.alertCount}` : "正常", fStats.alertCount > 0 ? "bad" : "ok", "fstat"),
         ),
         readout("fnodes", "在线节点", [String(fleetModel?.onlineNodes || 0), `/${fleetModel?.totalNodes || 0}`], `${fStats.total} 组 · ${fStats.hopCount} 跳`),
         node("div", { className: "a-topo-inspector-metrics", "data-refresh-key": "fmetrics" },
-          topoMetricDir !== "reverse" ? readout("ffwd", "去程均值", latencyParts(fStats.avgFwdMS), fStats.avgFwdMS != null ? "可达均值" : "待采样", "is-fwd") : null,
-          topoMetricDir !== "forward" ? readout("frev", "回程均值", latencyParts(fStats.avgRevMS), fStats.avgRevMS != null ? "可达均值" : "待采样", "is-rev") : null,
+          topoMetricDir !== "reverse" ? readout("ffwd", "去程均值", latencyParts(fStats.avgFwdMS), fStats.avgFwdMS == null ? "待采样" : "", "is-fwd") : null,
+          topoMetricDir !== "forward" ? readout("frev", "回程均值", latencyParts(fStats.avgRevMS), fStats.avgRevMS == null ? "待采样" : "", "is-rev") : null,
         ),
-        alertList || railText("fhint", "a-con-note", "所有监测链路运行平稳，悬停左侧或弧线查看实时详情"),
+        alertList,
       );
     }
 
@@ -1469,9 +1494,9 @@ export function createDashboardTopologySection(ctx, {
     }
 
     const subject = railSubject(activeGroup, focusedItemKey, topoMetricDir, { showName: true, detailed: true, showColorDot: true });
-    const sampledStr = activeGroup.overall.sampledAt ? date(activeGroup.overall.sampledAt) : "";
-    const traceEl = focusedItemKey ? null : railTrace(activeGroup, sampledStr);
-    const ops = renderGroupActionButtons(activeGroup, { includeDelete: true });
+    const time = sampleTime(activeGroup.overall.sampledAt, date);
+    const traceEl = focusedItemKey ? null : railTrace(activeGroup, time);
+    const ops = renderGroupActionButtons(activeGroup);
 
     return node("div", { className: "a-topo-inspector", "data-refresh-key": "topo-inspector" },
       node("div", { className: "a-con-link-head", "data-refresh-key": "head" },
@@ -1482,17 +1507,14 @@ export function createDashboardTopologySection(ctx, {
       ),
       subject.meta,
       subject.alert,
-      !focusedItemKey
-        ? node("p", { className: "a-con-note a-topo-inspector-route", "data-refresh-key": "route" }, activeGroup.routeText)
-        : null,
       !focusedItemKey && activeGroup.remark
         ? node("p", { className: "a-muted a-topo-remark", "data-refresh-key": "remark" }, activeGroup.remark)
         : null,
       node("div", { className: "a-topo-inspector-metrics", "data-refresh-key": "metrics" }, subject.rows),
       traceEl,
-      ops.length || (!traceEl && sampledStr)
+      ops.length || (!traceEl && time)
         ? node("div", { className: "a-topo-inspector-foot", "data-refresh-key": "foot" },
-            !traceEl && sampledStr ? railText("sampled", "a-con-note a-con-link-time", sampledStr) : null,
+            !traceEl && time ? node("span", { className: "a-con-note" }, time) : null,
             ops.length ? node("div", { className: "a-topo-inspector-ops", "data-refresh-key": "ops" }, ...ops) : null,
           )
         : null,
@@ -1597,7 +1619,6 @@ export function createDashboardTopologySection(ctx, {
     );
   };
 
-  // Single ultra-clean toolbar strip: hides zero-count filter pills and drops duplicate view switches.
   const buildStandaloneControlStrip = (groups, domainBuckets, effectiveDomain, domainStats) => {
     const domainOptions = [
       ["all", `全部域 (${groups.length})`],
@@ -1616,32 +1637,37 @@ export function createDashboardTopologySection(ctx, {
     const abnormalCount = domainStats.bad + domainStats.warn;
     const pausedCount = Math.max(0, domainStats.total - domainStats.autoEnabled);
     const filterDefs = [
-      { id: "all", label: `全部 ${domainStats.total}`, show: true },
-      { id: "abnormal", label: `异常 ${abnormalCount}`, show: abnormalCount > 0 || topoStatusFilter === "abnormal" },
-      { id: "multihop", label: `多跳 ${domainStats.multiHop}`, show: domainStats.multiHop > 0 || topoStatusFilter === "multihop" },
-      { id: "running", label: `探测中 ${domainStats.running}`, show: domainStats.running > 0 || topoStatusFilter === "running" },
-      { id: "paused", label: `暂停 ${pausedCount}`, show: pausedCount > 0 || topoStatusFilter === "paused" },
-    ].filter(def => def.show);
+      ["all", "全部", domainStats.total],
+      ["abnormal", "异常", abnormalCount],
+      ["multihop", "多跳", domainStats.multiHop],
+      ["paused", "暂停", pausedCount],
+    ];
+    if (domainStats.running || topoStatusFilter === "running") filterDefs.push(["running", "探测中", domainStats.running]);
 
     const filterGroup = node("div", {
-      className: "a-dash-topo-filter-group",
+      className: "a-view-control a-dash-topo-filter-group",
       role: "group",
       "aria-label": "监测分组状态筛选",
       "data-refresh-key": "topo-filter-group",
-    }, ...filterDefs.map(def => button(def.label, () => setTopoFilter(def.id), {
+    }, ...filterDefs.map(([id, label, count]) => button([
+      id === "abnormal" && node("span", { className: "a-topo-dot is-bad", "aria-hidden": "true" }),
+      node("span", {}, label),
+      node("span", { className: "a-topo-filter-count" }, count),
+    ], () => setTopoFilter(id), {
       className: "a-dash-topo-filter-btn",
-      "data-filter": def.id,
-      "aria-pressed": topoStatusFilter === def.id ? "true" : "false",
-      "data-refresh-key": `filter-${def.id}`,
+      "data-filter": id,
+      "aria-label": `${label} ${count}`,
+      "aria-pressed": String(topoStatusFilter === id),
+      "data-refresh-key": `filter-${id}`,
     })));
 
     const dirSwitch = node("div", {
-      className: "a-dash-topo-mode-switch",
+      className: "a-view-control a-dash-topo-mode-switch",
       role: "group",
       "aria-label": "指标显示方向",
       "data-refresh-key": "topo-dir-switch",
     }, ...["both", "forward", "reverse"].map(dir => button(directionLabel(dir), () => setTopoMetricDir(dir), {
-      className: `a-dash-topo-mode-btn${topoMetricDir === dir ? " is-active" : ""}`,
+      className: "a-dash-topo-mode-btn",
       "aria-pressed": topoMetricDir === dir ? "true" : "false",
       "data-topo-dir-btn": dir,
       "data-refresh-key": `dir-${dir}`,
@@ -1666,7 +1692,7 @@ export function createDashboardTopologySection(ctx, {
 
     return node("div", { className: "a-topo-strip-bar", "data-refresh-key": "topo-controls" },
       node("div", { className: "a-topo-strip-left" },
-        domainBuckets.length > 1 ? domainSelect : null,
+        domainSelect,
         filterGroup,
       ),
       node("div", { className: "a-topo-strip-right" },
@@ -1796,36 +1822,34 @@ export function createDashboardTopologySection(ctx, {
         latestAt: g.overall.sampledAt,
       })),
     ]);
-    if (!force && sig === lastPaintSignature) return;
+    if (!force && sig === lastPaintSignature) {
+      for (const time of bodyHost.querySelectorAll("time.a-con-link-time")) {
+        const age = sampleAge(time.dateTime);
+        if (time.textContent !== age) time.textContent = age;
+      }
+      return;
+    }
     lastPaintSignature = sig;
 
     if (statusNode.textContent !== nextStatus) statusNode.textContent = nextStatus;
 
-    const alertCount = stats.bad + stats.warn;
-    const topBadges = [];
-    if (isStandalonePage) {
-      topBadges.push(
-        keyedBadge(`${stats.total} 组`, "", "kpi-total"),
-        alertCount > 0
-          ? keyedBadge(`告警 ${alertCount}`, "bad", "kpi-bad")
-          : keyedBadge("运行正常", "ok", "kpi-ok"),
-        stats.running > 0 ? keyedBadge(`探测中 ${stats.running}`, "warn", "kpi-run") : null,
-      );
-    } else if (alertCount > 0) {
-      topBadges.push(keyedBadge(`告警 ${alertCount}`, "bad", "head-alert"));
-    }
-    patchChildren(headerBadges, topBadges);
-
-    const topActionNodes = [];
-    if (!isStandalonePage && canViewSurface()) {
-      topActionNodes.push(node("a", { className: "a-con-jump", href: "#topology", "data-refresh-key": "open-topology-page" }, "拓扑详情"));
-    }
     const blank = !groups.length && !waiting && !failed && !denied;
-    if (canExecuteProbes() && (isStandalonePage || blank)) {
-      topActionNodes.push(button("+ 新建监测组", () => probeController.openCreate(), { className: "a-button a-topo-mini-btn", tone: "primary", "data-refresh-key": "add-probe-group" }));
+    if (isStandalonePage) {
+      controlsHost.hidden = denied || waiting || (failed && !groups.length);
+      patchChildren(controlsHost, controlsHost.hidden ? [] : [
+        buildStandaloneControlStrip(groups, domainBuckets, effectiveDomain, domainStats),
+      ]);
+    } else {
+      const alertCount = stats.bad + stats.warn;
+      patchChildren(headerBadges, [alertCount ? keyedStatus(`告警 ${alertCount}`, "bad", "head-alert") : null]);
+      patchChildren(headerActions, [
+        node("a", { className: "a-button a-topo-mini-btn", href: "#topology", "data-refresh-key": "open-topology-page" }, "拓扑详情"),
+        canExecuteProbes() && blank ? button("+ 新建监测组", () => probeController.openCreate(), {
+          className: "a-topo-mini-btn", tone: "primary", "data-refresh-key": "add-probe-group",
+        }) : null,
+        nextStatus ? keyed("head-status", statusNode) : null,
+      ]);
     }
-    topActionNodes.push(keyed("head-status", statusNode));
-    patchChildren(headerActions, topActionNodes);
 
     const bodyChildren = [];
     if (denied) {
@@ -1858,7 +1882,7 @@ export function createDashboardTopologySection(ctx, {
     }
 
     // ==================== #topology Standalone Console Mode ====================
-    bodyChildren.push(buildStandaloneControlStrip(groups, domainBuckets, effectiveDomain, domainStats));
+    if (failed) bodyChildren.push(keyed("read-failed", notice(nextStatus, "warn")));
 
     if (!filteredGroups.length) {
       bodyChildren.push(keyed("filter-empty", node("div", { className: "a-topo-empty-box" },
@@ -1914,11 +1938,10 @@ export function createDashboardTopologySection(ctx, {
             const chip = node("button", {
               type: "button",
               className: `a-topo-ext-chip${target.tone ? ` is-${target.tone}` : ""}`,
-              "aria-label": `点击聚焦 ${target.groupName}`,
+              "aria-label": `${target.name} · ${target.metricText} · ${target.groupName}`,
               "data-refresh-key": `ext-chip-${target.address}`,
               onclick: () => setTopoSelectedGroup(target.groupName, { showOverview: false }),
             },
-              node("span", { className: "a-topo-ext-diamond", "aria-hidden": "true" }),
               node("span", { className: "a-topo-ext-addr" }, target.name),
               node("span", { className: "a-topo-ext-metric" }, target.metricText),
             );
@@ -1936,18 +1959,6 @@ export function createDashboardTopologySection(ctx, {
       setTopoSelectedGroup(gName, { showOverview: false });
     };
 
-    const stageTitle = fleetActive
-      ? domainTitle
-      : (activeGroup ? `${activeGroup.groupName} · ${activeGroup.hopCount} 跳` : domainTitle);
-
-    const backToPanoramaBtn = (!fleetActive && filteredGroups.length > 1)
-      ? button("← 全景", onSelectOverview, {
-          className: "a-button a-lm-back-btn",
-          title: "返回同图全景",
-          "data-refresh-key": "lm-back-panorama",
-        })
-      : null;
-
     const dragHintText = fleetActive
       ? "拖拽旋转 · Ctrl+滚轮缩放 · 点击 +N 展开近距集群"
       : "拖拽旋转 · Ctrl+滚轮缩放 · 点击弧线或节点聚焦";
@@ -1955,8 +1966,7 @@ export function createDashboardTopologySection(ctx, {
     const globeStage = node("div", { className: "a-topo-globe-stage", "data-refresh-key": "topo-globe-stage" },
       node("div", { className: "a-lm-stage", "data-refresh-key": "lm-stage" },
         node("div", { className: "a-lm-stage-head", "data-refresh-key": "lm-topo-head" },
-          backToPanoramaBtn,
-          node("span", { className: "a-lm-stage-title", "data-refresh-key": "lm-topo-badge" }, stageTitle),
+          renderStageTitle(fleetActive ? null : activeGroup, domainTitle, "lm-topo-badge"),
           renderGlobeOverlayTools({ compact: isCompact }),
         ),
         globeSvg,
@@ -2002,13 +2012,13 @@ export function createDashboardTopologySection(ctx, {
 
     patchChildren(bodyHost, bodyChildren);
 
-    const syncVal = (selector, val) => {
-      const el = bodyHost.querySelector(selector);
+    const syncVal = (host, selector, val) => {
+      const el = host.querySelector(selector);
       if (el && document.activeElement !== el && el.value !== val) el.value = val;
     };
-    syncVal('select[name="topo_sort_by"]', topoSortBy);
-    syncVal('select[name="topo_domain_select"]', effectiveDomain);
-    syncVal('select[name="topo_group_picker"]', fleetActive ? "__fleet__" : (activeGroup?.groupName || ""));
+    syncVal(controlsHost, 'select[name="topo_sort_by"]', topoSortBy);
+    syncVal(controlsHost, 'select[name="topo_domain_select"]', effectiveDomain);
+    syncVal(bodyHost, 'select[name="topo_group_picker"]', fleetActive ? "__fleet__" : (activeGroup?.groupName || ""));
 
     revealActiveGroup(fleetActive ? "topo:fleet" : `topo:${activeGroup?.id || ""}`);
   };
@@ -2072,18 +2082,18 @@ export function createDashboardTopologySection(ctx, {
     }
   };
 
-  const card = canViewSurface() && section(
-    isStandalonePage ? "网络延迟监测拓扑" : "链路延迟",
-    bodyHost,
-    node("div", { className: "a-actions a-dash-topo-tools" }, headerBadges, headerActions),
-  );
+  const card = canViewSurface() && (isStandalonePage
+    ? node("section", { className: "a-card is-standalone", "aria-label": "监测分组拓扑" }, bodyHost)
+    : section("链路延迟", bodyHost,
+      node("div", { className: "a-actions a-dash-topo-tools" }, headerBadges, headerActions)));
   cardEl = card || null;
   card?.classList?.add("a-dash-topo-card");
-  if (card) card.classList.add(isStandalonePage ? "is-standalone" : "a-con-link-card");
+  if (card && !isStandalonePage) card.classList.add("a-con-link-card");
 
   return {
     visible: Boolean(card),
     element: card,
+    controls: controlsHost,
     paint,
     schedulePaint,
     onProbeSaved,

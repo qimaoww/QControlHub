@@ -13,6 +13,46 @@ export function createSVGEl(tag, attrs = {}, text = "") {
   return element;
 }
 
+// Fritsch-Carlson monotone cubic Bezier path: silky smooth curves that never
+// overshoot below zero or above local peaks.
+export function monotonePath(points, top, bottom) {
+  const fixed = value => value.toFixed(1);
+  const n = points.length;
+  if (!n) return "";
+  if (n === 1) return `M${fixed(points[0][0])} ${fixed(points[0][1])}`;
+  if (n === 2) return `M${fixed(points[0][0])} ${fixed(points[0][1])} L${fixed(points[1][0])} ${fixed(points[1][1])}`;
+  const dx = new Array(n - 1);
+  const dy = new Array(n - 1);
+  const slope = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = points[i + 1][0] - points[i][0];
+    dy[i] = points[i + 1][1] - points[i][1];
+    slope[i] = dx[i] ? dy[i] / dx[i] : 0;
+  }
+  const tangents = new Array(n);
+  tangents[0] = slope[0];
+  tangents[n - 1] = slope[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (slope[i - 1] * slope[i] <= 0) {
+      tangents[i] = 0;
+    } else {
+      const w1 = 2 * dx[i] + dx[i - 1];
+      const w2 = dx[i] + 2 * dx[i - 1];
+      tangents[i] = (w1 + w2) / (w1 / slope[i - 1] + w2 / slope[i]);
+    }
+  }
+  const parts = [`M${fixed(points[0][0])} ${fixed(points[0][1])}`];
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, y0] = points[i];
+    const [x1, y1] = points[i + 1];
+    const h = dx[i] / 3;
+    const c1y = Math.max(top, Math.min(bottom, y0 + tangents[i] * h));
+    const c2y = Math.max(top, Math.min(bottom, y1 - tangents[i + 1] * h));
+    parts.push(`C${fixed(x0 + h)} ${fixed(c1y)}, ${fixed(x1 - h)} ${fixed(c2y)}, ${fixed(x1)} ${fixed(y1)}`);
+  }
+  return parts.join(" ");
+}
+
 /**
  * Mounts an SVG whose viewBox tracks the container's real CSS pixel width so circles,
  * dash patterns and stroke weights never distort across breakpoints.
@@ -83,7 +123,7 @@ const NO_HISTORY = Object.freeze(Array.of());
 const NBSP = String.fromCharCode(160);
 
 // Compact single-resource gauge with native smooth rounded progress bar.
-function createGaugeSlot(label, key) {
+function createGaugeSlot(label, key, normalTone = "") {
   const valEl = node("strong", { "data-refresh-key": "value" }, "—");
   const metaEl = node("span", { className: "a-host-gauge-meta", "data-refresh-key": "amount" }, "");
   const barEl = node("progress", { className: "a-con-progress", max: "100", value: "0", "aria-hidden": "true" });
@@ -99,15 +139,15 @@ function createGaugeSlot(label, key) {
       setText(valEl, pct == null ? "—" : `${pct.toFixed(1)}%`);
       setText(metaEl, detail);
       const value = pct ?? 0;
-      const className = value >= 90 ? "a-con-progress is-bad" : value >= 75 ? "a-con-progress is-warn" : "a-con-progress";
+      const tone = value >= 90 ? "is-bad" : value >= 75 ? "is-warn" : normalTone;
+      const className = `a-con-progress ${tone}`.trim();
       if (barEl.value !== value) barEl.value = value;
       if (barEl.className !== className) barEl.className = className;
     },
   };
 }
 
-// Calm, compact dual-trace sparkline (rx solid with soft wash, tx dashed).
-// Removes vertical engineering grid noise for clean scannability.
+// Compact dual-trace sparkline for the panel's network rates.
 function drawDualOscilloscope({ width, height }, data) {
   const rxSeries = data?.rx || [];
   const txSeries = data?.tx || [];
@@ -158,7 +198,7 @@ function drawDualOscilloscope({ width, height }, data) {
     defs.append(grad);
     svg.append(defs);
 
-    const rxD = rxPts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
+    const rxD = monotonePath(rxPts, padT, height - padB);
     const rxLast = rxPts.at(-1);
     svg.append(
       createSVGEl("path", { d: `${rxD} L${rxLast[0].toFixed(1)} ${(height - padB).toFixed(1)} L${rxPts[0][0].toFixed(1)} ${(height - padB).toFixed(1)} Z`, fill: `url(#${gradID})` }),
@@ -166,7 +206,7 @@ function drawDualOscilloscope({ width, height }, data) {
     );
   }
   if (txPts.length >= 2) {
-    const txD = txPts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
+    const txD = monotonePath(txPts, padT, height - padB);
     svg.append(createSVGEl("path", { d: txD, class: "a-dash-spark-secondary" }));
   }
 
@@ -209,7 +249,7 @@ export function createPanelHostController(ctx, { bytes, rateBytes }) {
   let lastRenderSignature = "";
 
   const netOsc = createResponsiveSVG("a-host-spark-wrap", ctx.signal, { height: 60, fallbackWidth: 320, draw: drawDualOscilloscope });
-  const cpuGauge = createGaugeSlot("CPU", "CPU 使用率");
+  const cpuGauge = createGaugeSlot("CPU", "CPU 使用率", "is-ok");
   const memGauge = createGaugeSlot("内存", "内存使用率");
   const diskGauge = createGaugeSlot("磁盘", "根目录磁盘");
   const rxValEl = node("strong", { "data-refresh-key": "rx", "aria-label": "网络接收速率" }, "—");

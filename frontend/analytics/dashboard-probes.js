@@ -1,11 +1,14 @@
-import { isValidProbeIPAddress } from "../modules/dashboard-model.js";
+import { isValidProbeIPAddress, shortProbeNodeName } from "../modules/dashboard-model.js";
 import { orderNodesBySavedOrder } from "../modules/node-order.js";
+import { nodeName } from "./node-region.js";
+import { segmentedField } from "./preset-picker.js";
 import { badge, button, field, list, muted, node, pathID } from "./ui.js";
 
 const nodeKey = (endpoint) => `${endpoint?.agent_id || ""}/${endpoint?.instance_id || ""}`;
 const isIPv6 = (addr) => String(addr || "").includes(":");
+const addressLabel = (address) => `${isIPv6(address) ? "IPv6" : "IPv4"} · ${address}`;
 
-export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, reloadProbes, onSaved, onDeleted }) {
+export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, getProbes, reloadProbes, onSaved, onDeleted }) {
   const canExecute = () => ctx.can("tasks.execute");
   const canView = () => ctx.can("agents.read") && ctx.can("tasks.read");
   const inFlightOps = new Set();
@@ -48,11 +51,10 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
         .filter(Boolean),
     );
 
-    const groupInputWrap = field("监测分组", "group_name", pair?.group_name || opts?.groupName || "", {
+    const groupInputWrap = field("监测分组 *", "group_name", pair?.group_name || opts?.groupName || "", {
       required: true,
       maxlength: 40,
       placeholder: "输入唯一分组名称，如 亚太核心专线",
-      hint: "每个监测分组严格对应一条监测链路",
     });
     const groupInput = groupInputWrap.querySelector("input");
     const groupErrorEl = node("p", {
@@ -65,28 +67,26 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
 
     const checkGroupUniqueness = () => {
       const val = String(groupInput.value || "").trim();
-      if (!val) {
-        groupInput.setCustomValidity("");
-        groupErrorEl.textContent = "";
-        groupErrorEl.hidden = true;
-        return true;
-      }
-      if (occupiedGroupNames().has(val)) {
-        const msg = `监测分组“${val}”已存在链路，每个分组仅允许配置一条链路`;
+      if (val && occupiedGroupNames().has(val)) {
+        const msg = `监测分组“${val}”已存在，请使用其他名称`;
         groupInput.setCustomValidity(msg);
         groupInput.setAttribute("aria-errormessage", groupErrorEl.id);
+        groupInput.setAttribute("aria-invalid", "true");
         groupErrorEl.textContent = msg;
         groupErrorEl.hidden = false;
         return false;
       }
       groupInput.setCustomValidity("");
-      groupInput.removeAttribute("aria-errormessage");
+      if (groupInput.getAttribute("aria-errormessage") === groupErrorEl.id) {
+        groupInput.removeAttribute("aria-errormessage");
+        groupInput.removeAttribute("aria-invalid");
+      }
       groupErrorEl.textContent = "";
       groupErrorEl.hidden = true;
       return true;
     };
-    groupInput.addEventListener("input", checkGroupUniqueness);
-    groupInput.addEventListener("change", checkGroupUniqueness);
+    groupInputWrap.addEventListener("input", checkGroupUniqueness);
+    groupInputWrap.addEventListener("change", checkGroupUniqueness);
     if (groupInput.value) checkGroupUniqueness();
 
     const nameInput = field("链路备注", "name", pair?.name || "", {
@@ -99,27 +99,26 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
         ["ip", "自定义目标 IP (单跳)"],
       ],
     });
+    modeField.classList.add("a-probe-form-mode");
+    segmentedField(modeField, "监测模式");
 
     const ipSrcNodeField = field("源节点", "ip_src_key", hopsState[0]?.key || "", {
       options: hopsState[0]?.key ? [[hopsState[0].key, hopsState[0].name || hopsState[0].key]] : [["", "读取中…"]],
     });
     const ipSrcAddrField = field("源地址", "ip_src_addr", hopsState[0]?.address || "", {
-      options: hopsState[0]?.address ? [[hopsState[0].address, hopsState[0].address]] : [["", "请选择"]],
+      options: hopsState[0]?.address ? [[hopsState[0].address, addressLabel(hopsState[0].address)]] : [["", "请选择"]],
     });
     const customIPField = field("目标 IP", "node2_ip", pair && initialMode === "ip" ? pair?.node2?.address || "" : "", {
       placeholder: "IPv4 / IPv6 单播地址",
     });
 
-    const bidirField = field("双向测量（去程与回程）", "bidirectional", pair ? Boolean(pair.bidirectional) : true, {
-      type: "checkbox",
-      hint: "同时实测各跳去程与回程的延迟、抖动与丢包率",
-    });
+    const bidirField = field("双向测量（去程 / 回程）", "bidirectional", pair ? Boolean(pair.bidirectional) : true, { type: "checkbox" });
 
     const countField = field("探测次数", "count", params.count || 5, { type: "number", min: 1, max: 100, required: true });
     const intervalField = field("间隔 (ms)", "interval_ms", params.interval_ms || 200, { type: "number", min: 200, max: 5000, required: true });
     const timeoutField = field("超时 (ms)", "timeout_ms", params.timeout_ms || 1000, { type: "number", min: 100, max: 5000, required: true });
     const sizeField = field("负载 (B)", "size", params.size ?? 56, { type: "number", min: 0, max: 1400, required: true });
-    const autoEnabledField = field("启用自动周期探测", "auto_enabled", pair ? Boolean(pair.auto_enabled) : true, { type: "checkbox" });
+    const autoEnabledField = field("自动周期探测", "auto_enabled", pair ? Boolean(pair.auto_enabled) : true, { type: "checkbox" });
     const autoSecField = field("探测周期 (s)", "auto_interval_seconds", pair?.auto_interval_seconds || 60, { type: "number", min: 15, max: 3600, required: true });
     const readHint = muted("读取诊断节点列表中…");
 
@@ -129,7 +128,7 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
     const ipInput = customIPField.querySelector("input");
     const bidirInput = bidirField.querySelector("input");
 
-    const chainCountBadge = badge(`${hopsState.length} / ${MAX_HOPS} 节点`);
+    const chainCountBadge = badge("");
     const hopListHost = node("div", { className: "a-dash-probe-hop-list" });
     const chainPreview = node("p", { className: "a-muted a-dash-probe-chain-preview" });
     let addHopBtn;
@@ -140,7 +139,7 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
           chainCountBadge,
         ),
         addHopBtn = button("+ 添加节点", () => {
-          if (hopsState.length >= MAX_HOPS) return;
+          if (addHopBtn.disabled) return;
           const usedAgents = new Set(hopsState.map((h) => nodeByKey.get(h.key)?.agent_id || String(h.key || "").split("/")[0]).filter(Boolean));
           const candidate = orderedNodes.find((item) => !usedAgents.has(item.agent_id)) || null;
           hopsState.push({
@@ -149,12 +148,11 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
             address: "",
           });
           renderChainRows();
-        }, { className: "a-button", "data-refresh-key": "add-hop" }),
+        }, { "data-refresh-key": "add-hop" }),
       ),
       hopListHost,
-      chainPreview,
     );
-    const customIPGrid = node("div", { className: "a-form-grid" },
+    const customIPGrid = node("div", { className: "a-form-grid a-probe-form-custom" },
       ipSrcNodeField,
       ipSrcAddrField,
       customIPField,
@@ -172,17 +170,26 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
       else selectEl.value = items.find(([, , dis]) => !dis)?.[0] || "";
     };
 
+    const diagnosticNodeLabel = (item) => {
+      const agent = getAgents().find(({ id }) => id === item.agent_id);
+      return nodeName(ctx, {
+        id: item.agent_id,
+        name: item.name,
+        labels: agent?.labels,
+        region_code: item.region_code || agent?.region_code || "",
+      });
+    };
+
     const nodeOptionItems = (excludeAgentIDs, currentHop) => {
       const items = orderedNodes
         .filter((item) => !excludeAgentIDs.has(item.agent_id))
         .map((item) => {
-          const key = nodeKey(item);
           const suffix = !item.online
             ? " · 离线"
             : item.instance_id && item.instance_id !== "main"
               ? ` · ${item.context || item.instance_id}`
               : "";
-          return [key, `${item.name}${suffix}`, false];
+          return [nodeKey(item), [diagnosticNodeLabel(item), suffix], false];
         });
       if (currentHop?.key && !items.some(([val]) => val === currentHop.key)) {
         const label = currentHop.name
@@ -200,24 +207,19 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
     };
 
     const updatePreviewText = () => {
-      const names = hopsState.map((hop, idx) => {
-        const item = nodeByKey.get(hop.key);
-        return item?.name || hop.name || existingNodes[idx]?.name || `节点 ${idx + 1}`;
-      });
-      const bidir = !bidirInput.disabled && bidirInput.checked;
-      chainPreview.textContent = bidir
-        ? `去程: ${names.join(" → ")} ｜ 回程: ${[...names].reverse().join(" → ")}`
-        : `去程: ${names.join(" → ")}`;
+      const names = hopsState.map((hop) => nodeByKey.get(hop.key)?.name || hop.name);
+      const arrow = bidirInput.checked ? " ⇄ " : " → ";
+      chainPreview.textContent = names.map(shortProbeNodeName).join(arrow);
+      chainPreview.title = names.join(arrow);
+      chainPreview.hidden = modeSelect.value === "ip" || names.some(name => !name);
       chainCountBadge.textContent = `${hopsState.length} / ${MAX_HOPS} 节点`;
-      if (addHopBtn) {
-        const distinctAgentCount = new Set(orderedNodes.map((item) => item.agent_id).filter(Boolean)).size;
-        const limitReached = hopsState.length >= MAX_HOPS || (nodesLoaded && hopsState.length >= distinctAgentCount);
-        addHopBtn.disabled = limitReached;
-        addHopBtn.title = limitReached ? "已达到可用节点数或 10 跳上限" : "添加中继节点";
-      }
+      const distinctAgentCount = new Set(orderedNodes.map((item) => item.agent_id).filter(Boolean)).size;
+      const limitReached = hopsState.length >= Math.min(MAX_HOPS, distinctAgentCount);
+      addHopBtn.disabled = !nodesLoaded || limitReached;
+      addHopBtn.title = !nodesLoaded ? "诊断节点读取中" : limitReached ? "已达到可用节点数或 10 节点上限" : "添加中继节点";
     };
 
-    const renderChainRows = () => {
+    const renderChainRows = (focusRow, focusControl) => {
       const rows = hopsState.map((hop, idx) => {
         const otherAgents = new Set(
           hopsState
@@ -226,8 +228,11 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
             .filter(Boolean),
         );
         const availableItems = nodeOptionItems(otherAgents, hop);
-        const nodeSelectID = `a-probe-hop-node-${idx}`;
-        const nodeSelect = node("select", { id: nodeSelectID, name: `hop_node_${idx}`, "data-hop-index": String(idx), required: modeSelect.value !== "ip" });
+        const roleLabel = idx === 0 ? "起点" : idx === hopsState.length - 1 ? "终点" : `中继 ${idx}`;
+        const nodeSelect = node("select", {
+          id: `a-probe-hop-node-${idx}`, name: `hop_node_${idx}`, "data-hop-index": idx, "aria-label": `${roleLabel}节点`,
+          required: modeSelect.value !== "ip", disabled: !nodesLoaded,
+        });
         nodeSelect.prepend(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")));
         syncOptions(
           nodeSelect,
@@ -239,8 +244,10 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
           hop.name = nodeByKey.get(nodeSelect.value)?.name || hop.name;
         }
 
-        const addrSelectID = `a-probe-hop-addr-${idx}`;
-        const addrSelect = node("select", { id: addrSelectID, name: `hop_addr_${idx}`, "data-hop-addr-index": String(idx), required: modeSelect.value !== "ip" });
+        const addrSelect = node("select", {
+          id: `a-probe-hop-addr-${idx}`, name: `hop_addr_${idx}`, "data-hop-addr-index": idx, "aria-label": `${roleLabel}探测地址`,
+          required: modeSelect.value !== "ip", disabled: !nodesLoaded,
+        });
         addrSelect.prepend(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")));
 
         const syncRowAddrs = (baseAddr) => {
@@ -249,9 +256,9 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
           const compat = idx === 0 ? allAddrs : compatibleAddrsForHop(item, baseAddr);
           let addrItems;
           if (compat.length) {
-            addrItems = compat.map((addr) => [addr, addr, false]);
+            addrItems = compat.map((addr) => [addr, addressLabel(addr), false]);
           } else if (hop.address && (!nodesLoaded || !item)) {
-            addrItems = [[hop.address, hop.address, false]];
+            addrItems = [[hop.address, addressLabel(hop.address), false]];
           } else {
             addrItems = [["", allAddrs.length ? "无匹配 IP 协议族地址" : (nodesLoaded ? "节点无可用探测地址" : "请选择"), true]];
           }
@@ -267,56 +274,53 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
           hop.key = nodeSelect.value;
           hop.name = nodeByKey.get(hop.key)?.name || "";
           hop.address = "";
-          renderChainRows();
+          renderChainRows(idx, "[data-hop-index]");
         });
         addrSelect.addEventListener("change", () => {
           hop.address = addrSelect.value;
-          if (idx === 0) renderChainRows();
+          if (idx === 0) renderChainRows(idx, "[data-hop-addr-index]");
           else updatePreviewText();
         });
 
-        const roleLabel = idx === 0 ? "起点" : idx === hopsState.length - 1 ? "终点" : `中继 ${idx}`;
         return node("div", { className: "a-dash-probe-hop-row", "data-hop-row": String(idx) },
           node("span", { className: "a-badge a-dash-probe-hop-idx" }, roleLabel),
           node("div", { className: "a-dash-probe-hop-fields" },
-            node("div", { className: "a-field" },
-              node("label", { className: "a-field-label", for: nodeSelectID }, idx === 0 ? "起点节点" : idx === hopsState.length - 1 ? "终点节点" : `中继节点 ${idx}`),
-              nodeSelect,
-            ),
-            node("div", { className: "a-field" },
-              node("label", { className: "a-field-label", for: addrSelectID }, "探测地址"),
-              addrSelect,
-            ),
+            node("div", { className: "a-field" }, nodeSelect),
+            node("div", { className: "a-field" }, addrSelect),
           ),
           node("div", { className: "a-actions a-dash-probe-hop-ops" },
-            button("上移", () => {
+            button("↑", () => {
               if (idx <= 0) return;
               [hopsState[idx - 1], hopsState[idx]] = [hopsState[idx], hopsState[idx - 1]];
-              renderChainRows();
-            }, { className: "a-button", disabled: idx === 0, title: "上移节点" }),
-            button("下移", () => {
+              renderChainRows(idx - 1, '[data-hop-action="up"]');
+            }, { disabled: idx === 0, title: "上移节点", "aria-label": `上移${roleLabel}`, "data-hop-action": "up" }),
+            button("↓", () => {
               if (idx >= hopsState.length - 1) return;
               [hopsState[idx], hopsState[idx + 1]] = [hopsState[idx + 1], hopsState[idx]];
-              renderChainRows();
-            }, { className: "a-button", disabled: idx === hopsState.length - 1, title: "下移节点" }),
+              renderChainRows(idx + 1, '[data-hop-action="down"]');
+            }, { disabled: idx === hopsState.length - 1, title: "下移节点", "aria-label": `下移${roleLabel}`, "data-hop-action": "down" }),
             button("移除", () => {
               if (hopsState.length <= 2) return;
               hopsState.splice(idx, 1);
-              renderChainRows();
-            }, { className: "a-button", disabled: hopsState.length <= 2, title: "移除该跳" }),
+              renderChainRows(Math.min(idx, hopsState.length - 1), '[data-hop-action="remove"]');
+            }, { tone: "danger", disabled: hopsState.length <= 2, "aria-label": `移除${roleLabel}`, "data-hop-action": "remove" }),
           ),
         );
       });
       hopListHost.replaceChildren(...rows);
+      if (rows[focusRow]) {
+        const control = rows[focusRow].querySelector(focusControl);
+        (control?.disabled ? rows[focusRow].querySelector("[data-hop-index]") : control)?.focus();
+      }
       updatePreviewText();
     };
 
     const syncCustomIPSrcAddrs = () => {
       const n1 = nodeByKey.get(ipSrcNodeSelect.value);
       const addrs = n1?.capabilities?.addresses || [];
-      const fallbackAddr = (!nodesLoaded || !n1) && hopsState[0]?.address ? [[hopsState[0].address, hopsState[0].address, false]] : null;
+      const fallbackAddr = (!nodesLoaded || !n1) && hopsState[0]?.address ? [[hopsState[0].address, addressLabel(hopsState[0].address), false]] : null;
       const items = addrs.length
-        ? addrs.map((addr) => [addr, addr, false])
+        ? addrs.map((addr) => [addr, addressLabel(addr), false])
         : (fallbackAddr || [["", nodesLoaded ? "节点无可用探测地址" : "请选择", true]]);
       syncOptions(ipSrcAddrSelect, items, ipSrcAddrSelect.value || hopsState[0]?.address);
     };
@@ -352,18 +356,19 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
     let box;
     const form = ctx.form([
       readHint,
-      node("div", { className: "a-form-grid" }, groupInputWrap, nameInput, modeField),
+      node("div", { className: "a-probe-form-basics" }, groupInputWrap, nameInput),
+      modeField,
       chainBuilder,
       customIPGrid,
-      bidirField,
-      node("div", { className: "a-form-grid" },
+      node("div", { className: "a-probe-form-options" },
+        bidirField, autoEnabledField, autoSecField, chainPreview,
+      ),
+      node("div", { className: "a-probe-form-parameters" },
         countField,
         intervalField,
         timeoutField,
         sizeField,
-        autoSecField,
       ),
-      autoEnabledField,
     ], isEdit ? "保存修改" : "创建监测组", async (values, formEl) => {
       if (!nodesLoaded) return;
       const groupName = String(values.group_name || "").trim();
@@ -462,9 +467,13 @@ export function createDashboardProbeController(ctx, { getOrderIDs, getProbes, re
       ctx.announce(isEdit ? "监测分组已更新" : "监测分组已创建");
     });
 
+    const fields = form.querySelector(".a-form-fields");
+    const fieldsScroll = node("div", { className: "a-probe-form-scroll" });
+    fields.before(fieldsScroll);
+    fieldsScroll.append(fields);
     const submit = form.querySelector('button[type="submit"]');
     submit.disabled = true;
-    box = ctx.dialog(isEdit ? `编辑监测分组 · ${pair.group_name || pair.name}` : "新建监测分组", form, { wide: true });
+    box = ctx.dialog(isEdit ? `编辑监测分组 · ${pair.group_name || pair.name}` : "新建监测分组", form, { surface: "a-probe-group-dialog" });
     activeFormDialog = box;
     box.addEventListener("close", () => {
       if (activeFormDialog === box) activeFormDialog = null;

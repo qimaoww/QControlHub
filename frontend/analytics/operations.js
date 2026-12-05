@@ -217,6 +217,7 @@ export async function dashboardPage(ctx) {
 
   let topologySection;
   const probeController = createDashboardProbeController(ctx, {
+    getAgents: () => list(readings.get("agents")),
     getOrderIDs: () => readings.get("order")?.ids || [],
     getProbes: () => readings.get("probes"),
     reloadProbes: () => read("probes", "/dashboard/probes", true),
@@ -272,7 +273,6 @@ export async function dashboardPage(ctx) {
     const offline = Math.max(0, count - online);
     cell.figure = [String(online), ` / ${count}`];
     if (offline > 0) cell.pill = { text: `离线 ${offline}`, tone: "bad" };
-    else if (count > 0) cell.pill = { text: "全部在线", tone: "ok" };
     const pct = count > 0 ? (online / count) * 100 : 0;
     cell.viz = { type: "bar", pct, tone: online > 0 ? "ok" : "" };
     return cell;
@@ -412,6 +412,7 @@ export async function topologyPage(ctx) {
   const { readings, states, read, shouldPoll, probePollInterval } = store;
 
   const probeController = createDashboardProbeController(ctx, {
+    getAgents: () => list(readings.get("agents")),
     getOrderIDs: () => readings.get("order")?.ids || [],
     getProbes: () => readings.get("probes"),
     reloadProbes: () => read("probes", "/dashboard/probes", true),
@@ -429,6 +430,15 @@ export async function topologyPage(ctx) {
     isStandalonePage: true,
   });
 
+  if (probeController.canView && probeController.canExecute) {
+    ctx.pageActions(button("+ 新建监测组", () => probeController.openCreate(), {
+      tone: "primary",
+      className: "a-topo-create",
+      "aria-haspopup": "dialog",
+      "data-refresh-key": "add-probe-group",
+    }));
+  }
+
   function refresh(manual = false) {
     const sources = [
       ...(can("agents.read") ? [["agents", "/agents"], ["order", "/preferences/node-order"]] : []),
@@ -443,6 +453,7 @@ export async function topologyPage(ctx) {
   poll(ctx, () => refresh(false), probePollInterval);
 
   return node("div", { className: "a-dash-deck a-console a-topo-console" },
+    topologySection.visible && topologySection.controls,
     topologySection.visible ? topologySection.element : node("div", { className: "a-notice" }, "当前账号无权查看网络拓扑。"),
   );
 }

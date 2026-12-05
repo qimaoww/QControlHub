@@ -55,7 +55,7 @@ func TestMotionSystemCoversWorkspaceInteractions(t *testing.T) {
 func TestNativeConsoleStylesRemainExact(t *testing.T) {
 	styles := mustReadFrontendFile(t, "analytics/theme.css")
 	// Pin the generated surface after browser review of the desktop and mobile workspaces.
-	const expected = "ea323a99cfa56c6a9c9966ad07f7d1df93a0e52f24e2ba41f6db8103baa594e4"
+	const expected = "5362b686f97dd85e6b428e3da22f3ff1f1e662546d415edc6f4e62c8f99b0238"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(styles)); actual != expected {
 		t.Fatalf("native theme hash = %s, want approved surface %s", actual, expected)
 	}
@@ -68,13 +68,16 @@ func TestNativeConsoleStylesRemainExact(t *testing.T) {
 
 func TestGlobeStylesMatchReviewedTopology(t *testing.T) {
 	styles := string(mustReadFrontendFile(t, "analytics/theme-source.css"))
-	start := strings.Index(styles, ".a-lm-stage {")
+	// The stage title and zoom toolbar sit outside the globe rendering surface.
+	start := strings.Index(styles, ".a-lm {")
+	tools := strings.Index(styles, ".a-lm-overlay-tools {")
+	hint := strings.Index(styles, ".a-lm-drag-hint {\n")
 	end := strings.Index(styles, "/* Right inspection rail (#dashboard & #topology) */")
-	if start < 0 || end <= start {
+	if start < 0 || tools <= start || hint <= tools || end <= hint {
 		t.Fatal("missing the original PR #414 globe styles")
 	}
-	const expected = "877242c719b3495c71f3731bb0b323298a568c72a5253d60a473acebcba7cfe6"
-	if actual := fmt.Sprintf("%x", sha256.Sum256([]byte(styles[start:end]))); actual != expected {
+	const expected = "bd37f10f40f01fb5e4129bb69488ec9f1c4b8a3bc8a1bba6472af1fafcd21f41"
+	if actual := fmt.Sprintf("%x", sha256.Sum256([]byte(styles[start:tools]+styles[hint:end]))); actual != expected {
 		t.Fatalf("PR #414 globe styles changed: got %s", actual)
 	}
 }

@@ -90,6 +90,17 @@ export async function testDashboardRuntime(mode, preview = false) {
     { agent_id: "hongkong", instance_id: "main", name: "香港 · HK-01", region_code: "HK", online: true, capabilities: { tools: { ping: {} }, addresses: ["203.0.113.10"] } },
     { agent_id: "singapore", instance_id: "main", name: "新加坡 · SG-02", region_code: "SG", online: true, capabilities: { tools: { ping: {} }, addresses: ["198.51.100.20", "2001:db8::20"] } },
   ];
+  if (hasPanel) {
+    for (const [index, name, region, address] of [
+      [0, "悉尼 · AU-05", "AU", "192.0.2.50"],
+      [1, "洛杉矶 · US-07", "US", "192.0.2.70"],
+      [2, "温哥华 · CA-11", "CA", "192.0.2.110"],
+    ]) {
+      const agent = agents.find(({ id }) => id === `dense-${index}`);
+      Object.assign(agent, { name, region_code: region, public_ipv4: address, metrics: { ...agent.metrics, public_ipv4: address } });
+      diagNodes.push({ agent_id: agent.id, instance_id: "main", name, region_code: region, online: true, capabilities: { tools: { ping: {} }, addresses: [address] } });
+    }
+  }
 
   const fixture = {
     calls: [],
@@ -180,6 +191,27 @@ export async function testDashboardRuntime(mode, preview = false) {
       },
     ],
   };
+  const longGroup = "跨洋六跳极速链";
+  if (hasPanel) {
+    const first = fixture.probes[0];
+    const chain = [2, 1, 0, 3, 4, 5].map(index => diagNodes[index]).map(agent => ({
+      agent_id: agent.agent_id, instance_id: agent.instance_id, name: agent.name, region: agent.region_code,
+      address: agent.capabilities.addresses[0], online: agent.online, granted: true, ping: true,
+    }));
+    fixture.probes.push({
+      ...first, id: "prb_long", group_name: longGroup, name: "",
+      node1: chain[0], node2: chain.at(-1), nodes: chain, chain,
+      node1_name: chain[0].name, node1_region: chain[0].region, node2_name: chain.at(-1).name, node2_region: chain.at(-1).region,
+      latest: {
+        ...first.latest,
+        reverse: { ...first.latest.reverse, loss_percent: 4 },
+        hops: chain.slice(1).map((to, index) => ({
+          hop_index: index, from: chain[index].agent_id, to: to.agent_id,
+          forward: first.latest.forward, reverse: { ...first.latest.reverse, loss_percent: index === 4 ? 4 : 0 },
+        })),
+      },
+    });
+  }
   window.__dashboardBrowserTestAPI = fixture;
   const json = (value, status = 200) => new Response(JSON.stringify(value), {
     status, headers: { "Content-Type": "application/json" },
@@ -381,7 +413,8 @@ export async function testDashboardRuntime(mode, preview = false) {
   };
 
   document.querySelector('link[href^="/assets/app.css"]')?.remove();
-  location.hash = "#dashboard";
+  const topologyPreview = preview && location.hash === "#topology";
+  if (!topologyPreview) location.hash = "#dashboard";
   const stylesheet = document.createElement("link");
   stylesheet.rel = "stylesheet";
   stylesheet.href = "/assets/analytics/theme.css";
@@ -432,6 +465,10 @@ export async function testDashboardRuntime(mode, preview = false) {
   const kpiValue = key => find(".a-dash-kpi-fig", kpi(key))?.textContent.replace(/\s/g, "");
   const cspClean = () => assert(cspViolations.length === 0, `CSP violations: ${cspViolations.join(", ")}`);
 
+  if (topologyPreview) {
+    await waitFor(() => document.title.startsWith("网络拓扑") && globe()?.classList.contains("is-fleet"), "topology preview not ready");
+    return;
+  }
   await waitFor(() => document.title.startsWith("仪表盘") && kpiValue("节点")?.includes("/"), "dashboard not ready");
   if (preview) return;
   assert(kpiValue("节点") === (limited || readonly ? "3/4" : "20/24"), "KPI must cover the whole authorized fleet");
@@ -479,11 +516,12 @@ export async function testDashboardRuntime(mode, preview = false) {
   const month = () => find('[name="traffic_month"]');
   const scope = () => find('[name="traffic_rank_scope"]');
   const rank = () => all(".a-flux-side [data-lane]");
+  const rangeLabel = () => find('.a-flux-summary[role="group"]', traffic())?.getAttribute("aria-label");
   await waitFor(() => rank().length === 5, "top-five ranking did not load");
   assert(all(".a-flux-line-tx", traffic()).length > 0, "traffic trend lost its send series");
   for (const [value, label] of [["today", "今日"], ["week", "本周"], ["month", "本月"]]) {
     period(value).click();
-    await waitFor(() => find(".a-flux-summary-ctx", traffic())?.textContent.startsWith(label), `traffic period ${value} did not apply`);
+    await waitFor(() => rangeLabel()?.startsWith(label), `traffic period ${value} did not apply`);
   }
   await waitFor(() => fixture.uiPrefs.values.dashboard?.traffic_period === "month", "selected period not saved to account");
   assert(picks().length > 1, "trend did not render interactive day targets");
@@ -536,7 +574,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(find(".a-flux-svg", traffic()) === originalPlot && figure() !== "—", "pending month blanked the old chart");
   fixture.trafficGate = null;
   release();
-  await waitFor(() => find(".a-flux-summary-ctx", traffic())?.textContent.startsWith(historicMonth), "historical month did not replace the displayed period");
+  await waitFor(() => rangeLabel()?.startsWith(historicMonth), "historical month did not replace the displayed period");
   await waitFor(() => fixture.uiPrefs.values.dashboard?.traffic_month === historicMonth, "month not saved");
   period("month").click();
   await waitFor(() => month().value === baselineMonth && period("month").checked, "period did not return to the live month");
@@ -579,11 +617,20 @@ export async function testDashboardRuntime(mode, preview = false) {
 
   const currentGroup = "东京香港专线";
   const otherGroup = "新加坡外部测速";
+  const stageTitle = () => find(".a-lm-stage-title", topology());
+  const checkLongStageTitle = () => {
+    assert(stageTitle()?.textContent.includes("6 站 · 5 跳") && stageTitle().textContent.includes("SG-02 ⇄ CA-11"), "stage did not abbreviate the six-station chain");
+    assert(!stageTitle().textContent.includes("HK-01") && stageTitle().title.includes("香港 · HK-01"), "full route must be available on hover");
+  };
   await waitFor(() => groupKey() === currentGroup, "dashboard did not select its first group");
   assert(find(".a-lm-land", globe()) && find(".a-lm-rail", globe()), "dashboard does not render the 3D land and route layers");
   assert(topology().textContent.includes("43.8") && topology().textContent.includes("45.4"), "inspector did not display both directions");
+  assert(all(".a-con-link-item-metric, .a-con-link-picker option", topology()).some(item => item.textContent.includes("43.8ms · 20%")), "bidirectional group list hid return-path loss");
   chooseGroup(otherGroup);
   await waitFor(() => groupKey() === otherGroup && fixture.uiPrefs.values.dashboard?.topo_group === otherGroup, "dashboard group did not change or persist");
+  chooseGroup(longGroup);
+  await waitFor(() => groupKey() === longGroup, "dashboard did not open the six-station chain");
+  checkLongStageTitle();
   chooseGroup(currentGroup);
   await waitFor(() => groupKey() === currentGroup, "first group did not restore");
   const isDefaultCamera = () => /^\d+%$/.test(globeControls("zoom-reset").textContent) && globeControls("zoom-reset").disabled;
@@ -612,18 +659,39 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => document.title.startsWith("网络拓扑") && globe()?.classList.contains("is-fleet"), "side navigation did not open the panorama");
   assert(find(".a-topo-inspector", topology()) && find(".a-lm-fleet-rail", globe()), "fleet globe or inspector missing");
   find("[data-lm-group]", globe()).dispatchEvent(new MouseEvent("click", { bubbles: true }));
-  await waitFor(() => globeControls("back-panorama") && !globe()?.classList.contains("is-fleet"), "fleet link did not open the selected group");
-  globeControls("back-panorama").click();
+  await waitFor(() => globe() && !globe().classList.contains("is-fleet"), "fleet link did not open the selected group");
+  chooseGroup(longGroup, "topo");
+  await waitFor(() => stageTitle()?.textContent.includes(longGroup), "standalone topology did not open the six-station chain");
+  checkLongStageTitle();
+  find('[data-refresh-key="topo-overview"]', topology()).click();
   await waitFor(() => globe()?.classList.contains("is-fleet"), "could not return to panorama");
   const group = "亚太核心组";
-  find('[data-refresh-key="add-probe-group"]', topology()).click();
+  assert(all('[data-refresh-key="add-probe-group"]').length === 1, "topology duplicated the create action");
+  find('.a-top [data-refresh-key="add-probe-group"]').click();
   await waitFor(() => find('[name="hop_addr_1"]', dialog())?.value, "probe form did not load diagnostics options");
   const groupField = find('[name="group_name"]', dialog());
+  assert(!find('[aria-errormessage]', dialog()), "empty probe form showed a duplicate-name error");
   fill(groupField, currentGroup);
-  assert(!groupField.checkValidity(), "duplicate probe group accepted");
+  assert(!groupField.checkValidity() && !find(".a-validation", groupField.parentElement).hidden, "duplicate probe group did not show an inline error");
   fill(groupField, group);
   find('[data-refresh-key="add-hop"]', dialog()).click();
-  assert(all("[data-hop-index]", dialog()).length === 3, "chain builder did not add a third node");
+  const hopValues = () => all("[data-hop-index]", dialog()).map(control => control.value);
+  const hops = hopValues();
+  assert(hops.length === 3, "chain builder did not add a third node");
+  find('[data-hop-row="2"] [data-hop-action="up"]', dialog()).click();
+  assert(hopValues()[1] === hops[2], "moving a node did not update the chain order");
+  find('[data-hop-row="1"] [data-hop-action="down"]', dialog()).click();
+  const modeButton = value => find(`.a-probe-form-mode [data-choice="${value}"]`, dialog());
+  modeButton("ip").click();
+  assert(modeButton("ip").getAttribute("aria-pressed") === "true" && find('[name="node2_ip"]', dialog()).required, "segmented mode did not activate the custom IP fields");
+  change(find('[name="ip_src_key"]', dialog()), "singapore/main");
+  assert(all('[name="ip_src_addr"] option', dialog()).some(option => option.value === "2001:db8::20"), "IP mode lost the authorized IPv6 source");
+  const draft = dialog();
+  groupField.focus({ preventScroll: true });
+  await refresh("/dashboard/probes");
+  assert(dialog() === draft && document.activeElement === groupField && groupField.value === group, "topology refresh disturbed the open form");
+  modeButton("node").click();
+  assert(hopValues().every((value, index) => value === hops[index]) && find('[name="bidirectional"]', dialog()).checked, "mode switch did not restore chain settings");
   find('[name="auto_enabled"]', dialog()).checked = false;
   find("form", dialog()).requestSubmit();
   await waitFor(() => !dialog() && fixture.probes.some(pair => pair.group_name === group && pair.nodes.length === 3), "creating a multi-hop group failed");
