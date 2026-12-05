@@ -55,7 +55,7 @@ func TestMotionSystemCoversWorkspaceInteractions(t *testing.T) {
 func TestNativeConsoleStylesRemainExact(t *testing.T) {
 	styles := mustReadFrontendFile(t, "analytics/theme.css")
 	// Pin the generated surface after browser review of the desktop and mobile workspaces.
-	const expected = "ed6afa21276ca4c45f048991af890a344b6f37261e062be8d8e9c6a8dcb9972f"
+	const expected = "5ffa2152dbbbf19df6d1abdbaaa87f2f8a1cce71a43f49183c158a53e7713abd"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(styles)); actual != expected {
 		t.Fatalf("native theme hash = %s, want approved surface %s", actual, expected)
 	}

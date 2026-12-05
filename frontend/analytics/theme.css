@@ -1723,12 +1723,13 @@ dialog.ns-dialog[open] { display:flex; flex-direction:column; width:min(840px,ca
  .nm-list .nm-row.expanded,.nm-list .nm-row:is(:hover,:focus-within) { background:#fafafb; }
  .nm-list table {
    display:block;
-   --identity-column:clamp(192px,calc(15cqi + 28px),252px);
-   --status-column:clamp(62px,5.5cqi,78px);
-   --ip-column:clamp(290px,25cqi,350px);
+   --identity-column:clamp(160px,16cqi,232px);
+   --status-column:clamp(92px,7.5cqi,112px);
+   --ip-column:clamp(200px,18cqi,250px);
    --rate-column:clamp(80px,5.4cqi,94px);
    --commands-column:36px;
-   --metric-gutter:clamp(12px,1.2cqi,24px);
+   --metric-min:96px;
+   --metric-gutter:clamp(16px,1.6cqi,28px);
    --rate-inset:clamp(8px,1.25cqi,24px);
  }
  .nm-list table:has(.nm-row .nm-quick:not(:empty)) { --commands-column:82px; }
@@ -1737,15 +1738,17 @@ dialog.ns-dialog[open] { display:flex; flex-direction:column; width:min(840px,ca
  .nm-list tr {
    display:grid;
    grid-template-columns:24px var(--identity-column) var(--ip-column) var(--status-column)
-                         repeat(3,minmax(calc(3ch + var(--metric-gutter)),1fr)) repeat(2,var(--rate-column)) var(--commands-column);
+                         repeat(3,minmax(var(--metric-min),1fr)) repeat(2,var(--rate-column)) var(--commands-column);
  }
  .nm-list.a-table-scroll table :is(th,td) { width:auto; min-width:0; align-content:center; }
- .nm-list.a-table-scroll table .nm-ip { min-width:290px; }
  .nm-list.a-table-scroll .nm-row td { height:auto; min-height:54px; }
  .nm-list td.nm-lastseen { grid-column:span 3; }
  .nm-list td.nm-norate { grid-column:span 2; }
  .nm-list .a-node-detail-row > td { grid-column:1/-1; }
- .nm-list .nm-row td.nm-ip { padding-inline-end:12px; }
+ .nm-list .nm-row td.nm-ip { padding-inline-end:16px; }
+ .nm-list.a-table-scroll :is(th.nm-status,td.nm-status) { padding-inline-end:20px; }
+ .nm-list .nm-identity .a-probe-name { gap:6px; }
+ .nm-list .nm-identity .a-probe-label { gap:4px; }
  .nm-list .nm-row .nm-identity .nm-id strong { font-size:13.5px; }
  .nm-list .nm-meter { max-width:none; font-size:12.5px; }
  .nm-list .nm-meter b { font-weight:600; }
@@ -1756,8 +1759,15 @@ dialog.ns-dialog[open] { display:flex; flex-direction:column; width:min(840px,ca
  .nm-commands > div { justify-content:flex-end; padding-inline-end:4px; }
  .nm-commands .nm-quick { pointer-events:none; }
  .nm-row:is(:hover,:focus-within) .nm-quick { pointer-events:auto; }
+ /* Keep the short ID beside a typical node name in narrower desktop tables. */
+ @container node-list (max-width:1149px) {
+   .nm-list table { --identity-column:184px; }
+ }
+ @container node-list (max-width:1030px) {
+   .nm-list table { --metric-min:0px; }
+ }
  @container node-list (max-width:860px) {
-   .nm-list table { --identity-column:124px; --status-column:58px; --rate-column:70px; }
+   .nm-list table { --identity-column:124px; --status-column:78px; --rate-column:70px; }
  }
  .nm-list .a-node-detail-row > td { border-bottom:1px solid #e6e8ec; }
  .nm-overview { min-height:263px; }

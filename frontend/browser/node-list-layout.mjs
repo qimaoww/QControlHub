@@ -120,14 +120,29 @@ function checkCardAlignment(cards) {
 }
 
 function checkListColumns(rows) {
-  const columns = ['.nm-ip','.nm-status','.nm-cpu','.nm-mem','.nm-disk','.nm-rx','.nm-tx'];
+  const columns = ['.nm-identity','.nm-ip','.nm-status','.nm-cpu','.nm-mem','.nm-disk','.nm-rx','.nm-tx'];
+  const list = rows[0].closest('.nm-list');
+  const headings = columns.map(selector => box(list.querySelector('thead ' + selector)));
+  const resourceWidths = headings.slice(3, 6).map(heading => heading.width);
+  assert.ok(Math.max(...resourceWidths) - Math.min(...resourceWidths) <= 1, '资源列宽度不均衡');
+  if (list.clientWidth > 1030) assert.ok(Math.min(...resourceWidths) >= 96, '资源列不足 96px');
+  assert.equal(getComputedStyle(list.querySelector('thead .nm-status')).paddingInlineEnd, '20px');
   for (const row of rows) {
-    assert.ok(box(row.querySelector('.nm-ip')).width >= 290, '公网 IP 列不足 290px');
+    const ip = row.querySelector('.nm-ip');
+    const status = row.querySelector('.nm-status');
+    const next = row.querySelector('.nm-cpu, .nm-lastseen');
+    assert.ok(box(ip).width >= 200 && box(ip).width <= 250, '公网 IP 列超出 200–250px');
+    assert.ok(box(status).width >= (list.clientWidth > 860 ? 92 : 78) && box(status).width <= 112, '状态列宽度不正确');
+    assert.equal(getComputedStyle(ip).paddingInlineEnd, '16px');
+    assert.equal(getComputedStyle(status).paddingInlineEnd, '20px');
+    assert.ok(box(status).left - box(ip.querySelector('.nm-endpoint')).right >= 15, '公网 IP 地址区贴近状态列');
+    assert.ok(box(next).left - box(status.firstElementChild).right >= 20, '状态徽标贴近 CPU 或最近在线文案');
+    assert.ok(Math.abs(box(next).left - headings[3].left) <= 1, '最近在线与 CPU 列起点不一致');
     assert.equal(box(row).height, 54, '节点列表行高不一致');
-    for (const selector of columns) {
+    for (const [index, selector] of columns.entries()) {
       const cell = row.querySelector(selector);
       if (!cell) continue;
-      const heading = box(document.querySelector('.nm-list thead ' + selector));
+      const heading = headings[index];
       assert.ok(Math.abs(box(cell).left - heading.left) <= 1 && Math.abs(box(cell).width - heading.width) <= 1,
         '节点列宽随地址变动或与表头错位：' + selector);
     }
@@ -254,6 +269,8 @@ export async function testNodeListLayout({ testAPI }) {
       await waitFor(() => !detailsFor(secondary.id), '节点详情未收起');
     } else {
       checkListColumns(states.map(([id]) => rowFor(id)));
+      const longAddress = addressLine(endpoint(online.id), 'v6').querySelector('.nm-ip-value');
+      assert.ok(longAddress.scrollWidth > longAddress.clientWidth, '公网 IP 列未在实际布局中截断长 IPv6');
       assert.equal(row.querySelector('.nm-status').textContent, '在线', '在线状态列未对齐节点');
       assert.equal(rowFor(offline.id).querySelector('.nm-status').textContent, '离线', '离线节点未区分');
       assert.equal(box(row.querySelector('.a-probe-flag')).width, 22);
