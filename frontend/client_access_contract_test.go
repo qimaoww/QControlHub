@@ -52,31 +52,32 @@ func TestSubStoreSyncUsesCompactPanelPatterns(t *testing.T) {
 	content := frontendSources(t, "analytics/app.js", "analytics/substore.js", "modules/substore-model.js")
 	for _, required := range []string{
 		`'substore-sync': ['substore-sync', 'substorePage']`, `groupSubStoreProfiles`, `savedNodeOrder()`,
-		`const writable = ctx.can("settings.manage")`, `const target = list(resource.targets).find`,
-		`const request = ++serial`, `if (!ctx.current() || serial !== request) return`,
-		`if (dirty)`, `selectionFields.disabled = true`, `selectionFields.disabled = false`,
+		`const writable = ctx.can("settings.manage")`, `target = list(resource.targets).find`,
+		`const request = ++serial`, `serial === request`,
+		`if (dirty)`, `selectionFields.disabled = true`, `finally { selectionFields.disabled = !resource; }`,
 		`subStoreSelectionPayload(profiles)`, `body: { target_id: target.id, selections }`,
 		`ctx.api("/substore-sync/selections"`, `ctx.api("/substore-sync/run"`,
-		`body: { target_id: target.id }`, `ctx.dialog("Sub-Store 连接设置"`, `ctx.api("/substore-sync/settings"`,
+		`body: { target_id: item.id }`, `ctx.dialog("Sub-Store 连接设置"`, `ctx.api("/substore-sync/settings"`,
 		`ctx.api("/substore-sync/test"`, `local.api('/substore-sync/remote-targets')`,
-		`/substore-sync/targets/${pathID(target.id)}/remote`, `"/substore-sync/targets/import"`,
+		`/substore-sync/targets/${pathID(selectedTarget.id)}/remote`, `"/substore-sync/targets/import"`,
 		`field("同步模式", "sync_mode"`, `"incremental"`, `"managed"`, `增量更新`, `完全托管`,
 		`field("同步组名称", "display_name"`, `field("同步格式", "sync_format"`, `rename_remote`,
-		`field("搜索节点", "search"`, `resourceField('节点', 'agent'`, `subStoreAddressChoices(profile)`,
-		`writable && target && !blocked && profile.selected`, `filterSubStoreProfiles`,
-		`移除面板中的同步关系？Sub-Store 远端组会保留。`, `label: "同步节点"`,
+		`flatField("搜索节点、内核或入站", "search"`, `resourceField("节点", "agent"`, `subStoreAddressChoices(profile)`,
+		`writable && target && !blocked`, `filterSubStoreProfiles`, `statusBadge("可同步", "ok")`,
+		`移除面板中的同步关系？Sub-Store 远端组会保留。`, `loadingTable(nodeColumns, "同步节点"`,
+		`section("同步组", scopes`, `scopes.updateRows(`, `nodes.updateRows(`, `button("仅看已选"`, `button("关联远端组"`,
 	} {
 		if !strings.Contains(content, required) {
 			t.Errorf("native Sub-Store contract missing %q", required)
 		}
 	}
 	css := string(mustReadFrontendFile(t, "analytics/theme.css"))
-	for _, required := range []string{`.a-card-body`, `.a-table-scroll`, `.a-dialog`, `.a-field`, `.a-probe-list`, `min-width: 0`, `min-height: 44px`} {
+	for _, required := range []string{`.a-substore-scopes`, `.a-substore-nodes`, `.a-substore-node-filters`, `.a-substore-engine`, `.a-substore-receipt`} {
 		if !strings.Contains(css, required) {
 			t.Errorf("native Sub-Store styles missing %q", required)
 		}
 	}
-	for _, forbidden := range []string{"substore-hero", "Sub-Store 使用说明", "同步工作台"} {
+	for _, forbidden := range []string{"substore-hero", "Sub-Store 使用说明", "同步工作台", `section("同步源"`, "root.replaceChildren"} {
 		if strings.Contains(content, forbidden) {
 			t.Errorf("redundant Sub-Store presentation: %q", forbidden)
 		}

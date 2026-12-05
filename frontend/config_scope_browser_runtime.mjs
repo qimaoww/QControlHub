@@ -119,7 +119,8 @@ async function subStoreFixture(manage = true) {
   setStorageAccount(state.session);
   accountStorage.setItem(nodeCardOrderKey, JSON.stringify(["shared", "charlie", "alpha"]));
   const targets = [
-    { id: "url-group", display_name: "我的 URL 组", subscription_name: "Alice URL", sync_format: "url", sync_mode: "incremental" },
+    { id: "url-group", display_name: "我的 URL 组", subscription_name: "Alice URL", sync_format: "url", sync_mode: "incremental",
+      last_sync_status: "success", last_synced_at: "2026-11-06T00:00:00Z" },
     { id: "mihomo-group", display_name: "我的 Mihomo 组", subscription_name: "Alice Mihomo", sync_format: "mihomo", sync_mode: "incremental" },
   ];
   const active = { agent_id: "shared", agent_name: "共享主机", agent_status: "online", config_id: "cfg_current",
@@ -132,12 +133,20 @@ async function subStoreFixture(manage = true) {
   const stale = { ...active, config_id: "cfg_previous", default_name: "失效的旧配置", available: false, addresses: [] };
   const selections = new Map([["url-group", [{ ...stale, custom_name: stale.default_name, selected: true }]], ["mihomo-group", []]]);
   const calls = [], test = {};
+  const preferences = { revision: 1, values: { substore: {} } };
   const api = async (path, options = {}) => {
     const input = options.body ? JSON.parse(options.body) : null;
     calls.push({ path, method: options.method || "GET", input });
     if (path === "/auth/session") return session;
     if (path === "/agents") return state.data.agents;
     if (path === "/preferences/node-order") return {ids:["shared","charlie","alpha"],revision:1};
+    if (path === "/preferences/ui") {
+      if (input) {
+        Object.assign(preferences.values.substore, input.values.substore);
+        preferences.revision++;
+      }
+      return structuredClone(preferences);
+    }
     if (path === "/substore-sync/run") {const target=targets.find(item=>item.id===input.target_id);target.last_synced_at="2026-11-06T00:00:00Z";return {node_count:(selections.get(target.id)||[]).reduce((n,p)=>n+(p.address_mode==="both"?2:1),0)};}
     if (path === "/agents/alpha/region") return { country_code: "SG" };
     if (path === "/agents/charlie/region") return { country_code: "US" };
@@ -166,8 +175,10 @@ async function subStoreFixture(manage = true) {
         const selection = selected.find(item => item.config_id === profile.config_id);
         return { ...profile, ...selection, selected: Boolean(selection) };
       });
-      return structuredClone({ settings: { configured: true, endpoint_hint: "https://substore.example/••••••" },
+      const result = structuredClone({ settings: { configured: true, endpoint_hint: "https://substore.example/••••••" },
         targets, target_id: id, profiles, selections: subStoreSelectionPayload(profiles) });
+      if (test.readGate) await test.readGate;
+      return result;
     }
     throw new Error(`unexpected Sub-Store API ${path}`);
   };
@@ -199,12 +210,12 @@ async function subStoreFixture(manage = true) {
 
 export async function testSubStoreScopeRuntime(preview = false) {
   const fixture=await subStoreFixture();
-  const button=(text,scope=document)=>[...scope.querySelectorAll("button")].find(control=>control.textContent===text);
+  const button=(text,scope=document)=>[...scope.querySelectorAll("button")].find(control=>control.textContent===text||control.getAttribute("aria-label")===text);
   const row=id=>[...document.querySelectorAll("[aria-label=同步节点] [data-refresh-key]")].find(row=>JSON.parse(row.dataset.refreshKey)[3]===id);
   const target=()=>document.querySelector('.a-main [name="target"]');
   const change=(control,value)=>{control.value=value;control.dispatchEvent(new Event("change",{bubbles:true}));};
   const settled=()=>waitFor(()=>!document.querySelector('#substore-scope-test[aria-busy=true]'),"Sub-Store operation did not settle");
-  const currentEdit=()=>button('编辑',document.querySelector(`[aria-label="订阅同步源"] [data-refresh-key="${CSS.escape(target().value)}"]`));
+  const currentEdit=()=>button('编辑',document.querySelector(`[aria-label="同步组"] [data-refresh-key="${CSS.escape(target().value)}"]`));
   const openSettings=async()=>{currentEdit().click();await waitFor(()=>document.querySelector('dialog[open] form [name="rename_remote"]'),"group editor did not open");return document.querySelector('dialog[open] form');};
   assert(document.querySelector('[data-substore-region="shared"] img[src="/api/v1/region-flags/hk"]'),"saved node flag missing");
   await waitFor(()=>document.querySelector('[data-substore-region="alpha"] img[src="/api/v1/region-flags/sg"]'),"automatic flag missing");
@@ -212,6 +223,19 @@ export async function testSubStoreScopeRuntime(preview = false) {
   assert([...new Set([...document.querySelectorAll('[aria-label=同步节点] [data-refresh-key]')].map(row=>JSON.parse(row.dataset.refreshKey)[0]))].join(",")==="shared,charlie,alpha","saved node order was lost");
   if(preview){await openSettings();return;}
   testSubStoreCardLayout();
+  const sourceSearch = document.querySelector('[name="source-search"]');
+  const groups = () => [...document.querySelectorAll('.a-substore-scopes tbody tr')];
+  button("尚未同步 1").click();
+  assert(groups().length === 1 && groups()[0].textContent.includes("我的 Mihomo 组"), "never-synced group filtering failed");
+  button("重置").click();
+  sourceSearch.value = "example";
+  sourceSearch.dispatchEvent(new Event("input", { bubbles:true }));
+  assert(groups().length === 2, "masked endpoint search did not match groups");
+  sourceSearch.value = "我的 URL";
+  sourceSearch.dispatchEvent(new Event("input", { bubbles:true }));
+  assert(groups().length === 1 && groups()[0].textContent.includes("我的 URL 组"), "group name search did not narrow results");
+  button("重置").click();
+  assert(groups().length === 2 && !sourceSearch.value, "reset did not clear group search and status");
   const surface = row("cfg_current"), pick = surface.querySelector('[name="selected"]'), initial = pick.checked;
   surface.cells[1].click(); assert(pick.checked !== initial, "clicking the subscription node did not toggle selection");
   surface.focus(); surface.dispatchEvent(new KeyboardEvent('keydown', {key:' ',bubbles:true}));
@@ -232,13 +256,13 @@ export async function testSubStoreScopeRuntime(preview = false) {
   assert(!document.querySelector('dialog [name="rename_remote"]'),"new group offers an unrelated remote rename");
   document.querySelector('dialog[open]').close();
   const search=document.querySelector('.a-main [name="search"]'),agent=document.querySelector('.a-main [name="agent"]');
-  const readsBefore=fixture.calls.length;
+  const readsBefore=fixture.calls.filter(call=>call.path.startsWith("/substore-sync")).length;
   search.value="charlie-tag";search.dispatchEvent(new Event("input",{bubbles:true}));
   assert(row("cfg_charlie")&&!row("cfg_current"),"inbound keyword search failed");
   change(agent,"shared");assert(!row("cfg_charlie")&&!row("cfg_current"),"node and keyword filters do not compose");
   search.value="21001";search.dispatchEvent(new Event("input",{bubbles:true}));
   assert(row("cfg_current")&&!row("cfg_charlie"),"port search or node filter failed");
-  assert(fixture.calls.length===readsBefore,"local filters triggered API reads");
+  assert(fixture.calls.filter(call=>call.path.startsWith("/substore-sync")).length===readsBefore,"local filters triggered API reads");
   search.value="";search.dispatchEvent(new Event("input",{bubbles:true}));change(agent,"");
   assert(row("cfg_previous").querySelector('[name="selected"]').disabled,"stale source remains selectable");
   assert(button("立即同步").disabled,"stale selected source remains syncable");
@@ -262,12 +286,79 @@ export async function testSubStoreScopeRuntime(preview = false) {
   const saved=fixture.calls.filter(call=>call.path==="/substore-sync/selections").at(-1).input.selections;
   assert(saved.length===1&&saved[0].config_id==="cfg_current"&&saved[0].address_mode==="both"&&saved[0].custom_name==="我的双栈节点","old/new same-tag sources were mixed or dual-stack choice was lost");
   assert(button("保存所选节点").disabled&&!button("立即同步").disabled,"saved selection still dirty or cannot sync");
-  const unlinkCalls=fixture.calls.length;
+  const onlySelected = button("仅看已选");
+  onlySelected.click();
+  assert(row("cfg_current") && !row("cfg_charlie"), "only-selected filter shows unselected profiles");
+  onlySelected.click();
+  assert(row("cfg_charlie"), "clearing only-selected filter did not restore profiles");
+
+  const rendered = row("cfg_current");
+  const nameAfterSave = rendered.querySelector('[name="name"]');
+  nameAfterSave.focus();
+  nameAfterSave.setSelectionRange(1, 2);
+  const records = [];
+  const observer = new MutationObserver(changes => records.push(...changes));
+  observer.observe(document.querySelector(".a-substore-page"), { subtree:true, attributes:true, childList:true, characterData:true });
+  async function pollSubStore() {
+    const count = fixture.calls.filter(call => call.method === "GET" && call.path.startsWith("/substore-sync?")).length;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => fixture.calls.filter(call => call.method === "GET" && call.path.startsWith("/substore-sync?")).length > count, "Sub-Store did not refresh");
+  }
+  await pollSubStore();
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  observer.disconnect();
+  assert(records.length === 0, "unchanged polling snapshot wrote to the workspace DOM");
+
+  fixture.targets[0].display_name = "已更新的同步组";
+  await pollSubStore();
+  await waitFor(() => document.querySelector(".a-substore-group-chip").textContent === fixture.targets[0].display_name, "changed groups did not refresh");
+  assert(row("cfg_current") === rendered && document.activeElement === nameAfterSave && nameAfterSave.selectionStart === 1 && nameAfterSave.selectionEnd === 2,
+    "changed polling snapshot replaced a row or interrupted an active field");
+
+  let releasePickerRead;
+  fixture.test.readGate = new Promise(resolve => { releasePickerRead = resolve; });
+  fixture.targets[0].display_name = "下拉关闭后更新的组";
+  await pollSubStore();
+  document.querySelector(".a-substore-node-filters .a-resource-trigger").click();
+  const pickerSearch = document.querySelector(".a-resource-picker:popover-open input");
+  pickerSearch.value = "共享";
+  pickerSearch.dispatchEvent(new Event("input", { bubbles:true }));
+  const highlighted = pickerSearch.getAttribute("aria-activedescendant");
+  releasePickerRead();
+  fixture.test.readGate = null;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  assert(document.activeElement === pickerSearch && pickerSearch.value === "共享" && highlighted &&
+    pickerSearch.getAttribute("aria-activedescendant") === highlighted && document.querySelector(".a-substore-group-chip").textContent === "已更新的同步组",
+    "late polling snapshot interrupted an open node picker");
+  const picker = pickerSearch.closest(".a-resource-picker");
+  const pickerClosed = new Promise(resolve => picker.addEventListener("toggle", event => {
+    if (event.newState === "closed") resolve();
+  }));
+  pickerSearch.dispatchEvent(new KeyboardEvent("keydown", { key:"Escape", bubbles:true }));
+  await pickerClosed;
+  await pollSubStore();
+  await waitFor(() => document.querySelector(".a-substore-group-chip").textContent === fixture.targets[0].display_name, "refresh did not resume after closing node picker");
+  nameAfterSave.focus();
+
+  let releaseRead;
+  fixture.test.readGate = new Promise(resolve => { releaseRead = resolve; });
+  await pollSubStore();
+  nameAfterSave.value = "未保存的名称";
+  nameAfterSave.dispatchEvent(new Event("input", { bubbles:true }));
+  releaseRead();
+  fixture.test.readGate = null;
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  assert(document.activeElement === nameAfterSave && nameAfterSave.value === "未保存的名称" && !button("保存所选节点").disabled,
+    "late polling snapshot overwrote an unsaved name");
+  nameAfterSave.value = saved[0].custom_name;
+  nameAfterSave.dispatchEvent(new Event("input", { bubbles:true }));
+
+  const unlinkCalls=fixture.calls.filter(call=>call.method==="DELETE").length;
   button("移除关联").click();await waitFor(()=>document.querySelector('dialog[open]'),"unlink confirmation did not open");
   assert(document.querySelector('dialog[open]').textContent.includes("Sub-Store 远端组会保留"),"unlink confirmation omits remote preservation");
   button("取消",document.querySelector('dialog[open]')).click();await settled();
-  assert(fixture.calls.length===unlinkCalls&&target().value==="url-group","cancelling unlink changed the association");
-  button("关联远端现有组").click();await settled();
+  assert(fixture.calls.filter(call=>call.method==="DELETE").length===unlinkCalls&&target().value==="url-group","cancelling unlink changed the association");
+  button("关联远端组").click();await settled();
   const remoteOption = 'dialog[open] input[name="subscription_name"][value="Remote group"]';
   await waitFor(()=>document.querySelector(remoteOption),"remote group radio missing");
   const remote=document.querySelector(remoteOption);
@@ -281,7 +372,7 @@ export async function testSubStoreScopeRuntime(preview = false) {
   assert(!form.elements.rename_remote.checked,"editing panel name silently renames the remote group");
   assert([...form.elements.sync_mode.options].map(option=>option.value).join(",")==="incremental,managed","incremental or managed sync choice missing");
   assert(form.elements.sync_mode.value==="incremental","existing sync mode was not restored");
-  assert(button("关联远端现有组")&&button("移除关联"),"remote group association or unlink entry missing");
+  assert(button("关联远端组")&&button("移除关联"),"remote group association or unlink entry missing");
   for(const control of [form.elements.sync_format,form.querySelector('button[type="submit"]')]) {const r=control.getBoundingClientRect();assert(r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,"group settings or save control clipped");}
   change(form.elements.sync_format,"mihomo");form.requestSubmit();await settled();
   assert(fixture.targets[0].sync_format==="mihomo"&&!document.querySelector('dialog[open]'),"Mihomo format did not persist");
