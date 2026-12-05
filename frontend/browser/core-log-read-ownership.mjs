@@ -45,7 +45,8 @@ export async function testLogReadOwnership() {
   };
   const main = () => document.querySelector('.a-main');
   const rows = () => document.querySelectorAll('[data-log-entry]');
-  const ready = () => !main()?.querySelector('[aria-busy=true]') && !document.querySelector('[data-log-refresh-label][aria-busy=true]');
+  const phase = () => main()?.querySelector('[data-log-window]')?.dataset.logWindow;
+  const ready = () => ['ready','failed'].includes(phase()) && !document.querySelector('.a-top button:has(.a-icon):disabled:not(.a-nav-toggle)');
   const boot = (hash = '#core-logs', preferences = {}) => {
     window.dispatchEvent(new Event('pagehide'));
     setStorageAccount(session);
@@ -66,7 +67,7 @@ export async function testLogReadOwnership() {
     assert.equal(rows().length, 0, 'unvalidated cached logs appeared');
     assert.equal(calls.filter(call => call.kind === 'window').length, 2, 'source metadata blocked server-authorized windows');
     windows.get('alpha:200').resolve(entries('alpha', 200));
-    await waitFor(() => rows().length === 200 && main().textContent.includes('正在补齐'), 'slow source metadata blocked independently authorized preview');
+    await waitFor(() => rows().length === 200 && phase() === 'partial', 'slow source metadata blocked independently authorized preview');
     directory.resolve(); directory = null;
     await waitFor(() => calls.filter(call => call.kind === 'window').length === 2, 'preview and full windows did not start concurrently');
     order.resolve(); order = null;
@@ -76,13 +77,13 @@ export async function testLogReadOwnership() {
     assert.ok(nodeLabels.get('alpha') !== nodeLabels.get('beta'), 'duplicate node labels are indistinguishable');
     assert.equal(rows()[0].querySelector('strong').textContent, nodeLabels.get('alpha'), 'log heading does not identify the selected node');
     windows.get('alpha:200').resolve(entries('alpha', 200));
-    await waitFor(() => rows().length === 200 && main().textContent.includes('正在补齐'), 'preview did not display before the complete window');
+    await waitFor(() => rows().length === 200 && phase() === 'partial', 'preview did not display before the complete window');
     windows.get('alpha:2000').resolve(entries('alpha', 2000));
     await waitFor(() => ready() && main().textContent.includes('2000 条日志'), 'complete authorized window did not replace preview'); windows.clear();
     windows.set('gamma:200', deferred()); windows.set('gamma:2000', deferred()); failedWindows.add('gamma:2000');
     choose('gamma'); await waitFor(() => calls.filter(call => call.kind === 'window' && call.agent === 'gamma').length === 2, 'partial window did not start both reads');
     windows.get('gamma:200').resolve(entries('gamma', 200));
-    await waitFor(() => rows().length === 200 && main().textContent.includes('正在补齐'), 'partial preview was not displayed');
+    await waitFor(() => rows().length === 200 && phase() === 'partial', 'partial preview was not displayed');
     windows.get('gamma:2000').resolve([]);
     await waitFor(() => ready() && main().textContent.includes('补齐失败，当前仅显示部分日志'), 'failed full read mislabeled the partial preview');
     assert.ok([...rows()].every(row => row.textContent.includes('gamma authorized log')), 'failed completion discarded useful preview');
@@ -221,7 +222,7 @@ export async function testLogReadOwnership() {
     await waitFor(() => ready() && main().textContent.includes('1000 条日志'), 'window waited for late failing metadata');
     sourceFailure = 503; directory = null; failedMetadata.resolve();
     await waitFor(() => main().textContent.includes('来源状态读取失败'), 'late metadata failure was not reported');
-    assert.equal(document.querySelector('[data-log-refresh-label]').textContent, '自动更新已暂停', 'failed metadata retained a loading status');
+    assert.equal(document.querySelector('.a-log-live').getAttribute('aria-checked'), 'false', 'failed metadata retained a loading status');
     assert.equal(rows().length, 200, 'late metadata failure discarded authorized history');
     sourceFailure = 0; refresh();
     await waitFor(() => ready() && !main().textContent.includes('来源状态读取失败') && main().textContent.includes('1000 条日志'), 'late metadata failure prevented recovery');
@@ -248,7 +249,7 @@ export async function testLogReadOwnership() {
     assert.ok(!main().textContent.includes('避免重复提交'), 'GET timeout used mutation advice');
     failedWindows.clear(); windows.set('alpha:1000', deferred());
     const beforeRetry = calls.length; refresh(); refresh(); refresh();
-    await waitFor(() => rows().length === 200 && main().textContent.includes('正在补齐'), 'retry lost the fast preview after an initial timeout');
+    await waitFor(() => rows().length === 200 && phase() === 'partial', 'retry lost the fast preview after an initial timeout');
     const retry = calls.slice(beforeRetry);
     assert.equal(retry.filter(call => call.kind === 'directory').length, 1, 'consecutive refreshes restarted authorization');
     assert.equal(retry.filter(call => call.kind === 'window').length, 2, 'consecutive refreshes stacked log reads');
@@ -256,7 +257,7 @@ export async function testLogReadOwnership() {
     assert.ok(!main().textContent.includes('读取超时'), 'successful preview retained an obsolete read error');
     windows.get('alpha:1000').resolve(entries('alpha', 1000));
     await waitFor(() => ready() && main().textContent.includes('1000 条日志'), 'timeout retry did not finish the selected window');
-    assert.equal(document.querySelector('[data-log-refresh-label]').textContent, '自动更新已暂停');
+    assert.equal(document.querySelector('.a-log-live').getAttribute('aria-checked'), 'false');
     windows.clear(); sourceFailure = 504; refresh();
     await waitFor(() => ready() && main().textContent.includes('来源状态读取失败'), 'source failure was not reported separately from readable history');
     assert.equal(rows().length, 200);
@@ -292,7 +293,7 @@ export async function testLogReadOwnership() {
     await waitFor(() => calls.length > beforeExpand, 'window expansion did not check grants');
     assert.equal(rows().length, 0, 'related cache bypassed fresh authorization');
     directory.resolve(); directory = null;
-    await waitFor(() => rows().length === 100 && main().textContent.includes('正在补齐'), 'larger window discarded the smaller authorized cache');
+    await waitFor(() => rows().length === 100 && phase() === 'partial', 'larger window discarded the smaller authorized cache');
     assert.equal(calls.slice(beforeExpand).filter(call => call.kind === 'window').length, 1, 'cached expansion started an unnecessary preview request');
     failedWindows.add('alpha:2000'); windows.get('alpha:2000').resolve([]);
     await waitFor(() => ready() && main().textContent.includes('补齐失败，当前仅显示部分日志'), 'failed expansion claimed a complete cache window');
@@ -309,19 +310,19 @@ export async function testLogReadOwnership() {
     assert.equal(rows().length, 0, 'main-instance cache leaked into the shared instance');
     assert.ok(calls.slice(beforeShared).filter(call => call.kind === 'window').every(call => call.instance === shared));
     windows.get('alpha:200').resolve(entries('alpha', 200).map(row => ({ ...row, instance_id: shared })));
-    await waitFor(() => rows().length === 200 && main().textContent.includes('正在补齐'), 'shared preview did not display');
+    await waitFor(() => rows().length === 200 && phase() === 'partial', 'shared preview did not display');
     failedWindows.add('alpha:2000'); windows.get('alpha:2000').resolve([]);
     await waitFor(() => ready() && main().textContent.includes('补齐失败'), 'shared completion failure did not settle');
     failedWindows.clear(); windows.set('alpha:2000', deferred());
     location.hash = '#themes'; await waitFor(() => document.querySelector('.a-preview'), 'partial-cache departure failed');
     const beforeCachedReturn = calls.length; location.hash = '#core-logs';
-    await waitFor(() => rows().length === 200 && main().textContent.includes('正在补齐'), 'authorized partial cache was lost on route return');
+    await waitFor(() => rows().length === 200 && phase() === 'partial', 'authorized partial cache was lost on route return');
     assert.equal(calls.slice(beforeCachedReturn).filter(call => call.kind === 'window').length, 1, 'retained preview was fetched again before completion');
     windows.get('alpha:2000').resolve(entries('alpha', 2000).map(row => ({ ...row, instance_id: shared })));
     await waitFor(() => ready() && main().textContent.includes('2000 条日志'), 'partial cache did not complete'); windows.clear();
 
     windows.set('alpha:1000', deferred()); const beforeShrink = calls.length; setLimit(1000);
-    await waitFor(() => main().textContent.includes('1000 条日志') && main().textContent.includes('已显示缓存'), 'smaller window did not render its cached slice before the network');
+    await waitFor(() => phase() === 'ready' && rows().length === 200 && main().textContent.includes('1000 条日志'), 'smaller window did not render its cached slice before the network');
     assert.equal(calls.slice(beforeShrink).filter(call => call.kind === 'window').length, 1, 'cached shrink started a redundant preview');
     const corrected = entries('alpha', 999).map(row => ({ ...row, instance_id: shared }));
     corrected[0].message = 'cache correction after retention';

@@ -2,7 +2,8 @@ import { summaryStrip } from './summary-strip.js';
 import { actionMenu } from './action-menu.js';
 import { bindPreferenceFields } from './preferences.js';
 import { panelNavigation } from './panel-layout.js';
-import { resourceField } from './resource-picker.js';
+import { resourceField, selectMenuOpen } from './resource-picker.js';
+import { captureReadTimes } from './appearance.js';
 import { tcpBatch } from './tcp-batch.js';
 import { pageSizePreference, recordPages } from './page-size.js';
 import { readRegion, loadingTable } from "./loading.js";
@@ -18,6 +19,7 @@ import { date, taskDetail } from './operations.js';
 export async function tcpPage(ctx) {
   let agents = [], rules = [], tasks = [], order = null, agentsReady = false, rulesReady = false, tasksReady = !ctx.can('tasks.read');
   const latest = new Map();
+  const captureTaskTimes = captureReadTimes();
   const drafts = ctx.state?.data ? (ctx.state.data.analyticsTCPDrafts ||= new Map()) : new Map();
   const submitting = new Set();
   const results = node('div');
@@ -29,13 +31,7 @@ export async function tcpPage(ctx) {
   const previous = button('上一页', () => paging.setPage(paging.page - 1));
   const next = button('下一页', () => paging.setPage(paging.page + 1));
   const pages = node('div', { className: 'a-pagination', hidden: true }, pageCount, actions(pageSize.element, previous, next));
-  const refreshStatus = muted('正在读取节点状态…');
-  refreshStatus.setAttribute('role', 'status');
-  function reportRefresh(message, warning = false) {
-    refreshStatus.textContent = message;
-    refreshStatus.toggleAttribute('data-warning', warning);
-  }
-  let serial = 0;
+  let serial = 0, viewRefresh, actionRefresh;
   const dialogs = new Set(), confirmations = new Map();
   const observe = refresh => { dialogs.add(refresh); };
   const syncDialogs = () => {
@@ -81,19 +77,29 @@ export async function tcpPage(ctx) {
   const editable = agent => tasksReady && owned(agent) && ctx.can('tasks.execute') && systemBBRState(agent).controllable && !busy(agent.id);
   async function reload() {
     const sequence = ++serial;
-    let fresh, taskItems, savedOrder;
-    try { [fresh, taskItems, savedOrder] = await Promise.all([ctx.api('/agents'), ctx.can('tasks.read') ? ctx.api('/system-tcp/tasks') : [], ctx.api('/preferences/node-order')]); }
-    catch (error) {
-      if (ctx.current() && sequence === serial) reportRefresh(agentsReady ? '刷新失败 · 保留上次数据' : '节点读取失败', true);
-      if (ctx.current() && sequence === serial && [401, 403].includes(error.status)) { agents = []; latest.clear(); drafts.clear(); draw(); syncDialogs(); }
-      throw error;
-    }
-    if (!ctx.current() || sequence !== serial) return;
-    agents = fresh; agentsReady = tasksReady = true; order = savedOrder; normalizeSelection();
-    setTasks(taskItems);
-    reportRefresh('正在实时更新');
-    draw(); syncDialogs();
-    return true;
+    const pending = (async () => {
+      // A submission checks a newer baseline than any in-flight view refresh.
+      await viewRefresh;
+      if (!ctx.current() || sequence !== serial) return;
+      try {
+        const [fresh, taskItems, savedOrder] = await Promise.all([
+          ctx.api('/agents'), ctx.can('tasks.read') ? ctx.api('/system-tcp/tasks') : [], ctx.api('/preferences/node-order'),
+        ]);
+        if (!ctx.current() || sequence !== serial) return;
+        agents = fresh; agentsReady = tasksReady = true; order = savedOrder; normalizeSelection();
+        setTasks(taskItems);
+        draw(); syncDialogs();
+        return true;
+      } catch (error) {
+        if (ctx.current() && sequence === serial && [401, 403].includes(error.status)) {
+          agents = []; latest.clear(); drafts.clear(); draw(); syncDialogs();
+        }
+        throw error;
+      }
+    })();
+    actionRefresh = pending;
+    try { return await pending; }
+    finally { if (actionRefresh === pending) actionRefresh = null; }
   }
   async function submit(id, action, settings, confirmedBaseline) {
     const initial = currentAgent(id);
@@ -203,6 +209,7 @@ export async function tcpPage(ctx) {
     }, { 'data-tcp-reset': '' });
     form.querySelector('fieldset').prepend(node('div',{className:'a-tcp-preset-bar'}, ...presetButtons, draftState, reset));
     for (const rule of list(rules)) for (const type of ['input', 'change']) form.elements.namedItem(rule.key).addEventListener(type, () => { form.elements.namedItem(`select:${rule.key}`).checked = true; error.textContent = ''; form.querySelectorAll('.a-notice').forEach(item => { item.textContent = ''; }); capture(); });
+    for (const rule of list(rules)) form.elements.namedItem(rule.key).addEventListener('blur', reconcile);
     form.addEventListener('change', () => { form.querySelectorAll('.a-notice').forEach(item => { item.textContent = ''; }); capture(); });
     const liveStatus = muted('');
     form.querySelector('fieldset').prepend(liveStatus);
@@ -212,27 +219,31 @@ export async function tcpPage(ctx) {
       const fresh = currentAgent(id);
       if (!fresh || !owned(fresh)) { box.close(); drafts.delete(id); return false; }
       const locked = clearing || !editable(fresh), current = fresh.metrics?.bbr?.parameters || {}, values = drafts.get(id) || {};
-      liveStatus.textContent = locked ? (busy(id) ? taskLabel(latest.get(id)?.status) || '等待确认' : systemBBRState(fresh).text) : '';
+      const status = locked ? (busy(id) ? taskLabel(latest.get(id)?.status) || '等待确认' : systemBBRState(fresh).text) : '';
+      if (liveStatus.textContent !== status) liveStatus.textContent = status;
       for (const rule of list(rules)) {
         const select = form.elements.namedItem(`select:${rule.key}`), input = form.elements.namedItem(rule.key), selected = Object.hasOwn(values, rule.key), available = hasTCPParameter(current, rule.key);
-        select.checked = selected; select.disabled = locked || !available;
-        input.disabled = locked || !available;
+        if (select.checked !== selected) select.checked = selected;
+        select.toggleAttribute('disabled', locked || !available);
+        input.toggleAttribute('disabled', locked || !available);
         const label = currentLabels.get(rule.key), text = `当前：${available ? current[rule.key] : '未上报'}`;
         if (label.textContent !== text) label.textContent = text;
-        const desired = values[rule.key] ?? current[rule.key] ?? '';
-        if (input.value !== desired) input.value = desired;
+        const desired = String(values[rule.key] ?? current[rule.key] ?? '');
+        if (input.value !== desired && document.activeElement !== input && !selectMenuOpen(input)) input.value = desired;
         const hint = conversions.get(rule.key);
-        const readable = tcpByteHint(rule.key, desired);
-        hint.textContent = readable ? '≈ ' + readable : '';
-        hint.hidden = !readable;
+        const readable = tcpByteHint(rule.key, input.value);
+        const hintText = readable ? '≈ ' + readable : '';
+        if (hint.textContent !== hintText) hint.textContent = hintText;
+        hint.toggleAttribute('hidden', !readable);
       }
       presetButtons.forEach((control, index) => {
         let unavailable = '';
         try { prepareTCPPreset(systemTCPPresets[index].id, rules, current); } catch (failure) { unavailable = failure.message; }
-        control.disabled = locked || Boolean(unavailable); control.title = unavailable;
+        control.toggleAttribute('disabled', locked || Boolean(unavailable));
+        if (control.title !== unavailable) control.title = unavailable;
       });
-      reset.disabled = locked;
-      form.querySelector('[type=submit]').disabled = locked;
+      reset.toggleAttribute('disabled', locked);
+      form.querySelector('[type=submit]').toggleAttribute('disabled', locked);
       return true;
     }
     capture(); observe(reconcile);
@@ -249,8 +260,8 @@ export async function tcpPage(ctx) {
       const agent = currentAgent(id);
       if (!ctx.current() || !box.open) return false;
       if (!agent || agent.can_manage === false) { box.close(); return false; }
-      edit.hidden = !owned(agent) || !ctx.can('tasks.execute');
-      edit.disabled = !rulesReady || !editable(agent);
+      edit.toggleAttribute('hidden', !owned(agent) || !ctx.can('tasks.execute'));
+      edit.toggleAttribute('disabled', !rulesReady || !editable(agent));
       const metrics = agent.metrics?.bbr || {}, next = JSON.stringify(metrics);
       if (signature === next) return true;
       signature = next;
@@ -315,24 +326,26 @@ export async function tcpPage(ctx) {
     if (!agentsReady) return;
     const available = availableNodes();
     const signature = JSON.stringify(available.map(agent => [agent.id, agent.name, agent.status, agent.region_code, agent.labels?.region_code]));
-    if (picker.dataset.options !== signature) {
+    const allowed = new Set(available.map(agent => agent.id));
+    const removed = [...picker.options].some(option => option.value && !allowed.has(option.value));
+    if (picker.dataset.options !== signature && (removed || !selectMenuOpen(picker))) {
       picker.replaceChildren(picker.querySelector('button'), node('option', {value:''}, '全部节点'),
         ...available.map(agent => node('option', {value:agent.id,'data-status':agent.status}, nodeName(ctx,agent))));
       picker.dataset.options = signature;
     }
-    picker.value = selectedID;
+    if (picker.value !== selectedID) picker.value = selectedID;
     const algorithms = [...new Set(available.flatMap(agent => {
       const bbr = agent.metrics?.bbr;
       return [bbr?.congestion_control, ...list(bbr?.available_algorithms)];
     }).concat(alg.value).filter(Boolean))].sort();
     const keys = JSON.stringify(algorithms);
-    if (alg.dataset.options !== keys && !alg.matches(':open')) {
+    if (alg.dataset.options !== keys && !selectMenuOpen(alg)) {
       const previous = alg.value;
       alg.replaceChildren(alg.querySelector('button'),node('option',{value:''},'全部算法'),...algorithms.map(v=>node('option',{value:v},v)));
       alg.value = previous;
       alg.dataset.options = keys;
     }
-    if (batch) batch.disabled = !rulesReady || !available.length;
+    if (batch) batch.toggleAttribute('disabled', !rulesReady || !available.length);
     const records = available.map(agent => {
       const metrics = agent.metrics?.bbr || {}, current = systemBBRState(agent), task = latest.get(agent.id);
       const drift = Object.keys(metrics.configured_parameters || {}).some(key => tcpDrift(metrics,key));
@@ -340,6 +353,7 @@ export async function tcpPage(ctx) {
         attention:drift || !current.controllable || Boolean(metrics.error || metrics.qdisc_error) || task?.status === 'failed'};
       return {agent, metrics, current, task, flags, drift};
     });
+    const taskTimes = captureTaskTimes(records.flatMap(({task}) => task ? [task.created_at] : []));
     const counts = {'':records.length};
     for (const key of ['bbr','managed','attention']) counts[key] = records.filter(record => record.flags[key]).length;
     stats.update(counts,state.value);
@@ -348,9 +362,10 @@ export async function tcpPage(ctx) {
       && (!alg.value || metrics.congestion_control === alg.value) && (!state.value || flags[state.value])
       && [agent.name,agent.id,metrics.kernel_release,metrics.congestion_control].some(value=>String(value || '').toLowerCase().includes(term)));
     const ordered = paging.slice(visible);
-    pageCount.textContent = paging.summary();
-    previous.disabled = paging.page <= 1; next.disabled = paging.page >= paging.last;
-    pages.hidden = !visible.length;
+    const summary = paging.summary();
+    if (pageCount.textContent !== summary) pageCount.textContent = summary;
+    previous.toggleAttribute('disabled', paging.page <= 1); next.toggleAttribute('disabled', paging.page >= paging.last);
+    pages.toggleAttribute('hidden', !visible.length);
     const rows = ordered.map(({agent,metrics,current,task,flags,drift}) => {
       const name = button(nodeName(ctx,agent,available),()=>{ expand(expanded === agent.id ? '' : agent.id); draw(); },
         {className:'a-tcp-expand', 'data-tcp-expand':agent.id, 'aria-expanded':String(expanded === agent.id)});
@@ -362,14 +377,15 @@ export async function tcpPage(ctx) {
       nodeState.title = [current.text, persistence, diagnostic, hasDraft && '有草稿'].filter(Boolean).join(' · ');
       const menu = actionMenu('更多操作', [button('查看系统参数',()=>parameters(agent.id)), task && ctx.can('tasks.read') &&
         button('任务详情',event=>void ctx.mutate(event.currentTarget,()=>taskDetail(ctx,task.id,{targetAgent:agent})))]);
+      const taskDate = task && date(task.created_at, {now:taskTimes.get(task.created_at)});
       const row = [
         name,
         node('span', {title:[metrics.kernel_release, [agent.os,agent.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ')}, metrics.kernel_release || '—'),
         node('span', {className:'a-record-line'}, nodeState, hasDraft && muted('有草稿')),
         node('code',{className:'a-tcp-congestion'},[metrics.congestion_control || '—',metrics.default_qdisc || '—'].join(' · ')),
-        task ? node('span',{className:'a-record-line',title:task.error ? diagnosticError(task.error) : date(task.created_at)},
+        task ? node('span',{className:'a-record-line',title:task.error ? diagnosticError(task.error) : taskDate},
           statusBadge(taskLabel(task.status), ({pending:'warn',running:'warn',succeeded:'ok',failed:'bad'})[task.status]),
-          node('time',{className:'a-tcp-task-time'},date(task.created_at))) : node('span',{className:'a-tcp-no-task'},'—'),
+          node('time',{className:'a-tcp-task-time'},taskDate)) : node('span',{className:'a-tcp-no-task'},'—'),
         actions(writable && button(flags.bbr ? '切换 CUBIC' : '启用 BBR',event=>void ctx.mutate(event.currentTarget,()=>action(agent.id,flags.bbr ? 'disable-bbr' : 'enable-bbr')),{
           className:'a-tcp-toggle', disabled:!editable(agent) || !hasTCPParameter(metrics.parameters,'net.core.default_qdisc') || !hasTCPParameter(metrics.parameters,'net.ipv4.tcp_congestion_control')}),
           writable && button('参数调优',()=>editor(agent.id),{disabled:!editable(agent) || !rulesReady,'data-tcp-edit':agent.id}), menu)
@@ -380,28 +396,24 @@ export async function tcpPage(ctx) {
     });
     resultTable.updateRows(rows);
   }
-  const agentRead = readRegion(ctx, '节点状态', async signal => { try { return await ctx.api('/agents', { signal }); } catch (error) { if (ctx.current()) reportRefresh(agentsReady ? '刷新失败 · 保留上次数据' : '节点读取失败', true); throw error; } }, value => { agents = value; agentsReady = true; normalizeSelection(); draw(); syncDialogs(); reportRefresh('正在实时更新'); }, { view: resultTable, clear() { agents = []; agentsReady = true; drafts.clear(); draw(); syncDialogs(); } });
-  const rulesRead = readRegion(ctx, 'TCP 参数选项', signal => ctx.api('/system-tcp/parameters', { signal }), value => { rules = value; rulesReady = true; draw(); }, { clear() { rulesReady = false; draw(); } });
-  const taskRead = readRegion(ctx, 'TCP 任务状态', signal => ctx.can('tasks.read') ? ctx.api('/system-tcp/tasks', { signal }) : [], value => { tasks = value; tasksReady = true; setTasks(tasks); draw(); syncDialogs(); }, { clear() { tasksReady = false; latest.clear(); draw(); syncDialogs(); } });
-  const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => { order = value; draw(); });
-  async function refreshView() {
-    await Promise.all([agentRead.load(), taskRead.load(), !rulesReady && rulesRead.load(), orderRead.load()]);
-    if (!ctx.current()) return;
-    const failed = [agentRead,taskRead,rulesRead,orderRead].some(read => !read.element.hidden && read.element.querySelector('[role=alert]'));
-    if (failed) reportRefresh(agentRead.ready ? '刷新失败 · 保留上次数据' : '状态读取失败',true);
+  const agentRead = readRegion(ctx, '节点状态', signal => ctx.api('/agents', {signal}), value => {
+    agents = value; agentsReady = true; normalizeSelection(); draw(); syncDialogs();
+  }, {view:resultTable, showInitial:false, clear() { agents = []; agentsReady = true; drafts.clear(); draw(); syncDialogs(); }});
+  const rulesRead = readRegion(ctx, 'TCP 参数选项', signal => ctx.api('/system-tcp/parameters', { signal }), value => { rules = value; rulesReady = true; draw(); }, {showInitial:false, clear() { rulesReady = false; draw(); }});
+  const taskRead = readRegion(ctx, 'TCP 任务状态', signal => ctx.can('tasks.read') ? ctx.api('/system-tcp/tasks', { signal }) : [], value => { tasks = value; tasksReady = true; setTasks(tasks); draw(); syncDialogs(); }, {showInitial:false, clear() { tasksReady = false; latest.clear(); draw(); syncDialogs(); }});
+  const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => { order = value; draw(); }, {showInitial:false});
+  function refreshView() {
+    if (actionRefresh) return actionRefresh.catch(() => {});
+    viewRefresh ||= Promise.all([agentRead.load(), taskRead.load(), !rulesReady && rulesRead.load(), orderRead.load()])
+      .finally(() => { viewRefresh = null; });
+    return viewRefresh;
   }
   results.className = 'a-tcp-list';
-  refreshStatus.className = 'a-tcp-live';
   const toolbar = node('div', {className:'a-summary-toolbar'}, stats.element, filters);
-  const compactHeader = window.matchMedia('(max-width: 768px)');
-  function placeRefreshStatus() {
-    if (compactHeader.matches) toolbar.append(refreshStatus);
-    ctx.pageActions(...(compactHeader.matches ? [] : [refreshStatus]), ...(batch ? [batch] : []));
-  }
-  placeRefreshStatus();
-  compactHeader.addEventListener('change', placeRefreshStatus, { signal: ctx.signal });
-  ctx.onRefresh(refreshView);
+  if (batch) ctx.pageActions(batch);
+  ctx.onRefresh(() => { captureTaskTimes([]); return refreshView(); });
   poll(ctx, refreshView, 5000);
   void refreshView();
-  return stack(toolbar, agentRead.element, taskRead.element, rulesRead.element, orderRead.element, pageSize.status, node('div',{className:'a-tcp-table'},results,pages));
+  const feedback = node('div', {className:'a-refresh-feedback'}, agentRead.element, taskRead.element, rulesRead.element, orderRead.element);
+  return stack(toolbar, feedback, pageSize.status, node('div',{className:'a-tcp-table'},results,pages));
 }

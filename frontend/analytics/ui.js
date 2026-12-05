@@ -186,7 +186,7 @@ export function autoFilter(ctx, fields, load, resetValues = {}) {
 }
 export const notice = (message, tone = "error") => node("p", { className: `a-notice ${tone}`, role: tone === "error" ? "alert" : "status" }, message);
 
-export function table(columns, rows, { emptyText, paginate = 12, label = "记录", rowKey, afterRow, motion = true, columnWidths, loading = false, portList = false } = {}) {
+export function table(columns, rows, { emptyText, paginate = 12, label = "记录", rowKey, afterRow, motion = true, columnWidths, loading = false, portList = false, inlineActions = false } = {}) {
   const groupRole = portList ? "rowgroup" : undefined;
   const body = node("tbody", {role:groupRole});
   const scroll = node("div", { className: "a-table-scroll", tabindex: "0", role: "region", "aria-label": label },
@@ -211,7 +211,7 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
         const td = cell instanceof HTMLTableCellElement ? cell : node("td", {}, cell ?? "—");
         td.dataset.column = columns[column];
         const controls = td.firstElementChild;
-        if (columns[column] === "操作" && controls?.matches(".a-actions") && controls.children.length > 2 &&
+        if (!inlineActions && columns[column] === "操作" && controls?.matches(".a-actions") && controls.children.length > 2 &&
             document.body.dataset.page !== "node-settings" && [...controls.children].every(el => el.matches("button,a")) &&
             !controls.querySelector(".a-row-more")) {
           controls.replaceChildren(actionMenu(label+"操作", [...controls.children]));
@@ -225,8 +225,8 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
     patch(body, node("tbody", {role:groupRole}, rendered));
     const summary = `共 ${rows.length} 条 · 第 ${page} / ${last} 页`;
     if (count.textContent !== summary) count.textContent = summary;
-    previous.disabled = page === 1;
-    next.disabled = page === last;
+    previous.toggleAttribute('disabled', page === 1);
+    next.toggleAttribute('disabled', page === last);
     if (animate) currentTheme("analytics")?.motion?.list(body);
   }
   show(1);
@@ -238,9 +238,16 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
   const result = node("div", {className:portList ? "a-port-list" : undefined}, noRows, scroll, pagination);
   if (loading) result.dataset.readingTable = '';
   result.setReadError = () => { noRows.textContent = '尚未读取到数据'; noRows.hidden = rows.length > 0; scroll.hidden = false; };
-  result.tableState = { signature: JSON.stringify([columns, paginate, label, columnWidths, emptyText, portList]), rows, rowKey, afterRow };
-  result.setLoading = value => { loading = value; if (value) result.dataset.readingTable = ''; else delete result.dataset.readingTable; noRows.textContent = loading ? '正在读取…' : emptyText || '暂无记录'; noRows.hidden = rows.length > 0; scroll.hidden = !rows.length && !loading; };
-  result.updateRows = value => { rows = value; result.tableState.rows = value; if (!paginate) size = Math.max(1, rows.length); last = Math.max(1, Math.ceil(rows.length / size)); show(page, false); pagination.hidden = last <= 1; result.setLoading(false); };
+  result.tableState = { signature: JSON.stringify([columns, paginate, label, columnWidths, emptyText, portList, inlineActions]), rows, rowKey, afterRow };
+  result.setLoading = value => {
+    loading = value;
+    result.toggleAttribute('data-reading-table', loading);
+    const text = loading ? '正在读取…' : emptyText || '暂无记录';
+    if (noRows.textContent !== text) noRows.textContent = text;
+    noRows.toggleAttribute('hidden', rows.length > 0);
+    scroll.toggleAttribute('hidden', !rows.length && !loading);
+  };
+  result.updateRows = value => { rows = value; result.tableState.rows = value; if (!paginate) size = Math.max(1, rows.length); last = Math.max(1, Math.ceil(rows.length / size)); show(page, false); pagination.toggleAttribute('hidden', last <= 1); result.setLoading(false); };
   result.reconcileTable = fresh => {
     if (result.tableState.signature !== fresh.tableState?.signature) return false;
     rowKey = fresh.tableState.rowKey;

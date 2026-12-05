@@ -31,9 +31,9 @@ export async function checkAnalyticsObservability({ page, mode, evaluate, wait, 
   await call('Page.bringToFront', {}, page);
   await wait(page, '!document.hidden');
   // Earlier workflows can persist a paused log view for this account.
-  await wait(page, "['正在实时更新','自动更新已暂停'].includes(document.querySelector('[data-log-refresh-label]')?.textContent)");
+  await wait(page, "document.querySelector('[data-log-window=ready]')");
   await evaluate(page, "document.querySelector('.a-log-live[role=switch][aria-checked=false]')?.click()");
-  await wait(page, "document.querySelector('[data-log-refresh-label]:not([aria-busy])')?.textContent==='正在实时更新'");
+  await wait(page, "document.querySelector('.a-log-live[aria-checked=true]') && document.querySelector('[data-log-window=ready]')");
   await evaluate(page, 'new Promise(resolve=>requestAnimationFrame(()=>resolve(true)))');
   await evaluate(page, `window.__obsFetch=window.fetch;window.__obsRequests=0;window.__obsPending=0;window.fetch=async (...args)=>{const tracked=['core-log','client-connections','preferences/node-order'].some(part=>String(args[0]).includes(part));if(tracked){window.__obsRequests++;window.__obsPending++;}try{return await window.__obsFetch(...args);}finally{if(tracked)window.__obsPending--;}}`);
   assert.ok(await evaluate(page, "['agent_id','instance_id','engine','level','q','limit'].every(name=>document.querySelector('.a-main [name='+name+']'))"));
@@ -43,7 +43,7 @@ export async function checkAnalyticsObservability({ page, mode, evaluate, wait, 
     window.__logView=document.querySelector('.a-main [aria-label="内核日志"]');
     [...document.querySelectorAll('.a-top button')].find(button=>button.textContent==='刷新' && !button.hidden).click();
   })()`);
-  await wait(page, "window.__obsRequests>0 && window.__obsPending===0 && document.querySelector('.a-main').textContent.includes('正在实时更新')");
+  await wait(page, "window.__obsRequests>0 && window.__obsPending===0 && document.querySelector('[data-log-window=ready]')");
   assert.ok(await evaluate(page, "window.__logInput===document.querySelector('.a-main [name=q]') && document.activeElement===window.__logInput && window.__logInput.selectionStart===2 && window.__logInput.selectionEnd===7 && window.__logForm===window.__logInput.form && window.__logView===document.querySelector('.a-main [aria-label=内核日志]')"), "log refresh retains query focus, text selection, form and scroll region");
   await evaluate(page, "document.querySelector('.a-log-live[role=switch][aria-checked=true]').click()");
   assert.ok(await evaluate(page, "!!document.querySelector('.a-log-live[role=switch][aria-checked=false]')"));

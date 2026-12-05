@@ -27,9 +27,9 @@ func TestSPAConsoleSurfaceMatchesInitialRelease(t *testing.T) {
 		},
 		"analytics/config-studio.js": {
 			`field('协议','protocol'`, `保存并部署`, `await taskDetail(ctx,result.task.id)`,
-			`section('入站配置'`, `section('出站配置'`, `通用配置项`,
+			`section('入站配置'`, `section('出站配置'`, `通用配置项`, `button('复制连接'`, `inlineActions:true`,
 		},
-		"analytics/live-config.js": {`保存历史`, `/revisions?limit=100`, `恢复此档案`, `配置源码`},
+		"analytics/live-config.js": {`保存历史`, `/revisions?limit=100`, `恢复此档案`, `button('可视化'`, `button('源码'`, `ctx.pageHeadingExtras(tabs)`},
 		"analytics/operations.js":  {`export async function tasksPage`, `export function taskDetail`, `taskRetryState(task)`, `output.firstChild`},
 		"analytics/api-management.js": {
 			`label: "API 密钥"`, `button("创建密钥"`, `ctx.pageHeadingExtras(navigation.element)`, `workspace.prepend(navigation.element)`,

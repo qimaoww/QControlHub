@@ -27,19 +27,20 @@ export async function testLogSourceStates() {
     document.body.replaceChildren(Object.assign(document.createElement('div'), { id: 'log-source-state-test' }));
     history.replaceState(null, '', '#core-logs');
     startAnalytics({ app: document.querySelector('#log-source-state-test'), session });
-    await waitFor(() => document.querySelector('[data-log-filters]') && !main().querySelector('[aria-busy=true]'), 'native source state page did not load');
+    await waitFor(() => main()?.querySelector('[data-log-window=ready]') && document.querySelector('[data-log-source-status][data-tone]'), 'native source state page did not load');
     main().querySelector('.a-log-live[aria-checked=true]')?.click();
   };
   const refresh = async () => {
-    button('刷新', document.querySelector('.a-top')).click();
-    await waitFor(() => !document.querySelector('[data-log-refresh-label][aria-busy=true]'), 'source state refresh did not settle');
+    const control = button('刷新', document.querySelector('.a-top'));
+    control.click();
+    await waitFor(() => !control.disabled && main().querySelector('[data-log-window=ready]'), 'source state refresh did not settle');
   };
   const open = () => { document.querySelector('[data-log-source-status]').click(); assert.ok(dialog(), 'collection state dialog missing'); };
   const close = () => dialog().close();
   const filter = async (name, value) => {
     const input = document.querySelector(`[data-log-filters] [name=${name}]`);
     input.value = value; input.dispatchEvent(new Event('change', { bubbles: true }));
-    await waitFor(() => !document.querySelector('[data-log-refresh-label][aria-busy=true]'), 'scope change did not settle');
+    await waitFor(() => main().querySelector('[data-log-window=ready]'), 'scope change did not settle');
   };
   try {
     const privateToken = 'fixture-secret';

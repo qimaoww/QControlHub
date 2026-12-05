@@ -70,7 +70,7 @@ export async function testLargeLogRuntime({ testAPI }) {
   await waitFor(() => document.querySelector(".a-main")?.textContent.includes("800 条日志"), "node preview did not render before full window");
   const previewTime = performance.now() - previewAt;
   assert.match(document.querySelector("[data-log-entry] pre").textContent, /bravo/);
-  assert.match(document.querySelector("[data-log-refresh-label]").textContent, /正在补齐/);
+  assert.ok(document.querySelector("[data-log-window=partial]"));
   full.resolve();
   await waitFor(() => document.querySelector(".a-main")?.textContent.includes("8000 条日志"), "node's requested window was truncated");
   selectNode("");
@@ -81,10 +81,11 @@ export async function testLargeLogRuntime({ testAPI }) {
   selectNode("bravo");
   assert.equal(document.querySelectorAll("[data-log-entry]").length, 0, "scope changes hide cached rows until grants are revalidated");
   await waitFor(() => document.querySelector("[data-log-entry] pre")?.textContent.includes("bravo"), "authorized cached node did not render before the pending log refresh");
-  assert.match(document.querySelector("[data-log-refresh-label]").textContent, /已显示缓存/);
+  assert.ok(document.querySelector("[data-log-window=ready]"));
   const cachedTime = performance.now() - cachedAt;
+  const beforeRevalidation = testAPI.logResponses.length;
   refreshGate.resolve();
-  await waitFor(() => document.querySelector("[data-log-refresh-label]")?.textContent === "自动更新已暂停", "cache revalidation did not settle");
+  await waitFor(() => testAPI.logResponses.length > beforeRevalidation && document.querySelector("[data-log-window=ready]"), "cache revalidation did not settle");
   await waitFor(() => testAPI.uiPreferences?.values.logs?.agent_id === 'bravo' && testAPI.uiPreferences.values.logs.limit === '2000', 'account preference save missing');
   const storedPreference = testAPI.uiPreferences.values.logs;
   assert.equal(storedPreference.agent_id, "bravo", "the selected node must be remembered");
@@ -159,11 +160,11 @@ async function testStableLogRuntime({ testAPI }) {
     assert.equal(search.selectionEnd, 8);
 
     testAPI.logFailure = 503;
-    await waitFor(() => document.querySelector('[data-log-refresh-label]')?.textContent.includes("刷新失败"), "failed refresh must retain the stream and show feedback");
+    await waitFor(() => document.querySelector('[data-log-error]')?.textContent.includes("刷新失败"), "failed refresh must retain the stream and show feedback");
     assert.equal(document.querySelectorAll("[data-log-entry]").length, 4);
     await waitFor(() => delays.some(delay => delay >= 20_000), "failures must back off");
     testAPI.logFailure = 0;
-    await waitFor(() => document.querySelector('[data-log-refresh-label]')?.textContent === "正在实时更新", "polling must recover");
+    await waitFor(() => document.querySelector('[data-log-window=ready]') && !document.querySelector('[data-log-error]')?.textContent, "polling must recover");
 
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -226,6 +227,18 @@ async function testStableLogRuntime({ testAPI }) {
     selection.removeAllRanges();
     assert.ok(Math.abs(anchor.getBoundingClientRect().top - anchorTop) < 2, `new logs must preserve the visible reading anchor: before=${anchorTop} after=${anchor.getBoundingClientRect().top}`);
     assert.match(document.querySelector(".a-main").textContent, /第 2 \/ 40 页/);
+
+    logButton("上一页").click();
+    workspace.scrollTo({ top: 480, behavior: "instant" });
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const firstPageAnchor = [...workspace.querySelectorAll("[data-log-entry]")]
+      .find(row => row.getBoundingClientRect().bottom > workspace.getBoundingClientRect().top + 40);
+    const firstPageTop = firstPageAnchor.getBoundingClientRect().top;
+    const newest = workspace.querySelector("[data-log-entry]");
+    testAPI.logNewCount = 2;
+    await waitFor(() => workspace.querySelector("[data-log-entry]") !== newest, "the newest logs were not inserted on page one");
+    assert.ok(firstPageAnchor.isConnected && Math.abs(firstPageAnchor.getBoundingClientRect().top - firstPageTop) <= 1,
+      "new logs moved the visible first-page row");
     liveSwitch().click();
     location.hash = "#node-settings";
     await waitFor(() => !document.querySelector("[data-log-filters]"), "route leave did not stop logs");
@@ -258,7 +271,6 @@ export async function testLogPreferenceRestoreRuntime({ testAPI }) {
   assert.equal(document.querySelector('[data-log-filters] input[name="q"]').value, "pressure entry 1999", "the restored keyword must fill the search box");
   assert.equal(document.querySelector('[data-log-filters] select[name="limit"]').value, "2000", "the restored window must select its option");
   assert.equal(liveSwitch().getAttribute("aria-checked"), "false", "a paused live stream must stay paused");
-  assert.match(document.querySelector("[data-log-refresh-label]").textContent, /自动更新已暂停/, "a restored pause must remain reflected in the log status");
   assert.match(document.querySelector(".a-main").textContent, /1 条日志/);
   assert.match(document.querySelector("[data-log-entry] pre").textContent, /pressure entry 1999/);
   liveSwitch().click();

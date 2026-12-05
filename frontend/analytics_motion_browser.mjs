@@ -25,8 +25,9 @@ export async function checkAnalyticsMotion({ page, base, mode, call, evaluate, w
   try {
     for (let index=0; index<13; index++) seeded.push(await api(page,identity,"POST","/configs", {name:`动画列表验证 ${index}`,engine:"mihomo",content:"mixed-port: 7890\nmode: rule\n"},201));
     await evaluate(page, "[...document.querySelectorAll('.a-top button')].find(item=>item.textContent.includes('刷新')).click()");
-    await wait(page, "!document.querySelector('[aria-busy=true]') && !!document.querySelector('.a-pagination')");
-    await evaluate(page, "[...document.querySelectorAll('.a-pagination button')].find(item=>item.textContent==='下一页').click()");
+    const next = "[...document.querySelectorAll('.a-archive-table .a-pagination button:not(:disabled)')].find(item=>item.textContent==='下一页' && item.checkVisibility())";
+    await wait(page, `!document.querySelector('.a-top button[disabled]') && !!(${next})`);
+    await evaluate(page, `(${next}).click()`);
     await wait(page, "document.getAnimations().some(a=>a.id==='analytics-list')");
     assert.ok(await evaluate(page,"document.querySelector('.a-pagination').textContent.includes('第 2 / 2 页')"));
   } finally {

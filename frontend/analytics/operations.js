@@ -1,4 +1,4 @@
-import { resourceField } from './resource-picker.js';
+import { resourceField, selectMenuOpen } from './resource-picker.js';
 import { actionMenu } from './action-menu.js';
 import { binaryBytes } from "./node-telemetry.js";
 import { nodeName, nodeDialogContext } from './node-region.js';
@@ -9,7 +9,7 @@ import { readRegion, loadingTable, dialogContext, preparedDialog } from "./loadi
 import { quotaInvitations } from "./invitations.js";
 import { listen, patch, poll } from "./live-dom.js";
 import { currentTheme } from '../modules/theme-lifecycle.js';
-import { formatDate } from "./appearance.js";
+import { captureReadTimes, formatDate } from "./appearance.js";
 import { bindSourceEditorTools } from "./source-editor.js";
 import { readableConfigSource } from '../modules/code-format.js';
 import { editAgentSharing } from "./sharing.js";
@@ -408,12 +408,14 @@ function taskEngine(task) {
   return task.engine;
 }
 
-function taskContext(ctx, task, targetAgent) {
-  if (task.action === "network-diagnostic") return stack(muted(`节点网络测量 · ${date(task.created_at)}`),link("查看测量结果", `#network-tools?measurement=${pathID(task.id)}`));
-  if (task.action === "panel-failure") return stack(muted(`面板操作 · ${date(task.created_at)}`),muted("未进入 Agent 执行"));
+const taskTimeKey = task => JSON.stringify([task.id, task.status, task.created_at, task.started_at, task.finished_at]);
+
+function taskContext(ctx, task, targetAgent, created) {
+  if (task.action === "network-diagnostic") return stack(muted(`节点网络测量 · ${created}`),link("查看测量结果", `#network-tools?measurement=${pathID(task.id)}`));
+  if (task.action === "panel-failure") return stack(muted(`面板操作 · ${created}`),muted("未进入 Agent 执行"));
   const agent = taskAgent(ctx, task, targetAgent);
   const source = coreSourceLabel(task.engine, task.core_version, task.core_source);
-  return stack(actions(task.agent_id && nodeName(ctx, agent || {id:task.agent_id, name:task.agent_id}), muted(date(task.created_at)), muted(task.id)),
+  return stack(actions(task.agent_id && nodeName(ctx, agent || {id:task.agent_id, name:task.agent_id}), muted(created), muted(task.id)),
     muted(task.attempt ? `第 ${task.attempt} 次执行` : '尚未开始'),
     muted(`${task.engine || '来源未返回内核'} · ${task.shared_instance ? `共享实例 ${task.shared_traffic_id || '来源未返回实例标识'}` : '主实例'}`),
     !task.config_id && task.core_version && muted(`内核版本 ${task.core_version}${source ? ` · ${source}` : ''}`),
@@ -424,6 +426,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
   if (!ctx.can("tasks.read")) return;
   let task = {id:taskID,status:"loading",error:"",output:""};
   let diagnosticSignature = "";
+  const captureTaskTimes = captureReadTimes();
   if (!ctx.current()) return;
   const state = muted("正在读取任务…"), failure = notice(diagnosticError(task.error || ""));
   const output = code("");
@@ -495,7 +498,8 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
         if (!active()) return;
         requireMatch(state);
         if (diagnosticSignature && ['status', 'attempt', 'finished_at', 'error'].every(key => state[key] === task[key])) {
-          failure.textContent = errorSummary();
+          const error = errorSummary();
+          if (failure.textContent !== error) failure.textContent = error;
           return;
         }
       }
@@ -503,11 +507,15 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
       if (!active()) return;
       requireMatch(latest);
       task = latest;
-      retry.hidden = !ctx.can("tasks.execute") || !taskRetryState(task).canRetry;
-      engineLabel.textContent = taskEngine(task);
-      actionLabel.textContent = actionName(task.action);
-      timing.textContent = taskTiming(task);
-      patch(context, taskContext(ctx, task, targetAgent));
+      const timeKey = taskTimeKey(task);
+      if (!automatic) captureTaskTimes([]);
+      const observedAt = captureTaskTimes([timeKey]).get(timeKey);
+      const engine = taskEngine(task) || "", action = actionName(task.action) || "", duration = taskTiming(task, observedAt);
+      retry.toggleAttribute("hidden", !ctx.can("tasks.execute") || !taskRetryState(task).canRetry);
+      if (engineLabel.textContent !== engine) engineLabel.textContent = engine;
+      if (actionLabel.textContent !== action) actionLabel.textContent = action;
+      if (timing.textContent !== duration) timing.textContent = duration;
+      patch(context, taskContext(ctx, task, targetAgent, date(task.created_at, {now:observedAt})));
       paintDiagnosis();
       const next = status(task.status);
       if (state.textContent !== next.textContent) { state.textContent = next.textContent; state.className = next.className; }
@@ -587,7 +595,7 @@ export async function tasksPage(ctx) {
     const value = ctx.state.data.settings?.task_poll_interval_ms;
     return panelSettingOptions.task_poll_interval_ms.includes(value) ? value : panelDefaults.task_poll_interval_ms;
   };
-  let readSequence = 0, filtering = false, tasksLoaded = false;
+  let readSequence = 0, filtering = false;
   let agents = [], agentsLoadedAt = -Infinity, lastTasks = [], agentsPending, agentsVerified = false;
   const agentField = resourceField('节点', 'agent_id', filters.agent_id || '', { options: [['', '全部节点'], ...(filters.agent_id ? [[filters.agent_id, filters.agent_id]] : [])] });
   const agentPicker = agentField.querySelector('select');
@@ -595,14 +603,19 @@ export async function tasksPage(ctx) {
   function syncAgents() {
     let selected = agentPicker.value;
     const choices = ctx.can('agents.read') ? agents : [...new Set(lastTasks.map(task => task.agent_id))].map(id => ({ id, name: id }));
-    if (selected && agentsVerified && !choices.some(agent => agent.id === selected)) {
+    const unavailable = selected && agentsVerified && !choices.some(agent => agent.id === selected);
+    if (unavailable) {
       selected = ''; agentPicker.value = ''; preferenceFields.save({ agent_id: '' });
       queueMicrotask(() => { if (ctx.current()) filter.requestSubmit(); });
     }
     const options = [['', '全部节点'], ...choices.map(agent => [agent.id, agent.name, agent.region_code, agent.labels?.region_code, agent.status])];
     if (selected && !choices.some(agent => agent.id === selected)) options.push([selected, selected]);
     const signature = JSON.stringify(options);
-    if (signature === agentSignature || agentPicker.matches(':open') && ctx.can('agents.read') && agents.length) return;
+    if (signature === agentSignature) return;
+    if (!unavailable && selectMenuOpen(agentPicker)) {
+      const available = new Set(options.map(([id]) => id));
+      if ([...agentPicker.options].every(option => available.has(option.value))) return;
+    }
     agentPicker.replaceChildren(agentPicker.querySelector('button'), ...options.map(([value, label, , , status]) => node('option', { value, 'data-status':status }, value ? nodeName(ctx, choices.find(item => item.id === value) || {id:value, name:label}) : label)));
     agentPicker.value = selected;
     agentSignature = signature;
@@ -638,6 +651,7 @@ export async function tasksPage(ctx) {
   stats.update({}, filter.elements.status.value);
   filter.prepend(stats.element);
   let expanded = '';
+  const captureTaskTimes = captureReadTimes();
   const failureRow = row => {
     if (expanded !== row.taskID || row.task.status !== 'failed') return null;
     const receipt = redactDiagnostic(row.task.error || row.task.output || '来源未返回错误摘要');
@@ -648,11 +662,10 @@ export async function tasksPage(ctx) {
   const results = node("div");
   const taskTable = table(["任务", "节点", "执行对象", "状态", "创建时间", "操作"], [], {
     label: "任务", rowKey: row => row.taskID, afterRow:failureRow, paginate:12,
-    columnWidths:['14%','20%','12%','20%','16%','18%'],
+    columnWidths:['14%','20%','12%','20%','21%','13%'],
   });
   taskTable.classList.add('a-task-table');
   results.append(taskTable);
-  const refreshState = muted('正在实时更新'); refreshState.setAttribute('role', 'status');
   function editRetry(task) {
     const agent = taskAgent(ctx, task);
     return preparedDialog(agent ? nodeDialogContext(ctx,agent) : ctx, '编辑后重试', ['当前配置'], local => editRetryLoaded(local, task, ctx), { submit: '保存并重试' });
@@ -690,11 +703,20 @@ export async function tasksPage(ctx) {
     stats.update(Object.fromEntries(statusChoices.map(([key]) => [
       key, selected && selected !== key ? null : lastTasks.filter(task => !key || key === task.status).length])), selected);
     if (!lastTasks.some(task => task.id === expanded && task.status === 'failed')) expanded = '';
-    taskTable.updateRows(lastTasks.map(task => Object.assign(() => {
+    const timeKeys = lastTasks.map(taskTimeKey);
+    const captured = captureTaskTimes(timeKeys);
+    taskTable.updateRows(lastTasks.map((task, index) => Object.assign(() => {
       const retryState = taskRetryState(task);
       const canCancel = task.status === "pending" || (task.status === "running" && task.action === "network-diagnostic");
+      const observedAt = captured.get(timeKeys[index]);
+      const timing = taskTiming(task, observedAt), created = date(task.created_at, {now:observedAt});
+      const [absolute, relative] = created.split(' · ');
+      const creationTime = node('time', {className:'a-task-time a-record-line', datetime:task.created_at, title:created},
+        node('span', {}, absolute), relative && muted(' · ' + relative));
       return [
-        actionName(task.action), task.agent_id ? nodeName(ctx, agents.find(agent => agent.id === task.agent_id) || {id:task.agent_id, name:task.agent_id}, agents) : taskEngine(task) || "面板", taskEngine(task), node('div', {className:'a-task-status a-record-line', title:retryState.missingConfigVersion ? '缺少配置历史关联' : taskTiming(task)}, status(task.status), muted(taskTiming(task))), date(task.created_at),
+        actionName(task.action), task.agent_id ? nodeName(ctx, agents.find(agent => agent.id === task.agent_id) || {id:task.agent_id, name:task.agent_id}, agents) : taskEngine(task) || "面板", taskEngine(task),
+        node('div', {className:'a-task-status a-record-line', title:retryState.missingConfigVersion ? '缺少配置历史关联' : timing}, status(task.status), muted(timing)),
+        creationTime,
         node('div', { className: 'a-actions', 'data-task-id': task.id }, button("详情", () => void ctx.mutate(null, () => taskDetail(ctx, task.id))), actionMenu('任务操作', [
           task.status === 'failed' && button('失败回执', () => {
             expanded = expanded === task.id ? '' : task.id; draw(lastTasks);
@@ -716,7 +738,7 @@ export async function tasksPage(ctx) {
       ];
     }, { taskID: task.id, task })));
   }
-  async function refresh() {
+  async function refresh(signal) {
     if (filtering) return;
     const sequence = ++readSequence;
     try {
@@ -756,23 +778,24 @@ export async function tasksPage(ctx) {
       };
       void updateAgents().catch(() => {});
       void updateSettings().catch(() => {});
-      const tasks = await ctx.api(query('/tasks', ctx.state.data.taskFilters || filters));
+      const tasks = await ctx.api(query('/tasks', ctx.state.data.taskFilters || filters), {signal});
       if (!ctx.current() || sequence !== readSequence) return;
-      draw(tasks); tasksLoaded = true; refreshState.textContent = '正在实时更新';
+      draw(tasks);
     } catch (error) {
-      if (ctx.current() && sequence === readSequence) {
-        if (error.status === 403) { draw([]); refreshState.textContent = '任务访问权限已变化'; }
-        else refreshState.textContent = tasksLoaded ? '更新失败，保留上次数据' : '任务读取失败，请重试';
+      if (!ctx.current() || sequence !== readSequence) return;
+      if (error.status === 403) {
+        error.message = `任务访问权限已变化，请重新读取。\n${error.message}`;
       }
       throw error;
     }
   }
   taskTable.setLoading(true);
-  const initialRead = readRegion(ctx, '任务', refresh, () => {}, {view:taskTable});
+  const initialRead = readRegion(ctx, '任务', refresh, () => {}, {view:taskTable, showInitial:false, clear:() => draw([])});
+  initialRead.element.classList.add('a-refresh-feedback');
   void initialRead.load();
-  ctx.onRefresh(initialRead.load);
-  poll(ctx, refresh, pollDelay);
-  return stack(filter, initialRead.element, refreshState, section(null, results));
+  ctx.onRefresh(() => { captureTaskTimes([]); return initialRead.load(); });
+  poll(ctx, initialRead.load, pollDelay);
+  return stack(filter, initialRead.element, section(null, results));
 }
 
 export async function quotaPage(ctx) {

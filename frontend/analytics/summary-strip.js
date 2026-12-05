@@ -17,7 +17,8 @@ export function summaryStrip(choices, change) {
       for (const { id, control, value } of controls) {
         const text = String(values[id] ?? '—');
         if (value.textContent !== text) value.textContent = text;
-        if (change) control.setAttribute('aria-pressed', String(id === active));
+        const pressed = String(id === active);
+        if (change && control.getAttribute('aria-pressed') !== pressed) control.setAttribute('aria-pressed', pressed);
       }
     },
   };

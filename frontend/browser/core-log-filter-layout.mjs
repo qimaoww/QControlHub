@@ -5,7 +5,7 @@ import { assert, waitFor } from './assertions.mjs';
 // authorization, exact counts, local filtering and focus assertions remain.
 export async function testCoreLogFilterLayout({ testAPI }) {
   location.hash = '#core-logs';
-  await waitFor(() => document.querySelector('[data-log-filters]') && !document.querySelector('.a-main [aria-busy=true]'), '日志筛选未加载');
+  await waitFor(() => document.querySelector('[data-log-window=ready]'), '日志筛选未加载');
   const root = document.querySelector('.a-main');
   const form = root.querySelector('[data-log-filters]');
   const button = text => [...form.querySelectorAll('button')].find(item => item.textContent === text);
@@ -16,9 +16,11 @@ export async function testCoreLogFilterLayout({ testAPI }) {
   const select = form.elements.engine;
   const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
   const refresh = async () => {
-    const before = testAPI.calls.length;
-    [...document.querySelectorAll('.a-top button')].find(item => item.textContent === '刷新').click();
-    await waitFor(() => testAPI.calls.length > before && !root.querySelector('[aria-busy=true]'), '日志筛选刷新未完成');
+    const trigger = [...document.querySelectorAll('.a-top button')].find(item => item.textContent === '刷新');
+    await waitFor(() => !trigger.disabled, '上次日志刷新未完成');
+    const before = testAPI.logResponses.length;
+    trigger.click();
+    await waitFor(() => !trigger.disabled && testAPI.logResponses.length > before, '日志筛选刷新未完成');
   };
   const change = (control, value) => { control.value = value; control.dispatchEvent(new Event('change', { bubbles: true })); };
   const geometry = () => [...form.querySelectorAll(':scope > .a-field')].map(field => {
@@ -80,7 +82,7 @@ export async function testCoreLogFilterLayout({ testAPI }) {
     testAPI.logCounts = [1, 1, 1, 1];
     await refresh();
     change(form.elements.instance_id, 'shared-long');
-    await waitFor(() => !root.querySelector('[aria-busy=true]') && root.querySelector('[data-log-entry]')?.textContent.includes(longUser), '共享实例日志没有显示真实使用用户');
+    await waitFor(() => root.querySelector('[data-log-window=ready] [data-log-entry]')?.textContent.includes(longUser), '共享实例日志没有显示真实使用用户');
     assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, '长节点或用户名撑破日志页面');
     for (const heading of root.querySelectorAll('[data-log-entry] p')) assert.ok(heading.scrollWidth <= heading.clientWidth + 1, '长日志来源标签溢出');
     root.querySelector('[data-source-status]').click();

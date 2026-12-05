@@ -3,6 +3,10 @@ import { anchoredPopover } from './action-menu.js';
 
 let sequence = 0;
 
+export function selectMenuOpen(select) {
+  return select.matches(':open') || Boolean(select.nextElementSibling?.matches('.a-resource-trigger[aria-expanded=true]'));
+}
+
 function resourceName(option) {
   if (option?.closest('select')?.dataset.resourceKind) return '';
   return option?.querySelector('.a-probe-name strong')?.textContent.trim() || '';

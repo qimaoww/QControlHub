@@ -85,7 +85,7 @@ export async function testSourceReceipts() {
   for(const shared of [false,true]) for(const outcome of ['recovered','delayed','superseded','rejected','readback']) {
     const test=await createConfigFixture('xray',{shared});test.confirm=true;test.taskStatus='succeeded';
     try {
-      test.clickButton('配置源码');
+      test.clickButton('源码');
       test.clickButton('编辑源码');
       const form=document.querySelector('dialog[open] form:has([name=content])'),input=form.elements.content;
       input.value+='\n ';input.dispatchEvent(new Event('input',{bubbles:true}));const draft=input.value;

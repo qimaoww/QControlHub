@@ -1,4 +1,4 @@
-import { resourceField } from './resource-picker.js';
+import { resourceField, selectMenuOpen } from './resource-picker.js';
 import { segmentedField } from './preset-picker.js';
 import { allEngines as engineIDs } from "../modules/runtime-defaults.js";
 import { submitConfigImport } from "../modules/config-import.js";
@@ -16,7 +16,8 @@ import { nodeName, nodeDialogContext } from "./node-region.js";
 import { formatConfigContent } from "../modules/code-format.js";
 import { bindJSONEditor, sourcePreview } from './json-editor.js';
 import { formatSharedPorts } from "../modules/user-model.js";
-import { filterbar, node, button, actions, stack, section, table, badge, field, pathID, list, muted, notice, formData, empty, code, link } from "./ui.js";
+import { node, button, actions, stack, section, table, badge, statusBadge, field, pathID, list, muted, notice, formData, empty, code, link } from "./ui.js";
+import { patch } from './live-dom.js';
 import { compactDate, savedAt } from './appearance.js';
 import { date, status, taskDetail } from "./operations.js";
 
@@ -57,10 +58,21 @@ export async function liveConfigPage(ctx) {
   const requested = selection.agentId || location.hash.match(/^#preset-node-(.+)$/)?.[1] || "";
   const selectedEngine = selection.engine || "";
   const targetField = resourceField('节点', 'agent', '', { options: [['', '正在读取节点…']], disabled: true });
-  const engineField = field('内核', 'engine', '', { options: [['', '正在读取内核…']], disabled: true });
-  const modeField = field('配置来源', 'source', '', { options: [['', '正在读取配置来源…']], disabled: true });
-  const sourceField = field('系统服务', 'source_id', '', { options: [['', '请选择服务']], disabled: true });
-  sourceField.hidden = true;
+  const engineField = field('内核', 'engine', '', { options: [['', '正在读取内核…']], disabled: true, 'aria-label': '内核' });
+  const modeField = field('配置来源', 'source', '', { options: [['', '正在读取配置来源…']], disabled: true, 'aria-label': '配置来源' });
+  const sourceField = field('系统服务', 'source_id', '', { options: [['', '请选择服务']], disabled: true, 'aria-label': '系统服务' });
+  for (const item of [targetField, engineField, modeField, sourceField]) item.querySelector('label').remove();
+  const targetInput = targetField.querySelector('select');
+  const targetTrigger = targetField.querySelector('.a-resource-trigger');
+  targetTrigger.removeAttribute('aria-labelledby');
+  targetTrigger.setAttribute('aria-label', '节点');
+  targetInput.setAttribute('aria-describedby', targetField.querySelector('.a-resource-current').id);
+  const nodeState = status('unknown');
+  const serviceState = statusBadge('内核状态未知');
+  const targetGroup = actions(targetField, nodeState);
+  targetGroup.classList.add('a-live-node');
+  const engineGroup = actions(engineField, serviceState);
+  engineGroup.classList.add('a-live-engine');
   let selectedAgentID = '', selectedEngineID = '', selectedMode = '', selectedSourceID = '';
   const select = node('form', { className: 'a-target-form', onsubmit(event) {
     event.preventDefault();
@@ -69,22 +81,21 @@ export async function liveConfigPage(ctx) {
     else if (values.engine !== selectedEngineID) { delete values.source; delete values.source_id; }
     else if (values.source !== 'import') delete values.source_id;
     location.hash = `#live-config?${new URLSearchParams(values)}`;
-    targetField.querySelector('select').value = selectedAgentID;
+    targetInput.value = selectedAgentID;
     engineField.querySelector('select').value = selectedEngineID;
     modeField.querySelector('select').value = selectedMode;
     sourceField.querySelector('select').value = selectedSourceID;
-  } }, targetField, engineField, modeField);
+  } }, targetGroup, engineGroup, modeField);
   select.addEventListener('change', () => select.requestSubmit());
-  const nodeLabel = node('div', {className:'a-live-node-label'}, targetField.querySelector('label'));
-  targetField.prepend(nodeLabel);
-  const nodeStatus = node('span');
-  nodeLabel.append(nodeStatus);
   const sharedScope = actions();
-  const studioHost = stack(section('入站配置', loadingTable(['端口', '监听', '协议', '状态', '操作'], '入站配置')),
-    section('出站配置', loadingTable(['名称', '类型', '目标状态', '操作'], '出站配置')));
+  const inboundColumns = ['端口', '入站标签', '监听', '协议', '状态', '操作'];
+  const outboundColumns = ['名称', '类型', '绑定入站', '目标状态', '操作'];
+  const pendingInbounds = section('入站配置', loadingTable(inboundColumns, '入站配置'));
+  pendingInbounds.classList.add('a-inbound-inventory');
+  const studioHost = stack(pendingInbounds, section('出站配置', loadingTable(outboundColumns, '出站配置')));
   const sourceBody = node('div', { className: 'a-card-body' }, loadingForm(['名称', '说明', '配置正文']));
   let renderSource;
-  const historySlot=actions(), savedSlot=node('div',{className:'a-muted'});
+  const historySlot=actions(), savedSlot=node('div',{className:'a-live-saved'});
   const sourceActions=actions();
   const sourceSection=section('配置源码',sourceBody,sourceActions);
   let paneTouched = false;
@@ -93,11 +104,27 @@ export async function liveConfigPage(ctx) {
     ctx.preferences?.patch('live-config', {view});
     showPane(view);
   }
-  const objectTab=button('配置对象',()=>choosePane('objects')), sourceTab=button('配置源码',()=>choosePane('source'));
-  const tabs=node('div',{className:'a-view-control','aria-label':'配置视图'},objectTab,sourceTab);
+  const objectTab=button('可视化',()=>choosePane('objects')), sourceTab=button('源码',()=>choosePane('source'));
+  const tabs=node('div',{className:'a-view-control a-live-view', role:'group', 'aria-label':'配置视图'},objectTab,sourceTab);
+  const mobileView=node('div',{className:'a-live-mobile-view'});
   const scopeBar=node('div',{className:'a-live-target'},select,sharedScope);
-  const page=stack(scopeBar,node('div',{className:'a-live-tabs'},tabs,savedSlot,historySlot),studioHost,sourceSection);
+  const page=stack(scopeBar,mobileView,studioHost,sourceSection);
   page.classList.add('a-live-page');
+  ctx.pageActions(savedSlot, historySlot);
+  const compact = window.matchMedia('(max-width: 768px)');
+  function placeTabs() {
+    const focused = tabs.contains(document.activeElement) && document.activeElement;
+    if (compact.matches) {
+      ctx.pageHeadingExtras();
+      mobileView.append(tabs, serviceState);
+    } else {
+      ctx.pageHeadingExtras(tabs);
+      engineGroup.append(serviceState);
+    }
+    focused?.focus?.({preventScroll:true});
+  }
+  placeTabs();
+  compact.addEventListener('change', placeTabs, {signal:ctx.signal});
   function showPane(view) {
     studioHost.hidden = view !== 'objects';
     sourceSection.hidden = view !== 'source';
@@ -114,7 +141,7 @@ export async function liveConfigPage(ctx) {
   let agents = [];
   const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => {
     agents = orderNodesBySavedOrder(agents, value.ids);
-    if (!targetField.querySelector('select').matches(':open')) {
+    if (!selectMenuOpen(targetInput)) {
       setOptions(targetField, agents.filter(agent => agent.capabilities?.length).map(agentOption), selectedAgentID);
     }
   }, {showInitial:false});
@@ -157,7 +184,7 @@ export async function liveConfigPage(ctx) {
   selectedAgentID = target.id; selectedEngineID = engine;
   setOptions(targetField, available.map(agentOption), target.id);
   void orderRead.load();
-  targetField.querySelector('select').title = target.name;
+  targetInput.title = target.name;
   setOptions(engineField, engines.map(id => [id, id]), engine);engineChoices.rebuild();
   workspace ||= await ctx.api(`${base}/workspace`);
   if (!ctx.current()) return page;
@@ -182,9 +209,7 @@ export async function liveConfigPage(ctx) {
   const sources = canReadHost ? runtime.existing_sources || [] : [];
   const selectedSource = sources.find(source => source.id === params.get('source_id')) || (sources.length === 1 ? sources[0] : null);
   selectedSourceID = selectedSource?.id || '';
-  sourceField.hidden = !importSource || !sources.length;
-  if (sourceField.hidden) sourceField.remove();
-  else select.append(sourceField);
+  if (importSource && sources.length) select.append(sourceField);
   const serviceStates = { active: '运行中', inactive: '已停止', unknown: '未知', failed: '失败' };
   setOptions(sourceField, [['', '请选择服务'], ...sources.map(source => [source.id, `${source.service} · ${serviceStates[source.status] || '未知'}`])], selectedSourceID, !importSource);
 
@@ -192,7 +217,7 @@ export async function liveConfigPage(ctx) {
     sourceMode: mode, managedReadSupported: agent.features?.includes("managed-config-read-v1"),
     existingAvailable: Boolean(runtime.existing_config_available),
   });
-  nodeStatus.replaceChildren(status(agent.status));
+  patch(nodeState, status(agent.status));
   sharedScope.replaceChildren();
   if (agent.shared_allocation) {
     sharedScope.append(muted(`本人端口 · ${formatSharedPorts(agent.shared_allocation.ports) || "未分配"}`));
@@ -485,13 +510,15 @@ export async function liveConfigPage(ctx) {
   const sourceTools = actions();
   const inbounds = configStudio(ctx, {
     onAgent(fresh) {
+      patch(nodeState, status(fresh.status));
       canDeploy = !configDeployBlockReason(fresh, engine, ctx.can);
-      deployNotice.textContent = configDeployBlockReason(fresh,engine,ctx.can);
-      deployNotice.hidden = !deployNotice.textContent || importSource;
+      const reason = configDeployBlockReason(fresh,engine,ctx.can);
+      if (deployNotice.textContent !== reason) deployNotice.textContent = reason;
+      deployNotice.toggleAttribute('hidden', !reason || importSource);
       const submit = form.querySelector("button[type=submit]");
-      if (submit && !sourceBlocked && form.getAttribute("aria-busy") !== "true") submit.disabled = !importSource && !canDeploy;
+      if (submit && !sourceBlocked && form.getAttribute("aria-busy") !== "true") submit.toggleAttribute('disabled', !importSource && !canDeploy);
     },
-    sourceTools, readOnly: importSource,
+    sourceTools, serviceState, inboundColumns, outboundColumns, readOnly: importSource,
     agent, engine, base, workspace, getDraft: () => JSON.stringify([form.elements.name.value,form.elements.description.value,form.elements.content.value]),
     dirty,
     accept(config, sourceContent) {

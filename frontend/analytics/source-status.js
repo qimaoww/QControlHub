@@ -14,6 +14,10 @@ export function sourceStatus(ctx) {
   const trigger = button("来源采集状态", open, { "aria-haspopup": "dialog", "data-source-status": "", "data-log-source-status": "" });
   const content = stack(node("div", {className:"a-log-dialog-content"}, view.root), actions(policy, button("关闭", () => dialog.close(), {tone:"primary"})));
   let dialog, rows = [], placeholder = "正在读取来源状态…", signature;
+  function updateContext(context) {
+    if (scope.textContent !== context.scope) scope.textContent = context.scope;
+    if (policy.textContent !== context.policy) policy.textContent = context.policy;
+  }
   function render() {
     view.update(rows, row => [
       stack(nodeName(ctx, {id:row.agentID, name:row.agentName}), muted(row.engine + " · " + row.instance)),
@@ -31,11 +35,14 @@ export function sourceStatus(ctx) {
   return {
     trigger,
     pending(context) {
-      scope.textContent = context.scope; policy.textContent = context.policy;
+      updateContext(context);
     },
-    unavailable(context) {
-      scope.textContent = context.scope; policy.textContent = context.policy;
-      signature = undefined; rows = []; placeholder = "来源状态读取失败，请刷新重试";
+    unavailable(context, { retain = true } = {}) {
+      updateContext(context);
+      const revoked = !retain && rows.length > 0;
+      if (revoked) rows = [];
+      if (!revoked && trigger.textContent === "来源采集状态 · 读取失败") return;
+      signature = undefined; placeholder = "来源状态读取失败，请刷新重试";
       trigger.textContent = "来源采集状态 · 读取失败"; trigger.dataset.tone = "bad";
       if (dialog?.open) render();
     },
@@ -43,7 +50,7 @@ export function sourceStatus(ctx) {
       const next = JSON.stringify([items, scopeText, retention]);
       if (signature === next) return;
       signature = next; rows = items; placeholder = "当前范围没有获授权的采集来源";
-      scope.textContent = scopeText; policy.textContent = retention;
+      updateContext({scope:scopeText, policy:retention});
       const instances = new Map();
       for (const item of items) {
         const id = JSON.stringify([item.agentID, item.instanceID]);
@@ -52,9 +59,11 @@ export function sourceStatus(ctx) {
       }
       const states = [...instances.values()], attention = states.filter(severity => severity >= 2).length;
       const waiting = states.filter(severity => severity === 1).length;
-      trigger.dataset.tone = states.includes(3) ? "bad" : attention ? "warn" : waiting || !states.length ? "pending" : "ok";
+      const tone = states.includes(3) ? "bad" : attention ? "warn" : waiting || !states.length ? "pending" : "ok";
+      if (trigger.dataset.tone !== tone) trigger.dataset.tone = tone;
       const label = attention ? attention + " 实例需关注" : waiting ? waiting + " 实例待采集" : states.length ? states.length + " 实例正常" : "暂无实例";
-      trigger.textContent = "来源采集状态 · " + label;
+      const text = "来源采集状态 · " + label;
+      if (trigger.textContent !== text) trigger.textContent = text;
       if (dialog?.open) render();
     },
   };

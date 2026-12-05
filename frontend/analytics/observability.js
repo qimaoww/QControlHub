@@ -1,4 +1,4 @@
-import { resourceField } from './resource-picker.js';
+import { resourceField, selectMenuOpen } from './resource-picker.js';
 import { allEngines as engines } from "../modules/runtime-defaults.js";
 import { bindPreferenceFields } from "./preferences.js";
 import { sourceStatus } from "./source-status.js";
@@ -37,8 +37,9 @@ export async function logsPage(ctx) {
   let signature = data.analyticsLogAccessSignature || "", scope = "", queryFrame, cache = data.analyticsLogCache ||= createCoreLogCache();
   let nodeOrder = savedNodeOrder(), sourceUnavailable = false;
   let agentLabels = new Map(), sourcesKnown = false;
-  const status = muted("正在读取日志…"); status.setAttribute("data-log-refresh-label", "");
   const error = notice("");
+  error.classList.add("a-refresh-feedback");
+  error.dataset.logError = "";
   const collection = sourceStatus(ctx);
   const view = observationStream("内核日志", showDetails);
   const count = muted(""), pageLabel = muted("");
@@ -54,21 +55,15 @@ export async function logsPage(ctx) {
     controls.elements.level.dispatchEvent(new Event("change", { bubbles: true }));
   });
   let automaticTouched = false;
-  const live = button("", toggleAutomatic, { className: "a-log-live", "aria-label": "实时更新", role: "switch" });
-  function reportStatus(message) {
-    status.textContent = message;
-    status.hidden = message === '正在实时更新' || message === '自动更新已暂停';
-  }
+  const live = button("自动刷新", toggleAutomatic, { className: "a-log-live", role: "switch" });
   function reflectAutomatic() {
-    live.textContent = automatic ? "实时更新中" : "已暂停";
-    live.setAttribute("aria-checked", String(automatic));
-    status.dataset.automatic = String(automatic);
+    const checked = String(automatic);
+    if (live.getAttribute("aria-checked") !== checked) live.setAttribute("aria-checked", checked);
   }
   function toggleAutomatic() {
     automaticTouched = true; automatic = !automatic;
     ctx.preferences?.patch('logs', { automatic }); remember(); reflectAutomatic();
     if (automatic) void poller.trigger(); else poller.stop();
-    if (!status.hasAttribute("aria-busy") && !failures) reportStatus(automatic ? "正在实时更新" : "自动更新已暂停");
   }
   reflectAutomatic();
   const exportLogs = button('导出日志', () => {
@@ -99,6 +94,10 @@ export async function logsPage(ctx) {
   function options(name, values) {
     const select = controls.elements[name], value = filters[name] || "";
     const key = JSON.stringify(values);
+    if (select.dataset.options !== key && selectMenuOpen(select)) {
+      const allowed = new Set(values.map(([id]) => id));
+      if ([...select.options].every(option => allowed.has(option.value))) return;
+    }
     if (select.dataset.options !== key) {
       select.replaceChildren(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")), ...values.map(([id,text,state]) => node("option", { value:id, "data-status":state }, name === "agent_id" && id ? nodeName(ctx, {id,name:text}) : text)));
       select.dataset.options = key;
@@ -135,7 +134,7 @@ export async function logsPage(ctx) {
       const state = coreLogSourceState(source);
       const attention = ["failed", "offline", "unsupported", "not-installed", "status-unavailable"].includes(source.status);
       const reportedAt = state.lastAt || Date.parse(source.last_log_at || source.core_log_last_at) || 0;
-      const lastSeen = date(Math.max(reportedAt, lastObserved.get(sourceKey(source)) || 0));
+      const lastSeen = date(Math.max(reportedAt, lastObserved.get(sourceKey(source)) || 0)).split(" · ", 1)[0];
       return { agentID: source.agent_id, agentName: agentLabels.get(source.agent_id),
         instanceID: source.instance_id, instance: instanceLabel(source), engine: engineName(source.engine),
         state: ({ active: "采集正常", ready: "就绪，等待日志", waiting: "就绪，等待日志", failed: "读取失败" })[state.key] || state.title,
@@ -173,20 +172,22 @@ export async function logsPage(ctx) {
         node("pre", {className:"a-code a-log-full", tabindex:"0", "data-tone":tone}, message))),
       actions(copy, button("关闭", () => box.close(), {tone:"primary"}))
     ), { subject:actions(nodeName(ctx,agent), badge(levelName(record.level), tone)), surface:"a-log-detail-dialog" });
-    displayedLog = {id:record.id, box};
+    displayedLog = {record, box};
     box.addEventListener("close", () => { if (displayedLog?.box === box) displayedLog = null; }, {once:true});
   }
-  function draw() {
+  function draw(preserveScroll = false) {
+    if (view.root.dataset.logWindow !== readState) view.root.dataset.logWindow = readState;
     const counts = coreLogFilterCounts(entries, engines);
     const hasWindow = entries.length > 0 || readState === "ready";
     summary.update(hasWindow ? { "": counts.total, ...counts.level } : {}, filters.level || "");
-    for (const option of controls.elements.engine.options) {
-      const label = option.value ? `${engineName(option.value)} · ${counts.engine[option.value] || 0}` : `全部内核 · ${counts.total}`;
-      if (option.textContent !== label) option.textContent = label;
+    if (!selectMenuOpen(controls.elements.engine)) {
+      for (const option of controls.elements.engine.options) {
+        const label = option.value ? `${engineName(option.value)} · ${counts.engine[option.value] || 0}` : `全部内核 · ${counts.total}`;
+        if (option.textContent !== label) option.textContent = label;
+      }
     }
     const visible = filterCoreLogEntries(entries, filters);
-    exportLogs.disabled = !visible.length;
-    if (displayedLog?.box.open && !visible.some(record => record.id === displayedLog.id)) displayedLog.box.close();
+    exportLogs.toggleAttribute("disabled", !visible.length);
     if (page && anchor) { const position = visible.findIndex(record => record.id === anchor); if (position >= 0) page = Math.floor(position / pageSize); }
     page = Math.max(0, Math.min(page, Math.ceil(visible.length / pageSize) - 1));
     let start = page * pageSize;
@@ -203,7 +204,7 @@ export async function logsPage(ctx) {
       const [absolute] = timestamp.split(" · ");
       const time = absolute.startsWith(today + " ") ? absolute.slice(today.length + 1) : absolute;
       return [
-        node("time", { datetime:record.logged_at, title:timestamp }, time),
+        node("time", { datetime:record.logged_at, title:absolute }, time),
         badge(levelName(record.level), tone), nodeName(ctx,agent), node('span', {className:'a-record-line',title:`${engine} · ${instance}`}, node("strong", {}, engine), muted(instance)),
         node("pre", {className:"a-log-message", tabindex:"0", "aria-label":`${agent.name} · ${engine} · 日志正文`}, message),
       ];
@@ -211,11 +212,14 @@ export async function logsPage(ctx) {
       entries.length ? "没有匹配日志" : sourceUnavailable ? "暂无日志" : !relevant.length ? "没有获授权的日志实例" : collectionState.emptyTitle || "暂无匹配日志", record => record.id, record => [
       record.message, record.logged_at, record.level, record.engine, record.instance_id, agentLabels.get(record.agent_id),
       sources.find(source => source.agent_id === record.agent_id && source.engine === record.engine && source.instance_id === record.instance_id)?.username,
-      data.settings?.time_display, date(record.logged_at),
-    ].join('\0'));
-    pageLabel.textContent = `第 ${page + 1} / ${Math.max(1, Math.ceil(visible.length / pageSize))} 页 · 每页 ${pageSize} 条`;
-    count.textContent = hasWindow ? `${visible.length} 条日志${visible.length !== entries.length ? ` · 已加载 ${entries.length} 条` : ""} · 信息 ${counts.level.info} · 警告 ${counts.level.warning} · 错误 ${counts.level.error}` : "—";
-    previous.disabled = page === 0; next.disabled = start + pageSize >= visible.length;
+      today, date(record.logged_at).split(" · ", 1)[0],
+    ].join('\0'), preserveScroll);
+    const pagination = `第 ${page + 1} / ${Math.max(1, Math.ceil(visible.length / pageSize))} 页 · 每页 ${pageSize} 条`;
+    const details = hasWindow ? `${visible.length} 条日志${visible.length !== entries.length ? ` · 已加载 ${entries.length} 条` : ""} · 信息 ${counts.level.info} · 警告 ${counts.level.warning} · 错误 ${counts.level.error}` : "—";
+    if (pageLabel.textContent !== pagination) pageLabel.textContent = pagination;
+    if (count.textContent !== details) count.textContent = details;
+    previous.toggleAttribute("disabled", page === 0);
+    next.toggleAttribute("disabled", start + pageSize >= visible.length);
 
   }
   function load() {
@@ -228,20 +232,25 @@ export async function logsPage(ctx) {
   }
   function showReadFailure(failure) {
     failures++; readState = "failed";
-    if ([401, 403, 404].includes(failure.status)) { entries = []; sources = []; sourcesKnown = true; incomplete = false; data.analyticsLogAccessSignature = signature = ""; data.analyticsLogCache = cache = createCoreLogCache(); sourceOptions(); }
-    error.textContent = redactDiagnostic(failure.message);
-    reportStatus(entries.length ? incomplete ? "补齐失败，当前仅显示部分日志" : "刷新失败，保留上次数据" : "读取失败，请重试");
+    if ([401, 403, 404].includes(failure.status)) {
+      entries = []; sources = []; sourcesKnown = true; incomplete = false;
+      sourceUnavailable = true;
+      data.analyticsLogAccessSignature = signature = "";
+      data.analyticsLogCache = cache = createCoreLogCache();
+      displayedLog?.box.close(); sourceOptions();
+      collection.unavailable(sourceContext(), { retain: false });
+    }
+    const label = entries.length ? incomplete ? "补齐失败，当前仅显示部分日志" : "刷新失败，保留上次数据" : "读取失败，请重试";
+    reportError(`${label}。${redactDiagnostic(failure.message)}`);
     draw();
+  }
+  function reportError(message = "") {
+    if (error.textContent !== message) error.textContent = message;
   }
   async function readLogs() {
     controller?.abort(); controller = new AbortController();
     const signal = controller.signal, revision = ++serial;
     const current = () => ctx.current() && !signal.aborted && serial === revision;
-    status.setAttribute("aria-busy", "true");
-    readState = "loading";
-    error.textContent = "";
-    reportStatus(entries.length ? incomplete ? "已显示部分日志，正在补齐…" : "正在刷新日志…" : "正在读取日志…");
-    draw();
     const directoryController = new AbortController();
     const abortDirectory = () => directoryController.abort();
     signal.addEventListener("abort", abortDirectory, { once: true });
@@ -261,17 +270,16 @@ export async function logsPage(ctx) {
       signal.addEventListener("abort", abortWindow, { once: true });
       let grants;
       const identity = record => JSON.stringify([record.agent_id, record.engine, record.instance_id || "main"]);
+      const allowed = record => grants.has(identity(record)) && (!record.owner_id || grants.get(identity(record)) === record.owner_id);
       const authorized = value => {
         if (!directoryReady) return value;
-        const allowed = record => grants.has(identity(record)) && (!record.owner_id || grants.get(identity(record)) === record.owner_id);
         return value.every(allowed) ? value : value.filter(allowed);
       };
       const display = (value, partial) => {
         if (!current() || denied || coreLogScopeKey(filters) !== key) return;
-        fresh = true; scope = key; entries = authorized(value); incomplete = partial; readState = partial ? "loading" : "ready";
-        error.textContent = ""; draw();
-        reportStatus(partial ? "已显示最新日志，正在补齐所选窗口…" : directoryReady
-          ? automatic ? "正在实时更新" : "自动更新已暂停" : "日志已加载，正在读取来源状态…");
+        fresh = true; scope = key; entries = authorized(value); incomplete = partial; readState = partial ? "partial" : "ready";
+        if (!sourceFailure) reportError();
+        draw(true);
       };
       const readWindow = () => {
         const params = new URLSearchParams({ limit: String(filters.limit) });
@@ -288,7 +296,8 @@ export async function logsPage(ctx) {
       // memory snapshots after the directory verifies their current grants.
       const windowRead = readWindow().then(value => { display(value, false); return value; }, failure => {
         if (current() && [401, 403, 404].includes(failure.status)) {
-          entries = []; incomplete = false; cache = data.analyticsLogCache = createCoreLogCache(); draw();
+          entries = []; incomplete = false; cache = data.analyticsLogCache = createCoreLogCache();
+          displayedLog?.box.close(); draw();
         }
         throw failure;
       });
@@ -298,13 +307,11 @@ export async function logsPage(ctx) {
       const directoryRead = requestCoreLogJSON(ctx.api, "/core-log-sources", { signal: directoryController.signal, timeout: 8000 }).then(receivedSources => {
         if (!current() || directoryController.signal.aborted) return;
         const access = JSON.stringify(receivedSources.map(source => [source.agent_id, source.instance_id, source.engine, source.owner_id, source.grant_revision]));
-        if (access !== signature) {
-          cache = data.analyticsLogCache = createCoreLogCache();
-          if (!fresh) { entries = []; incomplete = false; }
-        }
+        if (access !== signature) cache = data.analyticsLogCache = createCoreLogCache();
         data.analyticsLogAccessSignature = signature = access; sources = receivedSources; sourcesKnown = true;
         sourceUnavailable = false; grants = new Map(sources.map(source => [identity(source), source.owner_id])); directoryReady = true;
-        if (fresh) entries = authorized(entries);
+        entries = authorized(entries);
+        if (displayedLog && !allowed(displayedLog.record)) displayedLog.box.close();
         const normalized = normalizeCoreLogScope(filters, sources);
         const cleared = Object.fromEntries(['agent_id', 'instance_id', 'engine'].filter(name => normalized[name] !== filters[name]).map(name => [name, normalized[name]]));
         filters = normalized; remember(); sourceOptions();
@@ -316,13 +323,12 @@ export async function logsPage(ctx) {
         else if (!fresh && scope !== key) {
           const cached = cache.preview(key);
           scope = key; entries = cached?.entries || []; incomplete = cached ? !cached.complete : false; page = 0; anchor = null;
-          if (entries.length) reportStatus(incomplete ? "已显示部分日志，正在补齐…" : "已显示缓存，正在刷新…");
+          if (entries.length) readState = incomplete ? "partial" : "ready";
         }
         if (windowComplete && coreLogScopeKey(filters) === key) {
           cache.set(key, entries);
-          reportStatus(automatic ? "正在实时更新" : "自动更新已暂停");
         }
-        draw();
+        draw(true);
       }).catch(failure => {
         if (!current() || directoryController.signal.aborted) return;
         sourceFailure = failure; sourceUnavailable = true;
@@ -332,8 +338,7 @@ export async function logsPage(ctx) {
         } else {
           collection.unavailable(sourceContext());
           if (windowComplete) {
-            failures++; error.textContent = `来源状态读取失败，请刷新重试。${failure.message}`;
-            reportStatus(automatic ? "正在实时更新" : "自动更新已暂停");
+            failures++; reportError(`来源状态读取失败，请刷新重试。${redactDiagnostic(failure.message)}`);
           }
         }
       }).finally(() => {
@@ -357,7 +362,12 @@ export async function logsPage(ctx) {
           const params = new URLSearchParams({ limit: String(filters.limit) });
           for (const name of ["agent_id", "instance_id", "user_id"]) if (filters[name]) params.set(name, filters[name]);
           result = await readCoreLogWindow(ctx.api, params, { signal, preview: filters.limit > 200, engines,
-            onPreview(value) { if (current()) { entries = authorized(value); incomplete = true; cache.set(coreLogScopeKey(filters), entries, { complete: false }); error.textContent = ""; draw(); reportStatus("已显示最新日志，正在补齐所选窗口…"); } } });
+            onPreview(value) {
+              if (!current()) return;
+              entries = authorized(value); incomplete = true; readState = "partial";
+              if (!sourceFailure) reportError();
+              cache.set(coreLogScopeKey(filters), entries, {complete:false}); draw();
+            } });
         } else {
           if (window.status === "rejected") {
             if (fresh && incomplete && directoryReady) cache.set(key, entries, { complete: false });
@@ -378,14 +388,13 @@ export async function logsPage(ctx) {
       scope = coreLogScopeKey(filters);
       if (directoryReady) cache.set(scope, result);
       failures = sourceFailure ? failures + 1 : 0;
-      error.textContent = sourceFailure ? `来源状态读取失败，请刷新重试。${sourceFailure.message}` : ""; draw();
-      reportStatus(directoryReady || sourceFailure ? automatic ? "正在实时更新" : "自动更新已暂停" : "日志已加载，正在读取来源状态…");
+      reportError(sourceFailure ? `来源状态读取失败，请刷新重试。${redactDiagnostic(sourceFailure.message)}` : "");
+      draw(true);
     } catch (failure) {
       if (!current() || failure.name === "AbortError") return;
       showReadFailure(failure);
     } finally {
       if (!windowComplete) abortDirectory();
-      if (current()) status.removeAttribute("aria-busy");
     }
   }
   const poller = createPoller({ run: load, isActive: () => ctx.current() && automatic && !document.hidden, delay: () => Math.min(60000, 10000 * 2 ** failures) });
@@ -395,8 +404,12 @@ export async function logsPage(ctx) {
     const before = coreLogScopeKey(filters);
     filters = { ...formData(controls), limit: Number(controls.elements.limit.value) };
     page = 0; anchor = null; remember();
-    if (before !== coreLogScopeKey(filters)) { sourceOptions(); controller?.abort(); serial++; pendingRead = null; scope = ""; entries = []; incomplete = false; readState = "loading"; draw(); if (!initializing) void load(); }
-    else { sourceOptions(); draw(); }
+    if (before !== coreLogScopeKey(filters)) {
+      sourceOptions(); controller?.abort(); serial++; pendingRead = null;
+      scope = ""; entries = []; incomplete = false; readState = "loading";
+      displayedLog?.box.close(); reportError(); draw();
+      if (!initializing) void load();
+    } else { sourceOptions(); draw(); }
   }
   controls.addEventListener("submit", event => { event.preventDefault(); changed(); });
   controls.addEventListener("change", changed);
@@ -426,9 +439,9 @@ export async function logsPage(ctx) {
     return load().then(() => { if (ctx.current() && automatic) poller.start(); });
   });
   view.root.classList.add("nm-list", "a-log-list");
-  view.root.append(node("div", { className:"a-log-pagination" }, count, actions(previous, next)));
+  view.root.append(node("div", { className:"a-log-pagination" }, count, actions(pageLabel, previous, next)));
   draw();
   return node("div", {className:"a-stack a-log-page"},
     node("div", {className:"a-log-overview"}, summary.element, actions(collection.trigger, live, exportLogs)),
-    controls, node("div", {className:"a-log-sync"}, status, pageLabel), error, view.root);
+    controls, error, view.root);
 }

@@ -33,8 +33,8 @@ export async function testConfigMigrationRuntime(preview=false){
       assert(test.sawTaskDetails,'accepted source submission did not open task result');
       assert(test.confirmations.filter(item=>item.title==='部署并重启').length===2,'source submission presented duplicate confirmations');
       const workspace = document.querySelector('.a-main');
-      const savedTime = workspace.querySelector('.a-save-state[role=status]');
-      assert(savedTime?.checkVisibility() && savedTime.textContent === `已保存 · ${compactDate(test.saved().updated_at)}`, 'saved timestamp missing from the configuration workspace');
+      const savedTime = document.querySelector('.a-top .a-live-saved .a-save-state[role=status]');
+      assert(savedTime?.textContent === `已保存 · ${compactDate(test.saved().updated_at)}`, 'saved timestamp missing from the configuration header');
       assert(!workspace.innerText.includes(`版本 ${test.saved().version}`), 'internal revision exposed in the configuration workspace');
     }finally{test.dispose()}
   }
@@ -159,7 +159,7 @@ async function testPendingAndRejectedSource(){
   for(const engine of ['xray','sing-box']){
     const test=await createConfigFixture(engine,{multi:true,content:source});
     try{
-      test.clickButton('配置源码',test.root);
+      test.clickButton('源码',test.root);
       test.clickButton('编辑源码',test.root);
       await waitFor(()=>sourceForm()?.closest('dialog[open]') && sourceForm().checkVisibility(),'source editor did not open');
       test.confirm=true;const form=sourceForm(),input=form.elements.content;

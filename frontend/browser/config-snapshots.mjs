@@ -54,7 +54,7 @@ async function checkSnapshotReader() {
 }
 
 function openSourceEditor(test, imported = false) {
-  test.clickButton("配置源码");
+  test.clickButton("源码");
   if (imported) test.clickButton("查看快照");
   else if (!test.clickButton("编辑源码")) test.clickButton("查看源码");
   const dialog = test.topDialog();

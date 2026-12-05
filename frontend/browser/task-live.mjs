@@ -51,6 +51,7 @@ export async function testLiveTaskRuntime(preview = false) {
   document.head.append(styles); await new Promise((resolve,reject)=>{styles.onload=resolve;styles.onerror=reject;});
   const button = (text, root=document)=>[...root.querySelectorAll('button')].find(item=>item.textContent===text) || (root.matches?.('tr') && rowAction(root,text));
   const table = ()=>document.querySelector('[aria-label=任务]');
+  const readError = ()=>document.querySelector('.a-main .a-refresh-feedback [role=alert]');
   const row = id=>document.querySelector(`[data-task-id="${id}"]`)?.closest('tr');
   const refresh = async predicate => { const before=reads; button('刷新',document.querySelector('.a-top')).click(); await waitFor(()=>reads>before,'任务刷新未读取'); if(predicate) await waitFor(predicate,'任务刷新结果未呈现'); await delay(20); };
   try {
@@ -81,12 +82,28 @@ export async function testLiveTaskRuntime(preview = false) {
     assert.equal(document.activeElement,filterButton,'刷新丢失筛选焦点');assert.equal(scrollY,scroll,'刷新改变任务页面滚动');
     const range=document.createRange();range.selectNodeContents(stable.cells[1]);getSelection().removeAllRanges();getSelection().addRange(range);const selected=getSelection().toString();
     await refresh();assert.equal(getSelection().toString(),selected,'无变化刷新丢失任务文本选择');
+    const writes = [];
+    const observer = new MutationObserver(entries => writes.push(...entries));
+    observer.observe(stableTable, {subtree:true, childList:true, attributes:true, characterData:true});
+    try {
+      const before = reads;
+      clockOffset += 3000;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => reads > before, '相同数据轮询未读取');
+      await delay(20);
+      assert.equal(writes.length, 0, '数据相同的轮询写入了任务表格');
+    } finally {
+      observer.disconnect();
+      clockOffset = 0;
+    }
     tasks.reverse(); await refresh(()=>row('live-13')===stableTable.querySelector('tbody tr'));
     assert.ok(pageLabel.textContent.includes('第 2 / 3 页'),'排序后重置分页');
     const current=row('live-13');
-    failed=true; await refresh(()=>document.querySelector('.a-main [role=status]')?.textContent.includes('更新失败'));
+    const taskTop = stableTable.getBoundingClientRect().top;
+    failed=true; await refresh(()=>readError()?.textContent.includes('临时任务读取失败'));
     assert.equal(row('live-13'),current,'失败清空有效任务');failed=false;
-    await refresh(()=>document.querySelector('.a-main [role=status]')?.textContent==='正在实时更新');
+    await refresh(()=>!readError());
+    assert.equal(stableTable.getBoundingClientRect().top, taskTop, '失败与恢复挤动任务列表');
     button('详情',current).click();
     const box=await waitFor(()=>!document.querySelector('dialog[open] [aria-busy=true]') && document.querySelector('dialog[open] pre')?.closest('dialog'),'任务详情未打开');
     const output=box.querySelector('pre');
@@ -145,7 +162,7 @@ export async function testLiveTaskRuntime(preview = false) {
     filter.value='';filter.dispatchEvent(new Event('change',{bubbles:true}));
     await waitFor(()=>!table().hidden,'清除筛选没有恢复任务');
     denied=true;await refresh(()=>!document.querySelector('[data-task-id]'));
-    assert.ok(document.querySelector('.a-main [role=status]').textContent.includes('访问权限已变化'),'权限撤销没有说明');
+    assert.ok(document.querySelector('.a-main .a-refresh-feedback [role=alert]')?.textContent.includes('访问权限已变化'),'权限撤销没有说明');
     assert.ok(document.documentElement.scrollWidth<=innerWidth+1,'任务页面横向溢出');
     // The bootstrap settings supply the initial size and one dynamic poller.
     window.dispatchEvent(new Event('pagehide')); denied=false;tasks=Array.from({length:6},(_,index)=>task(index));
@@ -198,7 +215,7 @@ export async function testLiveTaskRuntime(preview = false) {
     await refresh();assert.equal(settingsReads,2,'普通任务刷新重复读取未过期设置');
     assert.equal(agentReads,2,'普通任务刷新重复读取未过期节点目录');
     clockOffset=62000;settingsFailed=true;agentsStatus=503;
-    await refresh(()=>document.querySelector('.a-main [role=status]')?.textContent==='正在实时更新');
+    await refresh(()=>!readError());
     assert.ok(row('live-0'),'设置失败清空仍获授权的任务');
     assert.equal(row('live-0').cells[1].querySelector('.a-probe-name strong')?.textContent,updatedName,'节点目录临时失败清空有效名称');
     picker.value='alpha';picker.dispatchEvent(new Event('change',{bubbles:true}));

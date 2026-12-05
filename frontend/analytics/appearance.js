@@ -28,7 +28,18 @@ export function savedAt(value) {
   return formatted === "—" ? "未知" : formatted;
 }
 
-export function formatDate(value) {
+// Polling keeps the time reference of each unchanged record. Store only keys
+// in the current result so removed records cannot accumulate across reads.
+export function captureReadTimes() {
+  let previous = new Map();
+  return keys => {
+    const now = Date.now();
+    previous = new Map(keys.map(key => [key, previous.get(key) ?? now]));
+    return previous;
+  };
+}
+
+export function formatDate(value, { now = Date.now() } = {}) {
   const timestamp = new Date(value).getTime();
   if (!value || !Number.isFinite(timestamp) || timestamp <= 0) return "—";
   const timeZone = preferences.time_zone && preferences.time_zone !== "browser" ? preferences.time_zone : undefined;
@@ -44,7 +55,7 @@ export function formatDate(value) {
   }
   const absolute = dateFormatter.format(timestamp);
   if (preferences.time_display !== "absolute-relative") return absolute;
-  const elapsed = (timestamp - Date.now()) / 1000;
+  const elapsed = (timestamp - now) / 1000;
   const [seconds, unit] = Math.abs(elapsed) < 60 ? [1, "second"] : Math.abs(elapsed) < 3600 ? [60, "minute"] : Math.abs(elapsed) < 86400 ? [3600, "hour"] : [86400, "day"];
   relativeFormatter ||= new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
   return `${absolute} · ${relativeFormatter.format(Math.round(elapsed / seconds), unit)}`;

@@ -33,7 +33,7 @@ func TestCoreLogsUseImmediateFiltersAndSidebarNodeScope(t *testing.T) {
 		`field("每内核上限", "limit"`, `coreLogFilterLimits.map`,
 		`controls.addEventListener("change", changed)`, `controls.elements.q.addEventListener("input"`,
 		`compositionend`, `!event.isComposing`, `requestAnimationFrame(changed)`,
-		`button("重置"`, `live.setAttribute("aria-checked", String(automatic))`,
+		`button("重置"`, `button("自动刷新", toggleAutomatic`, `const checked = String(automatic)`, `if (live.getAttribute("aria-checked") !== checked) live.setAttribute("aria-checked", checked)`,
 		`filterCoreLogEntries(entries, filters)`, `page * pageSize`,
 		`record.agent_id`, `source ? instanceLabel(source)`, `engineName(record.engine)`,
 		`date(record.logged_at)`, `redactDiagnostic(record.message)`,
@@ -47,6 +47,11 @@ func TestCoreLogsUseImmediateFiltersAndSidebarNodeScope(t *testing.T) {
 	}
 	if strings.Contains(view, `node("button", { type: "submit"`) {
 		t.Error("immediate log filters must not add a deferred apply button")
+	}
+	for _, text := range []string{"正在实时更新", "实时更新中", "正在刷新日志", "data-log-refresh-label"} {
+		if strings.Contains(view, text) {
+			t.Errorf("log polling still renders a progress message or placeholder %q", text)
+		}
 	}
 }
 

@@ -1,5 +1,7 @@
 import { bindPreferenceFields } from "./preferences.js";
 import { patch } from "./live-dom.js";
+import { selectMenuOpen } from "./resource-picker.js";
+import { captureReadTimes } from "./appearance.js";
 import { nodeName, nodeDialogContext } from "./node-region.js";
 import { createIPQualityController } from "../modules/ip-quality-controller.js";
 import { ipQualityLatest, ipQualityToday, ipQualityReportRecord, ipQualityBlockReason, ipQualityFeature, ipQualityNodeList, ipQualityTiming, ipQualityStatusName } from "../modules/ip-quality-model.js";
@@ -21,8 +23,9 @@ export function ipQualityPage(ctx) {
   const results = node("div", { className: "a-ipq-detail a-stack" }, pendingReport());
   let nodeTouched = false, maskTouched = false, rawReport;
   const archiveStates = new Map();
-  const loading = muted("正在读取检测记录…");
-  loading.setAttribute("role", "status");
+  const captureReportTimes = captureReadTimes();
+  const feedback = notice("");
+  feedback.classList.add("a-refresh-feedback");
   const dateField = field("检测日期", "date", "", { "aria-label": "检测日期", options: [["", "最新检测"]] });
   const select = dateField.querySelector("select");
   // While account preferences are loading, only request the masked rendition.
@@ -55,18 +58,23 @@ export function ipQualityPage(ctx) {
     if (!ctx.current()) return;
     lastSnapshot = snapshot;
     const { history, date: selectedDate, timezone, loading: reading, readFailed, submitting, creating, creationErrors, editable } = snapshot;
-    loading.textContent = readFailed ? history ? "读取失败，保留已有记录" : "检测记录读取失败，请刷新重试" : reading ? "正在读取检测记录…" : "正在实时更新";
-    loading.title = snapshot.error || "";
+    const error = readFailed ? history ? "读取失败，保留已有记录" : "检测记录读取失败，请刷新重试" : "";
+    if (feedback.textContent !== error) feedback.textContent = error;
+    const detail = snapshot.error || "";
+    if (feedback.title !== detail) feedback.title = detail;
     const available = snapshot.availableDates || [];
     const dates = selectedDate === ipQualityLatest || available.includes(selectedDate) ? available : [selectedDate, ...available];
     const signature = JSON.stringify(dates);
-    if (select.dataset.dates !== signature && document.activeElement !== select) {
+    const selectingDate = document.activeElement === select || selectMenuOpen(select);
+    if (select.dataset.dates !== signature && !selectingDate) {
       select.replaceChildren(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")),
         node("option", { value: "" }, "最新检测"), ...dates.map(day => node("option", { value: day }, day)));
       select.dataset.dates = signature;
     }
-    if (document.activeElement !== select) select.value = selectedDate === ipQualityLatest ? "" : selectedDate;
-    select.disabled = !history && !dates.length; reset.disabled = !history && !dates.length;
+    const dateValue = selectedDate === ipQualityLatest ? "" : selectedDate;
+    if (!selectingDate && select.value !== dateValue) select.value = dateValue;
+    select.toggleAttribute("disabled", !history && !dates.length);
+    reset.toggleAttribute("disabled", !history && !dates.length);
     filter.toggleAttribute("aria-busy", Boolean(reading));
     const canOperate = selectedDate === ipQualityLatest || selectedDate === ipQualityToday();
     const records = list(history?.records), schedules = new Map(list(history?.schedules).map(schedule => [schedule.agent_id, schedule]));
@@ -81,8 +89,13 @@ export function ipQualityPage(ctx) {
     const agent = nodes.selected;
     if (!agent) {
       rawReport?.box.close();
-      if (!history && reading && !readFailed) { if (!results.querySelector('.a-card')) results.replaceChildren(pendingReport()); return; }
-      results.replaceChildren(node("p", { className: "a-empty" }, !history ? readFailed ? "检测记录读取失败，可刷新重试" : "正在读取检测记录…" : selectedDate === ipQualityLatest ? "暂无可检测的节点" : "所选日期暂无检测记录"));
+      if (!history && reading && !readFailed) {
+        if (!results.querySelector('.a-report-placeholder')) results.replaceChildren(pendingReport());
+        return;
+      }
+      patch(results, node("div", {className:"a-ipq-detail a-stack"}, node("p", {className:"a-empty"},
+        !history ? readFailed ? "检测记录读取失败，可刷新重试" : "正在读取检测记录…" :
+          selectedDate === ipQualityLatest ? "暂无可检测的节点" : "所选日期暂无检测记录")));
       return;
     }
     const record = records.find(record => record.agent_id === agent.id);
@@ -110,8 +123,10 @@ export function ipQualityPage(ctx) {
         }
         const view = image.closest("section");
         if (!view) return;
-        view.querySelector("[role=alert]").textContent = failed ? "报告图片加载失败，请重试。" : "";
-        view.querySelector("[data-report-retry]").hidden = !failed;
+        const message = failed ? "报告图片加载失败，请重试。" : "";
+        const alert = view.querySelector("[role=alert]");
+        if (alert.textContent !== message) alert.textContent = message;
+        view.querySelector("[data-report-retry]").toggleAttribute("hidden", !failed);
       };
       const image = node("img", { src: state.reload ? `${preview}&reload=${state.reload}` : preview,
         width: state.width, height: state.height,
@@ -124,32 +139,37 @@ export function ipQualityPage(ctx) {
       }, { "data-report-retry": "", hidden: !state.failed });
       const view = section(`IPv${archive.family} 报告`, node("div", { className: "a-card-body" }, stack(
         node("a", { href: preview, target: "_blank", rel: "noopener noreferrer", "aria-label": `查看 IPv${archive.family} 报告原图`, title: "查看原图" }, image),
-        notice(state.failed ? "报告图片加载失败，请重试。" : "", "error"), retry)),
+        notice(state.failed ? "报告图片加载失败，请重试。" : null, "error"), retry)),
         node("a", { className: "a-button", href: `${link}?download=1${maskQuery}`, download: "" }, "下载报告"));
       view.dataset.family = String(archive.family);
       view.dataset.refreshKey = key;
       return view;
     });
-    const timing = ipQualityTiming(record);
+    const reportDate = (report || record)?.finished_at || (report || record)?.created_at;
+    const timeKey = JSON.stringify([agent.id, record?.task_id, record?.status, record?.created_at, record?.started_at, record?.finished_at, reportDate]);
+    const observedAt = captureReportTimes([timeKey]).get(timeKey);
+    const timing = ipQualityTiming(record, observedAt);
     const lifecycle = record && `${record.status === "pending" ? "排队中，等待 Agent 领取" : record.status === "running" ? "执行中" : ipQualityStatusName(record.status)}${timing ? ` · ${timing}` : ""}`;
     const reports = list(report?.result?.reports);
     const subject = byID.get(agent.id) || agent;
-    const reportKey = JSON.stringify([agent.id,report?.task_id,selectedDate]);
+    const reportScope = JSON.stringify([agent.id, selectedDate]);
     const rawText = () => JSON.stringify(reports,null,2);
     if (rawReport?.box.open) {
-      if (mask.checked || !reports.length || rawReport.key !== reportKey) {
+      if (mask.checked || !report || rawReport.scope !== reportScope) {
         rawReport.output.textContent = '';
         rawReport.box.close();
-      } else {
+      } else if (rawReport.taskID === report.task_id) {
         const text = rawText();
-        if (rawReport.output.textContent !== text) rawReport.output.textContent = text;
+        const selection = window.getSelection();
+        if (rawReport.output.textContent !== text && (selection.isCollapsed || !rawReport.output.contains(selection.anchorNode)))
+          rawReport.output.textContent = text;
       }
     }
     if (reports.length) tools.append(button('原始报告', () => {
       if (mask.checked || !ctx.current()) return;
       const output = code(rawText());
       const box = nodeDialogContext(ctx,subject).dialog('原始报告', output, {wide:true});
-      rawReport = {box, output, key:reportKey};
+      rawReport = {box, output, scope:reportScope, taskID:report.task_id};
       box.addEventListener('close', () => { if (rawReport?.box === box) rawReport = null; }, {once:true});
     }, {disabled:mask.checked, title:mask.checked ? '关闭报告 IP 脱敏后可查看原始 JSON' : ''}));
     const summary = section(nodeName(ctx, subject),
@@ -157,7 +177,7 @@ export function ipQualityPage(ctx) {
         actions(canOperate && status(agent.status), record ? status(record.status) : badge(!history ? "正在读取" : "尚未检测"), canOperate && badge(schedules.get(agent.id)?.enabled ? "定时检测已启用" : "定时检测已关闭")),
         record && muted(lifecycle),
         ["pending", "running"].includes(record?.status) && muted("检测可能需要数分钟，耗时受节点网络和探测源影响。"),
-        (report || record) && actions(muted(report && report !== record ? "上次成功检测" : "检测时间"), node("time", { datetime: (report || record).finished_at || (report || record).created_at }, date((report || record).finished_at || (report || record).created_at))),
+        (report || record) && actions(muted(report && report !== record ? "上次成功检测" : "检测时间"), node("time", { datetime: reportDate }, date(reportDate, {now:observedAt}))),
         reason && muted(reason), record?.error && notice(record.error), creationErrors?.get(agent.id) && notice(creationErrors.get(agent.id)),
         report && report !== record && muted(["pending", "running"].includes(record.status) ? "新检测进行中，保留上次成功报告" : "最新检测未成功，保留上次成功报告"),
         !archives.length && node("p", { className: "a-empty" }, report ? "该记录没有报告图片" : !history ? reading ? "正在读取检测记录…" : "检测记录读取失败，可刷新重试" : snapshot.recordsRemoved?.has(agent.id) ? "检测记录已移除" : record?.status === "succeeded" ? "检测已完成，暂无可用报告" : ["pending", "running"].includes(record?.status) ? "检测进行中，可在任务详情查看状态" : "暂无报告，可运行检测或切换日期查看记录"),
@@ -175,7 +195,7 @@ export function ipQualityPage(ctx) {
       shownArchives.length > 1 ? grid(shownArchives) : shownArchives));
   }
   ctx.signal.addEventListener("abort", () => { rawReport?.box.close(); controller.dispose(); archiveStates.clear(); }, { once: true });
-  ctx.onRefresh(() => controller.load());
+  ctx.onRefresh(() => { captureReportTimes([]); return controller.load(); });
   const preferenceFields = bindPreferenceFields(ctx, 'ip-quality', [dateField], { restore: () => void controller.load(select.value || ipQualityLatest) });
   void ctx.preferences?.ready().then(loaded => {
     if (!ctx.current()) return;
@@ -186,6 +206,6 @@ export function ipQualityPage(ctx) {
     if (lastSnapshot) draw(lastSnapshot);
   });
   void controller.load();
-  return stack(filter, loading, node("div", { className: "a-ipq-layout" }, navigation, results),
+  return stack(filter, feedback, node("div", { className: "a-ipq-layout" }, navigation, results),
     node("p", { className: "a-muted" }, node("a", { href: "https://github.com/xykt/IPQuality", target: "_blank", rel: "noopener noreferrer" }, "xykt/IPQuality"), " · AGPL-3.0"));
 }

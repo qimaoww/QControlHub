@@ -29,7 +29,7 @@ async function checkPendingRefresh() {
     const retry = await waitFor(() => [...page().querySelectorAll('button')].find(b => b.textContent === '重新读取' && b.checkVisibility()), '读取失败缺少重试');
     assert.ok(page().querySelector('[role=alert]').checkVisibility(), '读取失败提示被隐藏');
     retry.click();
-    await waitFor(() => page().querySelector('textarea[name=content]:not(:disabled)') && page().querySelector('.a-save-state'), '重试未恢复工作区');
+    await waitFor(() => page().querySelector('textarea[name=content]:not(:disabled)') && document.querySelector('.a-top .a-live-saved .a-save-state'), '重试未恢复工作区');
     checkToolbar();
     order.resolve();
     await waitFor(() => !page().querySelector('[aria-busy=true]'), '排序读取未结束');
@@ -104,14 +104,14 @@ export async function testConfigLayoutRuntime({ testAPI }) {
     change(target().elements.engine, "mihomo"); await accepts("离开页面", "放弃并离开");
     assert.equal(target().elements.engine.value, "mihomo"); assert.equal(editor().value, testAPI.layoutConfigs.get("alpha-mihomo").content);
     change(target().elements.engine, "xray"); await settled(); await waitFor(() => target().elements.engine.value === "xray", "无法返回 Xray");
-    button("配置源码").click(); button("通用配置项").focus(); button("通用配置项").click();
+    button("源码",document.querySelector(".a-live-view")).click(); button("通用配置项").focus(); button("通用配置项").click();
     const common = await confirm("通用配置项");
     change(common.querySelector('[name="mutation"]'), "modify");
     await waitFor(() => common.querySelector('[name="fragment"]').value.includes("1.1.1.1"), "通用配置未通过字段 API 读取");
     assert.equal(editor().value, readableConfigSource(testAPI.layoutConfigs.get("alpha-xray").content,"xray"));
     common.dispatchEvent(new Event("cancel", { cancelable: true })); await waitFor(() => !common.open, "Escape 未关闭工具弹窗");
     assert.equal(document.activeElement, button("通用配置项"), "关闭工具未恢复焦点");
-    button("保存历史").click(); const history = await confirm("节点配置历史");
+    button("保存历史",document.querySelector(".a-top")).click(); const history = await confirm("节点配置历史");
     button("预览", history).click(); await waitFor(() => history.querySelector("pre")?.textContent.includes("inbounds"), "历史未从 API 读取预览"); await close(history);
     const form = configForm(), baseline = editor().value;
     input(form.elements.name, "源码保存后的名称"); input(form.elements.description, "保存后重置基线"); input(editor(), `${baseline}\n`);
@@ -175,17 +175,36 @@ export async function testConfigLayoutRuntime({ testAPI }) {
     change(target().elements.engine, "sing-box"); await waitFor(() => target()?.elements.engine.value === "sing-box" && editor(), "无效正文阻止离开"); await settled();
     await testJSONEditor({change,target,editor,settled,button});
   }
-  button("配置对象").click();
+  button("可视化",document.querySelector(".a-live-view")).click();
   const inbound = root().querySelector('[aria-label="入站配置"]');
-  assert.ok(inbound.checkVisibility() && button("添加入站") && button("保存历史"), "对象视图缺少入站或历史入口");
+  assert.ok(inbound.checkVisibility() && button("添加入站") && button("保存历史",document.querySelector(".a-top")), "对象视图缺少入站或历史入口");
+  const compact = matchMedia('(max-width: 768px)').matches;
+  assert.ok(document.querySelector(compact ? '.a-live-mobile-view .a-live-view' : '.a-top-title-extras .a-live-view'));
+  assert.equal(target().querySelectorAll('label').length, 0, '工作区仍有浮动标签');
+  assert.equal(Math.round(target().querySelector('select[name=source]').getBoundingClientRect().height), 34);
+  assert.equal([...inbound.querySelectorAll('th')].map(item => item.textContent).join('/'), '端口/入站标签/监听/协议/状态/操作');
+  const outbound = root().querySelector(".a-outbound-inventory");
+  assert.equal([...outbound.querySelectorAll('th')].map(item => item.textContent).join('/'), '名称/类型/绑定入站/目标状态/操作');
+  const direct = outbound.querySelector('tbody tr');
+  assert.ok(direct?.cells[1].querySelector('.a-live-type') && direct.cells[3].querySelector('.a-status-badge.ok'), '缺少中性类型芯片或启用状态');
+  assert.equal([...direct.cells[4].querySelectorAll('button')].map(item => item.textContent).join('/'), '修改/停用/删除', '出站操作未直接展示');
+  for (const row of [inbound.querySelector('tbody tr'), direct]) {
+    const cell = row.cells[row.cells.length - 1];
+    const bounds = cell.getBoundingClientRect();
+    for (const control of cell.querySelectorAll('.a-actions > button')) {
+      const rect = control.getBoundingClientRect();
+      assert.equal(Math.round(rect.height), 30, '行内按钮高度不一致');
+      assert.ok(rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1, '行内操作超出操作列');
+    }
+  }
   const toolbar = target().closest(".a-live-target").getBoundingClientRect();
   for (const card of [inbound.closest(".a-card"), root().querySelector(".a-outbound-inventory")]) {
     const bounds = card.getBoundingClientRect();
     assert.ok(Math.abs(bounds.left - toolbar.left) <= 1 && Math.abs(bounds.right - toolbar.right) <= 1,
-      "配置对象列表未与节点工具栏对齐");
+      "可视化列表未与节点工具栏对齐");
   }
-  assert.ok(!root().querySelector(".a-live-source-preview").checkVisibility(), "配置对象仍显示源码预览");
-  button("配置源码").click();
+  assert.ok(!root().querySelector(".a-live-source-preview").checkVisibility(), "可视化视图仍显示源码预览");
+  button("源码",document.querySelector(".a-live-view")).click();
   const workspace=editor().closest(".a-card");
   assert.ok(!inbound.checkVisibility() && workspace.querySelector('.a-live-source-preview').checkVisibility(), "对象与源码视图未独立切换");
   assert.equal(workspace.querySelector(".a-live-source-preview pre").textContent,

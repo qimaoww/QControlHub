@@ -23,15 +23,16 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   const click = (label, within = dialog) => run(`[...${within}.querySelectorAll('button')].find(button=>button.textContent===${JSON.stringify(label)}).click()`);
   const dismiss = () => run(`${dialog}.querySelector('[aria-label="关闭"]').click()`);
   async function rowActions(target) {
-    const hasMenu = await run(`[...${target}.querySelectorAll('button')].some(button => button.textContent === '更多')`);
-    if (!hasMenu) return [];
+    const direct = await run(`[...${target}.querySelectorAll('[data-column=操作] > .a-actions > button:not(.a-row-more)')].map(button => button.textContent)`);
+    const hasMenu = await run(`!!${target}.querySelector('.a-row-more')`);
+    if (!hasMenu) return direct;
     await click('更多', target);
     const labels = await run(`[...document.querySelectorAll('.a-action-menu:popover-open button')].map(button => button.textContent)`);
     await run("document.querySelector('.a-action-menu:popover-open').hidePopover()");
     await until("!document.querySelector('.a-action-menu:popover-open')");
-    return labels;
+    return [...direct, ...labels];
   }
-  const names = `${rows}.map(row=>row.cells[2].textContent).join('/')`;
+  const names = `${rows}.map(row=>row.querySelector('[data-column=协议]').textContent).join('/')`;
   const expectRows = labels => until(`${names}===${JSON.stringify(labels)}`);
   const load = async () => {
     await run("location.hash='#themes'");
@@ -70,7 +71,7 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   await run(`location.hash=${JSON.stringify(`#live-config?agent=${agent}&engine=ss-rust`)}`);
   await expectRows('Shadowsocks 2022');
   const unnamed = `${rows}[0]`;
-  assert(await run(`${unnamed}.cells[0].textContent==='22222'`) && (await rowActions(unnamed)).includes('复制入站连接'), 'unnamed SS Rust entry lost its port or client export');
+  assert(await run(`${unnamed}.cells[0].textContent==='22222'`) && (await rowActions(unnamed)).includes('复制连接'), 'unnamed SS Rust entry lost its port or client export');
   await run(`${unnamed}.scrollIntoView({block:'center'})`);
   await screenshot(page, `unnamed-ss2022-${viewports[0].join('x')}`);
   await click('修改', unnamed);
@@ -81,9 +82,9 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   await expectRows('VMess/http/端口转发');
   const initial = await read();
   assert(await run(`${row('native-range')}.cells[0].textContent==='21101-21102'`) &&
-    !(await rowActions(row('native-range'))).some(label => /访问限制|复制入站连接|出站/.test(label)), 'ranged listener inherited a fixed-port operation');
-  assert((await rowActions(row('quoted-port'))).includes('复制入站连接') &&
-    !(await rowActions(row('forward'))).includes('复制入站连接') &&
+    !(await rowActions(row('native-range'))).some(label => /访问限制|复制连接|出站/.test(label)), 'ranged listener inherited a fixed-port operation');
+  assert((await rowActions(row('quoted-port'))).includes('复制连接') &&
+    !(await rowActions(row('forward'))).includes('复制连接') &&
     await run("!document.querySelector('.a-port-list').textContent.includes('123e4567')"), 'export capability or credential visibility drifted');
   for (const viewport of viewports) {
     await resize(viewport);
@@ -133,13 +134,13 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   beforeDoc.inbounds[2].settings.rewritePort = 8080;
   const stableJSON = value => JSON.stringify(value, (_, item) => item && !Array.isArray(item) && typeof item==='object' ? Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b))) : item);
   assert(stableJSON(beforeDoc)===stableJSON(afterDoc) && changed.config.content.includes('9007199254740993'),'saving C changed A, B, routing or exact numbers');
-  await until(`${row('forward')}.cells[3].textContent.includes('启用')`);
+  await until(`${row('forward')}.querySelector('[data-column="状态"]').innerText.includes('启用')`);
   const portable = await source();
   const vmess = portable.replace('"port": "21101-21102"','"port": 21101').replace('"protocol": "http"','"protocol": "vmess", "settings": {"clients": [{"id": "123e4567-e89b-42d3-a456-426614174003"}]}');
   await editSource(vmess);
   await submit();
   await expectRows('VMess/VMess/端口转发');
-  await click('配置源码','document.querySelector(".a-main")');
+  await click('源码','document.querySelector(".a-live-view")');
   await click('展开源码','document.querySelector(".a-main")');
   await until(`!!${form}?.elements.content`);
   await editSource(portable);
@@ -151,7 +152,7 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
     await api(page,identity,'PUT',base,{...config,content});
     await load();
   };
-  await click('配置对象','document.querySelector(".a-main")');
+  await click('可视化','document.querySelector(".a-live-view")');
   await until("document.querySelector('[aria-label=配置视图] button:first-child').getAttribute('aria-pressed')==='true'");
   const [a,b,c] = afterDoc.inbounds;
   for (const [inbounds,labels] of [
@@ -357,8 +358,8 @@ export async function testConfigInboundsRuntime(preview = false) {
     assert(native.row('first').textContent.includes('修改')&&native.rowLabels(native.row('first')).includes('访问限制'),'native listener lost policy/edit/delete');
     native.setAgentContent(native.saved().content.replaceAll('21001','23101'));
     native.clickButton('读取托管配置');
-    await waitFor(()=>native.snapshotReads===1&&!native.root.hasAttribute('aria-busy'),'native reverse read failed');
-    assert(native.row('first').textContent.includes('23101')&&!native.writes.length,'reverse read did not update inbound preview or silently saved');
+    await waitFor(()=>native.snapshotReads===1&&native.row('first')?.cells[0].textContent==='23101','native reverse read did not update the port');
+    assert(!native.writes.length,'reverse read silently saved');
     native.click('modify');await waitFor(()=>editor()?.elements.content,'custom configuration editor missing');
     let form=editor();assert(!form.elements.protocol && form.querySelector('[type=submit]').textContent==='保存并部署','native object was converted into a preset');
     const document=JSON.parse(form.elements.content.value), entries=document.inbounds||document.listeners||document.servers, value=entries[0];assert((value.port||value.listen_port||value.server_port)===23101,'custom editor used stale panel configuration');value.custom={options:['a','b'],nested:{enabled:true}};
@@ -471,7 +472,7 @@ async function testCopyInboundConnections() {
       const source=document.querySelector('.a-main [name=content]'), initial=source.value;
       source.value+='\n ';source.dispatchEvent(new Event('input',{bubbles:true}));
       source.focus();source.setSelectionRange(1,3);
-      const control=test.click('复制入站连接');assert(control,'export reader cannot copy');
+      const control=test.click('复制连接');assert(control,'export reader cannot copy');
       control.click();await waitFor(()=>copied.length>0&&!document.querySelector('[aria-busy=true]'),'copy did not finish');
       assert(test.calls.filter(call=>call.path.includes('/configs/')&&call.path.includes('/client-access?')).length===1,'duplicate copy request');
       assert(copied.length===1&&copied[0].startsWith('ss://'),'wrong clipboard content');
@@ -479,12 +480,12 @@ async function testCopyInboundConnections() {
       assert(source.selectionStart===1&&source.selectionEnd===3,'copy changed selection');
       copied=[];test.dispose();
     }
-    const denied=await fixture('xray',{noPeerRead:true});assert(!denied.click('复制入站连接'),'export without permission');denied.dispose();
+    const denied=await fixture('xray',{noPeerRead:true});assert(!denied.click('复制连接'),'export without permission');denied.dispose();
     const stale=await fixture('xray');let release;stale.exportGate=new Promise(resolve=>{release=resolve;});
-    stale.click('复制入站连接');await pause();
+    stale.click('复制连接');await pause();
     const source=document.querySelector('.a-main [name=content]');source.value+=' ';source.dispatchEvent(new Event('input',{bubbles:true}));
     release();await pause();await pause();assert(!copied.length&&!stale.writes.length,'stale draft request copied');stale.dispose();
-    const failed=await fixture('xray');failed.exportFailure=true;failed.click('复制入站连接');
+    const failed=await fixture('xray');failed.exportFailure=true;failed.click('复制连接');
     await waitFor(()=>document.body.textContent.includes('配置已变化，请重新读取'),'copy failure not shown');
     assert(!copied.length&&!failed.writes.length,'failed export copied or wrote configuration');failed.dispose();
   } finally {if(original)Object.defineProperty(navigator,'clipboard',original);else delete navigator.clipboard;}
@@ -522,7 +523,7 @@ async function testUDP443Options() {
 async function testSourceOnlyProjection() {
   for (const engine of ['xray','sing-box','mihomo']) {
     const test=await fixture(engine,{protocol:'vless',plan:{source_only:true},nativeProtocol:'vless'});
-    assert([...test.root.querySelectorAll('.a-port-list tbody tr')].every(row=>row.cells[2].textContent==='vless'),'unmatched VLESS transport did not display its native protocol');
+    assert([...test.root.querySelectorAll('.a-port-list tbody tr')].every(row=>row.querySelector('[data-column="协议"]').textContent==='vless'),'unmatched VLESS transport did not display its native protocol');
     test.click('modify');
     await waitFor(()=>editor()?.elements.content,'unmatched native inbound did not open complete configuration');
     assert(!editor().elements.protocol&&!test.calls.some(call=>call.path.endsWith("/plans"))&&!test.writes.length,'source-only edit silently selected a preset');

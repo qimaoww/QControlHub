@@ -44,7 +44,7 @@ export async function testWireGuardConfigRuntime(){
     let copies = 0;
     Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:async () => { copies++; }}});
     try {
-      test.click('复制入站连接');
+      test.click('复制连接');
       await waitFor(()=>editor()?.elements.peer && !document.querySelector('[aria-busy=true]'), 'per-device copy selector missing');
       const picker = editor().elements.peer;
       assert(picker.options.length === 2 && picker.options[1].textContent === peer.address, 'copy selector lost device address');

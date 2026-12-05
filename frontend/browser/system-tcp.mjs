@@ -24,8 +24,8 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   const sizePicker = pager.querySelector('select[name=page_size]');
   assert.equal(sizePicker.selectedOptions[0].textContent, '30 条/页', 'TCP 条数选项不完整');
   assert.ok(sizePicker.getBoundingClientRect().right <= pager.getBoundingClientRect().right + 1, 'TCP 条数选项超出底栏');
-  const mobileHeader = innerWidth <= 768;
-  assert.ok(document.querySelector((mobileHeader ? '.a-main .a-summary-toolbar' : '.a-top') + ' .a-tcp-live'), 'TCP 实时状态位置不正确');
+  assert.ok(!document.querySelector('.a-tcp-live'), 'TCP 顶栏不应显示轮询提示');
+  assert.equal(Boolean(document.querySelector('.a-top [data-tcp-batch]')), mode !== 'bbr-readonly', 'TCP 顶栏批量入口未遵循写入权限');
   if (innerWidth <= 640) {
     assert.equal(getComputedStyle(document.querySelector('.a-tcp-stats')).flexWrap, 'nowrap', '移动端统计条不应换行');
     assert.ok(!card().querySelector('[data-column=最近任务]').checkVisibility(), '空任务占用移动端空间');
@@ -124,7 +124,7 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   assert.equal(field().value, '4096 524288 67108864'); assert.ok(editor().matches(':modal'));
   testAPI.agentsFailure = true; tcpButton(editor(), '清空选择').click(); tcpAccept(await waitFor(tcpConfirmation, '清空未确认')); await delay(80);
   assert.equal(tcpSelected(editor(), 'net.ipv4.tcp_rmem').checked, false); assert.equal(field().value, '4096 262144 33554432'); assert.ok(!field().disabled);
-  await refresh(); assert.match(document.querySelector('.a-tcp-live').textContent, /刷新失败/); assert.ok(card()); testAPI.agentsFailure = false;
+  await refresh(); assert.match(document.querySelector('.a-refresh-feedback [role=alert]').textContent, /保留上次数据/); assert.ok(card()); testAPI.agentsFailure = false;
   testAPI.tcpTasks[0].status = 'pending'; await refresh(); assert.ok(field().disabled); assert.ok(editor().querySelector('[data-tcp-preset]').disabled); assert.match(editor().textContent, /等待执行/);
   testAPI.tcpTasks = []; await refresh(); assert.ok(!field().disabled); assert.ok(!tcpButton(card(), '切换 CUBIC').disabled); assert.ok(!card().textContent.includes('等待执行'));
   await testSystemTCPPresets({ card, editor, openEditor, refresh, testAPI, mode });

@@ -450,9 +450,8 @@ export async function createConfigFixture(engine, options = {}) {
     if(kind==='add')return clickButton('添加入站');
     const item=row(selected);if(!item)return null;
     if (kind === 'toggle') {
-      const menu = rowMenu(item);
-      const control = menu && (findButton(menu,'停用') || findButton(menu,'启用'));
-      if (control) control.click(); else menu?.hidePopover();
+      const control = findButton(item,'停用') || findButton(item,'启用');
+      control?.click();
       return control;
     }
     return clickButton({modify:'修改',delete:'删除',access:'访问限制',outbound:'出站'}[kind]||kind,item);

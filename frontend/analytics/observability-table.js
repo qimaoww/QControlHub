@@ -42,15 +42,29 @@ export function observationTable(columns, label, rowAttribute = '', { keepHeader
   }
   return {
     root,
-    update(records, project, emptyText = "暂无记录", key = record => record.id, signatureFor) {
-      const ids = new Set(records.map(record => String(key(record))));
+    update(records, project, emptyText = "暂无记录", key = record => record.id, signatureFor, preserveScroll = false) {
+      const order = records.map(record => String(key(record)));
+      const ids = new Set(order);
+      let readingRow, readingTop;
+      if (preserveScroll && body.isConnected && body.rows.length &&
+          (order.length !== body.rows.length || order.some((id, index) => body.rows[index] !== rows.get(id)))) {
+        const scrollTop = scroll.getBoundingClientRect().top + scroll.clientTop;
+        for (const row of body.rows) {
+          if (!ids.has(row.getAttribute(rowAttribute))) continue;
+          const bounds = row.getBoundingClientRect();
+          if (bounds.bottom <= scrollTop) continue;
+          readingRow = row;
+          readingTop = bounds.top;
+          break;
+        }
+      }
       for (const [id, row] of rows) if (!ids.has(id)) { row.remove(); rows.delete(id); }
       const selection = globalThis.getSelection?.();
       const reading = selection && !selection.isCollapsed ? selection : null;
       const insertion = rows.size ? body : document.createDocumentFragment();
       let previous = null;
-      for (const record of records) {
-        const id = String(key(record));
+      for (const [index, record] of records.entries()) {
+        const id = order[index];
         let row = rows.get(id);
         if (!row) {
           row = node("tr", rowAttribute ? {[rowAttribute]:id} : {}, columns.map(title => node("td", { "data-column": title })));
@@ -64,7 +78,10 @@ export function observationTable(columns, label, rowAttribute = '', { keepHeader
         }
         if (onOpen) recordFor.set(row, record);
         const following = previous ? previous.nextSibling : insertion.firstChild;
-        if (following !== row) insertion.insertBefore(row, following);
+        if (following !== row) {
+          if (insertion === body && row.parentNode === body && body.isConnected && body.moveBefore) body.moveBefore(row, following);
+          else insertion.insertBefore(row, following);
+        }
         previous = row;
         const version = signatureFor?.(record);
         if (version !== undefined && row.observationVersion === version) continue;
@@ -73,20 +90,25 @@ export function observationTable(columns, label, rowAttribute = '', { keepHeader
         values.forEach((value, index) => {
           const cell = row.children[index];
           const signature = typeof value === 'string' ? value : [value?.textContent || '—', value?.querySelector?.('[data-region-code]')?.dataset.regionCode || ''].join('\0');
-          if (cell.dataset.value === signature && !(value instanceof HTMLButtonElement)) return;
+          if (cell.observationValue === signature && !(value instanceof HTMLButtonElement)) return;
           // A text selection belongs to the reader until they release it.
           if (reading && (cell.contains(reading.anchorNode) || cell.contains(reading.focusNode))) return;
-          if (cell.firstChild && value instanceof Node) patch(cell.firstChild,value);
-          else cell.replaceChildren(value instanceof Node ? value : String(value ?? "—"));
-          cell.dataset.value = signature;
+          const content = value instanceof Node ? value : document.createTextNode(String(value ?? "—"));
+          if (cell.firstChild) patch(cell.firstChild, content);
+          else cell.append(content);
+          cell.observationValue = signature;
         });
 
       }
       if (insertion !== body) body.append(insertion);
+      if (readingRow) {
+        const distance = readingRow.getBoundingClientRect().top - readingTop;
+        if (distance) scroll.scrollTop += distance;
+      }
       // The connection and source lists keep their column headers in empty states.
-      scroll.hidden = !records.length && !keepHeader;
-      placeholder.hidden = Boolean(records.length);
-      placeholder.textContent = emptyText;
+      scroll.toggleAttribute("hidden", !records.length && !keepHeader);
+      placeholder.toggleAttribute("hidden", Boolean(records.length));
+      if (placeholder.textContent !== emptyText) placeholder.textContent = emptyText;
     },
   };
 }

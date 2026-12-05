@@ -102,17 +102,26 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     await call('Page.navigate', {url:`${base}/?dialog=${encodeURIComponent(route)}#${route}`}, page);
     await wait(page, `!!document.querySelector('.a-main .a-card,.a-nodes-page [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
   };
-  const click = async label => evaluate(page, `[...document.querySelectorAll('.a-main button')].find(button => button.textContent === ${JSON.stringify(label)}).click()`);
+  const control = (label, scope = '.a-main') => `[...document.querySelectorAll(${JSON.stringify(scope + ' button')})].find(button => button.textContent === ${JSON.stringify(label)} && button.checkVisibility())`;
   for (const [route, trigger, title] of [
     ['certificates', '账号与认证授权', '证书账号与认证授权'],
     ['users', '共享资源', '共享资源'],
-    ['live-config', '添加入站', '新增入站'],
-    ['live-config?engine=xray', '编辑源码', '编辑配置源码'],
+    ['live-config?view=objects', '添加入站', '新增入站'],
+    ['live-config?engine=xray&view=objects', '编辑源码', '编辑配置源码'],
   ]) {
     await navigate(route);
+    if (route === 'certificates') {
+      await evaluate(page, `document.querySelector('[data-panel-tab="accounts"]').click()`);
+    }
+    if (trigger === '编辑源码') {
+      const tab = control('源码', '.a-live-view');
+      await wait(page, `!!(${tab})`);
+      await evaluate(page, `(${tab}).click()`);
+    }
+    const button = control(trigger);
+    await wait(page, `!!(${button})`);
     await evaluate(page, source);
-    if (trigger === '编辑源码') await click('配置源码');
-    await click(trigger);
+    await evaluate(page, `(${button}).click()`);
     await wait(page, `!!document.querySelector('dialog[open] [aria-label=关闭]')`);
     if (trigger === '编辑源码') {
       assert.ok(await evaluate(page, `!!document.querySelector('dialog[open] textarea[name=content]')?.value`), 'source editor restores the loaded configuration');

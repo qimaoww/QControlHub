@@ -102,10 +102,16 @@ func TestRefreshPathsUseStableViewsAndScopedCoordinators(t *testing.T) {
 			"if (!ctx.current() || requests.get(key) !== controller) return;",
 			"AbortSignal.any([ctx.signal, controller.signal])",
 			"readings.delete(key); states.set(key, \"denied\")",
-			"刷新失败 · 保留上次采样", "更新失败，保留上次数据",
+			"刷新失败 · 保留上次采样", "showInitial:false, clear:() => draw([])",
 			"query(\"/traffic-usage\", { month })",
 			"can(\"panel-metrics.read\")", "\"/panel-metrics\"",
-			"orderNodesBySavedOrder(", "poll(ctx, refresh, pollDelay)",
+			"orderNodesBySavedOrder(", "poll(ctx, initialRead.load, pollDelay)",
+		},
+		"analytics/loading.js": {
+			"const progress = ready ? showRefresh : showInitial",
+			"if (progress)",
+			"if ([401, 403, 404].includes(error.status)) { ready = false; clear(); }",
+			"（保留上次数据）",
 		},
 		"analytics/traffic.js": {
 			"createPoller({", "bindNodeOrdering(ctx, results",
