@@ -13,7 +13,7 @@ export async function run() {
   assert.match(nodes, /title:`\$\{visible\} · 点击复制`/);
   assert.doesNotMatch(nodes, /selectedFamily|className:'nm-family'|nm-copy/);
   assert.match(nodes, /copyText\(row.value,ctx.current\)/);
-  assert.match(css, /--mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", "PingFang SC", "Microsoft YaHei", sans-serif;/);
+  assert.match(css, /--mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", monospace, "PingFang SC", "Microsoft YaHei", sans-serif;/);
   const globeEndpointFont = /^\.a-lm-name\.is-ext \{[^{}]+\}$/m;
   assert.doesNotMatch(css.replace(globeEndpointFont, ""), /(?:,|\s)monospace\s*[);}]/);
   assert.match(css, /\.nm-endpoint \{[^}]*flex-direction:column[^}]*gap:4px[^}]*min-height:42px/);

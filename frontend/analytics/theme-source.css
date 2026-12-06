@@ -2,9 +2,9 @@
    copyright and SIL Open Font License are in fonts/OFL.txt. */
 @font-face {
   font-family: "Analytics Sans";
-  src: url("./fonts/noto-sans-sc-184c86471ccd8a11.woff2?v=184c86471ccd8a11") format("woff2");
+  src: url("./fonts/noto-sans-sc-93311179c3016470.woff2?v=93311179c3016470") format("woff2");
   font-style: normal;
-  font-weight: 400 600;
+  font-weight: 400 700;
   font-display: swap;
 }
 @font-face {
@@ -12,12 +12,6 @@
   src:url("./fonts/inter-list-latin.woff2") format("woff2");
   font-weight:100 900;
   font-display:swap;
-}
-@font-face {
-  font-family: "Analytics Mono";
-  src: url("./fonts/dejavu-list-mono.woff2") format("woff2");
-  font-display: swap;
-  unicode-range: U+0020-007E;
 }
 :root {
   color-scheme: light;
@@ -40,8 +34,8 @@
   --rhythm: 4px;
   --a-ease-arrive: cubic-bezier(.16, 1, .3, 1);
   --a-ease-state: cubic-bezier(.2, 0, .2, 1);
-  --font-ui: "Analytics Sans", "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
-  --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-ui: "Inter", "Analytics Sans", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Consolas", monospace, "PingFang SC", "Microsoft YaHei", sans-serif;
   --text-caption: .75rem;
   --text-label: .8125rem;
   --text-body: .875rem;
@@ -57,7 +51,8 @@
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 0; font-size: var(--text-body); line-height: 1.6; }
 button, input, select, textarea { font: inherit; font-variant-numeric: inherit; letter-spacing: 0; color: inherit; }
-code, pre, kbd, samp, .a-code, .a-editor textarea, .a-source-editor { font-family: "Analytics Mono", var(--mono); }
+code, .a-tcp-congestion, .a-api-path { font-family: var(--font-ui); font-variant-numeric: tabular-nums; }
+pre, kbd, samp, .a-code, .a-editor textarea, .a-source-editor, .nm-install code { font-family: var(--mono); }
 button { cursor: pointer; }
 button:disabled { cursor: default; color: #71717a; background: #f4f4f5; }
 button.primary:disabled { color: #e4e4e7; background: #71717a; border-color: #71717a; }
@@ -1344,7 +1339,7 @@ details.a-batch-receipt > p { margin:.25rem 0; padding:.625rem .75rem; border-in
 .a-node-card > header { display:flex; align-items:flex-start; gap:6px; position:relative; padding:13px 14px 8px; min-height:57px; }
 .nm-id { display:flex; align-items:flex-start; gap:8px; min-width:0; flex:1; }
 .nm-id > div { min-width:0; }
-.nm-id strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:620 15px/1.45 var(--font-ui); }
+.nm-id strong { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:600 15px/1.45 var(--font-ui); }
 .nm-id .a-muted { font-size:11px; }
 .nm-id .a-region-trigger.a-button { flex:none; width:44px; min-width:44px; min-height:44px; margin:-13px -10px; padding:10px; background:none; border:0; }
 .nm-id .a-probe-flag { flex:0 0 22px; width:22px; min-width:22px; height:16px; }
@@ -1355,7 +1350,7 @@ details.a-batch-receipt > p { margin:.25rem 0; padding:.625rem .75rem; border-in
 .nm-readings,.nm-gauges { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:9px; margin-inline:14px; }
 .nm-readings > :last-child { text-align:end; }
 .nm-readings .a-muted,.nm-gauges .a-muted,.a-node-card footer .a-muted,.nm-headline .a-muted { display:block; font-size:11px; color:#71717a; }
-.nm-readings b { font:650 21px/1.45 var(--font-ui); }
+.nm-readings b { font:600 21px/1.45 var(--font-ui); }
 .nm-readings>div:nth-child(2) b { color:#52525b; }
 .nm-readings>div:last-child b { font-size:14px; font-weight:500; }
 .nm-readings small,.nm-headline small,.nm-gauges small { font-size:10px; color:#71717a; }
@@ -2304,7 +2299,7 @@ body.analytics:not([data-page="node-settings"]) .a-table-scroll:not(.a-card .a-t
 .a-api-operations > table > thead th:nth-child(2) { width:39%; }
 .a-api-operations > table > thead th:nth-child(3) { width:22%; }
 .a-api-operations th,.a-api-operations td { white-space:normal; overflow-wrap:anywhere; }
-.a-api-operations .a-api-path { border:0; background:transparent; box-shadow:none; padding:4px 0; text-align:start; overflow-wrap:anywhere; word-break:break-word; font-family:var(--mono); }
+.a-api-operations .a-api-path { border:0; background:transparent; box-shadow:none; padding:4px 0; text-align:start; overflow-wrap:anywhere; word-break:break-word; }
 .a-api-operation-detail > td { background:#fafafb; border-inline-start:3px solid #18181b; }
 .a-issued-key { display:flex; align-items:center; gap:12px; border:1px solid #e4e4e7; background:#fafafb; border-radius:8px; padding:8px 12px; }
 .a-issued-key .a-code { flex:1; min-width:0; margin:0; padding:0; border:0; overflow-wrap:anywhere; white-space:pre-wrap; }
@@ -2733,7 +2728,7 @@ body.analytics[data-page="client-connections"] .a-button[data-source-status] { b
 .a-connection-region,.a-connection-address { display:inline-flex; align-items:center; gap:8px; max-width:100%; min-width:0; }
 .a-connection-address { align-items:baseline; }
 .a-connection-family { flex:none; color:#52525b; background:#f4f4f5; border:1px solid #e4e4e7; border-radius:5px; padding:1px 5px; font:500 11px/1.45 var(--font-ui); white-space:nowrap; }
-.a-connection-address code,.a-connection-list td code { font:500 .8rem/1.5 var(--font-ui); white-space:normal; overflow-wrap:anywhere; min-width:0; }
+.a-connection-address code,.a-connection-list td code { font:500 .8rem/1.5 var(--font-ui); font-variant-numeric:tabular-nums; white-space:normal; overflow-wrap:anywhere; min-width:0; }
 .a-connection-list time { white-space:nowrap; }
 .a-connection-list .a-connection-address code { white-space:nowrap; font-size:clamp(10px, 1vw, 12px); }
 :is(.a-connection-list,.a-source-list,.a-log-list,.a-log-source-list).nm-list { background:white; border:1px solid #e3e6eb; border-radius:14px; overflow:clip; min-width:0; }
@@ -2935,7 +2930,7 @@ body.analytics[data-page=core-logs] :is(.a-log-detail-dialog,.a-log-source-dialo
 .a-tools-addresses .a-resource-current strong { overflow-wrap:anywhere; }
 .a-tools-page .a-field selectedcontent { white-space:normal; overflow:visible; }
 .a-tools-ip { display:flex; align-items:center; gap:8px; min-width:0; }
-.a-tools-ip code { overflow-wrap:anywhere; font:12px/1.4 var(--font-ui); }
+.a-tools-ip code { overflow-wrap:anywhere; font:12px/1.4 var(--font-ui); font-variant-numeric:tabular-nums; }
 .a-tools-ip .a-badge { flex:none; font-style:normal; }
 body.analytics .a-tools-page button.a-tools-swap.a-button { justify-self:center; margin-top:20px; padding:0; width:34px; height:34px; min-height:34px; border-radius:50%; font-size:19px; line-height:1; }
 .a-tools-parameters, .a-tools-extra { padding:12px 20px; border-top:1px solid #eceef2; }
@@ -2969,7 +2964,7 @@ body.analytics .a-tools-page button.a-tools-swap.a-button { justify-self:center;
 .a-tools-record-stamp { white-space:nowrap; }
 .a-tools-record-addresses { max-width:100%; column-gap:4px; }
 .a-tools-record-addresses .a-tools-record-target { gap:4px; }
-.a-tools-record-addresses code { min-width:0; max-width:100%; overflow-wrap:anywhere; white-space:normal; font:inherit; }
+.a-tools-record-addresses code { min-width:0; max-width:100%; overflow-wrap:anywhere; white-space:normal; font:inherit; font-variant-numeric:tabular-nums; }
 .a-resource-picker[data-resource-kind=measurement] { width:max(var(--picker-width),24rem); }
 .a-resource-picker[data-resource-kind] [role=option] { display:grid; grid-template-columns:minmax(0,1fr) 16px; }
 .a-resource-picker[data-resource-kind] .a-picker-label { min-width:0; }
@@ -3161,6 +3156,7 @@ body[data-page=api] .a-dialog :is(.a-badge,.a-check span,h2) { min-width:0; over
 .a-tcp-quick { display:grid; grid-template-columns:minmax(180px,1fr) minmax(0,2fr); gap:12px; white-space:normal; }
 .a-tcp-preset,.a-tcp-snapshot { display:grid; align-content:start; gap:10px; padding:12px; background:var(--paper); border:1px solid #e4e4e7; border-radius:10px; }
 .a-tcp-quick code,.a-tcp-snapshot dl,.a-tcp-preset-summary { font:12px/1.45 var(--font-ui); overflow-wrap:anywhere; }
+.a-tcp-quick code { font-variant-numeric:tabular-nums; }
 .a-tcp-snapshot dl,.a-tcp-preset-summary { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 14px; margin:0; }
 .a-tcp-snapshot dd,.a-tcp-preset-summary dd { margin:1px 0 0; }
 .a-tcp-snapshot dt,.a-tcp-preset-summary dt { color:var(--soft-ink); }
@@ -4382,8 +4378,11 @@ body.analytics :is(.a-topo-strip-bar .a-view-control,.a-probe-form-mode .a-field
 
 /* 3D Ceramic-White Dot-Matrix Globe Stage */
 .a-lm-stage { position: relative; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--paper); }
+/* Keep the existing font inheritance for the globe's SVG labels. */
+.a-lm-stage { font-family: "Analytics Sans", "Inter", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
 .a-lm-stage-head {
   display: flex;
+  font-family: var(--font-ui);
   align-items: center;
   justify-content: space-between;
   gap: 6px 8px;

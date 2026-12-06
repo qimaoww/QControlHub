@@ -1,11 +1,17 @@
 /* Public entry presentation; removed when the selected theme takes over. */
+@font-face {
+  font-family: "Inter";
+  src: url("./analytics/fonts/inter-list-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
 :root:has(> body > #app > .qch-startup) { scrollbar-gutter: auto; }
 body:has(> #app > .qch-startup) { margin: 0; }
 .qch-startup {
   position: fixed; inset: 0; display: grid; place-items: center;
   box-sizing: border-box; overflow: auto; padding: 32px 24px;
   background: #fafafa; color: #18181b; color-scheme: light;
-  font: 400 14px/1.6 "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font: 400 14px/1.6 "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 .qch-startup-content { display: grid; justify-items: center; gap: 24px; max-width: 100%; text-align: center; }

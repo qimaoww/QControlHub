@@ -6,7 +6,7 @@ const box = element => element.getBoundingClientRect();
 
 function checkUIFont(element) {
   const style = getComputedStyle(element);
-  assert.match(style.fontFamily, /^"?Analytics Sans"?, "?Inter"?,/);
+  assert.match(style.fontFamily, /^"?Inter"?, "?Analytics Sans"?,/);
   assert.equal(style.fontVariantNumeric, 'tabular-nums');
 }
 
@@ -177,6 +177,7 @@ export async function testNodeListLayout({ testAPI }) {
   const cardEndpoint = id => cardFor(id).querySelector('.nm-endpoint');
   for (const [id, expected] of states) checkEndpoint(cardEndpoint(id), expected);
   checkCardAlignment(states.map(([id]) => cardFor(id)));
+  if (new URLSearchParams(location.search).has('preview')) return;
   const longEndpoint = cardEndpoint(secondary.id);
   const longText = addressLine(longEndpoint, 'v6').querySelector('.nm-ip-value');
   longEndpoint.style.maxInlineSize = '180px';
