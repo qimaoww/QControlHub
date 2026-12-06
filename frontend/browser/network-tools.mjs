@@ -33,7 +33,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
   let agents = [{id:'host-a',name:'节点 A',region_code:'HK'}, {id:'host-b',name:'节点 B',region_code:'TW'}, {id:'host-denied',name:'禁止管理',can_manage:false}];
   let nodes = ['host-a','host-b'].map((agent_id,index) => ({agent_id,instance_id:`share-${index}`,name:`同名节点 ${'长名称'.repeat(12)}`,online:true,capabilities:{tools:{ping:{version:'ICMP'},nexttrace:{version:'NextTrace v1.7.6 (built-in)'},iperf3:{version:'iperf3',reverse:true}},providers:{'disable-geoip':'','NextTrace-API':''},addresses:[`192.0.2.${index+1}`,`2001:db8:1234:5678:abcd:ef01:2345:678${index}`]}}));
   const records = [0,1].map(index => ({id:`record-${index}`,created_at:`2026-11-12T12:0${1-index}:00Z`,state:'succeeded',results:{},request:{parameters:{tool:'ping',protocol:'icmp',count:3,interval_ms:1000,timeout_ms:1000,size:56},bidirectional:index===0,node1:{agent_id:'host-a',instance_id:'share-0',name:'历史来源节点',address:'2001:db8::1'},node2:index===0?{agent_id:'host-b',instance_id:'share-1',name:'历史目标节点',address:'2001:db8::2'}:{name:'192.0.2.99',address:'192.0.2.99'}}}));
-  for (const record of records) for (const id of [record.id,...(record.request.bidirectional?[record.id+'-reverse']:[])]) record.results[id]={id,state:'succeeded',output:{sent:3,received:3,loss_percent:0,avg_ms:0.2,min_ms:0.1,max_ms:0.3,stdev_ms:0.1,reached:true}};
+  for (const record of records) for (const id of [record.id,...(record.request.bidirectional?[record.id+'-reverse']:[])]) record.results[id]={id,state:'succeeded',output:{sent:3,received:3,loss_percent:0,avg_ms:20.3,min_ms:18.1,max_ms:22.3,stdev_ms:0.1,reached:true}};
   const geo = {whois:'CTG-CN',asnumber:'4809',country:'中国',city:'香港',domain:'provider.example.test'};
   const traceOutput = {Hops:[[{TTL:1,Address:'59.43.0.1',Success:true,Geo:geo,RTT:420000}]],StopReason:{reason:'destination_reached'}};
   const mtrOutput = {stats:[{ttl:1,ip:'59.43.0.1',geo,snt:5,received:5,loss_percent:0,last_ms:2,avg_ms:2,best_ms:1,wrst_ms:3,stdev_ms:0.2}],iteration:5,path_end:{reason:'destination_reached'}};
@@ -76,7 +76,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     }
     throw new Error(`unexpected diagnostic request: ${path}`);
   }};
-  const host = node('main',{className:'a-main'},networkToolsPage(ctx));
+  const host = node('main',{className:'a-main a-main-shell'},networkToolsPage(ctx));
   document.body.classList.add('analytics');
   document.body.dataset.page = 'network-tools';
   document.body.replaceChildren(host);
@@ -182,6 +182,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     for (const [mode,cols] of [['traceroute',6],['mtr',11],['iperf3',4],['ping',4]]) {
       host.querySelector(`[aria-label="诊断工具"] [data-choice="${mode}"]`).click();
       const view = await waitFor(()=>host.querySelector(`.a-tools-measurement:not([hidden]) [data-tool="${mode}"]`),mode+' 结果未显示');
+      assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, mode + ' 页面横向溢出');
       assert.equal(view.querySelector('table').tHead.rows[0].cells.length,cols);
       for (const region of view.querySelectorAll('.a-table-scroll')) {
         const bounds = region.getBoundingClientRect();
@@ -201,6 +202,22 @@ export async function testDiagnosticNodeFlags(preview = false) {
         assert.equal(view.querySelectorAll('.nm-stat').length,4);
         const left = el => el.getBoundingClientRect().left;
         assert.ok(Math.abs(left(view.querySelector('.a-tools-metric-value')) - left(host.querySelector('.a-tools-result-head .a-resource-trigger'))) <= 1, '首个指标与记录选择器未对齐');
+        const metrics = [...view.querySelectorAll('.a-tools-metrics .nm-stat')];
+        if (mode === 'ping') {
+          const measurement = view.closest('.a-tools-measurement');
+          const compact = measurement.clientWidth <= 42 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+          assert.equal(new Set(metrics.map(item => item.getBoundingClientRect().top)).size, compact ? 2 : 1, 'Ping 摘要行数不正确');
+          for (const item of metrics) {
+            const number = item.querySelector('.a-tools-metric-value');
+            const range = document.createRange();
+            for (const text of item.querySelectorAll('dt, .a-tools-metric-value')) {
+              range.selectNodeContents(text);
+              assert.equal(range.getClientRects().length, 1, 'Ping 摘要数值或标签断行');
+            }
+            const unit = item.querySelector('.a-tools-metric-unit');
+            assert.ok(unit.getBoundingClientRect().left >= number.getBoundingClientRect().right, 'Ping 摘要单位掉到下一行');
+          }
+        }
         if (mode === 'iperf3') assert.ok(!view.querySelector('th[data-column="抖动（ms）"]'), 'TCP 数据含空的 UDP 专属列');
       }
       if (!preview) {

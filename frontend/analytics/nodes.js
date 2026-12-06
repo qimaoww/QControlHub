@@ -102,7 +102,7 @@ export async function nodesPage(context) {
     enabled: () => true,
     order: () => shownAgents().map(agent => agent.id), save: ids => ordering.save(ids), redraw: () => draw(true),
   });
-  let view = 'cards', controlsLayout = '';
+  let view = 'cards', controlsLayout;
   const paging = recordPages(() => draw(true));
   const cardPaging = recordPages(() => draw(true), 12);
   const activePaging = () => view === 'cards' ? cardPaging : paging;
@@ -852,27 +852,25 @@ export async function nodesPage(context) {
   const tools = actions(desktopSize,ipVisibility,directoryButton,batchToggle,views,more);
   const toolbar = node('div',{className:'a-probe-toolbar a-summary-toolbar'},stats.element,search,tools);
   const phoneStatus = node('div',{className:'a-phone-status',hidden:true});
-  const page=stack(toolbar,phoneStatus,nodeRead.element,preferenceRead.element,pageSize.status,orderRead.element,refreshState,results,sizeFooter,pages);
+  const page=stack(phoneStatus,toolbar,nodeRead.element,preferenceRead.element,pageSize.status,orderRead.element,refreshState,results,sizeFooter,pages);
   page.classList.add('a-nodes-page');
   function placeControls() {
-    const next = view === 'list' && phone.matches ? (shortLandscape.matches ? 'wide-phone' : 'phone') : 'standard';
-    if (next === controlsLayout) return;
-    controlsLayout = next;
-    const compact = next !== 'standard', landscape = next === 'wide-phone';
-    page.classList.toggle('a-phone-node-list',compact);
-    page.classList.toggle('a-phone-landscape',landscape);
-    phoneStatus.hidden=!compact;toolbar.hidden=landscape;
-    more.hidden=!compact && !phone.matches && !directoryButton && !batchToggle && view!=='list';
+    const compact = phone.matches;
+    page.classList.toggle('a-node-phone-controls', compact);
+    page.classList.toggle('a-phone-node-list', view === 'list' && compact);
+    page.classList.toggle('a-phone-landscape', view === 'list' && shortLandscape.matches);
+    more.hidden = !compact && !directoryButton && !batchToggle && view !== 'list';
+    if (compact === controlsLayout) return;
+    controlsLayout = compact;
+    phoneStatus.hidden = !compact;
+    ctx.pageActions(...(add ? [add] : []));
     if (compact) {
       phoneStatus.append(stats.element);
-      const headerItems = [];
-      if (landscape) headerItems.push(search,ipVisibility,views,more);
-      else { toolbar.prepend(search);toolbar.append(ipVisibility,more);phoneStatus.append(views); }
-      if (add) headerItems.push(add);
-      ctx.pageActions(...headerItems);
+      toolbar.append(views, ipVisibility, more, search);
     } else {
-      ctx.pageActions(...(add ? [add] : []));
-      toolbar.prepend(stats.element, search);tools.prepend(ipVisibility);tools.append(views,more);
+      toolbar.prepend(stats.element, search);
+      tools.prepend(ipVisibility);
+      tools.append(views, more);
     }
   }
   for (const query of [phone,shortLandscape,wideList]) query.addEventListener('change',()=>draw(true),{signal:ctx.signal});

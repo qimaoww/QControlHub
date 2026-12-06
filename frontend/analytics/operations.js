@@ -884,11 +884,20 @@ export async function tasksPage(ctx) {
 }
 
 export async function quotaPage(ctx) {
-  const invitations = quotaInvitations(ctx);
+
   const managedTable = table(["节点", "状态", "已授权用户", "已分配内核", "已用共享流量", "操作"], [], {
     label: "可管理的共享 Agent", rowKey: row => row.at(-1).dataset.sharingAgent, paginate:12,
   });
   const management = section("我管理的共享", managedTable);
+  let receivedCount = null;
+  let managedCount = 0;
+  let page;
+  function updateCardOrder() {
+    if (!page) return;
+    const first = ctx.session.role === 'admin' && managedCount && receivedCount === 0 ? management : invitations;
+    if (page.firstElementChild !== first) page.prepend(first);
+  }
+  const invitations = quotaInvitations(ctx, count => { receivedCount = count; updateCardOrder(); });
   let sequence = 0;
   async function readManaged() {
     const expected = ++sequence;
@@ -912,12 +921,15 @@ export async function quotaPage(ctx) {
       rows.push(...batch);
     }
     managedTable.updateRows(rows);
-    management.hidden = !managed.length;
+    managedCount = managed.length;
+    management.hidden = !managedCount;
+    updateCardOrder();
   }
   managedTable.setLoading(true);
   const managedRead = readRegion(ctx, '可管理的共享节点', readManaged, () => {}, {view:managedTable});
   void managedRead.load();
   ctx.onRefresh(() => Promise.all([invitations.refresh(), managedRead.load()]));
-  const page=stack(invitations,managedRead.element,management);
+  page = stack(invitations, managedRead.element, management);
+  updateCardOrder();
   page.classList.add("a-quota-page");return page;
 }

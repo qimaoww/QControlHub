@@ -199,11 +199,14 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
   button('卡片').click();
   await waitFor(() => document.querySelector('.nm-grid .a-node-card'), '退出验证的卡片视图未打开');
   await settled();
+  document.querySelectorAll('.a-toast-close').forEach(control => control.click());
+  await settled();
   const grip=document.querySelector('.nm-grid [data-node-drag]');
   grip.scrollIntoView({block:'center',behavior:'instant'});await frames();
   const bounds=grip.getBoundingClientRect(),start={x:bounds.left+bounds.width/2,y:bounds.top+bounds.height/2};
   const before=accountStorage.getItem('qcontrolhub:node-card-order');
   const scroller=document.scrollingElement,scrollBefore=scroller.scrollTop;
+  assert.ok(document.elementFromPoint(start.x, start.y)?.closest('[data-node-drag]') === grip, '拖动手柄被遮挡');
   await gesture(start,[{x:start.x,y:innerHeight-12}],'escape',async()=>{
     await waitFor(()=>scroller.scrollTop>scrollBefore+20,'拖动到视口边缘没有自动滚动');
   });

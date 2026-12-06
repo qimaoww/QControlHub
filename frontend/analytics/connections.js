@@ -10,7 +10,7 @@ import { geoRegionDetails } from "../modules/region-model.js";
 import { redactDiagnostic } from "../modules/errors.js";
 import { node, button, actions, stack, copyText, field, badge, muted, notice, formData } from "./ui.js";
 import { summaryStrip } from "./summary-strip.js";
-import { observationTable } from "./observability-table.js";
+import { observationTable, observationFilters } from "./observability-table.js";
 import { date } from "./operations.js";
 import { connectionSources } from "./source-status.js";
 import { nodeName, nodeDialogContext, regionFlag } from "./node-region.js";
@@ -78,8 +78,7 @@ export async function connectionsPage(ctx) {
       preferenceFields.save(saved);
       changed();
     }, { "data-period": value })));
-  const toolbar = node("div", { className: "a-connection-toolbar" },
-    field("客户端来源 IP", "client_ip", filters.client_ip, { type: "search", placeholder: "搜索来源 IP" }),
+  const mobileFilters = observationFilters("connection-secondary-filters", [
     resourceField("节点", "agent_id", filters.agent_id, { options: [["", "全部节点"], ...(filters.agent_id ? [[filters.agent_id, "正在读取…"]] : [])] }),
     resourceField("国家 / 地区", "country_code", filters.country_code, { searchLabel: "搜索国家 / 地区", options: [["", "全部国家 / 地区"], ...(filters.country_code ? [[filters.country_code, geoRegionDetails(filters.country_code)?.name || filters.country_code]] : [])] }),
     field("内核", "engine", filters.engine, { options: [["", "全部内核"], ...allEngines.map(value => [value, engineName(value)])] }),
@@ -90,13 +89,17 @@ export async function connectionsPage(ctx) {
       controls.elements.include_non_public.checked = false;
       preferenceFields.save(cleared);
       changed();
-    }));
+    })], () => [filters.agent_id, filters.engine, filters.country_code].filter(Boolean).length);
+  const toolbar = node("div", { className: "a-connection-toolbar" },
+    field("客户端来源 IP", "client_ip", filters.client_ip, { type: "search", placeholder: "搜索来源 IP" }),
+    mobileFilters.toggle, mobileFilters.group);
   const controls = node("form", { className: "a-connection-filters" }, period,
     node("div", { className: "a-summary-toolbar" }, summary.element, toolbar),
     node("div", { className: "a-connection-aux" },
       collection.trigger,
       field("包含非公网地址", "include_non_public", filters.include_non_public === "true", { type: "checkbox", role: "switch" }),
       muted("基于内核日志观测（不代表实时在线会话）"), status));
+  mobileFilters.update();
   function scopeLabel(separator = " ") { return filters.date + separator + (filters.period === "month" ? "所在月份" : "当天"); }
   function updateRegions() {
     const select = controls.elements.country_code, value = filters.country_code || "";
@@ -187,6 +190,7 @@ export async function connectionsPage(ctx) {
   }
   let paintedRecords, paintedSettings;
   function paint() {
+    mobileFilters.update();
     updateRegions();
     const records = result?.records || [], reportSources = result?.sources || [];
     const confirmed = result && !result.preview;

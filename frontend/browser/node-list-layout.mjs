@@ -101,8 +101,13 @@ function checkCardAlignment(cards) {
   const parts = ['.nm-endpoint', '.nm-stage', 'qch-telemetry', '.nm-gauges', 'footer'];
   const offsets = card => parts.map(part => box(card.querySelector(part)).top - box(card).top);
   const first = offsets(cards[0]);
+  const touchTargets = matchMedia('(max-width: 640px), (pointer: coarse)').matches;
   for (const card of cards) {
-    assert.equal(box(card.querySelector('.nm-endpoint')).height, 42, '地址区高度因协议状态而变化');
+    const endpoint = card.querySelector('.nm-endpoint');
+    assert.equal(box(endpoint).height, touchTargets ? 92 : 42, '地址区高度因协议状态而变化');
+    for (const line of endpoint.querySelectorAll('button')) {
+      assert.ok(box(line).height >= (touchTargets ? 44 : 19), '地址复制热区不足');
+    }
     offsets(card).forEach((top, index) => {
       assert.ok(Math.abs(top - first[index]) <= 1, '卡片区域未对齐：' + parts[index]);
     });
@@ -162,7 +167,7 @@ export async function testNodeListLayout({ testAPI }) {
   const secondary = { ...online, id: 'second-dual', name: '第二个双栈节点', metrics: { ...online.metrics, public_ipv4: '1.1.1.1', public_ipv6: longIPv6 } };
   const dense = Array.from({length:16},(_,index)=>({...online,id:index<2 ? `ag_0${index+3}` : `dense-${String(index+1).padStart(2,'0')}`,
     name:index<2?'prod-tokyo-edge':index===2?'prod-tokyo-edge-very-long-unbroken-hostname-01':`dense-node-${index+1}`,
-    region_code:'JP',metrics:{}}));
+    region_code:'JP',metrics:{}, ...(index >= 11 ? { status:'offline', last_seen:'2025-01-01T00:00:00Z' } : {})}));
   testAPI.agents.push(...singleStack, secondary, ...dense);
   const states = [[online.id, { v4: ipv4, v6: ipv6 }], [ipv4Only.id, { v4: ipv4Only.metrics.public_ipv4 }], [offline.id, {}],
     ...singleStack.map(agent => [agent.id, { v6: agent.metrics.public_ipv6 }]),
@@ -173,6 +178,22 @@ export async function testNodeListLayout({ testAPI }) {
   const list = await waitFor(() => document.querySelector('.a-view-control button:last-child:not(:disabled)'), '列表切换未就绪');
   const cards = await waitFor(() => document.querySelector('.a-node-results .nm-grid'), '节点卡片未就绪');
   await document.fonts.ready;
+  const checkCompactToolbar = () => {
+    const status = document.querySelector('.a-node-phone-controls .a-phone-status');
+    if (!status) return;
+    const toolbar = document.querySelector('.a-node-phone-controls .a-probe-toolbar');
+    const stats = [...status.querySelectorAll('.nm-stat')];
+    assert.equal(stats.length, 3, '节点统计缺少分段');
+    const bounds = box(status);
+    for (const item of stats) {
+      const rect = box(item);
+      assert.ok(rect.left >= bounds.left && rect.right <= bounds.right && item.scrollWidth <= item.clientWidth + 1, '节点统计被裁切');
+    }
+    assert.ok(box(toolbar.querySelector('.a-view-control')).top >= bounds.bottom, '视图切换遮挡节点统计');
+    const create = document.querySelector('.a-top .a-button.primary');
+    if (create) assert.ok(box(create).bottom <= bounds.top, '添加节点遮挡节点统计');
+  };
+  checkCompactToolbar();
   const cardFor = id => cards.querySelector(`article[data-agent-id="${CSS.escape(id)}"]`);
   const cardEndpoint = id => cardFor(id).querySelector('.nm-endpoint');
   for (const [id, expected] of states) checkEndpoint(cardEndpoint(id), expected);
@@ -230,6 +251,7 @@ export async function testNodeListLayout({ testAPI }) {
     const rowFor = id => document.querySelector('.nm-row[data-refresh-key="' + CSS.escape(id) + '"]');
     const row = await waitFor(() => rowFor(online.id), '节点列表未显示');
     await document.fonts.ready;
+    checkCompactToolbar();
     if (innerWidth >= 1280) {
       for (const agent of dense.slice(0, 2)) {
         const identity = rowFor(agent.id).querySelector('.nm-identity');

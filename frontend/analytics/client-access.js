@@ -1,3 +1,4 @@
+import { observationFilters } from "./observability-table.js";
 import { resourceField } from './resource-picker.js';
 import { actionMenu } from './action-menu.js';
 import { bindPreferenceFields } from "./preferences.js";
@@ -8,7 +9,7 @@ import { accountStorage } from '../modules/account-storage.js';
 import { segmentedField } from './preset-picker.js';
 import { nodeDialogContext, nodeName } from './node-region.js';
 import { patch } from './live-dom.js';
-import { filterbar, copyText, node, button, actions, stack, section, table, badge, statusBadge, field, muted, list, notice, pathID } from './ui.js';
+import { copyText, node, button, actions, stack, section, table, badge, statusBadge, field, muted, list, notice, pathID, filterReset } from './ui.js';
 
 const formats = [['mihomo','Mihomo'], ['sing-box','sing-box'], ['xray','Xray'], ['url','分享链接 / 原生']];
 const columns = ['接入配置', '操作'];
@@ -274,6 +275,7 @@ export async function clientAccessPage(ctx) {
   }
   const emptyResult = message => node('p', {className:'a-empty a-access-empty', role:'status'}, message);
   function draw() {
+    accessFilters.update();
     if (!loaded) return;
     const scoped = linkedEntries(entries);
     const copyable = copyableNodes(scoped);
@@ -297,7 +299,8 @@ export async function clientAccessPage(ctx) {
         const name = item.client_name || entry.client_name || item.tag || '—';
         const protocol = [item.protocol, entry.engine].filter(Boolean).join(' · ');
         const row = [node('div', { className:'a-record-line a-access-entry', title:[name, item.tag !== name && item.tag, item.address || entry.address, exported.format, exported.error].filter(Boolean).join(' · ') },
-          node('strong', {}, name), item.port && badge(item.port), protocol && badge(protocol), !exported.value && statusBadge('不可用','warn')),
+          node('strong', {}, name), node('span', { className:'a-access-protocols' },
+            item.port && badge(item.port), protocol && badge(protocol), !exported.value && statusBadge('不可用','warn'))),
         actions(
           button('', event => void copy(exported.value, event.currentTarget, () => validate(entry, item), exported.error),
             { glyph:'copy', title:'复制', 'aria-label':'复制', disabled:!exported.value, className:'a-access-icon' }),
@@ -346,8 +349,12 @@ export async function clientAccessPage(ctx) {
   const orderRead = readRegion(ctx, '节点排序', () => ordering.load(), () => { agents = orderNodesBySavedOrder(agents, ordering.ids()); draw(); });
   const batchCopy = button('复制全部节点', event => void copyBatch('', event.currentTarget), { disabled: true });
   batchCopy.addEventListener('mutationend', () => { batchCopy.disabled = !copyableNodes(linkedEntries(entries)).size; });
-  const toolbar = filterbar(node('div', {className:'a-filter-fields'}, agentFilter, format, search), batchCopy);
-  toolbar.classList.add('a-access-toolbar');
+  const resetFields = node("div", {}, search, agentFilter, format);
+  const reset = filterReset(resetFields);
+  const accessFilters = observationFilters("access-secondary-filters", [agentFilter, format, actions(reset, batchCopy)],
+    () => Number(Boolean(agentFilter.querySelector("select").value)) + Number(selectedFormat() !== "url"));
+  const toolbar = node("div", { className: "a-filterbar a-access-toolbar" }, search, accessFilters.toggle, accessFilters.group);
+  accessFilters.update();
   const page = stack(entryRead.element, ctx.can('agents.read') && nodeRead.element, orderRead.element, toolbar, result);
   page.classList.add('a-access-page');
   void entryRead.load(); if (ctx.can('agents.read')) void nodeRead.load(); void orderRead.load();

@@ -1,5 +1,5 @@
 import { patch } from "./live-dom.js";
-import { node, empty } from "./ui.js";
+import { node, empty, button } from "./ui.js";
 
 // Retain the scroll region, rows and unchanged cells across observations.
 export function observationTable(columns, label, rowAttribute = '', { keepHeader = false, onOpen } = {}) {
@@ -116,4 +116,31 @@ export function observationTable(columns, label, rowAttribute = '', { keepHeader
 // The history window keeps its rows and the selected message across polls.
 export function observationStream(label, onOpen) {
   return observationTable(['时间','级别','节点','内核 / 实例','日志正文'], label, 'data-log-entry', { keepHeader: true, onOpen });
+}
+
+
+// Keep the same live form controls available to the desktop and mobile layouts.
+export function observationFilters(id, fields, count) {
+  const group = node("div", { id, className: "a-observation-filter-fields" }, fields);
+  const toggle = button("筛选", () => setExpanded(toggle.getAttribute("aria-expanded") !== "true"), {
+    className: "a-observation-filter-toggle",
+    "aria-controls": id,
+    "aria-expanded": "false",
+  });
+  function setExpanded(expanded) {
+    toggle.setAttribute("aria-expanded", String(expanded));
+  }
+  group.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || !toggle.getClientRects().length) return;
+    event.preventDefault();
+    setExpanded(false);
+    toggle.focus();
+  });
+  return {
+    group, toggle,
+    update() {
+      const selected = count();
+      toggle.textContent = selected ? `筛选 (${selected})` : "筛选";
+    },
+  };
 }

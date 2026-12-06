@@ -150,7 +150,7 @@ if (mode.startsWith("users-layout")) {
   location.hash = "#users";
   testAPI.users = [
     { id: "cdn", username: "cdn", role: "user" },
-    { id: "new-user", username: "new-user", display_name: "未分配用户", role: "user" },
+    { id: "new-user", username: "new-user", display_name: "UnallocatedUser".repeat(12), role: "user" },
     { id: "admin", username: "admin", role: "admin" },
   ];
   testAPI.agents = populatedAgents.map((agent, index) => ({
@@ -401,6 +401,15 @@ window.fetch = async (input, options = {}) => {
     return json(testAPI.nodeOrder);
   }
   if (mode === "tasks-preview") {
+    const certificate = {
+      id: "responsive-certificate", name: "移动布局示例", source: "import", owned: true,
+      status: "valid", domains: ["a-long-name-for-mobile-certificate-details.example.test"],
+      key_type: "ECDSA P-256", not_before: "2026-11-01T10:20:30Z",
+      not_after: "2027-02-01T10:20:30Z", saved_at: "2026-11-01T10:20:30Z",
+      fingerprint: "A1:BC:29:3D:47:5F:68:70:81:99:A0:BB:C5:D0:E7:FE:00:12:24:36:48:5A:6C:7E:80:92:A4:B6:C8:DA:EC:FE",
+    };
+    if (method === "GET" && path === "/certificates") return json({ items: [certificate], encryption_ready: true });
+    if (method === "GET" && path === `/certificates/${certificate.id}`) return json({ certificate });
     if (method === "GET" && path === "/tasks") return json(testAPI.previewTasks);
     if (method === "GET" && path.endsWith("/retry-editor")) return json({ task: testAPI.previewTasks[0], config: testAPI.retryConfig });
     if (method === "POST" && path.endsWith("/edit-retry")) {

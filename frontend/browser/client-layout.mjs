@@ -128,7 +128,15 @@ export async function testClientLayoutRuntime({ testAPI }) {
   assert.equal(nodePicker.querySelectorAll('option .a-probe-flag').length, 8, 'client node filter missing flags');
   assert.equal(nodePicker.querySelector('option[value=hk-01] [data-region-code]').dataset.regionCode, 'HK');
   const filterFields = [...document.querySelector('.a-main input[name=search]').closest('.a-filterbar').querySelectorAll('.a-field')];
-  assert.equal(filterFields.at(-1).querySelector('input')?.name, 'search', 'client search must be last');
+  assert.equal(filterFields[0].querySelector('input')?.name, 'search', 'client search must precede secondary filters');
+  assert.equal(filterFields.length, 3, 'client filter moved out of the toolbar');
+  const disclosure = document.querySelector('.a-access-toolbar .a-observation-filter-toggle');
+  if (innerWidth <= 640) {
+    assert.equal(disclosure.getAttribute('aria-expanded'), 'false', 'mobile filters opened by default');
+    assert.ok(disclosure.checkVisibility() && !filterFields[1].checkVisibility(), 'mobile secondary filters occupy the toolbar');
+    disclosure.click();
+    assert.ok(filterFields[1].checkVisibility() && filterFields[2].checkVisibility(), 'mobile filters could not be opened');
+  }
   assert.ok(document.documentElement.scrollWidth<=innerWidth,'client page overflows viewport');
   const grid = document.querySelector('.a-access-results');
   const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
@@ -150,11 +158,19 @@ export async function testClientLayoutRuntime({ testAPI }) {
   const firstRow = rows()[0];
   const label = firstRow.querySelector('.a-access-entry strong');
   if (innerWidth >= 390) assert.ok(label.scrollWidth <= label.clientWidth + 1, 'short protocol name is clipped');
-  const maxActionWidth = matchMedia('(pointer:coarse)').matches ? 44 : 30;
+  const maxActionWidth = innerWidth <= 640 || matchMedia('(pointer:coarse)').matches ? 44 : 30;
   assert.ok([...firstRow.querySelectorAll('td:last-child button')].every(button => button.getBoundingClientRect().width <= maxActionWidth + 1), 'protocol actions use excess width');
   const noAddress = grid.querySelector('[data-client-agent=jp-08]');
   assert.ok(noAddress.textContent.includes('暂无接入地址') && !noAddress.querySelector('.a-access-empty'), 'address diagnostic repeats the empty state');
-  for (const row of rows()) assert.equal(getComputedStyle(row.querySelector('.a-access-entry')).whiteSpace,'nowrap','client protocol row wraps');
+  for (const row of rows()) {
+    const entry = row.querySelector('.a-access-entry');
+    if (getComputedStyle(row).display === 'grid') {
+      const protocols = entry.querySelector('.a-access-protocols');
+      assert.ok(protocols.getBoundingClientRect().top >= row.querySelector('td:last-child .a-actions').getBoundingClientRect().bottom - 1, 'protocol pills overlap the action line');
+      for (const pill of protocols.children) assert.ok(pill.scrollWidth <= pill.clientWidth + 1, 'compact protocol text is clipped');
+      for (const button of row.querySelectorAll('td:last-child button')) assert.ok(button.getBoundingClientRect().height >= 44, 'protocol action has a small touch target');
+    } else assert.equal(getComputedStyle(entry).whiteSpace, 'nowrap', 'desktop protocol row wraps');
+  }
   assert.ok(document.querySelector('input[name=search]').getBoundingClientRect().width>=140,'search input unusable');
   if (new URLSearchParams(location.search).has('preview')) {
     document.documentElement.dataset.clientPreview = 'ready';
@@ -214,6 +230,9 @@ export async function testClientLayoutRuntime({ testAPI }) {
   await close();missing.mihomo_yaml=savedYAML;delete missing.mihomo_error;select('format','url');
   assert.ok(document.documentElement.scrollWidth<=innerWidth,'filtered page overflows');
   for(const list of document.querySelectorAll('.a-access-records .a-table-scroll'))assert.ok(list.scrollWidth<=list.clientWidth+1,'client list needs sideways scroll');
+  for (const header of document.querySelectorAll('.a-access-records th[data-column="操作"]')) {
+    assert.equal(getComputedStyle(header).textAlign, 'right', '客户端接入操作表头未靠右');
+  }
   await testClientBatchClipboard(testAPI,button,dialog,rows,search,select);
   const refresh=async()=>{button('刷新').click();await waitFor(()=>!button('刷新').disabled,'客户端局部刷新未结束');await delay(25);};
   assert.equal(document.querySelector('[data-client-agent] select[name=address]'),null,'preview address remains');

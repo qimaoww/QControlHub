@@ -6,7 +6,7 @@ import { actions, button, field, filterbar, list, notice, query, stack } from '.
 
 // Calendar-month history and the current quota cycle have different boundaries.
 export function trafficMonth(ctx) {
-  const monthField = field('月份（YYYY-MM UTC）', 'month', utcMonth(), {
+  const monthField = field('月份', 'month', utcMonth(), {
     type:'text', pattern:'\\d{4}-(0[1-9]|1[0-2])', maxlength:7, size:7, placeholder:'YYYY-MM', required:true,
   });
   monthField.classList.add('a-traffic-month');

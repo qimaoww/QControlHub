@@ -539,10 +539,24 @@ export async function testDashboardRuntime(mode, preview = false) {
   const originalGlobe = globe();
   const beforeMeasure = reads("/panel-metrics");
   const beforeScroll = document.scrollingElement.scrollTop;
-  const readoutBounds = () => all('.a-host-gauge-head strong, .a-host-rate-item strong, [data-refresh-key="节点速率"] :is(.a-con-unit, .a-con-sub-item)').map(reading => {
+  const readoutBounds = () => all('.a-host-gauge-head strong, [data-refresh-key="节点速率"] :is(.a-dash-kpi-value, .a-con-sub-item)').map(reading => {
     const { x, y, width, height } = reading.getBoundingClientRect();
     return [x, y, width, height];
   });
+  const assertRateSpacing = () => {
+    const row = find('.a-dash-kpi-value', kpi("节点速率"));
+    const number = find(".a-dash-kpi-fig strong", row).getBoundingClientRect();
+    const unit = find(".a-dash-kpi-fig .a-con-unit", row).getBoundingClientRect();
+    assert(Math.abs(number.left - row.getBoundingClientRect().left) <= 1, "fleet speed is indented");
+    assert(unit.left - number.right <= 5 && unit.left >= number.right, "fleet speed has a gap before the unit");
+    for (const item of all(".a-host-rate-item")) {
+      const direction = document.createRange();
+      direction.selectNode(item.firstChild);
+      const gap = find("strong", item).getBoundingClientRect().left - direction.getBoundingClientRect().right;
+      assert(gap >= 0 && gap <= 5, "host speed is separated from its direction arrow");
+    }
+  };
+  assertRateSpacing();
   const originalBounds = JSON.stringify(readoutBounds());
   const originalRate = kpiValue("节点速率");
   fixture.metrics.cpu_percent = 9.4;
@@ -551,6 +565,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   for (const agent of agents) agent.metrics.network_rx_bps = 8.25 * 1024 ** 2;
   await waitFor(() => reads("/panel-metrics") > beforeMeasure && cpu().textContent === "9.4%" && kpiValue("节点速率") !== originalRate, "background host and fleet refresh did not update");
   assert(JSON.stringify(readoutBounds()) === originalBounds, "varying digit counts or units moved the live readouts");
+  assertRateSpacing();
   assert(originalHost === panel() && originalGauge === cpu(), "polling replaced the existing host or gauge");
   assert(originalPlot === find(".a-flux-svg", traffic()) && originalGlobe === globe(), "background refresh replaced an unchanged SVG");
   assert(document.activeElement === pinned && pinned.getAttribute("aria-pressed") === "true", "background refresh moved focus or cleared the pinned day");
@@ -623,6 +638,15 @@ export async function testDashboardRuntime(mode, preview = false) {
     assert(!stageTitle().textContent.includes("HK-01") && stageTitle().title.includes("香港 · HK-01"), "full route must be available on hover");
   };
   await waitFor(() => groupKey() === currentGroup, "dashboard did not select its first group");
+  const workspaceWidth = () => {
+    const shell = find(".a-main-shell");
+    const css = getComputedStyle(shell);
+    return shell.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+  };
+  const wideWorkspace = workspaceWidth() >= 1024;
+  const columns = selector => getComputedStyle(find(selector)).gridTemplateColumns.split(" ").length;
+  assert(columns(".a-dash-kpis") === (wideWorkspace ? 4 : 2), "dashboard KPI columns do not match the available workspace");
+  assert(columns(".a-dash-ops-row") === (wideWorkspace ? 2 : 1), "host and edge status do not match the available workspace");
   assert(find(".a-lm-land", globe()) && find(".a-lm-rail", globe()), "dashboard does not render the 3D land and route layers");
   assert(topology().textContent.includes("43.8") && topology().textContent.includes("45.4"), "inspector did not display both directions");
   assert(all(".a-con-link-item-metric, .a-con-link-picker option", topology()).some(item => item.textContent.includes("43.8ms · 20%")), "bidirectional group list hid return-path loss");
@@ -635,6 +659,20 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => groupKey() === currentGroup, "first group did not restore");
   const isDefaultCamera = () => /^\d+%$/.test(globeControls("zoom-reset").textContent) && globeControls("zoom-reset").disabled;
   await waitFor(isDefaultCamera, "group transition did not settle at the default camera");
+  const landPaths = () => all(".a-lm-land", globe()).map(path => path.getAttribute("d"));
+  const pointer = (target, type, x) => target.dispatchEvent(new PointerEvent(type, {
+    bubbles: true, pointerId: 7, pointerType: "mouse", isPrimary: true, button: 0, clientX: x, clientY: 100,
+  }));
+  const beforeDrag = landPaths();
+  pointer(globe(), "pointerdown", 100);
+  pointer(window, "pointermove", 106);
+  await waitFor(() => globe().classList.contains("is-dragging") && landPaths().join() !== beforeDrag.join(), "globe drag did not update the camera");
+  await delay(90);
+  const whileHeld = landPaths();
+  pointer(window, "pointerup", 106);
+  assert(JSON.stringify(landPaths()) === JSON.stringify(whileHeld), "globe land paths changed on release at the same camera orientation");
+  globeControls("zoom-reset").click();
+  await waitFor(isDefaultCamera, "drag reset did not restore the default camera");
   const reset = globeControls("zoom-reset").textContent;
   globeControls("zoom-in").click();
   await waitFor(() => globeControls("zoom-reset").textContent !== reset, "globe zoom did not change");
@@ -649,21 +687,36 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(globeControls("zoom-reset").textContent === zoom, "refresh reset the globe camera");
   globeControls("zoom-reset").click();
   await waitFor(isDefaultCamera, "globe reset did not restore the original camera");
-  if (mode === "dashboard-mobile") {
-    assertPageWidth();
-    cspClean();
-    return;
-  }
-
   find('.a-rail a[href="#topology"]').click();
   await waitFor(() => document.title.startsWith("网络拓扑") && globe()?.classList.contains("is-fleet"), "side navigation did not open the panorama");
   assert(find(".a-topo-inspector", topology()) && find(".a-lm-fleet-rail", globe()), "fleet globe or inspector missing");
+  if (wideWorkspace) {
+    assert(columns(".a-topo-console-grid") === 3 && find(".a-topo-rail-shell", topology()), "wide topology lost the monitoring group column");
+    assert(globe().getBoundingClientRect().height >= 470, "wide topology globe is compressed");
+  } else {
+    assert(find('select[name="topo_group_picker"]', topology()), "compact topology lost the group picker");
+  }
   find("[data-lm-group]", globe()).dispatchEvent(new MouseEvent("click", { bubbles: true }));
   await waitFor(() => globe() && !globe().classList.contains("is-fleet"), "fleet link did not open the selected group");
   chooseGroup(longGroup, "topo");
   await waitFor(() => stageTitle()?.textContent.includes(longGroup), "standalone topology did not open the six-station chain");
   checkLongStageTitle();
-  find('[data-refresh-key="topo-overview"]', topology()).click();
+  if (workspaceWidth() < 768) {
+    const tables = all(".a-topo-deck-pane .a-table-scroll", topology());
+    assert(tables.length === 2, "compact topology lost a detail table");
+    for (const table of tables) {
+      assert(table.scrollWidth <= table.clientWidth + 1, "compact topology detail requires horizontal scrolling");
+      assert(getComputedStyle(find("tbody tr", table)).display === "grid", "compact topology details are not stacked as cards");
+    }
+  }
+  if (mode === "dashboard-mobile") {
+    assertPageWidth();
+    cspClean();
+    return;
+  }
+  const overviewPicker = find('select[name="topo_group_picker"]', topology());
+  if (overviewPicker) change(overviewPicker, "__fleet__");
+  else find('[data-refresh-key="topo-overview"]', topology()).click();
   await waitFor(() => globe()?.classList.contains("is-fleet"), "could not return to panorama");
   const group = "亚太核心组";
   assert(all('[data-refresh-key="add-probe-group"]').length === 1, "topology duplicated the create action");

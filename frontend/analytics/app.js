@@ -86,7 +86,7 @@ export function startAnalytics({ app, session }) {
   let routeAbort = null, routeEpoch = 0, dirty = false, pending = 0, loggingOut = false;
   let currentHash = location.hash, route = "", dialogSequence = 0, navigation = 0;
   const layout = node("div", { className: "a-layout" });
-  const main = node("main", { className: "a-main", id: "content", tabindex: "-1" });
+  const main = node("main", { className: "a-main a-main-shell", id: "content", tabindex: "-1" });
   const notifications = createNotifications(presentation);
   const work = node("div", { className: "a-work" });
   let activeContext, preferences, preferenceSession;
@@ -455,7 +455,7 @@ export function startAnalytics({ app, session }) {
       shellTitle = node("h1", { className: "a-top-title" }, title);
       pageHeadingExtras = node("div", { className: "a-top-title-extras" });
       const top = node("header", { className: "a-top" }, node("div", { className: "a-top-inner" },
-        navigationToggle, shellTitle, pageHeadingExtras, actions(pageActions = actions(), refreshButton = button("刷新", () => void refresh(), { glyph: "refresh", className: "a-page-refresh" }))));
+        navigationToggle, shellTitle, pageHeadingExtras, actions(pageActions = actions(), refreshButton = button("刷新", () => void refresh(), { glyph: "refresh", className: "a-page-refresh", "aria-label": "刷新" }))));
       work.replaceChildren(top, main);
       layout.replaceChildren(node("a", {
         href: "#content", className: "a-button a-skip",

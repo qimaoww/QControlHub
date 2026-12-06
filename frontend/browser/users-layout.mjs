@@ -46,6 +46,9 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
     await idle(); return testAPI.allocationWrites.at(-1);
   };
   await waitFor(() => document.querySelector('.a-main tbody tr'), '新主题用户页面未载入');
+  const usersTable = document.querySelector('.a-users-page .a-table-scroll');
+  assert.ok(usersTable.scrollWidth <= usersTable.clientWidth + 1, '用户列表需要横向滚动');
+  assert.equal(getComputedStyle(usersTable.querySelector('th[data-column="操作"]')).textAlign, 'right', '用户操作表头未靠右');
   await openUser('cdn');
   assert.equal(form(), null, '已保存分配仍是批量编辑表单');
   assert.equal(dialog().querySelectorAll('tbody tr').length, 2, '已保存分配数量不正确');

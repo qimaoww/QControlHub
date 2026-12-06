@@ -110,7 +110,6 @@ export async function substorePage(ctx) {
     compact.addEventListener("change", rename, { signal: ctx.signal });
   }
   const sync = writable && button("立即同步", event => void runSync(event.currentTarget), { tone: "primary", disabled: true });
-  const activeGroup = node("span", { className: "a-substore-group-chip a-ellipsis", hidden: true });
   const selectedCount = node("span", { className: "a-muted", "aria-live": "polite" });
   const nodeActions = node("div", { className: "a-actions a-substore-node-actions" }, save, sync);
   const nodes = loadingTable(nodeColumns, "同步节点", {
@@ -119,7 +118,7 @@ export async function substorePage(ctx) {
   const selectionFields = node("fieldset", { className: "a-form-fields", disabled: true }, nodes);
   const nodeCard = node("section", { className: "a-card a-substore-nodes" },
     node("div", { className: "a-card-head" },
-      node("div", { className: "a-substore-node-heading" }, node("h2", {}, "同步节点"), activeGroup, selectedCount), nodeActions),
+      node("div", { className: "a-substore-node-heading" }, node("h2", {}, "同步节点"), selectedCount), nodeActions),
     nodeFilters, selectionFields);
 
   const root = stack(toolbar, scopeCard, nodeCard);
@@ -271,16 +270,6 @@ export async function substorePage(ctx) {
     drawRows();
   }
 
-  function showActiveScope() {
-    const scroll = scopes.querySelector(".a-table-scroll");
-    const active = scroll.querySelector("tr:has([aria-current=true])");
-    if (!active || !scroll.isConnected) return;
-    const bounds = scroll.getBoundingClientRect(), row = active.getBoundingClientRect();
-    const head = getComputedStyle(active).display === "table-row"
-      ? scroll.querySelector("thead").getBoundingClientRect().height : 0;
-    scroll.scrollTop += row.top - bounds.top - head;
-  }
-
   function canRefresh() {
     return !dirty && !switching && !document.querySelector("dialog[open]") && !root.closest("[aria-busy=true]") &&
       !Array.from(root.querySelectorAll("select")).some(selectMenuOpen);
@@ -305,23 +294,17 @@ export async function substorePage(ctx) {
     if (!current() || (quiet && !canRefresh())) return;
     const signature = JSON.stringify(value);
     if (quiet && signature === resourceSignature) return;
-    const groupChanged = value.target_id !== resource?.target_id;
     accessDenied = false;
     resourceSignature = signature;
     resource = value;
     target = list(resource.targets).find(item => item.id === resource.target_id);
     profiles = list(resource.profiles).map(profile => ({ ...profile }));
     baseline = JSON.stringify(subStoreSelectionPayload(profiles));
-    const name = groupName(target);
-    if (activeGroup.textContent !== name) activeGroup.textContent = name;
-    if (activeGroup.title !== name) activeGroup.title = name;
-    activeGroup.toggleAttribute("hidden", !name);
     updateOptions(selectTarget, [firstGroup, ...list(resource.targets).map(item => [item.id, groupName(item)])], resource.target_id || "");
     drawScopes();
     drawAgentOptions();
     syncDraft();
     if (quiet) selectionFields.disabled = false;
-    if (groupChanged) requestAnimationFrame(() => { if (ctx.current()) showActiveScope(); });
     if (remember) ctx.preferences?.patch("substore", { target: resource.target_id || "" });
   }
 
@@ -455,7 +438,6 @@ export async function substorePage(ctx) {
     accessDenied = true;
     profiles = [];
     baseline = "[]";
-    activeGroup.hidden = true;
     selectionFields.disabled = true;
     scopes.updateRows([]);
     nodes.updateRows([]);

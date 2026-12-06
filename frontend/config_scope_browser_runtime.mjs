@@ -311,7 +311,7 @@ export async function testSubStoreScopeRuntime(preview = false) {
 
   fixture.targets[0].display_name = "已更新的同步组";
   await pollSubStore();
-  await waitFor(() => document.querySelector(".a-substore-group-chip").textContent === fixture.targets[0].display_name, "changed groups did not refresh");
+  await waitFor(() => target().selectedOptions[0].textContent === fixture.targets[0].display_name, "changed groups did not refresh");
   assert(row("cfg_current") === rendered && document.activeElement === nameAfterSave && nameAfterSave.selectionStart === 1 && nameAfterSave.selectionEnd === 2,
     "changed polling snapshot replaced a row or interrupted an active field");
 
@@ -328,7 +328,7 @@ export async function testSubStoreScopeRuntime(preview = false) {
   fixture.test.readGate = null;
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   assert(document.activeElement === pickerSearch && pickerSearch.value === "共享" && highlighted &&
-    pickerSearch.getAttribute("aria-activedescendant") === highlighted && document.querySelector(".a-substore-group-chip").textContent === "已更新的同步组",
+    pickerSearch.getAttribute("aria-activedescendant") === highlighted && target().selectedOptions[0].textContent === "已更新的同步组",
     "late polling snapshot interrupted an open node picker");
   const picker = pickerSearch.closest(".a-resource-picker");
   const pickerClosed = new Promise(resolve => picker.addEventListener("toggle", event => {
@@ -337,7 +337,7 @@ export async function testSubStoreScopeRuntime(preview = false) {
   pickerSearch.dispatchEvent(new KeyboardEvent("keydown", { key:"Escape", bubbles:true }));
   await pickerClosed;
   await pollSubStore();
-  await waitFor(() => document.querySelector(".a-substore-group-chip").textContent === fixture.targets[0].display_name, "refresh did not resume after closing node picker");
+  await waitFor(() => target().selectedOptions[0].textContent === fixture.targets[0].display_name, "refresh did not resume after closing node picker");
   nameAfterSave.focus();
 
   let releaseRead;

@@ -179,9 +179,16 @@ export async function testConfigLayoutRuntime({ testAPI }) {
   const inbound = root().querySelector('[aria-label="入站配置"]');
   assert.ok(inbound.checkVisibility() && button("添加入站") && button("保存历史",document.querySelector(".a-top")), "对象视图缺少入站或历史入口");
   const compact = matchMedia('(max-width: 768px)').matches;
+  const touchTargets = matchMedia('(max-width: 640px), (pointer: coarse)').matches;
   assert.ok(document.querySelector(compact ? '.a-live-mobile-view .a-live-view' : '.a-top-title-extras .a-live-view'));
   assert.equal(target().querySelectorAll('label').length, 0, '工作区仍有浮动标签');
-  assert.equal(Math.round(target().querySelector('select[name=source]').getBoundingClientRect().height), 34);
+  const source = target().querySelector('select[name=source]');
+  if (touchTargets) {
+    assert.ok(source.getBoundingClientRect().height >= 44, '配置来源选择区不足 44px');
+    if (getComputedStyle(source).appearance === 'base-select') {
+      assert.ok(source.querySelector('button').getBoundingClientRect().height >= 44, '配置来源下拉触发器不足 44px');
+    }
+  } else assert.equal(Math.round(source.getBoundingClientRect().height), 34);
   assert.equal([...inbound.querySelectorAll('th')].map(item => item.textContent).join('/'), '端口/入站标签/监听/协议/状态/操作');
   const outbound = root().querySelector(".a-outbound-inventory");
   assert.equal([...outbound.querySelectorAll('th')].map(item => item.textContent).join('/'), '名称/类型/绑定入站/目标状态/操作');
@@ -193,7 +200,8 @@ export async function testConfigLayoutRuntime({ testAPI }) {
     const bounds = cell.getBoundingClientRect();
     for (const control of cell.querySelectorAll('.a-actions > button')) {
       const rect = control.getBoundingClientRect();
-      assert.equal(Math.round(rect.height), 30, '行内按钮高度不一致');
+      assert.equal(Math.round(rect.height), touchTargets ? 44 : 30, '行内按钮高度不一致');
+      if (touchTargets) assert.ok(rect.width >= 44, '行内按钮触控区不足');
       assert.ok(rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1, '行内操作超出操作列');
     }
   }

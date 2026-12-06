@@ -19,16 +19,20 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   const state = () => card().querySelector('[data-column=状态] .a-status-badge');
   assert.match(state().textContent, /在线/); assert.match(state().title, /未托管/);
   assert.match(card().querySelector('[data-column=拥塞与队列]').textContent, /bbr.*fq_codel/);
-  assert.equal([...region().querySelectorAll('th')].map(cell => cell.textContent).join('|'), '节点|内核|状态|拥塞与队列|最近任务|操作');
+  assert.equal([...region().querySelectorAll('th')].map(cell => cell.textContent).join('|'), '节点|状态|拥塞与队列|托管状态|内核|操作');
+  assert.equal(getComputedStyle(region().querySelector('th[data-column="操作"]')).textAlign, 'right', 'TCP 操作表头未靠右');
   const pager = document.querySelector('.a-tcp-table > .a-pagination');
   const sizePicker = pager.querySelector('select[name=page_size]');
   assert.equal(sizePicker.selectedOptions[0].textContent, '30 条/页', 'TCP 条数选项不完整');
   assert.ok(sizePicker.getBoundingClientRect().right <= pager.getBoundingClientRect().right + 1, 'TCP 条数选项超出底栏');
   assert.ok(!document.querySelector('.a-tcp-live'), 'TCP 顶栏不应显示轮询提示');
   assert.equal(Boolean(document.querySelector('.a-top [data-tcp-batch]')), mode !== 'bbr-readonly', 'TCP 顶栏批量入口未遵循写入权限');
+  const persistence = card().querySelector('[data-column=托管状态]');
+  assert.match(persistence.querySelector('.a-status-badge').textContent, /未托管/);
+  assert.equal(region().scrollWidth <= region().clientWidth + 1, true, 'TCP 记录横向溢出');
   if (innerWidth <= 640) {
     assert.equal(getComputedStyle(document.querySelector('.a-tcp-stats')).flexWrap, 'nowrap', '移动端统计条不应换行');
-    assert.ok(!card().querySelector('[data-column=最近任务]').checkVisibility(), '空任务占用移动端空间');
+    assert.ok(!persistence.querySelector('.a-tcp-task-time'), '空任务占用移动端空间');
   }
   let lastEditor, lastDetails;
   const editor = () => { const active = [...document.querySelectorAll('dialog[open]')].find(box => box.querySelector('h2')?.textContent === 'TCP 参数调优'); if (active) lastEditor = active; return lastEditor; };
@@ -86,7 +90,12 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   tcpClose(editor()); assert.match(state().title, /有草稿/); openEditor();
   assert.equal(field().value, '4096 262144 33554432', '重开丢失草稿');
   editor().querySelector('[data-panel-tab=buffers]').click();
-  field().focus(); field().setSelectionRange(5, 11); const scrollBody = editor().querySelector('.a-tcp-group-body'); scrollBody.scrollTop = 120;
+  // Force a short dialog so the buffers actually need to scroll on desktop too.
+  editor().style.maxHeight = 'min(420px, 90dvh)';
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  field().focus(); field().setSelectionRange(5, 11); const scrollBody = editor().querySelector('.a-tcp-group-body');
+  scrollBody.style.maxHeight = '120px';
+  scrollBody.scrollTop = 120;
   const scroll = scrollBody.scrollTop; assert.ok(scroll > 0, '未实际产生弹窗滚动');
   await refresh();
   assert.equal(field().value, '4096 262144 33554432', '刷新覆盖草稿'); assert.ok(editor().matches(':modal'));

@@ -8,6 +8,16 @@ export async function testCoreLogFilterLayout({ testAPI }) {
   await waitFor(() => document.querySelector('[data-log-window=ready]'), '日志筛选未加载');
   const root = document.querySelector('.a-main');
   const form = root.querySelector('[data-log-filters]');
+  const disclosure = form.querySelector('.a-observation-filter-toggle');
+  const secondary = form.querySelector('.a-observation-filter-fields');
+  if (innerWidth <= 640) {
+    assert.equal(disclosure.getAttribute('aria-expanded'), 'false');
+    assert.equal(secondary.getClientRects().length, 0, '移动端次要筛选默认占据首屏');
+    disclosure.click();
+    assert.equal(disclosure.getAttribute('aria-expanded'), 'true');
+    assert.ok(secondary.getClientRects().length, '移动端无法展开次要筛选');
+  }
+  const controls = () => [...form.querySelectorAll('.a-field')];
   const button = text => [...form.querySelectorAll('button')].find(item => item.textContent === text);
   document.querySelector('.a-log-live[aria-checked=true]')?.click();
   button('重置').click();
@@ -23,7 +33,7 @@ export async function testCoreLogFilterLayout({ testAPI }) {
     await waitFor(() => !trigger.disabled && testAPI.logResponses.length > before, '日志筛选刷新未完成');
   };
   const change = (control, value) => { control.value = value; control.dispatchEvent(new Event('change', { bubbles: true })); };
-  const geometry = () => [...form.querySelectorAll(':scope > .a-field')].map(field => {
+  const geometry = () => controls().map(field => {
     const control = field.querySelector('.a-resource-trigger,input:not([hidden]),select:not([hidden])');
     const bounds = control.getBoundingClientRect();
     return [bounds.x, bounds.y, bounds.width, bounds.height];
@@ -42,7 +52,7 @@ export async function testCoreLogFilterLayout({ testAPI }) {
     await Promise.all(root.getAnimations({ subtree: true }).filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation => animation.finished.catch(() => {})));
     for (const value of [innerWidth]) {
       await frame();
-      const fields = [...form.querySelectorAll(':scope > .a-field')];
+      const fields = controls();
       assert.equal(fields.length, 6, '工具条必须保留六项筛选');
       const container = form.getBoundingClientRect();
       if (container.width > 900) assert.equal(new Set(geometry().map(rect => rect[1])).size, 1, '桌面筛选没有排成一行');

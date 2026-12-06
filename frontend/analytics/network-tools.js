@@ -192,7 +192,7 @@ export function networkToolsPage(ctx) {
     }),
     both = button("双向追踪", () => void submit(true), { disabled: true });
   const swap = button(
-    "⇄",
+    null,
     () => {
       const previous = [value("address1"), value("address2")];
       const a = value("node1");

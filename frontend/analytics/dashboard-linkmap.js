@@ -15,8 +15,13 @@ const SIN_MAX = 0.766;
 const SIN_MIN = 0.06;
 const GLOW = 26;
 const VEIL = 42;
+const STAGE_BOTTOM_INSET = 16;
 const DOT_PITCH = 4.35;
-const DRAFT_PITCH = 7.2;
+const LAND_STEP_RATIO = 1.04;
+const LAND_LOG_STEP_RATIO = Math.log(LAND_STEP_RATIO);
+const LAND_GRID_LIMIT = 12;
+const LAND_TILE_SIZE = 96;
+const LAND_DEPTH_CLASSES = ["a-lm-land is-far", "a-lm-land is-mid", "a-lm-land"];
 const NEAR_DEPTH = 0.52;
 const MID_DEPTH = 0.25;
 const ARC_STEPS = 52;
@@ -329,48 +334,72 @@ function buildLandMask() {
 }
 
 let landMask = null;
-let dotCache = { key: "", near: "", mid: "", far: "" };
+let dotCache = { key: "", tiles: [] };
 
-function dotRow(out, view, mask, lat, step, row) {
-  const cosPhi = Math.cos(lat * RAD), sinPhi = Math.sin(lat * RAD);
-  const count = Math.max(1, Math.round(360 * cosPhi / step));
-  const turn = 2 * Math.PI / count, cosTurn = Math.cos(turn), sinTurn = Math.sin(turn);
-  const start = (row % 2) * turn / 2;
-  const base = Math.min(MASK_ROWS - 1, Math.floor((lat - MASK_LAT_MIN) / MASK_STEP)) * MASK_COLS;
-  const { right, up, front, radius, cx, cy, width, height } = view;
-  let c = Math.cos(start), s = Math.sin(start);
-  for (let index = 0; index < count; index++) {
-    const z = cosPhi * (front[0] * c + front[1] * s) + sinPhi * front[2];
-    const x = cx + radius * (cosPhi * (right[0] * c + right[1] * s) + sinPhi * right[2]);
-    const y = cy - radius * (cosPhi * (up[0] * c + up[1] * s) + sinPhi * up[2]);
-    const col = Math.floor((start + index * turn) / (2 * Math.PI) * MASK_COLS) % MASK_COLS;
-    const next = c * cosTurn - s * sinTurn;
-    s = s * cosTurn + c * sinTurn;
-    c = next;
-    if (z < 0.03 || x < -2 || x > width + 2 || y < -2 || y > height + 2 || !mask[base + col]) continue;
-    const mark = `M${Math.round(x * 10) / 10} ${Math.round(y * 10) / 10}h.01`;
-    if (z > NEAR_DEPTH) out.near += mark;
-    else if (z > MID_DEPTH) out.mid += mark;
-    else out.far += mark;
+const landGrids = new Map();
+
+function landVectors(radius) {
+  const requestedStep = clamp(DOT_PITCH / radius / RAD, 0.3, 6);
+  const bucket = Math.round(Math.log(requestedStep) / LAND_LOG_STEP_RATIO);
+  const cached = landGrids.get(bucket);
+  if (cached) {
+    landGrids.delete(bucket);
+    landGrids.set(bucket, cached);
+    return cached;
   }
-}
 
-function landDots(view, pitch) {
-  const key = [pitch, view.width, view.height, view.radius.toFixed(2), ...view.front, ...view.right].map(Number).map(n => n.toFixed(4)).join(" ");
-  if (dotCache.key === key) return dotCache;
-  if (!landMask) landMask = buildLandMask();
-  const step = clamp(pitch / view.radius / RAD, 0.3, 6);
-  const out = { key, near: "", mid: "", far: "" };
+  landMask ||= buildLandMask();
+  const step = clamp(LAND_STEP_RATIO ** bucket, 0.3, 6);
+  const vectors = [];
   let row = 0;
-  for (let lat = MASK_LAT_MIN + step / 2; lat < MASK_LAT_MAX; lat += step) dotRow(out, view, landMask, lat, step, row++);
-  dotCache = out;
-  return out;
+  for (let lat = MASK_LAT_MIN + step / 2; lat < MASK_LAT_MAX; lat += step, row++) {
+    const cosPhi = Math.cos(lat * RAD), sinPhi = Math.sin(lat * RAD);
+    const count = Math.max(1, Math.round(360 * cosPhi / step));
+    const turn = 2 * Math.PI / count;
+    const start = (row % 2) * turn / 2;
+    const base = Math.min(MASK_ROWS - 1, Math.floor((lat - MASK_LAT_MIN) / MASK_STEP)) * MASK_COLS;
+    for (let index = 0; index < count; index++) {
+      const angle = start + index * turn;
+      const col = Math.floor((index + (row % 2) / 2) * MASK_COLS / count);
+      if (landMask[base + col]) vectors.push(cosPhi * Math.cos(angle), cosPhi * Math.sin(angle), sinPhi);
+    }
+  }
+
+  const grid = new Float32Array(vectors);
+  landGrids.set(bucket, grid);
+  if (landGrids.size > LAND_GRID_LIMIT) landGrids.delete(landGrids.keys().next().value);
+  return grid;
 }
 
-function polyline(view, count, pointAt) {
+function landDots(view) {
+  const { right, up, front, radius, cx, cy, width, height } = view;
+  const key = [width, height, radius, ...front, ...right].join(" ");
+  if (dotCache.key === key) return dotCache;
+  const points = landVectors(radius);
+  // Small path bounds let the SVG rasterizer process local clusters of dots.
+  const columns = 1 + Math.floor((width + 4) / LAND_TILE_SIZE);
+  const rows = 1 + Math.floor((height + 4) / LAND_TILE_SIZE);
+  const tiles = LAND_DEPTH_CLASSES.map(() => Array(columns * rows).fill(""));
+  for (let i = 0; i < points.length; i += 3) {
+    const ux = points[i], uy = points[i + 1], uz = points[i + 2];
+    const z = ux * front[0] + uy * front[1] + uz * front[2];
+    if (z < 0.03) continue;
+    const x = cx + radius * (ux * right[0] + uy * right[1] + uz * right[2]);
+    const y = cy - radius * (ux * up[0] + uy * up[1] + uz * up[2]);
+    if (x < -2 || x > width + 2 || y < -2 || y > height + 2) continue;
+    const mark = `M${Math.round(x * 10) / 10} ${Math.round(y * 10) / 10}h.01`;
+    const tile = Math.floor((y + 2) / LAND_TILE_SIZE) * columns + Math.floor((x + 2) / LAND_TILE_SIZE);
+    const depth = z > NEAR_DEPTH ? 2 : z > MID_DEPTH ? 1 : 0;
+    tiles[depth][tile] += mark;
+  }
+  dotCache = { key, tiles };
+  return dotCache;
+}
+
+function polyline(view, vectors) {
   let d = "", pen = false;
-  for (let index = 0; index <= count; index++) {
-    const p = project(view, pointAt(index / count));
+  for (const vector of vectors) {
+    const p = project(view, vector);
     const seen = p.z > 0 && p.x > -40 && p.x < view.width + 40 && p.y > -40 && p.y < view.height + 40;
     if (seen) d += `${pen ? "L" : "M"}${fixed(p.x)} ${fixed(p.y)}`;
     pen = seen;
@@ -378,16 +407,21 @@ function polyline(view, count, pointAt) {
   return d;
 }
 
+const gridMeridians = Array.from({ length: 12 }, (_, line) =>
+  Array.from({ length: 57 }, (_, point) => geoVector(-84 + point / 56 * 168, line * 30)));
+const gridParallels = Array.from({ length: 5 }, (_, line) =>
+  Array.from({ length: 121 }, (_, point) => geoVector(-60 + line * 30, point / 120 * 360)));
+
 function graticule(view) {
   let major = "", minor = "";
-  for (let lon = 0; lon < 360; lon += 30) {
-    const seg = polyline(view, 56, t => geoVector(-84 + t * 168, lon));
-    if (lon === 0 || lon === 180) major += seg;
+  for (const [index, vectors] of gridMeridians.entries()) {
+    const seg = polyline(view, vectors);
+    if (index === 0 || index === 6) major += seg;
     else minor += seg;
   }
-  for (let lat = -60; lat <= 60; lat += 30) {
-    const seg = polyline(view, 120, t => geoVector(lat, t * 360));
-    if (lat === 0) major += seg;
+  for (const [index, vectors] of gridParallels.entries()) {
+    const seg = polyline(view, vectors);
+    if (index === 2) major += seg;
     else minor += seg;
   }
   return { major, minor };
@@ -414,7 +448,7 @@ function buildGlowFilter(filterId, size, stdDev = 1.6) {
 }
 
 // Studio-lit ceramic-white 3D dot-matrix sphere with optical sweep glow filter.
-function backdrop(view, draft, idPrefix = "") {
+function backdrop(view, idPrefix = "") {
   const pfx = idPrefix || "lm";
   const shadeId = `${pfx}-${SHADE_ID}`;
   const glowId = `${pfx}-${GLOW_ID}`;
@@ -433,16 +467,16 @@ function backdrop(view, draft, idPrefix = "") {
   defs.append(shade, glow, veil, buildGlowFilter(arcGlowId, view, 1.6));
 
   const grat = graticule(view);
-  const dots = landDots(view, draft ? DRAFT_PITCH : DOT_PITCH);
-  const globe = createSVGEl("g", { "aria-hidden": "true", "data-refresh-key": "lm-globe" });
+  const dots = landDots(view);
+  const globe = createSVGEl("g", { "aria-hidden": "true", "pointer-events": "none", "data-refresh-key": "lm-globe" });
   globe.append(
     createSVGEl("circle", { cx, cy, r: fixed(view.radius + GLOW), fill: `url(#${glowId})` }),
     createSVGEl("circle", { cx, cy, r: radius, fill: `url(#${shadeId})` }),
     createSVGEl("path", { d: grat.minor, class: "a-lm-grid" }),
     createSVGEl("path", { d: grat.major, class: "a-lm-grid is-major" }),
-    createSVGEl("path", { d: dots.far, class: "a-lm-land is-far" }),
-    createSVGEl("path", { d: dots.mid, class: "a-lm-land is-mid" }),
-    createSVGEl("path", { d: dots.near, class: "a-lm-land" }),
+    ...dots.tiles.flatMap((paths, depth) => paths.flatMap((d, tile) => d ? [createSVGEl("path", {
+      d, class: LAND_DEPTH_CLASSES[depth], "data-refresh-key": `land-${depth}-${tile}`,
+    })] : [])),
     createSVGEl("circle", { cx, cy, r: radius, class: "a-lm-limb" }),
     createSVGEl("rect", { x: 0, y: view.height - VEIL, width: view.width, height: VEIL, fill: `url(#${veilId})` }),
   );
@@ -1346,7 +1380,6 @@ export function renderLinkMap(group, {
   sizeOpts = undefined,
   focusKey = "",
   camera = null,
-  draft = false,
   metricDir = "both",
   idPrefix = "",
 } = {}) {
@@ -1356,7 +1389,7 @@ export function renderLinkMap(group, {
   const vectors = located.map(entry => entry.vector);
   const flags = located.map(entry => entry.flag);
   const spots = place(view, vectors, group.nodes);
-  const bd = backdrop(view, draft, idPrefix);
+  const bd = backdrop(view, idPrefix);
   const isMultiHop = (group.hops?.length || 0) >= 2;
   const focus = focusState(focusKey);
   const useChainWave = isMultiHop && !focus.key;
@@ -1374,7 +1407,7 @@ export function renderLinkMap(group, {
   };
   const svg = createSVGEl("svg", {
     class: "a-lm is-pannable",
-    viewBox: `0 0 ${size.width} ${size.height}`,
+    viewBox: `0 0 ${size.width} ${size.height + STAGE_BOTTOM_INSET}`,
     role: "group",
     "aria-label": `${group.groupName} 链路图`,
     "data-refresh-key": "lm-svg",
@@ -1442,7 +1475,6 @@ export function renderFleetLinkMap(groups, {
   hoverGroupName = "",
   pinnedNodeID = "",
   camera = null,
-  draft = false,
   metricDir = "both",
   idPrefix = "fleet",
 } = {}) {
@@ -1450,7 +1482,7 @@ export function renderFleetLinkMap(groups, {
   const view = makeView(camera || fleetLinkCamera(groups, width, sizeOpts), size);
   const svg = createSVGEl("svg", {
     class: "a-lm is-fleet is-pannable",
-    viewBox: `0 0 ${size.width} ${size.height}`,
+    viewBox: `0 0 ${size.width} ${size.height + STAGE_BOTTOM_INSET}`,
     role: "group",
     "aria-label": "全球链路延迟 3D 地球全景图",
     "data-refresh-key": "lm-svg",
@@ -1495,7 +1527,7 @@ export function renderFleetLinkMap(groups, {
   const nudged = nudgeCoLocated(rawSpots, size, { clampToFrame: false });
   recKeys.forEach((rec, i) => { rec.spot = nudged[i]; });
 
-  const bd = backdrop(view, draft, idPrefix);
+  const bd = backdrop(view, idPrefix);
   const shapeForHop = ({ fromRec, toRec, isL1, crossesLimb, laneScale, sway = 0 }) => archShape(view, fromRec.vec, toRec.vec, {
     altitudeScale: isL1 ? 1.04 : laneScale,
     strictLimb: !isL1 && crossesLimb,

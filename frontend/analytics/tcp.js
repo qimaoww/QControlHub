@@ -23,7 +23,7 @@ export async function tcpPage(ctx) {
   const drafts = ctx.state?.data ? (ctx.state.data.analyticsTCPDrafts ||= new Map()) : new Map();
   const submitting = new Set();
   const results = node('div');
-  const resultTable = loadingTable(['节点', '内核', '状态', '拥塞与队列', '最近任务', '操作'], 'TCP 调优', { rowKey: row => row.refreshKey, motion: false, paginate: false, afterRow: row => row.detail });
+  const resultTable = loadingTable(['节点', '状态', '拥塞与队列', '托管状态', '内核', '操作'], 'TCP 调优', { rowKey: row => row.refreshKey, motion: false, paginate: false, afterRow: row => row.detail });
   results.append(resultTable);
   const paging = recordPages(() => draw());
   const pageSize = pageSizePreference(ctx, 'tcp', size => paging.setSize(size));
@@ -380,12 +380,14 @@ export async function tcpPage(ctx) {
       const taskDate = task && date(task.created_at, {now:taskTimes.get(task.created_at)});
       const row = [
         name,
-        node('span', {title:[metrics.kernel_release, [agent.os,agent.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ')}, metrics.kernel_release || '—'),
         node('span', {className:'a-record-line'}, nodeState, hasDraft && muted('有草稿')),
         node('code',{className:'a-tcp-congestion'},[metrics.congestion_control || '—',metrics.default_qdisc || '—'].join(' · ')),
-        task ? node('span',{className:'a-record-line',title:task.error ? diagnosticError(task.error) : taskDate},
-          statusBadge(taskLabel(task.status), ({pending:'warn',running:'warn',succeeded:'ok',failed:'bad'})[task.status]),
-          node('time',{className:'a-tcp-task-time'},taskDate)) : node('span',{className:'a-tcp-no-task'},'—'),
+        node('span', {className:'a-stack a-tcp-persistence'},
+          statusBadge(persistence, drift || metrics.persistence === 'error' ? 'warn' : flags.managed ? 'ok' : ''),
+          task && node('span', {className:'a-record-line',title:task.error ? diagnosticError(task.error) : taskDate},
+            statusBadge(taskLabel(task.status), ({pending:'warn',running:'warn',succeeded:'ok',failed:'bad'})[task.status]),
+            node('time',{className:'a-tcp-task-time'},taskDate))),
+        node('span', {title:[metrics.kernel_release, [agent.os,agent.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ')}, metrics.kernel_release || '—'),
         actions(writable && button(flags.bbr ? '切换 CUBIC' : '启用 BBR',event=>void ctx.mutate(event.currentTarget,()=>action(agent.id,flags.bbr ? 'disable-bbr' : 'enable-bbr')),{
           className:'a-tcp-toggle', disabled:!editable(agent) || !hasTCPParameter(metrics.parameters,'net.core.default_qdisc') || !hasTCPParameter(metrics.parameters,'net.ipv4.tcp_congestion_control')}),
           writable && button('参数调优',()=>editor(agent.id),{disabled:!editable(agent) || !rulesReady,'data-tcp-edit':agent.id}), menu)

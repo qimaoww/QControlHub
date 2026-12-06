@@ -342,7 +342,6 @@ export function createDashboardTopologySection(ctx, {
   let inertiaFrame = 0;
   let globeCustom = false;
   let globeScopeSig = "";
-  let wheelCommitTimer = null;
   let fleetHoverClearTimer = null;
   let fleetHoverEnterTimer = null;
   let fleetHoverPending = "";
@@ -366,13 +365,6 @@ export function createDashboardTopologySection(ctx, {
   let lastFleetModel = null;
   let lastFleetActive = false;
   let lastEffectiveDomainTitle = "全球链路全景";
-
-  const clearWheelTimer = () => {
-    if (wheelCommitTimer) {
-      clearTimeout(wheelCommitTimer);
-      wheelCommitTimer = null;
-    }
-  };
 
   const clearFleetHoverTimer = () => {
     if (fleetHoverClearTimer) {
@@ -398,7 +390,6 @@ export function createDashboardTopologySection(ctx, {
     paintScheduled = false;
     stopCameraMotion();
     cancelAnimationFrame(globeDrag.raf);
-    clearWheelTimer();
     clearFleetHoverTimer();
     lastActiveGroup = null;
     lastFilteredGroups = [];
@@ -474,7 +465,6 @@ export function createDashboardTopologySection(ctx, {
     dashGroupName = next;
     focusedItemKey = "";
     globeCustom = false;
-    clearWheelTimer();
     if (changed) paint(true);
   };
 
@@ -489,7 +479,6 @@ export function createDashboardTopologySection(ctx, {
       fleetPinnedNodeID = "";
       focusedItemKey = "";
       globeCustom = false;
-      clearWheelTimer();
       ctx.preferences?.patch?.("topology", { domain_group: normalized });
       paint(true);
     }
@@ -509,7 +498,6 @@ export function createDashboardTopologySection(ctx, {
     fleetHoverKeepsInspector = false;
     fleetPinnedNodeID = "";
     globeCustom = false;
-    clearWheelTimer();
     if (changed) paint(true);
   };
 
@@ -523,7 +511,6 @@ export function createDashboardTopologySection(ctx, {
       fleetHoverKeepsInspector = false;
       fleetPinnedNodeID = "";
       globeCustom = false;
-      clearWheelTimer();
       ctx.preferences?.patch?.("topology", { status_filter: filter });
       paint(true);
     }
@@ -561,7 +548,7 @@ export function createDashboardTopologySection(ctx, {
 
   // ==================== 3D Globe Drawing, Glide, Inertia & Cross-Panel Sync ====================
 
-  const drawCurrentGlobe = (draft = false) => {
+  const drawCurrentGlobe = () => {
     if (lastFleetActive) {
       return renderFleetLinkMap(lastFilteredGroups, {
         width: linkWidth,
@@ -570,7 +557,6 @@ export function createDashboardTopologySection(ctx, {
         hoverGroupName: fleetHoverGroup,
         pinnedNodeID: fleetPinnedNodeID,
         camera: linkCamera,
-        draft,
         metricDir: topoMetricDir,
         idPrefix: "fleet",
       });
@@ -581,7 +567,6 @@ export function createDashboardTopologySection(ctx, {
       sizeOpts: linkSizeOpts,
       focusKey: focusedItemKey,
       camera: linkCamera,
-      draft,
       metricDir: isStandalonePage ? topoMetricDir : "both",
       idPrefix: isStandalonePage ? "topo" : "dash",
     });
@@ -592,14 +577,15 @@ export function createDashboardTopologySection(ctx, {
     if (!resetBtn || !linkCamera || !linkBaseCamera) return;
     const pct = Math.max(25, Math.min(800, Math.round((linkCamera.radius / Math.max(1, linkBaseCamera.radius)) * 100)));
     const modified = globeCustom || !sameLinkCamera(linkCamera, linkBaseCamera);
-    resetBtn.textContent = modified ? `重置 ${pct}%` : `${pct}%`;
+    const label = modified ? `重置 ${pct}%` : `${pct}%`;
+    if (resetBtn.textContent !== label) resetBtn.textContent = label;
     resetBtn.disabled = !modified && !focusedItemKey && !fleetPinnedNodeID;
   };
 
-  const patchLiveGlobe = (draft = false) => {
+  const patchLiveGlobe = () => {
     const live = bodyHost.querySelector("svg.a-lm");
     if (!live) return;
-    const next = drawCurrentGlobe(draft);
+    const next = drawCurrentGlobe();
     if (!next) return;
     next.classList.toggle("is-dragging", globeDrag.dragging);
     patch(live, next);
@@ -633,7 +619,7 @@ export function createDashboardTopologySection(ctx, {
     const prevKeep = fleetHoverKeepsInspector;
     fleetHoverGroup = nextGroup;
     fleetHoverKeepsInspector = Boolean(nextGroup && nextKeepInspector);
-    patchLiveGlobe(false);
+    patchLiveGlobe();
     if (!fleetHoverKeepsInspector && !(nextGroup === "" && prevKeep)) {
       patchStandaloneInspectorOnly();
     }
@@ -711,14 +697,13 @@ export function createDashboardTopologySection(ctx, {
         : (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(2 - 2 * t, 3) / 2);
       linkCamera = t < 1 ? blendLinkCamera(from, goal, eased) : goal;
       linkGlide = t < 1 ? requestAnimationFrame(step) : 0;
-      patchLiveGlobe(linkGlide !== 0);
+      patchLiveGlobe();
     };
     linkGlide = requestAnimationFrame(step);
   };
 
   const zoomToCluster = (spec) => {
     if (!spec) return;
-    clearWheelTimer();
     clearFleetHoverTimer();
     fleetHoverGroup = "";
     fleetHoverKeepsInspector = false;
@@ -730,7 +715,7 @@ export function createDashboardTopologySection(ctx, {
     if (!allowMotion()) {
       stopCameraMotion();
       linkCamera = goal;
-      patchLiveGlobe(false);
+      patchLiveGlobe();
       return;
     }
     glideLinkMap(linkCamera || linkBaseCamera || goal, 620, { easeOutOnly: true });
@@ -748,12 +733,11 @@ export function createDashboardTopologySection(ctx, {
       vy *= 0.89;
       if (Math.hypot(vx, vy) < 0.28) {
         inertiaFrame = 0;
-        patchLiveGlobe(false);
         return;
       }
       linkCamera = rotateLinkCamera(linkCamera, vx, vy, linkWidth);
       linkGoal = linkCamera;
-      patchLiveGlobe(true);
+      patchLiveGlobe();
       inertiaFrame = requestAnimationFrame(step);
     };
     inertiaFrame = requestAnimationFrame(step);
@@ -789,7 +773,6 @@ export function createDashboardTopologySection(ctx, {
   };
 
   const resetGlobeView = () => {
-    clearWheelTimer();
     clearFleetHoverTimer();
     globeCustom = false;
     focusedItemKey = "";
@@ -815,21 +798,13 @@ export function createDashboardTopologySection(ctx, {
     const target = zoomLinkCamera(linkCamera, factor, size);
     globeCustom = true;
     if (animate && allowMotion() && !sameLinkCamera(linkCamera, target)) {
-      clearWheelTimer();
       linkGoal = target;
       glideLinkMap(linkCamera, 220, { easeOutOnly: true });
       return;
     }
     linkCamera = target;
     linkGoal = target;
-    patchLiveGlobe(true);
-    clearWheelTimer();
-    wheelCommitTimer = setTimeout(() => {
-      wheelCommitTimer = null;
-      if (!disposed && ctx.current() && !globeDrag.dragging) {
-        patchLiveGlobe(false);
-      }
-    }, 150);
+    patchLiveGlobe();
   };
 
   const handleGlobalGlobeMove = (event) => {
@@ -848,7 +823,6 @@ export function createDashboardTopologySection(ctx, {
       if (globeDrag.movedDist < 4) return;
       globeDrag.dragging = true;
       stopCameraMotion();
-      clearWheelTimer();
       liveSvg.classList.add("is-dragging");
       try { liveSvg.setPointerCapture?.(event.pointerId); } catch {}
     }
@@ -858,7 +832,7 @@ export function createDashboardTopologySection(ctx, {
     if (!globeDrag.raf) {
       globeDrag.raf = requestAnimationFrame(() => {
         globeDrag.raf = 0;
-        if (!disposed && globeDrag.dragging) patchLiveGlobe(true);
+        if (!disposed && globeDrag.dragging) patchLiveGlobe();
       });
     }
   };
@@ -887,7 +861,7 @@ export function createDashboardTopologySection(ctx, {
       if (allowMotion() && recentMove && Math.hypot(vx, vy) > 1.35) {
         coastGlobeInertia(Math.max(-24, Math.min(24, vx)), Math.max(-18, Math.min(18, vy)));
       } else {
-        patchLiveGlobe(false);
+        patchLiveGlobe();
       }
     }
   };
@@ -1041,7 +1015,7 @@ export function createDashboardTopologySection(ctx, {
           fleetHoverGroup = "";
           fleetHoverKeepsInspector = false;
           syncRailPeerHover("");
-          patchLiveGlobe(false);
+          patchLiveGlobe();
           patchStandaloneInspectorOnly();
           patchStandaloneRailOnly();
           return;
@@ -1059,7 +1033,7 @@ export function createDashboardTopologySection(ctx, {
         }
         if (fleetPinnedNodeID) {
           fleetPinnedNodeID = "";
-          patchLiveGlobe(false);
+          patchLiveGlobe();
           patchStandaloneInspectorOnly();
           patchStandaloneRailOnly();
         }
@@ -1077,7 +1051,7 @@ export function createDashboardTopologySection(ctx, {
           event.preventDefault();
           const id = nodeEl.getAttribute("data-lm-node") || "";
           fleetPinnedNodeID = fleetPinnedNodeID === id ? "" : id;
-          patchLiveGlobe(false);
+          patchLiveGlobe();
           patchStandaloneInspectorOnly();
           patchStandaloneRailOnly();
           return;
@@ -1320,12 +1294,12 @@ export function createDashboardTopologySection(ctx, {
 
   // ==================== Dashboard 3-Rail Console Link Deck ====================
 
-  const renderDashboardLinkDeck = (groups, activeGroup, renderWidth, isCompact) => {
+  const renderDashboardLinkDeck = (groups, activeGroup, renderWidth, isCompact, hasSideInspector) => {
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const wide = (window.innerWidth || 1440) >= 1800;
-    const leftRailPx = wide ? 17.5 * rem : 16 * rem;
-    const rightRailPx = wide ? 15 * rem : 14 * rem;
-    const mapWidth = !isCompact ? Math.max(300, Math.round(renderWidth - leftRailPx - rightRailPx)) : renderWidth;
+    const wide = renderWidth >= 1500;
+    const leftRailWidth = isCompact ? 0 : (wide ? 17 : 15.5) * rem;
+    const rightRail = hasSideInspector ? (wide ? 15 : 13.25) * rem : 0;
+    const mapWidth = Math.max(280, Math.round(renderWidth - leftRailWidth - rightRail));
     const sizeOpts = isCompact
       ? { minHeight: 220, maxHeight: 260, ratio: 0.62 }
       : { minHeight: 260, maxHeight: 320, ratio: 0.42 };
@@ -1341,7 +1315,7 @@ export function createDashboardTopologySection(ctx, {
       scopeSig: `dash:${activeGroup.id}`,
     });
 
-    const map = drawCurrentGlobe(linkGlide !== 0);
+    const map = drawCurrentGlobe();
     bindGlobeInteractions(map);
 
     const stage = node("div", { className: "a-lm-stage", "data-refresh-key": "lm-stage" },
@@ -1453,7 +1427,7 @@ export function createDashboardTopologySection(ctx, {
             node("div", { className: "a-con-link-foot", "data-refresh-key": "foot" },
               button("取消聚焦", () => {
                 fleetPinnedNodeID = "";
-                patchLiveGlobe(false);
+                patchLiveGlobe();
                 patchStandaloneInspectorOnly();
                 patchStandaloneRailOnly();
               }, { className: "a-topo-mini-btn", "data-refresh-key": "node-unpin" }),
@@ -1708,7 +1682,7 @@ export function createDashboardTopologySection(ctx, {
     paintScheduled = false;
     paintForced = false;
     if (!canViewSurface() || disposed) return;
-    if (!force && (globeDrag.dragging || wheelCommitTimer)) return;
+    if (!force && globeDrag.dragging) return;
 
     const states = getStates();
     const probesState = states.get("probes") || "";
@@ -1726,7 +1700,9 @@ export function createDashboardTopologySection(ctx, {
     const fallbackWidth = Math.max(300, Math.min(1440, Math.round((window.innerWidth || 1280) - ((window.innerWidth || 1280) > 896 ? 260 : 32))));
     const renderWidth = Math.max(280, Math.round(measuredWidth > 0 ? measuredWidth : fallbackWidth));
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const isCompact = renderWidth < 60 * rem;
+    const layout = getComputedStyle(bodyHost).getPropertyValue("--topology-layout").trim();
+    const isCompact = layout !== "wide";
+    const hasSideInspector = layout !== "stacked";
 
     const domainMetaModel = isStandalonePage ? buildProbeTopologyModel({ groups, metricDir: topoMetricDir }) : null;
     const domainBuckets = domainMetaModel?.domainGroups || [];
@@ -1793,7 +1769,7 @@ export function createDashboardTopologySection(ctx, {
       isStandalonePage,
       chartWidth,
       renderWidth,
-      isCompact,
+      layout,
       nextStatus,
       probesState,
       dashGroupName,
@@ -1873,7 +1849,7 @@ export function createDashboardTopologySection(ctx, {
 
     // ==================== #dashboard Mode ====================
     if (!isStandalonePage) {
-      if (activeGroup) bodyChildren.push(renderDashboardLinkDeck(groups, activeGroup, renderWidth, isCompact));
+      if (activeGroup) bodyChildren.push(renderDashboardLinkDeck(groups, activeGroup, renderWidth, isCompact, hasSideInspector));
       patchChildren(bodyHost, bodyChildren);
       const pickerEl = bodyHost.querySelector('select[name="dash_group_picker"]');
       if (pickerEl && document.activeElement !== pickerEl && activeGroup) pickerEl.value = activeGroup.groupName;
@@ -1900,10 +1876,12 @@ export function createDashboardTopologySection(ctx, {
       return;
     }
 
-    const wide = (window.innerWidth || 1440) >= 1800;
+    const wide = renderWidth >= 1500;
     const leftRailPx = wide ? 17.5 * rem : 15.75 * rem;
     const rightRailPx = wide ? 18.5 * rem : 17 * rem;
-    const mapWidth = !isCompact ? Math.max(340, Math.round(renderWidth - leftRailPx - rightRailPx)) : renderWidth;
+    const leftRailWidth = isCompact ? 0 : leftRailPx;
+    const rightRail = hasSideInspector ? (isCompact ? 13.25 * rem : rightRailPx) : 0;
+    const mapWidth = Math.max(280, Math.round(renderWidth - leftRailWidth - rightRail));
     const sizeOpts = isCompact
       ? { minHeight: 250, maxHeight: 310, ratio: 0.74 }
       : fleetActive
@@ -1927,7 +1905,7 @@ export function createDashboardTopologySection(ctx, {
       scopeSig,
     });
 
-    const globeSvg = drawCurrentGlobe(linkGlide !== 0);
+    const globeSvg = drawCurrentGlobe();
     if (globeSvg) bindGlobeInteractions(globeSvg);
 
     const extTargets = fleetActive ? extractPublicTargets(filteredGroups) : [];

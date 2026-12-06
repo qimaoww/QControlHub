@@ -7,7 +7,7 @@ import { node, button, actions, stack, section, table, badge, muted, notice, fie
 import { bytes } from './operations.js';
 import { patch } from './live-dom.js';
 
-export function quotaInvitations(ctx) {
+export function quotaInvitations(ctx, onAccess = () => {}) {
   const data = ctx.state.data;
   const model = data.quotaInvitations ||= { serial: 0, access: null, pending: false, openID: null, listeners: new Set() };
   const current = () => ctx.current() && ctx.state.data === data;
@@ -83,6 +83,7 @@ export function quotaInvitations(ctx) {
   function drawCards() {
     if (!current()) return;
     const shares = own();
+    onAccess(model.access ? shares.length : null);
     const active = shares.filter(share => share.enabled && share.status === 'accepted');
     const used = active.reduce((sum, share) => sum + (share.used_bytes || 0), 0);
     const limits = active.reduce((sum, share) => sum + (share.limit_bytes || 0), 0);

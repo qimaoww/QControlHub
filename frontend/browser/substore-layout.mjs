@@ -8,20 +8,37 @@ export function testSubStoreCardLayout() {
   const stats = toolbar.querySelector(".a-summary-strip");
   const nodeFilters = nodes.querySelector(".a-substore-node-filters");
   const nodeActions = nodes.querySelector(".a-substore-node-actions");
+  const touchTargets = matchMedia("(max-width: 640px), (pointer: coarse)").matches;
   assert.equal(groups.nextElementSibling, nodes, "同步组与同步节点没有分成两张卡");
   assert.equal(stats.children.length, 4, "缺少同步组统计状态");
-  assert.equal(stats.getBoundingClientRect().height, 34, "统计条未保持 34px 单行");
+  assert.equal(stats.getBoundingClientRect().height, touchTargets ? 50 : 34, "统计条未保持单行");
+  if (touchTargets) {
+    for (const control of stats.querySelectorAll("button")) {
+      const { width, height } = control.getBoundingClientRect();
+      assert.ok(width >= 44 && height >= 44, "同步组状态筛选触控区不足");
+    }
+  }
   assert.equal(nodeActions.parentElement, nodes.firstElementChild, "保存和同步未放在节点卡头部");
   assert.ok(!toolbar.querySelector("label") && !nodeFilters.querySelector("label"), "筛选器仍含浮动标签");
-  assert.ok(getComputedStyle(nodeFilters.querySelector("input")).height === "32px", "节点筛选条高度错误");
+  assert.equal(getComputedStyle(nodeFilters.querySelector("input")).height, touchTargets ? "44px" : "32px", "节点筛选条高度错误");
   assert.ok(document.documentElement.scrollWidth <= innerWidth, "订阅同步页面横向溢出");
 
   const current = groups.querySelector("tbody tr:has([aria-current=true])");
-  assert.ok(current && getComputedStyle(current).boxShadow.includes("3px"), "缺少当前同步组高亮");
+  const inactive = groups.querySelector("tbody tr:not(:has([aria-current=true]))");
+  assert.ok(current && inactive, "同步组缺少选中和未选中状态");
+  const selected = getComputedStyle(current);
+  const unselected = getComputedStyle(inactive);
+  assert.notEqual(selected.backgroundColor, unselected.backgroundColor, "缺少当前同步组高亮");
+  assert.equal(selected.boxShadow, "none", "同步组仍使用沿圆角弯曲的阴影");
   const receipt = current.querySelector(".a-substore-receipt");
   assert.ok(receipt && getComputedStyle(receipt).borderTopWidth === "0px", "最近同步时间仍有输入框边框");
-  const desktop = getComputedStyle(current).display === "table-row";
+  const desktop = selected.display === "table-row";
   if (desktop) assert.equal(current.getBoundingClientRect().height, 46, "同步组行高偏离 46px");
+  else for (const side of ["Top", "Right", "Bottom", "Left"]) {
+    assert.equal(selected[`border${side}Width`], "1px", "选中同步组缺少完整描边");
+    assert.equal(selected[`border${side}Color`], selected.borderTopColor, "选中同步组四边描边不一致");
+    assert.notEqual(selected[`border${side}Color`], unselected[`border${side}Color`], "描边未区分选中同步组");
+  }
   for (const row of nodes.querySelectorAll("tbody tr")) {
     const frame = row.getBoundingClientRect();
     const engine = row.querySelector(".a-substore-engine");

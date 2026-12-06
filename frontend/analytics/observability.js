@@ -12,9 +12,9 @@ import { createCoreLogCache } from "../modules/core-log-cache.js";
 import { filterCoreLogEntries, coreLogFilterCounts, levelName, coreLogStoragePolicy } from "../modules/core-log-model.js";
 import { coreLogInstanceName, coreLogSourceState, coreLogSourceStatus } from "../modules/core-log-source-status.js";
 import { createPoller } from "../modules/poller.js";
-import { node, button, actions, stack, copyText, field, muted, notice, formData, badge } from "./ui.js";
+import { node, button, actions, stack, copyText, field, muted, notice, formData, badge, statusBadge } from "./ui.js";
 import { summaryStrip } from "./summary-strip.js";
-import { observationStream } from "./observability-table.js";
+import { observationStream, observationFilters } from "./observability-table.js";
 import { nodeName } from "./node-region.js";
 import { date } from "./operations.js";
 export { connectionsPage } from "./connections.js";
@@ -75,8 +75,7 @@ export async function logsPage(ctx) {
     const download = node('a', {href:url, download:'core-logs.txt'}); download.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, {disabled:true,className:"a-log-export"});
-  const controls = node("form", { className: "a-log-toolbar", "data-log-filters": "" },
-    field("关键词", "q", filters.q, { type: "search", maxlength: 120, placeholder: "搜索日志关键词…" }),
+  const mobileFilters = observationFilters("log-secondary-filters", [
     resourceField("节点", "agent_id", filters.agent_id, { options: [["", "全部获授权节点"], ...(filters.agent_id ? [[filters.agent_id, '所选节点']] : [])] }),
     field("使用用户 / 实例", "instance_id", filters.instance_id, { options: [["", "全部授权实例"], ...(filters.instance_id ? [[filters.instance_id, '所选实例']] : [])] }),
     field("内核", "engine", filters.engine, { options: [["", "全部内核"], ...engines] }),
@@ -85,7 +84,10 @@ export async function logsPage(ctx) {
     button("重置", () => {
       for (const name of ["engine", "level", "q"]) controls.elements[name].value = "";
       preferenceFields.save({ engine: '', level: '', q: '' }); changed();
-    }));
+    })], () => [filters.agent_id, filters.instance_id, filters.engine, filters.level].filter(Boolean).length);
+  const controls = node("form", { className: "a-log-toolbar", "data-log-filters": "" },
+    field("关键词", "q", filters.q, { type: "search", maxlength: 120, placeholder: "搜索日志关键词…" }),
+    mobileFilters.toggle, mobileFilters.group);
   collection.pending(sourceContext());
   function remember() {
     if (!ctx.current()) return;
@@ -171,11 +173,12 @@ export async function logsPage(ctx) {
       node("div", { className:"a-log-body" }, node("h3", {}, "完整日志正文（已脱敏）"),
         node("pre", {className:"a-code a-log-full", tabindex:"0", "data-tone":tone}, message))),
       actions(copy, button("关闭", () => box.close(), {tone:"primary"}))
-    ), { subject:actions(nodeName(ctx,agent), badge(levelName(record.level), tone)), surface:"a-log-detail-dialog" });
+    ), { subject:actions(nodeName(ctx,agent), statusBadge(levelName(record.level), tone)), surface:"a-log-detail-dialog" });
     displayedLog = {record, box};
     box.addEventListener("close", () => { if (displayedLog?.box === box) displayedLog = null; }, {once:true});
   }
   function draw(preserveScroll = false) {
+    mobileFilters.update();
     if (view.root.dataset.logWindow !== readState) view.root.dataset.logWindow = readState;
     const counts = coreLogFilterCounts(entries, engines);
     const hasWindow = entries.length > 0 || readState === "ready";
@@ -205,7 +208,7 @@ export async function logsPage(ctx) {
       const time = absolute.startsWith(today + " ") ? absolute.slice(today.length + 1) : absolute;
       return [
         node("time", { datetime:record.logged_at, title:absolute }, time),
-        badge(levelName(record.level), tone), nodeName(ctx,agent), node('span', {className:'a-record-line',title:`${engine} · ${instance}`}, node("strong", {}, engine), muted(instance)),
+        statusBadge(levelName(record.level), tone), nodeName(ctx,agent), node('span', {className:'a-record-line',title:`${engine} · ${instance}`}, node("strong", {}, engine), muted(instance)),
         node("pre", {className:"a-log-message", tabindex:"0", "aria-label":`${agent.name} · ${engine} · 日志正文`}, message),
       ];
     }, !entries.length && readState === "loading" ? "正在读取日志…" : !entries.length && readState === "failed" ? "日志读取失败" :

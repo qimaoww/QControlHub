@@ -281,7 +281,7 @@ export async function certificatesPage(ctx) {
       const fresh = stack(
         node('div', {className:'a-cert-toolbar'}, actions(certStatus(certificate.status), badge(sourceName(certificate.source)), badge(owned ? '自有证书' : '获授权使用')), tools),
         certificate.error && notice(certificateOrderDiagnostic(certificate.error)),
-        node('dl', {className:'a-cert-summary'}, facts.map(([label, value]) => node('div', {}, node('dt', {}, label), node('dd', {}, value || '—')))),
+        node('dl', {className:'a-cert-summary'}, facts.map(([label, value]) => node('div', { 'data-cert-fact': label }, node('dt', {}, label), node('dd', {}, value || '—')))),
         node('section', {className:'a-cert-records'}, tabs.element,
           node('div', {role:'region', 'aria-label':title, 'data-cert-records':active, 'data-refresh-key':active}, records())),
       );
