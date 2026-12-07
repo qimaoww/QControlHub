@@ -14,6 +14,7 @@ var apiKeyPolicies = map[string]apiKeyPolicy{
 	"GET /api/v1/network-diagnostics/{id}":                {Write: false, Permissions: []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute}},
 	"POST /api/v1/network-diagnostics/{id}/stop":          {Write: true, Permissions: []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute}},
 	"GET /api/v1/dashboard/probes":                        {Write: false, Permissions: []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead}},
+	"GET /api/v1/dashboard/probes/{id}/history":           {Write: false, Permissions: []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead}},
 	"POST /api/v1/dashboard/probes":                       {Write: true, Permissions: []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute}},
 	"PUT /api/v1/dashboard/probes/{id}":                   {Write: true, Permissions: []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute}},
 	"DELETE /api/v1/dashboard/probes/{id}":                {Write: true, Permissions: []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute}},

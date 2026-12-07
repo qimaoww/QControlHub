@@ -89,6 +89,19 @@ func TestDashboardProbePairsCRUDPermissionsAndScheduling(t *testing.T) {
 
 	var pair core.DashboardProbePair
 	rwKey.call("POST", "/dashboard/probes", req, 201, &pair)
+	historyPath := "/dashboard/probes/" + pair.ID + "/history"
+	var noHistory core.DashboardProbeHistoryResponse
+	readonlyKey.call("GET", historyPath, nil, 200, &noHistory)
+	if noHistory.Range != "1h" || noHistory.Summary.SampleCount != 0 || len(noHistory.Points) != 30 || noHistory.Points[0].Forward != nil {
+		t.Fatalf("unexpected empty history: %+v", noHistory)
+	}
+	bob.call("GET", historyPath, nil, 404, nil)
+	noTasks, _ := testCreateBusinessKey(t, alice, []core.Permission{core.PermissionAgentsRead})
+	noTasks.call("GET", historyPath, nil, 403, nil)
+	for _, query := range []string{"range=", "range=2h", "hop=-1", "hop=0.5", "hop=1", "hop="} {
+		readonlyKey.call("GET", historyPath+"?"+query, nil, 400, nil)
+	}
+
 	if pair.ID == "" || !pair.Availability.Ready || !pair.Bidirectional {
 		t.Fatalf("created probe pair unexpected: %+v", pair)
 	}
@@ -242,6 +255,20 @@ func TestDashboardProbePairsCRUDPermissionsAndScheduling(t *testing.T) {
 	sample := listAfter.Pairs[0].Latest
 	if sample.Forward == nil || sample.Reverse == nil || sample.Forward.AvgMS == nil || *sample.Forward.AvgMS != 14.2 || *sample.Reverse.AvgMS != 17.3 {
 		t.Fatalf("unexpected bidirectional sample metrics: %+v", sample)
+	}
+
+	for _, tt := range []struct {
+		period       string
+		width, count int
+	}{{"1h", 120, 30}, {"6h", 600, 36}, {"24h", 1800, 48}, {"7d", 10800, 56}} {
+		var result core.DashboardProbeHistoryResponse
+		readonlyKey.call("GET", historyPath+"?range="+tt.period+"&hop=0", nil, 200, &result)
+		if result.Range != tt.period || result.BucketSeconds != tt.width || len(result.Points) != tt.count ||
+			result.HopIndex == nil || *result.HopIndex != 0 || result.Summary.SampleCount != 1 ||
+			result.Summary.Forward == nil || result.Summary.Forward.AvgMS == nil || *result.Summary.Forward.AvgMS != 14.2 ||
+			result.Points[len(result.Points)-1].SampleCount != 1 {
+			t.Fatalf("unexpected %s history: %+v", tt.period, result)
+		}
 	}
 
 	// Revoking shared diagnostic grant exposes clear unavailability reason.

@@ -117,11 +117,13 @@ export async function testDashboardRuntime(mode, preview = false) {
       disk_available: true, disk_used_bytes: 26.4 * GiB, disk_total_bytes: 80 * GiB,
       network_available: true, network_rate_available: true, network_rx_bps: 1.6 * 1024 ** 2, network_tx_bps: 864 * 1024,
       network_rx_bytes: 68 * GiB, network_tx_bytes: 42 * GiB,
-      panel_runtime: { sample_interval_seconds: 2, sample_window_count: 12, sample_window_capacity: 60, goroutines: 42, go_version: "go1.24.4", process_uptime_seconds: 277560 },
-      history: [
-        { collected_at: new Date(Date.now() - 4000).toISOString(), cpu_available: true, cpu_percent: 19.2, memory_available: true, memory_used_bytes: 3.3 * GiB, memory_total_bytes: 8 * GiB, network_available: true, network_rate_available: true, network_rx_bps: 1.1 * 1024 ** 2, network_tx_bps: 620 * 1024 },
-        { collected_at: new Date(Date.now() - 2000).toISOString(), cpu_available: true, cpu_percent: 21.8, memory_available: true, memory_used_bytes: 3.4 * GiB, memory_total_bytes: 8 * GiB, network_available: true, network_rate_available: true, network_rx_bps: 1.4 * 1024 ** 2, network_tx_bps: 740 * 1024 },
-      ],
+      panel_runtime: { sample_interval_seconds: 2, sample_window_count: 30, sample_window_capacity: 60, goroutines: 42, go_version: "go1.24.4", process_uptime_seconds: 277560 },
+      history: Array.from({ length: 30 }, (_, index) => ({
+        collected_at: new Date(Date.now() - (30 - index) * 2000).toISOString(),
+        network_available: true, network_rate_available: true,
+        network_rx_bps: (index % 5 === 4 ? 1350 + index * 12 : 80 + index * 6) * 1024,
+        network_tx_bps: (index % 5 === 4 ? 420 : 55 + index * 4) * 1024,
+      })),
     },
     probes: [
       {
@@ -271,13 +273,14 @@ export async function testDashboardRuntime(mode, preview = false) {
       const month = url.searchParams.get("month");
       const current = new Date().toISOString().slice(0, 7);
       const dayCount = month === current ? new Date().getUTCDate() : 28;
+      const multiplier = month === fixture.wideAxisMonth ? 40 : (fixture.trafficMultiplier || 1);
       if (fixture.trafficGate) await fixture.trafficGate;
       return json({
         month,
         timezone: "UTC",
         days: Array.from({ length: dayCount }, (_, index) => {
-          const received = (1.2 + ((index * 7) % 11) * 0.43) * GiB * (fixture.trafficMultiplier || 1);
-          const sent = (0.7 + ((index * 3) % 7) * 0.32) * GiB * (fixture.trafficMultiplier || 1);
+          const received = (1.2 + ((index * 7) % 11) * 0.43) * GiB * multiplier;
+          const sent = (0.7 + ((index * 3) % 7) * 0.32) * GiB * multiplier;
           const agentID = agents[index % agents.length].id;
           return {
             policy_id: policyID(agentID),
@@ -346,6 +349,25 @@ export async function testDashboardRuntime(mode, preview = false) {
         return json(created, 201);
       }
     }
+    if (method === "GET" && path.endsWith("/history") && path.startsWith("/dashboard/probes/")) {
+      assert(canSession("agents.read") && canSession("tasks.read"), "unauthorized history request");
+      const pair = fixture.probes.find(p => p.id === path.split("/")[3]);
+      if (!pair) return json({ error: "not found" }, 404);
+      const range = url.searchParams.get("range"), hop = url.searchParams.get("hop");
+      const [size, count] = { "1h": [120, 30], "6h": [600, 36], "24h": [1800, 48], "7d": [10800, 56] }[range];
+      const now = Date.now(), start = now - size * count * 1000;
+      const stats = (ms, loss) => ({ avg_ms: ms, min_ms: ms - 2, max_ms: ms + 4, sample_count: 1, reached_count: 1, loss_percent: loss });
+      const points = Array.from({ length: count }, (_, i) => ({
+        bucket_start: new Date(start + i * size * 1000).toISOString(),
+        bucket_end: new Date(start + (i + 1) * size * 1000).toISOString(),
+        ...(i === 3 ? { sample_count: 0 } : {
+          sample_count: 1, forward: stats(42 + i % 7 + Number(hop || 0), i % 4 === 0 ? 20 : i % 3),
+          ...(pair.bidirectional ? { reverse: stats(45 + i % 6, i % 5) } : {}),
+        }),
+      }));
+      return json({ pair_id: pair.id, range, bidirectional: pair.bidirectional, points, bucket_seconds: size,
+        summary: { sample_count: count - 1, forward: stats(44, 15), ...(pair.bidirectional ? { reverse: stats(47, 11) } : {}) } });
+    }
     if (path.startsWith("/dashboard/probes/")) {
       assert(canSession("tasks.execute"), "unauthorized probe mutation");
       const segments = path.slice("/dashboard/probes/".length).split("/");
@@ -398,6 +420,7 @@ export async function testDashboardRuntime(mode, preview = false) {
         items: [
           { id: "crt_1", name: "edge.example.com", owned: true, status: "active", not_after: new Date(Date.now() + 5 * 86400000).toISOString() },
           { id: "crt_2", name: "ok.example.com", owned: true, status: "active", not_after: new Date(Date.now() + 90 * 86400000).toISOString() },
+          { id: "crt_failed", name: "expired.example.com", owned: true, status: "failed" },
           { id: "crt_shared", name: "shared.example.com", owned: false, status: "active", not_after: new Date(Date.now() + 2 * 86400000).toISOString() },
         ],
       });
@@ -507,8 +530,20 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(kpiValue("任务") === "1进行中" && kpi("任务").textContent.includes("排队 1"), "task count conflates queued and running");
   assert(all(".a-dash-kpi progress").length === 2, "node and engine KPIs must use native progress");
   assert(all(".a-host-gauge progress").length === 3, "host resource gauges missing");
-  assert(find(".a-host-spark-wrap svg") && find(".a-host-peak").textContent.startsWith("峰值"), "host network history or peak missing");
+  assert(find(".a-host-throughput-main")?.getAttribute("d").includes("C") && find(".a-host-throughput-tx") && find(".a-host-throughput-dot"), "host throughput lost its smooth double trace or latest ring");
+  assert(!find(".a-host-pulse-track"), "host throughput still uses pulse bars");
+  const pulse = find(".a-host-spark-wrap");
+  const pulseBox = pulse.getBoundingClientRect();
+  pulse.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", clientX: pulseBox.right - 1 }));
+  assert(find(".a-host-throughput-cursor:not([hidden])") && find(".a-host-pulse-tip:not([hidden])")?.textContent.includes("↓ 接收") && find(".a-host-pulse-tip").textContent.includes("↑ 发送"), "pulse lost the sampled rates");
+  pulse.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
+  assert(find(".a-host-pulse-tip").hidden, "pulse tooltip remained after pointer exit");
   assert(all(".a-edge-pulse rect").length === 24, "edge card must show the complete 24-hour pulse");
+  assert(getComputedStyle(find(".a-edge-bar.is-recent")).fill === "rgb(15, 23, 42)", "edge recent bars must use ink");
+  assert(getComputedStyle(find(".a-edge-quality-pass")).fill === "rgb(15, 23, 42)" && getComputedStyle(find(".a-edge-quality-fail")).fill === "rgb(220, 38, 38)", "edge quality segments use incorrect colors");
+  assert(all('.a-edge-item[data-refresh-key="certificates"] .a-status-badge').length === 2 && find(".a-edge-cert-summary").title === "expired.example.com", "certificate summary did not preserve both badges and the urgent name");
+  assert(!find(".a-dash-kpi-link").textContent.includes("→") && find(".a-dash-kpi-link").hash === "#tasks?status=failed", "failed-task badge lost its destination or retains the arrow");
+  assert(/%$/.test(find(".a-dash-kpi-note").textContent), "engine utilization is missing");
   assert(all(".a-edge-jump").map(link => link.getAttribute("href")).join("|") === "#client-connections|#certificates|#ip-quality", "edge shortcuts missing");
   assert(!find(".a-top").textContent.includes("UTC"), "dashboard header has a duplicated date");
   assert(document.scrollingElement.scrollTop === 0, "loading the selected monitoring group scrolled the dashboard");
@@ -521,11 +556,39 @@ export async function testDashboardRuntime(mode, preview = false) {
   const scope = () => find('[name="traffic_rank_scope"]');
   const rank = () => all(".a-flux-side [data-lane]");
   const rangeLabel = () => find('.a-flux-summary[role="group"]', traffic())?.getAttribute("aria-label");
+  const assertTrafficAxis = () => {
+    const svg = find(".a-flux-svg", traffic());
+    const { x, width } = svg.viewBox.baseVal;
+    const gridLabels = all(".a-flux-grid-label", svg);
+    const zone = find(".a-flux-zone", svg);
+    const dates = all(".a-flux-tick-label", svg);
+    assert(gridLabels.length && zone && dates.length, "traffic axis is missing labels");
+    for (const label of [...gridLabels, zone, ...dates]) {
+      const bounds = label.getBBox();
+      assert(bounds.x >= x + 1 && bounds.x + bounds.width <= x + width, `traffic axis label ${label.textContent} exceeds the SVG viewBox`);
+    }
+    const utc = zone.getBBox();
+    assert(dates[0].getBBox().x - (utc.x + utc.width) >= 8, "UTC must have at least 8px clearance from the first date");
+  };
   await waitFor(() => rank().length === 5, "top-five ranking did not load");
-  assert(all(".a-flux-line-tx", traffic()).length > 0, "traffic trend lost its send series");
+  await document.fonts.ready;
+  assert(find(".a-flux-svg :is(.a-flux-line-tx,.a-flux-solo-tx)", traffic()), "traffic trend lost its send series");
+  assert(!find(".a-flux-area-tx", traffic()), "send series must not have an area fill");
   for (const [value, label] of [["today", "今日"], ["week", "本周"], ["month", "本月"]]) {
     period(value).click();
     await waitFor(() => rangeLabel()?.startsWith(label), `traffic period ${value} did not apply`);
+    assertTrafficAxis();
+    const line = find(".a-flux-base", traffic());
+    if (value === "today") {
+      assert(picks().length === 1 && all(".a-flux-svg :is(.a-flux-solo-rx,.a-flux-solo-tx)", traffic()).length === 2, "single day did not render as a centered pair");
+    }
+    if (picks().length > 1) {
+      const ticks = all(".a-flux-tick", traffic());
+      assert(ticks[0].x1.baseVal.value === line.x1.baseVal.value && ticks.at(-1).x1.baseVal.value === line.x2.baseVal.value, "day ticks do not span both axis edges");
+    }
+    if (picks().length <= 10) {
+      assert(all(".a-flux-tick-label", traffic()).length === picks().length, "a short date range lost its daily labels");
+    }
   }
   await waitFor(() => fixture.uiPrefs.values.dashboard?.traffic_period === "month", "selected period not saved to account");
   assert(picks().length > 1, "trend did not render interactive day targets");
@@ -536,6 +599,11 @@ export async function testDashboardRuntime(mode, preview = false) {
   const pinned = document.activeElement;
   press(pinned, "Enter");
   await waitFor(() => pinned.getAttribute("aria-pressed") === "true" && find(".a-flux-summary")?.textContent.includes("已固定"), "day pin missing");
+  const tooltip = find(".a-flux-tooltip:not([hidden])", traffic());
+  const tipBox = tooltip.getBoundingClientRect();
+  const frame = find(".a-flux-plot-frame", traffic()).getBoundingClientRect();
+  assert(tooltip.textContent.includes("合计") && tooltip.textContent.includes("发送"), "day tooltip lost its amounts");
+  assert(tipBox.left >= frame.left && tipBox.right <= frame.right && tipBox.top >= frame.top && tipBox.bottom <= frame.bottom, "day tooltip escaped the chart frame");
   const originalTraffic = figure();
   const originalHost = panel();
   const originalGauge = cpu();
@@ -570,6 +638,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => reads("/panel-metrics") > beforeMeasure && cpu().textContent === "9.4%" && kpiValue("节点速率") !== originalRate, "background host and fleet refresh did not update");
   assert(JSON.stringify(readoutBounds()) === originalBounds, "varying digit counts or units moved the live readouts");
   assertRateSpacing();
+  assert(find('[data-refresh-key="节点速率"] .a-dash-kpi-head .a-con-trace .a-host-throughput-dot'), "fleet trace did not appear in its header once two samples were available");
   assert(originalHost === panel() && originalGauge === cpu(), "polling replaced the existing host or gauge");
   assert(originalPlot === find(".a-flux-svg", traffic()) && originalGlobe === globe(), "background refresh replaced an unchanged SVG");
   assert(document.activeElement === pinned && pinned.getAttribute("aria-pressed") === "true", "background refresh moved focus or cleared the pinned day");
@@ -586,6 +655,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   change(month(), "2026-13");
   assert(month().value === baselineMonth && reads("/traffic-usage") === readsBeforeInvalidMonth, "invalid month changed the active range or requested usage");
   const historicMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  fixture.wideAxisMonth = historicMonth;
   let release;
   fixture.trafficGate = new Promise(resolve => { release = resolve; });
   change(month(), historicMonth);
@@ -594,6 +664,8 @@ export async function testDashboardRuntime(mode, preview = false) {
   fixture.trafficGate = null;
   release();
   await waitFor(() => rangeLabel()?.startsWith(historicMonth), "historical month did not replace the displayed period");
+  await waitFor(() => all(".a-flux-grid-label", traffic()).some(label => label.textContent === "240\u00a0GB"), "historical fixture did not exercise the wide Y-axis label");
+  assertTrafficAxis();
   await waitFor(() => fixture.uiPrefs.values.dashboard?.traffic_month === historicMonth, "month not saved");
   period("month").click();
   await waitFor(() => month().value === baselineMonth && period("month").checked, "period did not return to the live month");
@@ -652,8 +724,102 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(columns(".a-dash-kpis") === (wideWorkspace ? 4 : 2), "dashboard KPI columns do not match the available workspace");
   assert(columns(".a-dash-ops-row") === (wideWorkspace ? 2 : 1), "host and edge status do not match the available workspace");
   assert(find(".a-lm-land", globe()) && find(".a-lm-rail", globe()), "dashboard does not render the 3D land and route layers");
-  assert(topology().textContent.includes("43.8") && topology().textContent.includes("45.4"), "inspector did not display both directions");
+  const inspector = find(".a-dash-inspector", topology());
+  assert(inspector.textContent.includes("43.8") && inspector.textContent.includes("45.4"), "inspector did not display both directions");
+  const { linkMapCamera, renderLinkMap, renderFleetLinkMap } = await import("./analytics/dashboard-linkmap.js");
+  const europe = [
+    { kind: "node", agentID: "de", name: "法兰克福 · DE-05", region: "DE", online: true },
+    { kind: "node", agentID: "nl", name: "阿姆斯特丹 · NL-09", region: "NL", online: true },
+  ];
+  const nearby = { id: "near", groupName: "欧洲短跳", nodes: europe,
+    hops: [{ from: europe[0], to: europe[1], ready: true, forward: { reached: true, avgMS: 8.6, lossPercent: 0 } }] };
+  const closeCamera = { ...linkMapCamera(nearby, 360), radius: 150 };
+  for (const [map, pathSelector, nodeSelectors] of [
+    [renderLinkMap(nearby, { width: 360, camera: closeCamera }), ".a-lm-rail", ['[data-lm-key="node:0"]', '[data-lm-key="node:1"]']],
+    [renderFleetLinkMap([nearby], { width: 360, camera: closeCamera, focusGroupName: nearby.groupName }), ".a-lm-rail", ['[data-lm-node="de"]', '[data-lm-node="nl"]']],
+  ]) {
+    const path = find(pathSelector, map);
+    assert(path, "close hop has no route");
+    const [from, to] = nodeSelectors.map(selector => {
+      const pip = find(`${selector} .a-lm-pip-core`, map);
+      return { x: pip.cx.baseVal.value, y: pip.cy.baseVal.value };
+    });
+    const len = path.getTotalLength(), dx = to.x - from.x, dy = to.y - from.y, chord = Math.hypot(dx, dy);
+    assert(chord >= 8 && chord < 26, `fixture is not a short projected hop: ${chord}`);
+    const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    assert(distance(path.getPointAtLength(0), from) <= .5 && distance(path.getPointAtLength(len), to) <= .5, "close hop missed the displaced node center");
+    let previous = -0.5;
+    for (let i = 0; i <= 40; i++) {
+      const p = path.getPointAtLength(len * i / 40);
+      const projection = ((p.x - from.x) * dx + (p.y - from.y) * dy) / chord;
+      const perpendicular = Math.abs((p.x - from.x) * dy - (p.y - from.y) * dx) / chord;
+      assert(projection >= previous - .04 && projection <= chord + .5 && perpendicular <= Math.min(4.7, chord * .35), `close hop folds back or balloons outside its chord: ${chord}, ${perpendicular}, ${projection}, ${previous}`);
+      previous = projection;
+    }
+  }
+  const history = () => find(".a-probe-history", topology());
+  const historyTab = range => find(`[data-refresh-key="${range}"]`, history());
+  const historyHits = () => all(".a-probe-history-hit", history());
+  const historyUsesPixelCoordinates = () => {
+    const svg = find(".a-probe-history-svg", history());
+    const bounds = svg?.getBoundingClientRect();
+    const transform = svg?.getScreenCTM();
+    return bounds && transform && Math.abs(svg.viewBox.baseVal.width - bounds.width) < .1 &&
+      Math.abs(transform.a - 1) < .001 && Math.abs(transform.d - 1) < .001;
+  };
+  const assertLossRightAligned = () => {
+    const column = find(".a-dash-inspector-facts > :last-child", history());
+    const textBounds = element => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getBoundingClientRect();
+    };
+    const label = textBounds(find(".a-con-label", column));
+    const value = textBounds(find("strong", column));
+    assert(Math.abs(label.right - value.right) < 1 && Math.abs(value.right - column.getBoundingClientRect().right) < 1,
+      "loss label and value do not share the right edge of their column");
+  };
+  await waitFor(() => historyHits().length === 30, "one-hour history did not load");
+  await waitFor(historyUsesPixelCoordinates, "dashboard history SVG does not match its pixel dimensions");
+  assertLossRightAligned();
+  assert(inspector.textContent.includes("丢包率") && find(".a-probe-history-loss", inspector) && !find(".a-dash-probe-loss-dot", inspector), "loss was not moved to its own track");
+  for (const [range, count] of [["6h", 36], ["24h", 48], ["7d", 56]]) {
+    historyTab(range).click();
+    await waitFor(() => historyHits().length === count && fixture.uiPrefs.values.dashboard?.topo_history_range === range, `dashboard did not load or persist ${range}`);
+  }
+  const hit = historyHits()[4];
+  assert(!hit.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })),
+    "mouse press can move focus onto the history bucket");
+  assert(getComputedStyle(hit).outlineStyle === "none" && getComputedStyle(hit).stroke === "none",
+    "inactive history bucket displays a focus frame");
+  hit.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }));
+  assert(find(".a-probe-history-readout", history()).textContent.includes("ms"), "history hover omitted delay");
+  hit.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  assert(hit.getAttribute("aria-pressed") === "true", "history bucket did not pin");
+  hit.focus({ preventScroll: true });
+  press(hit, "ArrowRight");
+  assert(document.activeElement === historyHits()[5], "history keyboard cursor did not move");
+  assert(historyHits()[3].getAttribute("aria-label").includes("无采样"), "history implied a value for an empty bucket");
+  assert(find(".a-dash-inspector-actions [data-refresh-key^=run-]", inspector)?.textContent === "立即探测", "inspector lost its probe action");
   assert(all(".a-con-link-item-metric, .a-con-link-picker option", topology()).some(item => item.textContent.includes("43.8ms · 20%")), "bidirectional group list hid return-path loss");
+  const focus = find("[data-lm-key^='hop:']", globe()) || find("[data-lm-key^='node:']", globe());
+  focus.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitFor(() => find(".a-dash-inspector [data-refresh-key=topo-unfocus]"), "focused globe item did not update the dashboard inspector");
+  await waitFor(() => fixture.calls.some(call => call.path.endsWith("/history") && call.query.includes("hop=0")), "hop focus did not request hop history");
+  find(".a-dash-inspector [data-refresh-key=topo-unfocus]").click();
+  await waitFor(() => !find(".a-dash-inspector [data-refresh-key=topo-unfocus]"), "dashboard inspector could not clear focus");
+  if (mode === "dashboard-mobile") {
+    const zoom = globeControls("zoom-reset").textContent;
+    const touch = (target, type, pointerId, clientX) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch", pointerId, clientX, clientY: 100 }));
+    touch(globe(), "pointerdown", 21, 100);
+    touch(globe(), "pointerdown", 22, 170);
+    touch(window, "pointermove", 22, 220);
+    await waitFor(() => globeControls("zoom-reset").textContent !== zoom, "pinching did not zoom the dashboard globe");
+    touch(window, "pointerup", 21, 100);
+    touch(window, "pointerup", 22, 220);
+    globeControls("zoom-reset").click();
+    await waitFor(() => globeControls("zoom-reset").disabled, "pinch reset did not restore the dashboard globe");
+  }
   chooseGroup(otherGroup);
   await waitFor(() => groupKey() === otherGroup && fixture.uiPrefs.values.dashboard?.topo_group === otherGroup, "dashboard group did not change or persist");
   chooseGroup(longGroup);
@@ -744,6 +910,12 @@ export async function testDashboardRuntime(mode, preview = false) {
   chooseGroup(longGroup, "topo");
   await waitFor(() => stageTitle()?.textContent.includes(longGroup), "standalone topology did not open the six-station chain");
   checkLongStageTitle();
+  await waitFor(() => historyHits().length === 30, "standalone history did not load its own default");
+  await waitFor(historyUsesPixelCoordinates, "standalone history SVG does not match its pixel dimensions");
+  historyTab("24h").click();
+  await waitFor(() => historyHits().length === 48 && fixture.uiPrefs.values.topology?.history_range === "24h", "standalone range did not persist independently");
+  assertLossRightAligned();
+  assert(fixture.uiPrefs.values.dashboard?.topo_history_range === "7d" && !find(".a-dash-probe-loss-dot", history()), "standalone history leaked preferences or renders red dots");
   if (workspaceWidth() < 768) {
     const tables = all(".a-topo-deck-pane .a-table-scroll", topology());
     assert(tables.length === 2, "compact topology lost a detail table");

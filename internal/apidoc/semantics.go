@@ -2,6 +2,9 @@ package apidoc
 
 import (
 	"strings"
+	"time"
+
+	"github.com/qimaoww/qcontrolhub/internal/core"
 
 	"github.com/qimaoww/qcontrolhub/internal/store"
 )
@@ -280,6 +283,10 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "add 创建入站，modify 编辑现有入站，delete 删除入站。validate 和 deploy 均保存配置并受理异步任务。按 task.id 查询 /tasks/{id}，终态与已部署版本需分别核对。"
 	case "saveManagedOutbound", "saveConfigField", "savePresetSource":
 		op["description"] = "保存当前授权工作区配置，必要时同时受理异步任务；按返回配置和任务 ID 查询结果。snapshot 引用还要求 tasks.read，不能引用他人配置/证书。"
+	case "dashboardProbeHistory":
+		op["summary"] = "查询链路延迟与丢包历史"
+		op["x-resource-scope"] = "仅可读取当前认证所有者的监测链路；其他所有者的链路返回 404。"
+		op["description"] = "UTC 时间桶按时间升序。空桶计数为 0 且无方向统计。延迟仅统计已到达样本；丢包为各样本的平均值，不可达样本按 100% 计算。"
 	case "createDashboardProbePair", "updateDashboardProbePair":
 		op["description"] = "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。"
 	}
@@ -295,6 +302,15 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}}}
 	}
 	switch handler {
+	case "dashboardProbeHistory":
+		now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+		delay := 206.0
+		example := core.AggregateDashboardProbeHistory(core.DashboardProbePair{ID: "dpb_example"}, "1h", nil, now, []core.DashboardProbeSample{
+			{SampledAt: now.Add(-time.Minute), Forward: &core.DashboardProbeDirectionMetrics{Reached: true, AvgMS: &delay, LossPercent: 15}},
+		})
+		response["200"] = object{"description": "完整时段的时间桶和汇总。", "content": object{"application/json": object{
+			"schema": g.named("core.DashboardProbeHistoryResponse"), "example": example,
+		}}}
 	case "agentConfigWorkspace":
 		schema := g.named("api.agentConfigWorkspaceResource")
 		if strings.HasSuffix(path, "/workspace") {

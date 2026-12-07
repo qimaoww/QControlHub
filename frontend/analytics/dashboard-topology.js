@@ -7,7 +7,7 @@ import {
   shortProbeNodeName,
   summarizeProbeGroups,
 } from "../modules/dashboard-model.js";
-import { readout } from "./dashboard-console.js";
+import { figure, readout } from "./dashboard-console.js";
 import {
   blendLinkCamera,
   clusterFocusCamera3D,
@@ -29,11 +29,12 @@ import {
   formatLoss,
   formatMs,
   formatMsCompact,
-  renderProbeHistoryChart,
+  probeHistoryRange,
+  renderProbeHistory,
 } from "./dashboard-topo-shared.js";
 
 import { listen, patch } from "./live-dom.js";
-import { badge, button, empty, muted, node, notice, section, statusBadge, table } from "./ui.js";
+import { badge, button, empty, muted, node, notice, pathID, section, statusBadge, table } from "./ui.js";
 
 const VALID_TOPO_DOMAINS = new Set([
   "all",
@@ -306,7 +307,66 @@ export function createDashboardTopologySection(ctx, {
   let paintForced = false;
   let lastPaintSignature = "";
   let observedWidth = 0;
-  let chartWidth = isStandalonePage ? 640 : 480;
+  const historyPage = isStandalonePage ? "topology" : "dashboard";
+  const historyPreference = isStandalonePage ? "history_range" : "topo_history_range";
+  let historyRange = "1h";
+  let historyTouched = false;
+  let historyState = null;
+  let historyRequest = null;
+  let historyChartWidth = 248;
+
+  const historyHop = group => {
+    const [type, rawIndex] = focusedItemKey.split(":");
+    const index = Number(rawIndex);
+    if (type === "hop") return group.hops[index];
+    if (type === "node") return group.hops[index] || group.hops[index - 1];
+    return null;
+  };
+
+  const updateHistory = (group, force = false) => {
+    const hop = group && historyHop(group)?.hopIndex;
+    const key = group ? JSON.stringify([group.id, historyRange, hop ?? null]) : "";
+    const stamp = group ? `${group.raw.revision ?? ""}|${group.overall.sampledAt ?? ""}` : undefined;
+    if (!force && (historyState?.key || "") === key && historyState?.stamp === stamp) return;
+    historyRequest?.abort();
+    historyRequest = null;
+    if (!group) { historyState = null; return; }
+    const controller = new AbortController();
+    historyRequest = controller;
+    const existing = historyState?.key === key ? historyState : {};
+    const state = historyState = { ...existing, key, stamp, busy: true, error: false };
+    const query = new URLSearchParams({ range: historyRange });
+    if (hop != null) query.set("hop", hop);
+    void (async () => {
+      try {
+        const data = await ctx.api(`/dashboard/probes/${pathID(group.id)}/history?${query}`, {
+          signal: AbortSignal.any([ctx.signal, controller.signal, AbortSignal.timeout(12000)]),
+        });
+        if (historyState === state && ctx.current()) state.data = data;
+      } catch {
+        if (!controller.signal.aborted && ctx.current()) state.error = true;
+      } finally {
+        if (historyState === state && !controller.signal.aborted && ctx.current()) {
+          state.busy = false;
+          schedulePaint(true);
+        }
+      }
+    })();
+  };
+
+  const changeHistoryRange = next => {
+    if (next === historyRange) return;
+    historyTouched = true;
+    historyRange = next;
+    ctx.preferences?.patch?.(historyPage, { [historyPreference]: next });
+    paint(true);
+  };
+  const historyView = (group, showSummary) => renderProbeHistory(historyState, {
+    width: historyChartWidth, range: historyRange, onRange: changeHistoryRange, showSummary,
+    metricDir: isStandalonePage ? topoMetricDir : "both",
+    gradKey: `${historyPage}-${group.id}`,
+    onRetry: () => { updateHistory(group, true); paint(true); },
+  });
 
   // Dashboard single-group preferences (page = "dashboard")
   let dashGroupName = "";
@@ -387,6 +447,7 @@ export function createDashboardTopologySection(ctx, {
 
   ctx.signal.addEventListener("abort", () => {
     disposed = true;
+    historyRequest?.abort();
     paintScheduled = false;
     stopCameraMotion();
     cancelAnimationFrame(globeDrag.raf);
@@ -399,6 +460,11 @@ export function createDashboardTopologySection(ctx, {
   const syncSavedPreferences = ({ repaint = false } = {}) => {
     if (disposed || !ctx.preferences?.get) return;
     let changed = false;
+    const savedRange = probeHistoryRange(ctx.preferences.get(historyPage)?.[historyPreference]);
+    if (!historyTouched && savedRange !== historyRange) {
+      historyRange = savedRange;
+      changed = true;
+    }
 
     if (!isStandalonePage) {
       const saved = ctx.preferences.get("dashboard") || {};
@@ -866,9 +932,39 @@ export function createDashboardTopologySection(ctx, {
     }
   };
 
-  window.addEventListener("pointermove", handleGlobalGlobeMove, { signal: ctx.signal });
-  window.addEventListener("pointerup", handleGlobalGlobeEnd, { signal: ctx.signal });
-  window.addEventListener("pointercancel", handleGlobalGlobeEnd, { signal: ctx.signal });
+  // Track the second finger only on the embedded globe; desktop drag and the
+  // standalone camera retain their existing pointer path.
+  const touchPoints = new Map();
+  let pinching = false;
+  const pinchDistance = () => {
+    const [a, b] = touchPoints.values();
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  };
+  window.addEventListener("pointermove", event => {
+    if (touchPoints.has(event.pointerId)) {
+      const previous = touchPoints.size === 2 ? pinchDistance() : 0;
+      touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pinching) {
+        const next = touchPoints.size === 2 ? pinchDistance() : 0;
+        if (previous > 0 && next > 0) zoomGlobeBy(next / previous);
+        return;
+      }
+    }
+    handleGlobalGlobeMove(event);
+  }, { signal: ctx.signal });
+  const endGlobePointer = event => {
+    if (touchPoints.delete(event.pointerId) && pinching) {
+      if (!touchPoints.size) {
+        pinching = false;
+        suppressNextGlobeClick = true;
+        setTimeout(() => { suppressNextGlobeClick = false; }, 65);
+      }
+      return;
+    }
+    handleGlobalGlobeEnd(event);
+  };
+  window.addEventListener("pointerup", endGlobePointer, { signal: ctx.signal });
+  window.addEventListener("pointercancel", endGlobePointer, { signal: ctx.signal });
 
   listen(document, "keydown", (event) => {
     if (event.key !== "Escape") return;
@@ -888,6 +984,24 @@ export function createDashboardTopologySection(ctx, {
     }
   });
 
+  let historyPlot = null;
+  const historyObserver = typeof ResizeObserver === "function" ? new ResizeObserver(([entry]) => {
+    const width = entry?.contentRect.width;
+    if (entry?.target !== historyPlot || !(width > 8) || width === historyChartWidth) return;
+    historyChartWidth = width;
+    schedulePaint(true);
+  }) : null;
+  ctx.signal.addEventListener("abort", () => historyObserver?.disconnect(), { once: true });
+
+  const patchBody = children => {
+    patchChildren(bodyHost, children);
+    const plot = bodyHost.querySelector(".a-probe-history-plot");
+    if (plot === historyPlot) return;
+    historyObserver?.disconnect();
+    historyPlot = plot;
+    if (plot) historyObserver?.observe(plot);
+  };
+
   if (typeof ResizeObserver === "function") {
     let resizeFrame = 0;
     const observer = new ResizeObserver((entries) => {
@@ -895,7 +1009,6 @@ export function createDashboardTopologySection(ctx, {
       const next = Math.round(entries[0]?.contentRect?.width || 0);
       if (next >= 220 && Math.abs(next - observedWidth) >= 8) {
         observedWidth = next;
-        chartWidth = Math.max(240, Math.min(960, next - 36));
         cancelAnimationFrame(resizeFrame);
         resizeFrame = requestAnimationFrame(() => {
           resizeFrame = 0;
@@ -945,6 +1058,15 @@ export function createDashboardTopologySection(ctx, {
     listen(svg, "pointerdown", (event) => {
       if (event.pointerType === "mouse" && event.button !== 0) return;
       if (event.target.closest?.(".a-lm-overlay-tools")) return;
+      if (!isStandalonePage && event.pointerType === "touch") {
+        touchPoints.set(event.pointerId, { x: event.clientX, y: event.clientY });
+        if (touchPoints.size > 1 || pinching) {
+          if (globeDrag.active) handleGlobalGlobeEnd();
+          stopCameraMotion();
+          pinching = true;
+          return;
+        }
+      }
       clearFleetHoverTimer();
       stopCameraMotion();
       globeDrag = {
@@ -1125,19 +1247,42 @@ export function createDashboardTopologySection(ctx, {
   };
 
   const renderDashboardRightRail = (group) => {
-    const subject = railSubject(group, focusedItemKey, "both");
-    const time = sampleTime(group.overall.sampledAt, date);
-    const trace = focusedItemKey ? null : railTrace(group, time);
-    const foot = [
-      !trace && time ? node("span", { className: "a-con-note" }, time) : null,
-      focusedItemKey ? button("取消聚焦", () => toggleFocus(focusedItemKey), { className: "a-topo-mini-btn", "data-refresh-key": "topo-unfocus" }) : null,
-      focusedItemKey ? null : railProbeButton(group),
-    ];
-    return node("div", { className: "a-con-link-rail", "data-refresh-key": "topo-inspect" },
-      node("div", { className: "a-con-link-head", "data-refresh-key": "head" }, subject.head),
-      subject.rows,
-      trace,
-      node("div", { className: "a-con-link-foot", "data-refresh-key": "foot" }, foot));
+    const [focusType, focusIndex] = focusedItemKey.split(":");
+    const index = Number(focusIndex);
+    const nodeFocus = focusType === "node" ? group.nodes[index] : null;
+    const hopFocus = focusType === "hop" ? group.hops[index] : null;
+    const target = hopFocus || group.overall;
+    const ready = hopFocus?.ready ?? group.availability.ready;
+    const status = group.running ? { label: "探测中", tone: "warn" }
+      : nodeFocus?.issue ? { label: nodeFocus.issue, tone: "bad" }
+      : hopFocus ? { label: hopFocus.statusLabel || "待采样", tone: hopFocus.tone }
+      : group.overall.statusBadge;
+    const directions = nodeFocus ? [
+      group.hops[index - 1] && ["入站延迟", group.hops[index - 1].forward, group.hops[index - 1].ready],
+      group.hops[index] && ["出站延迟", group.hops[index].forward, group.hops[index].ready],
+    ].filter(Boolean) : [
+      ["去程延迟", target.forward, ready],
+      (hopFocus?.bidirectional ?? group.bidirectional) && ["回程延迟", target.reverse, ready],
+    ].filter(Boolean);
+    const readings = directions.map(([label, dir, available]) => {
+      const reading = directionReading(dir, group.running, available);
+      return node("div", { className: "a-dash-inspector-reading", "data-refresh-key": label },
+        node("span", { className: "a-con-label" }, label), figure(reading.parts),
+        reading.parts === BLANK_FIGURE && reading.note ? node("span", { className: "a-con-note" }, reading.note) : null);
+    });
+    const detail = nodeFocus?.name || (hopFocus && `${hopFocus.from.name} → ${hopFocus.to.name}`) || "";
+    const reason = nodeFocus?.issue ? "" : hopFocus?.unavailableReason || group.overall.error || (!ready && group.availability.reason);
+    return node("div", { className: "a-dash-inspector", "data-refresh-key": "topo-inspect" },
+      node("div", { className: "a-dash-inspector-content" },
+        node("div", { className: "a-dash-inspector-head" },
+          keyedStatus(status.label, status.tone, "status"), sampleTime(group.overall.sampledAt, date)),
+        detail ? node("div", { className: "a-con-link-name", title: detail }, detail) : null,
+        reason ? node("div", { className: "a-con-link-alert" }, reason) : null,
+        node("div", { className: "a-dash-inspector-readings" }, readings),
+        historyView(group, true)),
+      node("div", { className: "a-dash-inspector-actions", "data-refresh-key": "foot" },
+        focusedItemKey ? button("取消聚焦", () => toggleFocus(focusedItemKey), { className: "a-topo-mini-btn", "data-refresh-key": "topo-unfocus" }) : null,
+        railProbeButton(group)));
   };
 
   const renderVerticalGroupRail = (groups, {
@@ -1296,9 +1441,10 @@ export function createDashboardTopologySection(ctx, {
 
   const renderDashboardLinkDeck = (groups, activeGroup, renderWidth, isCompact, hasSideInspector) => {
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const wide = renderWidth >= 1500;
-    const leftRailWidth = isCompact ? 0 : (wide ? 17 : 15.5) * rem;
-    const rightRail = hasSideInspector ? (wide ? 15 : 13.25) * rem : 0;
+    const css = getComputedStyle(cardEl);
+    const railWidth = (token, fallback) => (parseFloat(css.getPropertyValue(token)) || fallback) * rem;
+    const leftRailWidth = isCompact ? 0 : railWidth("--con-rail-l", 17.25);
+    const rightRail = hasSideInspector ? (isCompact ? 13.25 * rem : railWidth("--con-rail-r", 16.5)) : 0;
     const mapWidth = Math.max(280, Math.round(renderWidth - leftRailWidth - rightRail));
     const sizeOpts = isCompact
       ? { minHeight: 220, maxHeight: 260, ratio: 0.62 }
@@ -1324,7 +1470,9 @@ export function createDashboardTopologySection(ctx, {
         renderGlobeOverlayTools({ compact: true }),
       ),
       map,
-      node("span", { className: "a-lm-drag-hint", "aria-hidden": "true" }, "拖拽旋转 · Ctrl+滚轮缩放"),
+      node("span", { className: "a-lm-drag-hint", "aria-hidden": "true" },
+        node("span", { className: "a-lm-mouse-hint" }, "拖拽旋转 · Ctrl+滚轮缩放"),
+        node("span", { className: "a-lm-touch-hint" }, "拖拽旋转 · 双指缩放")),
     );
 
     const leftNav = isCompact
@@ -1339,31 +1487,6 @@ export function createDashboardTopologySection(ctx, {
   };
 
   // ==================== Standalone #topology 3D Globe Console ====================
-
-  const renderHistorySection = (group, metricDir, gradPrefix, widthOverride = 0) => {
-    const chart = renderProbeHistoryChart(group.history, {
-      bidirectional: group.bidirectional,
-      metricDir,
-      width: Math.max(240, Math.min(540, widthOverride || chartWidth)),
-      height: 92,
-      gradKey: `${gradPrefix}-${group.id}`,
-    });
-    if (!chart) {
-      return node("div", { className: "a-topo-history-empty", "data-refresh-key": `history-empty-${group.id}` },
-        muted(group.history.length ? "已有 1 次采样记录，完成第 2 次采样后显示延迟走势" : "暂无历史采样趋势"),
-      );
-    }
-    const legend = group.bidirectional && metricDir === "both"
-      ? "实线 去程 · 虚线 回程 · 红点 异常"
-      : `近 ${chart.sampleCount} 次 · 峰值 ${formatMs(chart.peakMS)}`;
-    return node("div", { className: "a-topo-history-box", "data-refresh-key": `history-box-${group.id}` },
-      keyed("svg", chart.svg),
-      node("div", { className: "a-chart-meta" },
-        muted(legend),
-        muted(group.overall.sampledAt ? date(group.overall.sampledAt) : ""),
-      ),
-    );
-  };
 
   const makeInspectorJumpRow = (g, keyPrefix, { pinnedSlot = null } = {}) => {
     const btn = node("button", {
@@ -1496,11 +1619,7 @@ export function createDashboardTopologySection(ctx, {
   };
 
   // Lower analytical deck (single-group hops + history) with full-row hop focus.
-  const renderStandaloneLowerDeck = (group, renderWidth, rem) => {
-    const historyChartW = renderWidth >= 72 * rem
-      ? Math.max(240, Math.round(renderWidth * 0.44 - 64))
-      : Math.max(240, Math.round(renderWidth - 72));
-
+  const renderStandaloneLowerDeck = (group) => {
     const hopRows = group.hops.map((hop, idx) => {
       const key = `hop:${idx}`;
       const selected = focusedItemKey === key;
@@ -1576,7 +1695,7 @@ export function createDashboardTopologySection(ctx, {
         muted(group.bidirectional ? "去/回双向" : "单向"),
       ),
       node("div", { className: "a-topo-focus-history" },
-        renderHistorySection(group, topoMetricDir, "focus", historyChartW),
+        historyView(group, true),
         table(historyCols, historyRows, {
           label: "最近采样记录",
           paginate: 6,
@@ -1759,6 +1878,7 @@ export function createDashboardTopologySection(ctx, {
     const waiting = canReadProbes() && (!states.has("probes") || probesState === "loading") && !rawPairs.length;
     const denied = !canReadProbes() || probesState === "denied";
     const failed = probesState === "failed";
+    updateHistory(denied || fleetActive ? null : activeGroup);
 
     let nextStatus = "";
     if (denied) nextStatus = "无诊断读取权限";
@@ -1767,7 +1887,6 @@ export function createDashboardTopologySection(ctx, {
 
     const sig = JSON.stringify([
       isStandalonePage,
-      chartWidth,
       renderWidth,
       layout,
       nextStatus,
@@ -1794,7 +1913,7 @@ export function createDashboardTopologySection(ctx, {
         nodes: g.nodes,
         hops: g.hops,
         overall: g.overall,
-        historyLen: g.history.length,
+        history: isStandalonePage ? g.history.length : g.history,
         latestAt: g.overall.sampledAt,
       })),
     ]);
@@ -1830,7 +1949,7 @@ export function createDashboardTopologySection(ctx, {
     const bodyChildren = [];
     if (denied) {
       bodyChildren.push(keyed("denied-notice", notice("当前账号缺少监测链路读取权限（需节点读取与任务读取权限）。", "warn")));
-      patchChildren(bodyHost, bodyChildren);
+      patchBody(bodyChildren);
       return;
     }
 
@@ -1843,14 +1962,14 @@ export function createDashboardTopologySection(ctx, {
             ? "暂无监测分组，点击右上角「+ 新建监测组」创建一条监测链路。"
             : "暂无已配置的监测分组。";
       bodyChildren.push(keyed("empty-groups", empty(msg)));
-      patchChildren(bodyHost, bodyChildren);
+      patchBody(bodyChildren);
       return;
     }
 
     // ==================== #dashboard Mode ====================
     if (!isStandalonePage) {
       if (activeGroup) bodyChildren.push(renderDashboardLinkDeck(groups, activeGroup, renderWidth, isCompact, hasSideInspector));
-      patchChildren(bodyHost, bodyChildren);
+      patchBody(bodyChildren);
       const pickerEl = bodyHost.querySelector('select[name="dash_group_picker"]');
       if (pickerEl && document.activeElement !== pickerEl && activeGroup) pickerEl.value = activeGroup.groupName;
       if (activeGroup) revealActiveGroup(`dash:${activeGroup.id}`);
@@ -1872,7 +1991,7 @@ export function createDashboardTopologySection(ctx, {
             : null,
         ),
       )));
-      patchChildren(bodyHost, bodyChildren);
+      patchBody(bodyChildren);
       return;
     }
 
@@ -1985,10 +2104,10 @@ export function createDashboardTopologySection(ctx, {
     );
 
     if (!fleetActive && activeGroup) {
-      bodyChildren.push(renderStandaloneLowerDeck(activeGroup, renderWidth, rem));
+      bodyChildren.push(renderStandaloneLowerDeck(activeGroup));
     }
 
-    patchChildren(bodyHost, bodyChildren);
+    patchBody(bodyChildren);
 
     const syncVal = (host, selector, val) => {
       const el = host.querySelector(selector);

@@ -1,5 +1,7 @@
-import { createSVGEl } from "./dashboard-panel.js";
-import { isProbeRunning as isModelProbeRunning, probeHistorySeries } from "../modules/dashboard-model.js";
+import { appendChartWash, createSVGEl, monotonePath } from "./dashboard-panel.js";
+import { isProbeRunning as isModelProbeRunning } from "../modules/dashboard-model.js";
+import { listen } from "./live-dom.js";
+import { button, node } from "./ui.js";
 import { geoRegionDetails } from "../modules/region-model.js";
 import { PACIFIC_MAP_BOUNDS, projectPacificGeo } from "./pacific-map-data.js";
 
@@ -363,109 +365,191 @@ export function buildBidirectionalPillLines(hop, metricDir = "both") {
 
 const sanitizeSVGKey = (val) => String(val || "default").replace(/[^a-zA-Z0-9_-]/g, "_");
 
-/**
- * Renders latency & packet-loss history SVG sparkline for a monitoring group.
- * Keeps linearGradient IDs deterministic via `gradKey` so keyed patch() updates
- * never flicker or regenerate SVG gradients across background polls.
- */
-export function renderProbeHistoryChart(
-  history = [],
-  {
-    bidirectional = false,
-    metricDir = "both",
-    width = 520,
-    height = 76,
-    gradKey = "default",
-  } = {},
-) {
-  const showFwd = metricDir !== "reverse";
-  const showRev = bidirectional && metricDir !== "forward";
-  const fwdSeries = showFwd ? probeHistorySeries(history, "forward") : [];
-  const revSeries = showRev ? probeHistorySeries(history, "reverse") : [];
-  if (fwdSeries.length < 2 && revSeries.length < 2) {
-    return null;
+export const PROBE_HISTORY_RANGES = {
+  "1h": ["1小时", "-30m"], "6h": ["6小时", "-3h"],
+  "24h": ["24小时", "-12h"], "7d": ["7天", "-3.5d"],
+};
+
+export function probeHistoryRange(value) {
+  return Object.hasOwn(PROBE_HISTORY_RANGES, value) ? value : "1h";
+}
+
+export function renderProbeHistory(state, { width, range, onRange, onRetry, metricDir = "both", gradKey, showSummary = false }) {
+  const data = state?.data;
+  const points = data?.points || [];
+  const left = 4, right = width - 4, top = 6, base = 60, lossBase = 84;
+  const showReverse = data?.bidirectional && metricDir !== "forward";
+  const primary = metricDir === "reverse" && showReverse ? "reverse" : "forward";
+  const secondary = primary === "forward" && showReverse ? "reverse" : null;
+  const xFor = i => left + (right - left) * (i + 0.5) / Math.max(1, points.length);
+  const lossFor = p => Math.max(p[primary]?.loss_percent ?? 0, (secondary ? p[secondary]?.loss_percent : 0) ?? 0);
+  const valueFor = d => d?.reached_count > 0 && Number.isFinite(d.avg_ms) ? d.avg_ms : null;
+  const values = points.flatMap(p => [valueFor(p[primary]), secondary ? valueFor(p[secondary]) : null]).filter(Number.isFinite);
+  const min = values.length ? Math.min(...values) : 0, max = values.length ? Math.max(...values) : 0;
+  const margin = Math.max((max - min) * .25, max * .06, 1);
+  const low = Math.max(0, min - margin), high = max + margin;
+  const yFor = v => base - 3 - (v - low) / (high - low) * (base - top - 6);
+  const svg = createSVGEl("svg", { class: "a-probe-history-svg a-dash-inspector-chart a-topo-history-svg", viewBox: `0 0 ${width} 88`, tabindex: -1, role: "group", "aria-label": "上轨延迟，下轨丢包" });
+  const wash = `a-probe-history-${sanitizeSVGKey(gradKey)}`;
+  appendChartWash(svg, wash);
+  for (const [y, className] of [[33, "a-dash-spark-baseline"], [base, "a-dash-osc-axis"], [lossBase, "a-dash-osc-axis"]]) {
+    svg.append(createSVGEl("line", { x1: 0, x2: width, y1: y, y2: y, class: className }));
   }
+  const label = (x, y, text) => createSVGEl("text", { x, y, class: "a-probe-history-scale" }, text);
+  if (values.length) svg.append(label(1, 11, formatMsCompact(high)), label(1, base - 3, formatMsCompact(low)));
+  svg.append(label(1, base + 10, "丢包"));
 
-  const w = Math.max(200, Math.round(width));
-  const h = Math.max(54, Math.round(height));
-  const padX = 6;
-  const padY = 8;
-  const usableW = Math.max(24, w - padX * 2);
-  const usableH = h - padY * 2;
-
-  const finite = [
-    ...fwdSeries.map((pt) => pt.avgMS),
-    ...revSeries.map((pt) => pt.avgMS),
-  ].filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0);
-
-  const rawPeak = finite.length ? Math.max(...finite) : 1;
-  const peak = rawPeak > 0 ? rawPeak * 1.2 : 1;
-  const count = Math.max(fwdSeries.length, revSeries.length, 2);
-  const xFor = (i) => (count <= 1 ? w - padX : padX + (i / (count - 1)) * usableW);
-  const yFor = (val) => padY + usableH - (Math.max(0, Math.min(peak, val)) / peak) * usableH;
-
-  const buildPath = (series) => {
-    const pts = [];
-    series.forEach((pt, idx) => {
-      if (pt?.avgMS == null || !Number.isFinite(pt.avgMS)) return;
-      pts.push([xFor(idx), yFor(pt.avgMS)]);
+  for (const dir of [secondary, primary].filter(Boolean)) {
+    let segment = [], last = null;
+    const flush = () => {
+      if (!segment.length) return;
+      const [x, y] = segment[0];
+      const lineClass = dir === primary ? "a-dash-spark-line" : "a-dash-spark-secondary";
+      if (segment.length === 1) {
+        svg.append(createSVGEl("path", { d: `M${x - 1} ${y}h2`, class: lineClass, "vector-effect": "non-scaling-stroke" }));
+      } else {
+        const d = monotonePath(segment, top, base);
+        if (dir === primary) svg.append(createSVGEl("path", { d: `${d} L${segment.at(-1)[0]} ${base} L${x} ${base} Z`, fill: `url(#${wash})` }));
+        svg.append(createSVGEl("path", { d, class: lineClass, "vector-effect": "non-scaling-stroke" }));
+      }
+      last = segment.at(-1);
+      segment = [];
+    };
+    points.forEach((p, i) => {
+      const v = valueFor(p[dir]);
+      if (v == null) flush();
+      else segment.push([xFor(i), yFor(v)]);
     });
-    const d = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
-    return { d, pts };
-  };
-
-  const fwd = buildPath(fwdSeries);
-  const rev = buildPath(revSeries);
-  const primary = fwd.pts.length ? fwd : rev;
-
-  const svg = createSVGEl("svg", {
-    class: "a-dash-spark is-probe a-topo-history-svg",
-    viewBox: `0 0 ${w} ${h}`,
-    "aria-hidden": "true",
+    flush();
+    if (last && dir === primary) svg.append(createSVGEl("circle", { cx: last[0], cy: last[1], r: 2.5, class: "a-host-throughput-dot" }));
+  }
+  const step = (right - left) / Math.max(1, points.length);
+  points.forEach((p, i) => {
+    const loss = lossFor(p);
+    if (!loss) return;
+    const h = Math.min(13, 2 + loss / 8);
+    const barWidth = Math.min(4, step * .58);
+    svg.append(createSVGEl("rect", { x: xFor(i) - barWidth / 2, y: lossBase - h, width: barWidth, height: h, rx: 1, class: `a-probe-history-loss ${loss >= 20 ? "is-bad" : ""}`, "data-loss-index": i }));
   });
-
   svg.append(
-    createSVGEl("line", { x1: padX, y1: (padY + usableH * 0.5).toFixed(1), x2: w - padX, y2: (padY + usableH * 0.5).toFixed(1), class: "a-dash-spark-baseline" }),
-    createSVGEl("line", { x1: padX, y1: (padY + usableH).toFixed(1), x2: w - padX, y2: (padY + usableH).toFixed(1), class: "a-dash-osc-axis" }),
+    createSVGEl("line", { class: "a-probe-history-guide", y1: 2, y2: lossBase, hidden: true }),
+    ...[primary, secondary].filter(Boolean).map((dir, i) => createSVGEl("circle", { r: 2.8, class: `a-probe-history-cursor a-host-throughput-dot${i ? " is-secondary" : ""}`, "data-direction": dir, hidden: true })),
   );
 
-  if (primary.pts.length >= 2) {
-    const gradID = `a-probe-grad-${sanitizeSVGKey(gradKey)}`;
-    const defs = createSVGEl("defs");
-    const grad = createSVGEl("linearGradient", { id: gradID, x1: "0", y1: "0", x2: "0", y2: "1" });
-    grad.append(
-      createSVGEl("stop", { offset: "0%", "stop-color": "#18181b", "stop-opacity": "0.14" }),
-      createSVGEl("stop", { offset: "100%", "stop-color": "#18181b", "stop-opacity": "0.01" }),
-    );
-    defs.append(grad);
-    svg.append(defs);
-    svg.append(createSVGEl("path", {
-      d: `${primary.d} L${primary.pts.at(-1)[0].toFixed(1)} ${(h - padY).toFixed(1)} L${primary.pts[0][0].toFixed(1)} ${(h - padY).toFixed(1)} Z`,
-      fill: `url(#${gradID})`,
-    }));
+  const readout = node("span", { className: "a-probe-history-readout" });
+  const details = p => {
+    const stamp = String(p.bucket_start);
+    const time = range === "7d" ? stamp.slice(5, 16).replace("T", " ") : stamp.slice(11, 16);
+    const metric = dir => valueFor(p[dir]) == null ? "—" : formatMsCompact(p[dir].avg_ms);
+    const pair = secondary ? `↓${metric(primary)} ↑${metric(secondary)}` : metric(primary);
+    return p.sample_count ? `${time} · ${pair} · ${formatLoss(lossFor(p))}` : `${time} · 无采样`;
+  };
+  for (let i = 0; i < points.length; i++) {
+    svg.append(createSVGEl("rect", { class: "a-probe-history-hit", x: left + i * step, width: step, y: 0, height: lossBase,
+      tabindex: (state.rove ?? points.length - 1) === i ? 0 : -1, role: "button", "data-index": i,
+      "aria-label": `${details(points[i])} UTC`, "aria-pressed": state.pin === i ? "true" : "false" }));
   }
-  if (rev.d) svg.append(createSVGEl("path", { d: rev.d, class: "a-dash-spark-secondary" }));
-  if (fwd.d) svg.append(createSVGEl("path", { d: fwd.d, class: "a-dash-spark-line" }));
-  if (primary.pts.length) {
-    const [lx, ly] = primary.pts.at(-1);
-    svg.append(createSVGEl("circle", { cx: lx.toFixed(1), cy: ly.toFixed(1), r: "2.5", class: "a-dash-spark-dot" }));
-  }
-
-  const lossPoints = fwdSeries.length ? fwdSeries : revSeries;
-  lossPoints.forEach((pt, idx) => {
-    if (!pt) return;
-    if (!pt.reached || pt.lossPercent > 0) {
-      const x = xFor(idx).toFixed(1);
-      const y = pt.avgMS != null ? yFor(pt.avgMS).toFixed(1) : (padY + usableH - 2).toFixed(1);
-      svg.append(createSVGEl("circle", { cx: x, cy: y, r: "3.1", class: "a-dash-probe-loss-dot" }));
+  const select = (chart, index) => {
+    const p = points[index], x = xFor(index);
+    const guide = chart.querySelector(".a-probe-history-guide");
+    guide.toggleAttribute("hidden", !p);
+    if (p) {
+      guide.setAttribute("x1", x);
+      guide.setAttribute("x2", x);
+    }
+    for (const dot of chart.querySelectorAll("[data-direction]")) {
+      const v = valueFor(p?.[dot.dataset.direction]);
+      dot.toggleAttribute("hidden", v == null);
+      if (v == null) continue;
+      dot.setAttribute("cx", x);
+      dot.setAttribute("cy", yFor(v));
+    }
+    for (const bar of chart.querySelectorAll("[data-loss-index]")) bar.classList.toggle("is-active", Number(bar.dataset.lossIndex) === index);
+    for (const hit of chart.querySelectorAll("[data-index]")) {
+      hit.setAttribute("aria-pressed", String(Number(hit.dataset.index) === state?.pin));
+      hit.setAttribute("tabindex", (state?.rove ?? points.length - 1) === Number(hit.dataset.index) ? "0" : "-1");
+    }
+    const text = p ? details(p) : data?.summary.sample_count ? `${data.summary.sample_count} 次采样` : "";
+    const caption = chart.parentElement?.querySelector(".a-probe-history-readout") || readout;
+    caption.textContent = text;
+    caption.title = p ? `${text} UTC` : text;
+  };
+  const hitIndex = event => Number(event.target.closest?.(".a-probe-history-hit")?.dataset.index);
+  listen(svg, "mousedown", event => {
+    if (event.button === 0) event.preventDefault();
+  });
+  listen(svg, "pointermove", event => {
+    const index = hitIndex(event);
+    if (Number.isInteger(index) && state.pin == null && event.pointerType !== "touch") {
+      state.hover = index;
+      select(event.currentTarget, index);
     }
   });
-
-  return {
-    svg,
-    sampleCount: Math.max(fwdSeries.length, revSeries.length),
-    peakMS: finite.length ? Math.max(...finite) : null,
+  listen(svg, "pointerleave", event => {
+    if (!state) return;
+    state.hover = null;
+    select(event.currentTarget, state.pin ?? state.focus);
+  });
+  listen(svg, "focusin", event => {
+    const index = hitIndex(event);
+    if (!Number.isInteger(index)) return;
+    state.rove = index;
+    state.focus = index;
+    select(event.currentTarget, state.pin ?? index);
+  });
+  listen(svg, "focusout", event => {
+    if (!state || event.currentTarget.contains(event.relatedTarget)) return;
+    state.focus = null;
+    select(event.currentTarget, state.pin);
+  });
+  const togglePin = event => {
+    const index = hitIndex(event);
+    if (!Number.isInteger(index)) return;
+    state.pin = state.pin === index ? null : index;
+    select(event.currentTarget, index);
   };
+  listen(svg, "click", togglePin);
+  listen(svg, "keydown", event => {
+    const index = hitIndex(event);
+    if (!Number.isInteger(index)) return;
+    const stepByKey = { ArrowLeft: -1, ArrowRight: 1 };
+    if (event.key in stepByKey) {
+      event.preventDefault();
+      const next = Math.min(points.length - 1, Math.max(0, index + stepByKey[event.key]));
+      state.rove = next;
+      state.pin = null;
+      event.currentTarget.querySelector(`[data-index="${next}"]`).focus({ preventScroll: true });
+      select(event.currentTarget, next);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      togglePin(event);
+    } else if (event.key === "Escape") {
+      state.pin = null;
+      select(event.currentTarget, index);
+    }
+  });
+  select(svg, state?.pin ?? state?.hover ?? state?.focus);
+
+  const dir = data?.summary[primary];
+  const reverse = secondary ? data?.summary[secondary] : null;
+  const loss = dir || reverse ? Math.max(dir?.loss_percent ?? 0, reverse?.loss_percent ?? 0) : null;
+  const fact = (desc, value, tone = "") => node("div", {}, node("span", { className: "a-con-label" }, desc), node("strong", { className: tone }, value));
+  const tabs = Object.entries(PROBE_HISTORY_RANGES).map(([value, [text]]) => button(text, () => onRange(value), {
+    className: `a-flux-tab${value === range ? " is-active" : ""}`, "aria-pressed": String(value === range), "data-refresh-key": value,
+  }));
+  return node("div", { className: "a-probe-history", "data-refresh-key": "probe-history" },
+    showSummary ? node("div", { className: "a-dash-inspector-facts" },
+      fact(`${range} 均延迟`, dir?.avg_ms == null ? "—" : formatMs(dir.avg_ms)),
+      fact("峰值", dir?.max_ms == null ? "—" : formatMs(dir.max_ms)),
+      fact("丢包率", loss == null ? "—" : formatLoss(loss), loss >= 20 ? "a-dash-inspector-loss is-bad" : loss > 0 ? "a-dash-inspector-loss is-warn" : "")) : null,
+    node("div", { className: "a-flux-tabs a-probe-history-tabs", role: "group", "aria-label": "历史时段" }, tabs),
+    node("div", { className: "a-probe-history-plot" },
+      node("div", { className: "a-probe-history-head" }, node("span", {}, "延迟 · 丢包趋势"), readout),
+      svg,
+      node("div", { className: "a-probe-history-ticks" }, node("span", {}, `-${range}`), node("span", {}, PROBE_HISTORY_RANGES[range][1]), node("span", {}, "现在")),
+      node("div", { className: "a-probe-history-notice", role: "status", hidden: data?.summary.sample_count && !state?.error && !state?.busy },
+        state?.error ? [data ? "更新失败" : "历史读取失败", button("重试", onRetry, { className: "a-topo-mini-btn" })]
+          : state?.busy || !data ? "正在读取…" : "所选时段暂无采样")));
 }
 
 export function bridgeArchPath(x0, yA, yB, bow, railOffset = 0) {

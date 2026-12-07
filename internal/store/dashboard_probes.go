@@ -16,7 +16,7 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
-const dashboardProbeMaxRetainedSamples = 30
+const dashboardProbeMaxRetainedSamples = 45000
 
 func dashboardProbeDeadline(now time.Time, params core.DiagnosticParameters, hopCount int) time.Time {
 	count := max(1, params.Count)
@@ -731,13 +731,14 @@ func (s *Store) listDashboardProbePairs(ctx context.Context, filterID string) ([
 
 	sampleRows, err := s.pool.Query(ctx, `
 		SELECT pair_id, id, session_id, state, forward, reverse, hops, error, sampled_at
-		FROM (
-			SELECT pair_id, id, session_id, state, forward, reverse, hops, error, sampled_at,
-			       row_number() OVER (PARTITION BY pair_id ORDER BY sampled_at DESC, id DESC) AS rn
+		FROM unnest($1::text[]) AS pairs(pid)
+		CROSS JOIN LATERAL (
+			SELECT pair_id, id, session_id, state, forward, reverse, hops, error, sampled_at
 			FROM dashboard_probe_samples
-			WHERE pair_id = ANY($1::text[])
-		) ranked
-		WHERE rn <= $2
+			WHERE pair_id = pairs.pid
+			ORDER BY sampled_at DESC, id DESC
+			LIMIT $2
+		) recent
 		ORDER BY sampled_at ASC, id ASC`, pairIDs, core.DashboardProbeHistoryLimit)
 	if err != nil {
 		return nil, err
@@ -1088,12 +1089,11 @@ func syncDashboardProbeSampleTx(ctx context.Context, tx pgx.Tx, d core.Diagnosti
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM dashboard_probe_samples
 			WHERE pair_id=$1
-			  AND id NOT IN (
-				SELECT id FROM dashboard_probe_samples
-				WHERE pair_id=$1
-				ORDER BY sampled_at DESC, id DESC
-				LIMIT $2
-			  )`, pairID, dashboardProbeMaxRetainedSamples); err != nil {
+			  AND (sampled_at < $2 OR (sampled_at, id) <= (
+				SELECT sampled_at, id FROM dashboard_probe_samples
+				WHERE pair_id=$1 ORDER BY sampled_at DESC, id DESC
+				OFFSET $3 LIMIT 1
+			  ))`, pairID, sampledAt.Add(-core.DashboardProbeRetentionWindow), dashboardProbeMaxRetainedSamples); err != nil {
 			return err
 		}
 	}

@@ -274,7 +274,7 @@ export async function dashboardPage(ctx) {
     cell.figure = [String(online), ` / ${count}`];
     if (offline > 0) cell.pill = { text: `离线 ${offline}`, tone: "bad" };
     const pct = count > 0 ? (online / count) * 100 : 0;
-    cell.viz = { type: "bar", pct, tone: online > 0 ? "ok" : "" };
+    cell.viz = { type: "bar", pct };
     return cell;
   }
 
@@ -287,7 +287,8 @@ export async function dashboardPage(ctx) {
     }
     cell.figure = [String(fleet.running), ` / ${fleet.installed}`];
     const pct = fleet.installed > 0 ? (fleet.running / fleet.installed) * 100 : 0;
-    cell.viz = { type: "bar", pct, tone: "" };
+    if (fleet.installed > 0) cell.headNote = `${pct.toFixed(1)}%`;
+    cell.viz = { type: "bar", pct };
     return cell;
   }
 
@@ -318,7 +319,7 @@ export async function dashboardPage(ctx) {
     cell.figure = [String(tasks.running), "\u00a0进行中"];
     if (tasks.failed > 0) {
       cell.pill = {
-        text: `失败 ${tasks.failed}${can("tasks.read") ? " →" : ""}`,
+        text: `失败 ${tasks.failed}`,
         tone: "bad",
         href: can("tasks.read") ? "#tasks?status=failed" : "",
       };

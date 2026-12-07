@@ -43,8 +43,11 @@ function pulseBars(buckets) {
 }
 
 function edgeRowNode(model, viz = null) {
-  const pillNode = model.pill ? statusBadge(model.pill.text, model.pill.tone) : null;
-  if (pillNode) pillNode.dataset.refreshKey = "pill";
+  const pills = (model.pills || NO_ITEMS).map(({ text, tone }) => {
+    const badge = statusBadge(text, tone);
+    badge.dataset.refreshKey = `pill-${tone}`;
+    return badge;
+  });
   const jump = link(model.hrefLabel, model.href, "a-edge-jump");
   jump.dataset.refreshKey = "jump";
   const subs = (model.subs || NO_ITEMS).map((item, idx) =>
@@ -58,8 +61,8 @@ function edgeRowNode(model, viz = null) {
       node("span", { className: "a-con-label", "data-refresh-key": "label" }, model.label),
       node("div", { className: "a-edge-item-readout", "data-refresh-key": "reading" },
         figure(model.figure, "a-con-fig a-edge-fig"),
-        pillNode,
-        subs.length ? node("div", { className: "a-edge-item-subs", "data-refresh-key": "subs" }, subs) : null)),
+        subs.length ? node("div", { className: "a-edge-item-subs", "data-refresh-key": "subs" }, subs) : null,
+        pills)),
     node("div", { className: "a-edge-item-viz", "data-refresh-key": "viz" }, viz),
     jump);
 }
@@ -91,33 +94,20 @@ function connectionRow(data, state) {
 function certificateRow(data, state) {
   if (!data) return [waitingModel("certificates", "证书", "#certificates", "管理", state), null];
   const summary = summarizeExpiringCertificates(data);
-  let pill = null;
-  if (summary.abnormal) pill = { text: `异常 ${summary.abnormal}`, tone: "bad" };
-  else if (summary.expiringSoon) pill = { text: `14 天内到期 ${summary.expiringSoon}`, tone: "warn" };
-
-  const subs = [];
-  if (summary.expiringSoon && summary.abnormal) subs.push({ text: `14 天内到期 ${summary.expiringSoon}`, tone: "warn" });
-  const urgent = summary.urgent.slice(0, 2);
-  if (urgent.length) {
-    for (const item of urgent) {
-      subs.push({
-        text: item.abnormal ? `${item.name} · 异常` : `${item.name} · ${item.daysLeft ?? 0} 天`,
-        tone: item.abnormal ? "bad" : "warn",
-      });
-    }
-  } else if (!summary.valid && !summary.abnormal) {
-    subs.push({ text: "暂无托管证书" });
-  }
-
+  const pills = [
+    summary.abnormal ? { text: `异常 ${summary.abnormal}`, tone: "bad" } : null,
+    summary.expiringSoon ? { text: `14 天到期 ${summary.expiringSoon}`, tone: "warn" } : null,
+  ].filter(Boolean);
+  const urgent = summary.urgent[0];
   return [{
     key: "certificates",
     label: "证书",
-    pill,
+    pills,
     href: "#certificates",
     hrefLabel: "管理",
     figure: [String(summary.valid), ""],
-    subs,
-  }, null];
+    subs: !summary.valid && !summary.abnormal ? [{ text: "暂无托管证书" }] : [],
+  }, urgent ? node("span", { className: "a-edge-cert-summary", title: urgent.name }, urgent.name) : null];
 }
 
 function qualityRow(data, state) {
@@ -125,24 +115,24 @@ function qualityRow(data, state) {
   const summary = summarizeIPQualityFleet(data);
   const pass = summary.total ? summary.succeeded / summary.total * 100 : 0;
   const subs = [];
-  if (summary.total) subs.push({ text: `${Math.round(pass)}% 通过`, tone: "ok" });
+  if (summary.total) subs.push({ text: `${Math.round(pass)}% 通过`, tone: "is-pass" });
   if (summary.running) subs.push({ text: `进行中 ${summary.running}`, tone: "" });
   if (!summary.total) subs.push({ text: "暂无检测记录", tone: "" });
 
   const fails = summary.total ? summary.failed / summary.total * 100 : 0;
   const viz = summary.total ? createSVGEl("svg", {
-    class: "a-edge-quality-viz", viewBox: "0 0 100 5", preserveAspectRatio: "none", "aria-hidden": "true",
+    class: "a-edge-quality-viz", viewBox: "0 0 100 4", preserveAspectRatio: "none", "aria-hidden": "true",
   }) : null;
   if (viz) viz.append(
-    createSVGEl("rect", { class: "a-edge-quality-track", width: 100, height: 5 }),
-    createSVGEl("rect", { class: "a-edge-quality-pass", width: pass, height: 5 }),
-    createSVGEl("rect", { class: "a-edge-quality-fail", x: pass, width: fails, height: 5 }),
+    createSVGEl("rect", { class: "a-edge-quality-track", width: 100, height: 4 }),
+    createSVGEl("rect", { class: "a-edge-quality-pass", width: pass, height: 4 }),
+    createSVGEl("rect", { class: "a-edge-quality-fail", x: pass, width: fails, height: 4 }),
   );
 
   return [{
     key: "ipQuality",
     label: "IP 质量",
-    pill: summary.failed ? { text: `异常 ${summary.failed}`, tone: "bad" } : null,
+    pills: summary.failed ? [{ text: `异常 ${summary.failed}`, tone: "bad" }] : [],
     href: "#ip-quality",
     hrefLabel: "记录",
     figure: [String(summary.total), ""],

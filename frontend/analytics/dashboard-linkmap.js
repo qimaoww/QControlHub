@@ -665,32 +665,52 @@ function joinPointPaths(segments, reverse = false) {
 }
 
 // Single bounded great-circle arch with proportional short-hop rise and true 3D lateral sway.
-function archShape(view, a, b, { altitudeScale = 1, strictLimb = false, sway = 0 } = {}) {
+function archShape(view, a, b, from, to, { altitudeScale = 1, strictLimb = false, sway = 0 } = {}) {
   const mid = unit3(mix3(a, 1, b, 1));
-  if (!mid || dot3(a, b) > 0.999999) return null;
+  if (!mid) return null;
   const omega = Math.acos(clamp(dot3(a, b), -1, 1));
-  const from = project(view, a), to = project(view, b), ground = project(view, mid);
-  const span = Math.hypot(to.x - from.x, to.y - from.y);
-  const minRise = Math.min(12 * altitudeScale, Math.max(3.0, span * 0.28 * altitudeScale));
-  const baseRise = clamp(span * 0.23 * altitudeScale, minRise, 70);
-  const rise = Math.max(Math.min(8 * altitudeScale, span * 0.24 * altitudeScale), Math.min(baseRise, Math.max(12, ground.y - 18)));
+  const rawFrom = project(view, a), rawTo = project(view, b), ground = project(view, mid);
+  const dx = to.x - from.x, dy = to.y - from.y;
+  const span = Math.hypot(dx, dy);
+  if (!span) return null;
+  const fade = clamp((span - 16) / 24, 0, 1);
+  const blend = fade * fade * (3 - 2 * fade);
+  const rise = Math.min(span * 0.23 * altitudeScale, 70, Math.max(12, ground.y - 18));
   const upness = Math.sqrt(Math.max(0, 1 - dot3(mid, view.front) ** 2));
   const rawMaxLift = omega > 1.7 ? 0.24 : omega > 1.2 ? 0.34 : 0.46;
-  const maxLift = strictLimb ? Math.min(rawMaxLift, 0.14) : rawMaxLift;
-  let lift = clamp(rise / (view.radius * Math.max(upness, 0.36)), 0.012, maxLift);
-
-  let outer = arcPoints(view, a, b, lift, sway);
+  const maxLift = Math.min(strictLimb ? 0.14 : rawMaxLift, rawMaxLift, omega * 0.42);
+  let lift = Math.min(rise / (view.radius * Math.max(upness, 0.36)), maxLift) * blend;
+  const bothVisible = from.on && to.on;
+  const bow = clamp(span * 0.14, 1.5, 4.5);
+  const flip = dx < 0 || (dx === 0 && dy > 0) ? -1 : 1;
+  const samples = (height, transition) => arcPoints(view, a, b, height, sway).map((p, i) => {
+    const t = i / ARC_STEPS, u = 1 - t;
+    const x = p.x + u * (from.x - rawFrom.x) + t * (to.x - rawTo.x);
+    const y = p.y + u * (from.y - rawFrom.y) + t * (to.y - rawTo.y);
+    if (i === 0) return { ...p, x: from.x, y: from.y };
+    if (i === ARC_STEPS) return { ...p, x: to.x, y: to.y };
+    if (!bothVisible || transition === 1) return { ...p, x, y };
+    const bend = 4 * t * u * bow * flip / span;
+    const planarX = from.x + t * dx + bend * dy;
+    const planarY = from.y + t * dy - bend * dx;
+    return { ...p, x: planarX + (x - planarX) * transition, y: planarY + (y - planarY) * transition };
+  });
+  let outer = samples(lift, blend);
   for (let attempt = 0; attempt < 4; attempt++) {
     const minY = Math.min(...outer.filter(p => p.z > -0.25).map(p => p.y));
     if (!Number.isFinite(minY) || minY >= 12) break;
     lift *= 0.72;
-    outer = arcPoints(view, a, b, lift, sway);
+    outer = samples(lift, blend);
+  }
+  if (bothVisible && span < 90 && outer.some((p, i) => i > 0 &&
+    (p.x - outer[i - 1].x) * dx + (p.y - outer[i - 1].y) * dy < -1e-6)) {
+    outer = samples(0, 0);
   }
 
   const built = buildVisiblePath(view, outer, { strictLimb });
   if (built.visible.length < 2) return null;
   const revBuilt = buildVisiblePath(view, [...outer].reverse(), { strictLimb });
-  const trkBuilt = buildVisiblePath(view, arcPoints(view, a, b, 0, sway), { strictLimb: true });
+  const trkBuilt = buildVisiblePath(view, samples(0, 1), { strictLimb: true });
   const midIdx = Math.floor(built.visible.length / 2);
   const apex = built.visible[midIdx];
   return {
@@ -1007,7 +1027,7 @@ function hopElement(scene, hop, index) {
   const from = spots[index], to = spots[index + 1];
   const showFwd = metricDir !== "reverse";
   const showRev = hop.bidirectional && metricDir !== "forward";
-  const shape = (from.on && to.on ? archShape(view, vectors[index], vectors[index + 1], { altitudeScale: isMultiHop ? 0.62 : 1 }) : null) || lensShape(from, to);
+  const shape = (from.on && to.on ? archShape(view, vectors[index], vectors[index + 1], from, to, { altitudeScale: isMultiHop ? 0.62 : 1 }) : null) || lensShape(from, to);
   const flags = { running: group.running, ready: hop.ready };
   const key = `hop:${index}`;
   const outbound = formatDirBadgeMetric(hop.forward, flags);
@@ -1548,7 +1568,7 @@ export function renderFleetLinkMap(groups, {
   const nudged = nudgeCoLocated(rawSpots, size, { clampToFrame: false });
   recKeys.forEach((rec, i) => { rec.spot = nudged[i]; });
 
-  const shapeForHop = ({ fromRec, toRec, isL1, crossesLimb, laneScale, sway = 0 }) => archShape(view, fromRec.vec, toRec.vec, {
+  const shapeForHop = ({ fromRec, toRec, isL1, crossesLimb, laneScale, sway = 0 }) => archShape(view, fromRec.vec, toRec.vec, fromRec.spot, toRec.spot, {
     altitudeScale: isL1 ? 1.04 : laneScale,
     strictLimb: !isL1 && crossesLimb,
     sway,

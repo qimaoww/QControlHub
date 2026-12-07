@@ -88,6 +88,7 @@ func TestManagementAPIRouteAuthorizationMatrix(t *testing.T) {
 		{http.MethodDelete, "/api/v1/templates/tpl_test"},
 		{http.MethodPost, "/api/v1/templates/tpl_test/apply"},
 		{http.MethodGet, "/api/v1/dashboard/probes"},
+		{http.MethodGet, "/api/v1/dashboard/probes/dpb_test/history"},
 		{http.MethodPost, "/api/v1/dashboard/probes"},
 		{http.MethodPut, "/api/v1/dashboard/probes/dpb_test"},
 		{http.MethodDelete, "/api/v1/dashboard/probes/dpb_test"},

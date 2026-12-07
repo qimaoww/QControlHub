@@ -57,18 +57,31 @@ export function segmentMeter(percent, _segments = 20, tone = "") {
   return progressBar(percent, tone);
 }
 
-// Recent samples of one live reading, oldest first. Gaps are skipped.
+// Keep unobserved samples as gaps, not fabricated interpolated values.
 function traceViz(viz) {
-  const values = (viz.values || NO_SUBS).filter(value => typeof value === "number" && Number.isFinite(value));
-  if (values.length < 2) return null;
-  const svg = createSVGEl("svg", { class: "a-con-trace", viewBox: "0 0 120 22", preserveAspectRatio: "none", "aria-hidden": "true" });
-  svg.append(createSVGEl("line", { x1: 0, y1: 21.5, x2: 120, y2: 21.5, class: "a-con-trace-base", "vector-effect": "non-scaling-stroke" }));
-  const peak = Math.max(1, ...values) * 1.25;
-  const points = values.map((value, index) => [index / (values.length - 1) * 120, 20 - value / peak * 18]);
-  const path = monotonePath(points, 0, 22);
-  svg.append(
-    createSVGEl("path", { d: `${path} L120 22 L0 22 Z`, class: "a-con-trace-area" }),
-    createSVGEl("path", { d: path, class: "a-con-trace-line", "vector-effect": "non-scaling-stroke" }));
+  const values = viz.values || NO_SUBS;
+  const finite = values.filter(Number.isFinite);
+  if (finite.length < 2) return null;
+  const svg = createSVGEl("svg", { class: "a-con-trace", viewBox: "0 0 76 20", preserveAspectRatio: "none", "aria-hidden": "true" });
+  const peak = Math.max(1, ...finite) * 1.25;
+  let points = [];
+  let latest = null;
+  const appendSegment = () => {
+    if (points.length > 1) {
+      const path = monotonePath(points, 0, 20);
+      svg.append(
+        createSVGEl("path", { d: `${path} L${points.at(-1)[0]} 20 L${points[0][0]} 20 Z`, class: "a-con-trace-area" }),
+        createSVGEl("path", { d: path, class: "a-con-trace-line", "vector-effect": "non-scaling-stroke" }));
+    }
+    points = [];
+  };
+  values.forEach((value, index) => {
+    if (!Number.isFinite(value)) { appendSegment(); return; }
+    latest = [2 + index / (values.length - 1) * 71, 17 - value / peak * 14];
+    points.push(latest);
+  });
+  appendSegment();
+  svg.append(createSVGEl("circle", { cx: latest[0], cy: latest[1], r: 2.25, class: "a-host-throughput-dot" }));
   return svg;
 }
 
@@ -80,7 +93,7 @@ const VIZ = { bar: barViz, trace: traceViz };
 
 function headAccessory(cell) {
   const pill = cell.pill;
-  if (!pill) return null;
+  if (!pill) return cell.headNote ? node("span", { className: "a-dash-kpi-note" }, cell.headNote) : null;
   const badge = statusBadge(pill.text, pill.tone);
   const accessory = pill.href ? node("a", { href: pill.href, className: "a-dash-kpi-link" }, badge) : badge;
   accessory.dataset.refreshKey = "pill";
@@ -105,10 +118,10 @@ export function consoleCell(cell, instrument = null) {
   },
     node("div", { className: "a-dash-kpi-head", "data-refresh-key": "head" },
       node("span", { className: "a-con-label", "data-refresh-key": "label" }, cell.label),
-      headAccessory(cell)),
-    node("div", { className: "a-dash-kpi-value", "data-refresh-key": "reading" },
-      figure(cell.figure, "a-con-fig a-dash-kpi-fig"),
+      headAccessory(cell),
       trace && renderedViz),
+    node("div", { className: "a-dash-kpi-value", "data-refresh-key": "reading" },
+      figure(cell.figure, "a-con-fig a-dash-kpi-fig")),
     node("div", { className: "a-dash-kpi-foot", "data-refresh-key": "foot" },
       subs.length ? node("div", { className: "a-dash-kpi-subs", "data-refresh-key": "subs" }, subs) : null,
       !trace && renderedViz ? node("div", { className: "a-dash-kpi-viz", "data-refresh-key": "viz" }, renderedViz) : null));

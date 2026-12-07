@@ -2518,6 +2518,162 @@
         },
         "type": "object"
       },
+      "core_DashboardProbeHistoryDirectionStats": {
+        "additionalProperties": false,
+        "properties": {
+          "avg_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "loss_percent": {
+            "type": "number"
+          },
+          "max_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "min_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reached_count": {
+            "type": "integer"
+          },
+          "sample_count": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "core_DashboardProbeHistoryPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "bucket_end": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "bucket_start": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "forward": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_DashboardProbeHistoryDirectionStats"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reverse": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_DashboardProbeHistoryDirectionStats"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sample_count": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "core_DashboardProbeHistoryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "bidirectional": {
+            "type": "boolean"
+          },
+          "bucket_seconds": {
+            "type": "integer"
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "hop_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pair_id": {
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/core_DashboardProbeHistoryPoint"
+            },
+            "type": "array"
+          },
+          "range": {
+            "type": "string"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/core_DashboardProbeHistorySummary"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "core_DashboardProbeHistorySummary": {
+        "additionalProperties": false,
+        "properties": {
+          "forward": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_DashboardProbeHistoryDirectionStats"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reverse": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_DashboardProbeHistoryDirectionStats"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sample_count": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "core_DashboardProbeHopMetrics": {
         "additionalProperties": false,
         "properties": {
@@ -21449,6 +21605,291 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       }
     },
+    "/api/v1/dashboard/probes/{id}/history": {
+      "get": {
+        "description": "UTC 时间桶按时间升序。空桶计数为 0 且无方向统计。延迟仅统计已到达样本；丢包为各样本的平均值，不可达样本按 100% 计算。",
+        "operationId": "dashboardProbeHistory_api_v1_dashboard_probes_{id}_history",
+        "parameters": [
+          {
+            "description": "实际资源标识，按 URL 编码；不能以名称代替 ID。",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "滚动时段 1h、6h、24h 或 7d，默认 1h；桶宽分别为 120、600、1800、10800 秒。",
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "1h",
+              "enum": [
+                "1h",
+                "6h",
+                "24h",
+                "7d"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "从 0 开始的跳点索引，须小于当前链路跳数；省略时查询全链。",
+            "in": "query",
+            "name": "hop",
+            "required": false,
+            "schema": {
+              "maximum": 8,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "pair_id": "dpb_example",
+                  "range": "1h",
+                  "bucket_seconds": 120,
+                  "from": "2026-11-10T11:00:00Z",
+                  "to": "2026-11-10T12:00:00Z",
+                  "bidirectional": false,
+                  "summary": {
+                    "sample_count": 1,
+                    "forward": {
+                      "sample_count": 1,
+                      "reached_count": 1,
+                      "avg_ms": 206,
+                      "min_ms": 206,
+                      "max_ms": 206,
+                      "loss_percent": 15
+                    }
+                  },
+                  "points": [
+                    {
+                      "bucket_start": "2026-11-10T11:00:00Z",
+                      "bucket_end": "2026-11-10T11:02:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:02:00Z",
+                      "bucket_end": "2026-11-10T11:04:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:04:00Z",
+                      "bucket_end": "2026-11-10T11:06:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:06:00Z",
+                      "bucket_end": "2026-11-10T11:08:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:08:00Z",
+                      "bucket_end": "2026-11-10T11:10:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:10:00Z",
+                      "bucket_end": "2026-11-10T11:12:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:12:00Z",
+                      "bucket_end": "2026-11-10T11:14:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:14:00Z",
+                      "bucket_end": "2026-11-10T11:16:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:16:00Z",
+                      "bucket_end": "2026-11-10T11:18:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:18:00Z",
+                      "bucket_end": "2026-11-10T11:20:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:20:00Z",
+                      "bucket_end": "2026-11-10T11:22:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:22:00Z",
+                      "bucket_end": "2026-11-10T11:24:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:24:00Z",
+                      "bucket_end": "2026-11-10T11:26:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:26:00Z",
+                      "bucket_end": "2026-11-10T11:28:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:28:00Z",
+                      "bucket_end": "2026-11-10T11:30:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:30:00Z",
+                      "bucket_end": "2026-11-10T11:32:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:32:00Z",
+                      "bucket_end": "2026-11-10T11:34:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:34:00Z",
+                      "bucket_end": "2026-11-10T11:36:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:36:00Z",
+                      "bucket_end": "2026-11-10T11:38:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:38:00Z",
+                      "bucket_end": "2026-11-10T11:40:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:40:00Z",
+                      "bucket_end": "2026-11-10T11:42:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:42:00Z",
+                      "bucket_end": "2026-11-10T11:44:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:44:00Z",
+                      "bucket_end": "2026-11-10T11:46:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:46:00Z",
+                      "bucket_end": "2026-11-10T11:48:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:48:00Z",
+                      "bucket_end": "2026-11-10T11:50:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:50:00Z",
+                      "bucket_end": "2026-11-10T11:52:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:52:00Z",
+                      "bucket_end": "2026-11-10T11:54:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:54:00Z",
+                      "bucket_end": "2026-11-10T11:56:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:56:00Z",
+                      "bucket_end": "2026-11-10T11:58:00Z",
+                      "sample_count": 0
+                    },
+                    {
+                      "bucket_start": "2026-11-10T11:58:00Z",
+                      "bucket_end": "2026-11-10T12:00:00Z",
+                      "sample_count": 1,
+                      "forward": {
+                        "sample_count": 1,
+                        "reached_count": 1,
+                        "avg_ms": 206,
+                        "min_ms": 206,
+                        "max_ms": 206,
+                        "loss_percent": 15
+                      }
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/core_DashboardProbeHistoryResponse"
+                }
+              }
+            },
+            "description": "完整时段的时间桶和汇总。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "查询链路延迟与丢包历史",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agents.read",
+            "tasks.read"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": []
+        },
+        "x-resource-scope": "仅可读取当前认证所有者的监测链路；其他所有者的链路返回 404。"
+      }
+    },
     "/api/v1/dashboard/probes/{id}/run": {
       "post": {
         "operationId": "runDashboardProbePair_api_v1_dashboard_probes_{id}_run",
@@ -24675,6 +25116,7 @@
                   "dashboard": {
                     "topo_group": "example",
                     "topo_groups_collapsed": false,
+                    "topo_history_range": "1h",
                     "topo_show_history": false,
                     "topo_view_mode": "flow",
                     "traffic_month": "example",
@@ -24767,6 +25209,7 @@
                   "topology": {
                     "domain_group": "",
                     "focus_viz": "flow",
+                    "history_range": "1h",
                     "metric_dir": "both",
                     "selected_group": "example",
                     "sort_by": "default",
@@ -25001,7 +25444,7 @@
                       },
                       "dashboard": {
                         "additionalProperties": false,
-                        "maxProperties": 9,
+                        "maxProperties": 10,
                         "minProperties": 1,
                         "properties": {
                           "topo_group": {
@@ -25010,6 +25453,15 @@
                           },
                           "topo_groups_collapsed": {
                             "type": "boolean"
+                          },
+                          "topo_history_range": {
+                            "enum": [
+                              "1h",
+                              "6h",
+                              "24h",
+                              "7d"
+                            ],
+                            "type": "string"
                           },
                           "topo_show_history": {
                             "type": "boolean"
@@ -25525,7 +25977,7 @@
                       },
                       "topology": {
                         "additionalProperties": false,
-                        "maxProperties": 7,
+                        "maxProperties": 8,
                         "minProperties": 1,
                         "properties": {
                           "domain_group": {
@@ -25545,6 +25997,15 @@
                             "enum": [
                               "flow",
                               "map"
+                            ],
+                            "type": "string"
+                          },
+                          "history_range": {
+                            "enum": [
+                              "1h",
+                              "6h",
+                              "24h",
+                              "7d"
                             ],
                             "type": "string"
                           },

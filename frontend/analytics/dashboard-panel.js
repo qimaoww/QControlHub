@@ -123,7 +123,7 @@ const NO_HISTORY = Object.freeze(Array.of());
 const NBSP = String.fromCharCode(160);
 
 // Compact single-resource gauge with native smooth rounded progress bar.
-function createGaugeSlot(label, key, normalTone = "") {
+function createGaugeSlot(label, key) {
   const valEl = node("strong", { "data-refresh-key": "value" }, "—");
   const metaEl = node("span", { className: "a-host-gauge-meta", "data-refresh-key": "amount" }, "");
   const barEl = node("progress", { className: "a-con-progress", max: "100", value: "0", "aria-hidden": "true" });
@@ -139,7 +139,7 @@ function createGaugeSlot(label, key, normalTone = "") {
       setText(valEl, pct == null ? "—" : `${pct.toFixed(1)}%`);
       setText(metaEl, detail);
       const value = pct ?? 0;
-      const tone = value >= 90 ? "is-bad" : value >= 75 ? "is-warn" : normalTone;
+      const tone = value >= 90 ? "is-bad" : value >= 75 ? "is-warn" : "";
       const className = `a-con-progress ${tone}`.trim();
       if (barEl.value !== value) barEl.value = value;
       if (barEl.className !== className) barEl.className = className;
@@ -147,90 +147,102 @@ function createGaugeSlot(label, key, normalTone = "") {
   };
 }
 
-// Compact dual-trace sparkline for the panel's network rates.
-function drawDualOscilloscope({ width, height }, data) {
-  const rxSeries = data?.rx || [];
-  const txSeries = data?.tx || [];
-  const padL = 4;
-  const padR = 4;
-  const padT = 7;
-  const padB = 6;
-  const usableW = Math.max(20, width - padL - padR);
-  const usableH = Math.max(16, height - padT - padB);
-  const rawPeak = Math.max(64, ...(rxSeries.filter(Number.isFinite)), ...(txSeries.filter(Number.isFinite)));
-  const peak = rawPeak * 1.18;
-
-  const svg = createSVGEl("svg", {
-    class: "a-dash-spark is-osc-compact",
-    viewBox: `0 0 ${width} ${height}`,
-    "aria-hidden": "true",
-  });
-
-  // Subtle horizontal reference guides only (midline + baseline).
-  svg.append(
-    createSVGEl("line", { x1: padL, y1: (padT + usableH * 0.5).toFixed(1), x2: width - padR, y2: (padT + usableH * 0.5).toFixed(1), class: "a-dash-spark-baseline" }),
-    createSVGEl("line", { x1: padL, y1: (height - padB).toFixed(1), x2: width - padR, y2: (height - padB).toFixed(1), class: "a-dash-osc-axis" }),
-  );
-
-  const count = Math.max(rxSeries.length, txSeries.length);
-  const buildPath = (series) => {
-    const pts = [];
-    series.forEach((val, idx) => {
-      if (val == null || !Number.isFinite(val)) return;
-      const x = count <= 1 ? width - padR : padL + (idx / (count - 1)) * usableW;
-      const y = padT + usableH - (Math.max(0, val) / peak) * usableH;
-      pts.push([x, y]);
-    });
-    return pts;
+// Position HTML chart callouts with SVG presentation attributes, not inline CSS.
+export function createChartTooltip(className) {
+  const tip = node("div", { className: `a-chart-tooltip ${className}`, hidden: true, "aria-hidden": "true" });
+  const anchor = createSVGEl("foreignObject", { width: "100%", height: "100%" });
+  const overlay = createSVGEl("svg", { class: "a-chart-tooltip-layer", "aria-hidden": "true" });
+  anchor.append(tip);
+  overlay.append(anchor);
+  return {
+    tip, overlay,
+    move(x, y) {
+      anchor.setAttribute("x", String(x));
+      anchor.setAttribute("y", String(y));
+    },
   };
-
-  const rxPts = buildPath(rxSeries);
-  const txPts = buildPath(txSeries);
-
-  if (rxPts.length >= 2) {
-    const gradID = data?.gradID || "a-osc-grad";
-    const defs = createSVGEl("defs");
-    const grad = createSVGEl("linearGradient", { id: gradID, x1: "0", y1: "0", x2: "0", y2: "1" });
-    grad.append(
-      createSVGEl("stop", { offset: "0%", "stop-color": "#18181b", "stop-opacity": "0.10" }),
-      createSVGEl("stop", { offset: "100%", "stop-color": "#18181b", "stop-opacity": "0.0" }),
-    );
-    defs.append(grad);
-    svg.append(defs);
-
-    const rxD = monotonePath(rxPts, padT, height - padB);
-    const rxLast = rxPts.at(-1);
-    svg.append(
-      createSVGEl("path", { d: `${rxD} L${rxLast[0].toFixed(1)} ${(height - padB).toFixed(1)} L${rxPts[0][0].toFixed(1)} ${(height - padB).toFixed(1)} Z`, fill: `url(#${gradID})` }),
-      createSVGEl("path", { d: rxD, class: "a-dash-spark-line" }),
-    );
-  }
-  if (txPts.length >= 2) {
-    const txD = monotonePath(txPts, padT, height - padB);
-    svg.append(createSVGEl("path", { d: txD, class: "a-dash-spark-secondary" }));
-  }
-
-  if (rxPts.length) {
-    const [rxX, rxY] = rxPts.at(-1);
-    svg.append(createSVGEl("circle", { cx: rxX.toFixed(1), cy: rxY.toFixed(1), r: "2.8", class: "a-dash-osc-dot-rx" }));
-  }
-  if (txPts.length) {
-    const [txX, txY] = txPts.at(-1);
-    svg.append(createSVGEl("circle", { cx: txX.toFixed(1), cy: txY.toFixed(1), r: "2.5", class: "a-dash-osc-dot-tx" }));
-  }
-  return svg;
 }
 
-function readSampleSeries(history) {
-  const rxSeries = [];
-  const txSeries = [];
+export function appendChartWash(svg, id) {
+  const gradient = createSVGEl("linearGradient", { id, x2: "0", y2: "1" });
+  gradient.append(
+    createSVGEl("stop", { offset: "0%", class: "a-chart-wash", "stop-opacity": 0.06 }),
+    createSVGEl("stop", { offset: "100%", class: "a-chart-wash", "stop-opacity": 0 }),
+  );
+  const defs = createSVGEl("defs");
+  defs.append(gradient);
+  svg.append(defs);
+}
+
+function chartPath(points, top, bottom, area = false) {
+  const line = monotonePath(points, top, bottom);
+  return area ? `${line} L${points.at(-1)[0]} ${bottom} L${points[0][0]} ${bottom} Z` : line;
+}
+
+const THROUGHPUT_SECONDS = 60;
+const PLOT_HEIGHT = 48;
+const PLOT_INSET = 4;
+const PLOT_BASELINE = PLOT_HEIGHT - PLOT_INSET;
+
+function readThroughput(history) {
+  const end = Date.parse(history.at(-1)?.collected_at);
+  const start = end - THROUGHPUT_SECONDS * 1000;
+  const samples = [];
+  let peak = null;
+  const rates = [];
   for (const sample of history) {
-    let rateOK = Boolean(sample?.network_available) && (sample?.network_rate_available === undefined || Boolean(sample.network_rate_available));
-    if (sample?.network_rate_valid !== undefined) rateOK = Boolean(sample.network_rate_valid);
-    rxSeries.push(rateOK ? finiteNonNegative(sample?.network_rx_bps) : null);
-    txSeries.push(rateOK ? finiteNonNegative(sample?.network_tx_bps) : null);
+    const time = Date.parse(sample.collected_at);
+    if (!(time >= start && time <= end)) continue;
+    const rx = finiteNonNegative(sample.network_rx_bps);
+    const tx = finiteNonNegative(sample.network_tx_bps);
+    if (!(sample.network_rate_valid ?? panelNetworkRatesValid(sample)) || rx == null || tx == null) {
+      samples.push(null);
+      continue;
+    }
+    const total = rx + tx;
+    peak = Math.max(peak ?? 0, total);
+    if (total > 0) rates.push(total);
+    samples.push({ rx, tx, total, time, fraction: (time - start) / (end - start) });
   }
-  return { rxSeries, txSeries };
+  // A continuous asinh scale preserves quiet variations while compressing isolated spikes.
+  rates.sort((a, b) => a - b);
+  const knee = rates[Math.floor(rates.length / 2)] || 1;
+  return { samples, peak, knee };
+}
+
+const throughputX = (sample, width) => PLOT_INSET + sample.fraction * (width - 2 * PLOT_INSET);
+const throughputY = (rate, { peak, knee }) =>
+  PLOT_BASELINE - Math.asinh(rate / knee) / (Math.asinh((peak || 1) / knee)) * (PLOT_BASELINE - PLOT_INSET) * 0.9;
+
+function drawThroughput({ width, height }, data) {
+  const svg = createSVGEl("svg", { class: "a-host-throughput", viewBox: `0 0 ${width} ${height}`, "aria-hidden": "true" });
+  const horizontal = (y, className) => createSVGEl("line", { x1: 0, x2: width, y1: y, y2: y, class: className });
+  svg.append(horizontal(height / 2, "a-dash-spark-baseline"), horizontal(PLOT_BASELINE, "a-dash-osc-axis"));
+  const washID = "a-host-throughput-wash";
+  appendChartWash(svg, washID);
+  const segments = [[]];
+  for (const sample of data.samples) {
+    if (sample) segments.at(-1).push(sample);
+    else if (segments.at(-1).length) segments.push([]);
+  }
+  for (const series of segments) {
+    if (series.length < 2) continue;
+    const points = key => series.map(item => [throughputX(item, width), throughputY(item[key], data)]);
+    const main = points("total");
+    svg.append(
+      createSVGEl("path", { d: chartPath(main, PLOT_INSET, PLOT_BASELINE, true), fill: `url(#${washID})` }),
+      createSVGEl("path", { d: chartPath(points("tx"), PLOT_INSET, PLOT_BASELINE), class: "a-host-throughput-tx" }),
+      createSVGEl("path", { d: chartPath(main, PLOT_INSET, PLOT_BASELINE), class: "a-host-throughput-main" }));
+  }
+  const last = data.samples.findLast(Boolean);
+  if (last) svg.append(createSVGEl("circle", { cx: throughputX(last, width), cy: throughputY(last.total, data), r: 2.5, class: "a-host-throughput-dot" }));
+  const cursor = createSVGEl("g", { class: "a-host-throughput-cursor", hidden: true, "data-refresh-key": "cursor" });
+  cursor.append(
+    createSVGEl("line", { y1: PLOT_INSET, y2: PLOT_BASELINE, class: "a-flux-guide" }),
+    createSVGEl("circle", { r: 2.5, class: "a-flux-dot-tx" }),
+    createSVGEl("circle", { r: 2.5, class: "a-host-throughput-dot" }));
+  svg.append(cursor);
+  return svg;
 }
 
 // "3.5 / 8 GB" when both amounts share a unit, else both in full.
@@ -248,8 +260,49 @@ export function createPanelHostController(ctx, { bytes, rateBytes }) {
   const headBadges = node("div", { className: "a-host-status", role: "status" });
   let lastRenderSignature = "";
 
-  const netOsc = createResponsiveSVG("a-host-spark-wrap", ctx.signal, { height: 60, fallbackWidth: 320, draw: drawDualOscilloscope });
-  const cpuGauge = createGaugeSlot("CPU", "CPU 使用率", "is-ok");
+  const pulse = createResponsiveSVG("a-host-spark-wrap", ctx.signal, { height: PLOT_HEIGHT, draw: drawThroughput });
+  const { tip: pulseTip, overlay, move } = createChartTooltip("a-host-pulse-tip");
+  const pulseFrame = node("div", { className: "a-host-pulse-frame" }, pulse.element, overlay);
+  const formatRate = value => `${rateBytes(value)}/s`;
+  let throughput;
+  let hoverFraction = null;
+
+  function paintPulseTip() {
+    const svg = pulse.element.querySelector("svg");
+    if (!svg) return;
+    const cursor = svg.querySelector(".a-host-throughput-cursor");
+    let sample = null;
+    if (hoverFraction != null && throughput) {
+      for (const item of throughput.samples) {
+        if (item && (!sample || Math.abs(item.fraction - hoverFraction) < Math.abs(sample.fraction - hoverFraction))) sample = item;
+      }
+    }
+    const visible = Boolean(sample && Math.abs(sample.fraction - hoverFraction) <= 0.1);
+    pulseTip.hidden = !visible;
+    cursor.toggleAttribute("hidden", !visible);
+    if (!visible) return;
+    const width = svg.viewBox.baseVal.width;
+    const x = throughputX(sample, width);
+    cursor.setAttribute("transform", `translate(${x} 0)`);
+    cursor.children[1].setAttribute("cy", throughputY(sample.tx, throughput));
+    cursor.children[2].setAttribute("cy", throughputY(sample.total, throughput));
+    const time = new Date(sample.time).toISOString().slice(11, 19);
+    setText(pulseTip, `${time} UTC · ↓ 接收 ${formatRate(sample.rx)} · ↑ 发送 ${formatRate(sample.tx)}`);
+    const card = pulseTip.offsetWidth;
+    move(Math.max(0, Math.min(pulseFrame.clientWidth - card, x - card / 2)), -pulseTip.offsetHeight - 3);
+  }
+
+  pulse.element.addEventListener("pointermove", event => {
+    if (event.pointerType !== "mouse") return;
+    const bounds = pulse.element.getBoundingClientRect();
+    hoverFraction = (event.clientX - bounds.left - PLOT_INSET) / (bounds.width - 2 * PLOT_INSET);
+    paintPulseTip();
+  }, { signal: ctx.signal });
+  pulse.element.addEventListener("pointerleave", () => {
+    hoverFraction = null;
+    paintPulseTip();
+  }, { signal: ctx.signal });
+  const cpuGauge = createGaugeSlot("CPU", "CPU 使用率");
   const memGauge = createGaugeSlot("内存", "内存使用率");
   const diskGauge = createGaugeSlot("磁盘", "根目录磁盘");
   const rxValEl = node("strong", { "data-refresh-key": "rx", "aria-label": "网络接收速率" }, "—");
@@ -259,7 +312,11 @@ export function createPanelHostController(ctx, { bytes, rateBytes }) {
     node("span", { className: "a-host-rate-item" }, "↓ ", rxValEl),
     node("span", { className: "a-host-rate-item is-tx" }, "↑ ", txValEl));
   const netBand = node("div", { className: "a-host-net" },
-    oscSummaryEl, netOsc.element);
+    node("div", { className: "a-host-net-head" },
+      node("span", {}, `实时吞吐 · ${THROUGHPUT_SECONDS}s`), oscSummaryEl),
+    pulseFrame,
+    node("div", { className: "a-host-pulse-time", "aria-hidden": "true" },
+      node("span", {}, `-${THROUGHPUT_SECONDS}s`), node("span", {}, `-${THROUGHPUT_SECONDS / 2}s`), node("span", {}, "现在")));
 
   const body = node("div", { className: "a-host-body" },
     node("div", { className: "a-host-gauges" }, cpuGauge.element, memGauge.element, diskGauge.element),
@@ -285,14 +342,14 @@ export function createPanelHostController(ctx, { bytes, rateBytes }) {
     const rxBps = netRateOK ? finiteNonNegative(m.network_rx_bps) : null;
     const txBps = netRateOK ? finiteNonNegative(m.network_tx_bps) : null;
 
-    const series = readSampleSeries(sample.history || NO_HISTORY);
+    const nextThroughput = readThroughput(sample.history || NO_HISTORY);
     const time = Date.parse(m.collected_at);
     const collected = Number.isFinite(time) && time > 0;
     const stale = collected && Date.now() - time > 15000;
     const renderSignature = JSON.stringify([
       status, collected, stale,
       cpuPct, memPct, memUsed, memTotal, diskPct, diskUsed, diskTotal,
-      rxBps, txBps, series.rxSeries, series.txSeries,
+      rxBps, txBps, nextThroughput,
     ]);
     if (renderSignature === lastRenderSignature) return;
     lastRenderSignature = renderSignature;
@@ -304,9 +361,10 @@ export function createPanelHostController(ctx, { bytes, rateBytes }) {
     setText(rxValEl, rxBps == null ? "—" : `${rateBytes(rxBps)}/s`);
     setText(txValEl, txBps == null ? "—" : `${rateBytes(txBps)}/s`);
 
-    const finiteRates = [...series.rxSeries, ...series.txSeries].filter((v) => v != null && Number.isFinite(v));
-    setText(oscSummaryEl, finiteRates.length ? `峰值 ${rateBytes(Math.max(...finiteRates))}/s` : "");
-    netOsc.update({ rx: series.rxSeries, tx: series.txSeries, gradID: "a-osc-grad-panel-net" });
+    throughput = nextThroughput;
+    setText(oscSummaryEl, `峰值 ${throughput.peak == null ? "—" : formatRate(throughput.peak)}`);
+    pulse.update(throughput);
+    paintPulseTip();
 
     let stateBadge = statusBadge(status === "loading" ? "读取中" : "无有效采样");
     if (status === "denied") stateBadge = statusBadge("无权限", "bad");

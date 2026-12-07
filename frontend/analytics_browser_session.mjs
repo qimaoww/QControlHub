@@ -153,9 +153,9 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   await call("Page.navigate", { url: `${base}/assets/testdata/analytics-runtime.html#dashboard` }, page);
   const receiveMark = ".a-flux-svg :is(.a-flux-line-rx, .a-flux-solo-rx)";
   await wait(page, `!!document.querySelector(${JSON.stringify(receiveMark)}) && !document.querySelector('[aria-busy=true]')`);
-  await evaluate(page, "document.documentElement.style.setProperty('--dash-receive','rgb(12, 34, 56)')");
-  assert.equal(await evaluate(page, `getComputedStyle(document.querySelector(${JSON.stringify(receiveMark)})).stroke`), "rgb(12, 34, 56)");
-  await evaluate(page, "document.documentElement.style.removeProperty('--dash-receive');document.querySelector('.a-flux-plot').scrollIntoView({block:'center'})");
+  await evaluate(page, "document.body.style.setProperty('--dash-ink','rgb(12, 34, 56)')");
+  assert.equal(await evaluate(page, `getComputedStyle(document.querySelector(${JSON.stringify(receiveMark)})).getPropertyValue(document.querySelector(${JSON.stringify(receiveMark)}).matches("rect") ? "fill" : "stroke")`), "rgb(12, 34, 56)");
+  await evaluate(page, "document.body.style.removeProperty('--dash-ink');document.querySelector('.a-flux-plot').scrollIntoView({block:'center'})");
   await screenshot(page, "analytics-chart");
   await evaluate(page, "window.scrollTo(0,0)");
   record(`${mode}: measured chart widths, semantic theme tokens and nondefault account task pagination/refresh passed`);
