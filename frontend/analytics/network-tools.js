@@ -276,7 +276,7 @@ export function networkToolsPage(ctx) {
     // The diagnostic identity remains agent_id/instance_id. Only the shared
     // name component receives the host ID used by the existing region API.
     const label = nodeName(ctx, { id: n.agent_id,
-      name: `${measurementText(n.name, maskAddresses)}${n.instance_id ? " · 共享实例" : ""}${n.online ? "" : " · 离线"}`,
+      name: `${measurementText(n.name, maskAddresses)}${n.instance_id ? " · 共享实例" : ""}`,
       region_code: region });
     if (typeof n.online === 'boolean') label.dataset.status = n.online ? 'online' : 'offline';
     label.dataset.diagnosticNode = key(n);

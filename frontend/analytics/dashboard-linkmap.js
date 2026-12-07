@@ -14,16 +14,16 @@ const ANCHOR = 0.56;
 const SIN_MAX = 0.766;
 const SIN_MIN = 0.06;
 const GLOW = 26;
-const VEIL = 42;
+const VEIL = 56;
 const STAGE_BOTTOM_INSET = 16;
+const LIMB_FRAME_GAP = 2;
 const DOT_PITCH = 4.35;
 const LAND_STEP_RATIO = 1.04;
 const LAND_LOG_STEP_RATIO = Math.log(LAND_STEP_RATIO);
 const LAND_GRID_LIMIT = 12;
 const LAND_TILE_SIZE = 96;
-const LAND_DEPTH_CLASSES = ["a-lm-land is-far", "a-lm-land is-mid", "a-lm-land"];
-const NEAR_DEPTH = 0.52;
-const MID_DEPTH = 0.25;
+const LAND_DOT_WIDTHS = [1.26, 1.40, 1.54, 1.69, 1.84, 2.00];
+const LAND_MIN_DEPTH = 0.03;
 const ARC_STEPS = 52;
 const FLOAT_X = 96;
 const FLOAT_Y = 44;
@@ -46,6 +46,7 @@ const TRACE_SAMPLES = 40;
 const SHADE_ID = "a-lm-shade";
 const GLOW_ID = "a-lm-glow";
 const VEIL_ID = "a-lm-veil";
+const LAND_GRAD_ID = "a-lm-land-grad";
 const STAGGER_SLOTS = 6;
 const COMPARE_COLOR_SLOTS = 4;
 const NO_VALUES = Object.freeze([]);
@@ -239,7 +240,7 @@ export function fleetLinkCamera(groups, width, sizeOpts = undefined) {
     }
   }
   const vectors = [...byID.values()];
-  const { floor, ceiling } = cameraBounds(size);
+  const { floor } = cameraBounds(size);
   if (!vectors.length) return { look: DEFAULT_LOOK, radius: floor };
   let look = vectors.length <= 8
     ? sphericalCenter(vectors)
@@ -250,7 +251,8 @@ export function fleetLinkCamera(groups, width, sizeOpts = undefined) {
     const scale = Math.sqrt(Math.max(0, 1 - clampedZ * clampedZ)) / horiz;
     look = [look[0] * scale, look[1] * scale, clampedZ];
   }
-  let radius = Math.min(ceiling, (size.height * ANCHOR - HORIZON) / (1 - SIN_MAX));
+  // Start with the whole sphere in frame, then fit the visible endpoints.
+  let radius = Math.min((size.height - HORIZON - LIMB_FRAME_GAP) / 2, size.width / 2 - GLOW);
   const fitsFleet = (view) => {
     const side = clamp(view.width * 0.08, 28, 72);
     let inside = 0;
@@ -373,23 +375,23 @@ function landVectors(radius) {
 
 function landDots(view) {
   const { right, up, front, radius, cx, cy, width, height } = view;
-  const key = [width, height, radius, ...front, ...right].join(" ");
+  const key = [width, height, cx, cy, radius, ...front, ...right].join(" ");
   if (dotCache.key === key) return dotCache;
   const points = landVectors(radius);
   // Small path bounds let the SVG rasterizer process local clusters of dots.
   const columns = 1 + Math.floor((width + 4) / LAND_TILE_SIZE);
   const rows = 1 + Math.floor((height + 4) / LAND_TILE_SIZE);
-  const tiles = LAND_DEPTH_CLASSES.map(() => Array(columns * rows).fill(""));
+  const tiles = LAND_DOT_WIDTHS.map(() => Array(columns * rows).fill(""));
   for (let i = 0; i < points.length; i += 3) {
     const ux = points[i], uy = points[i + 1], uz = points[i + 2];
     const z = ux * front[0] + uy * front[1] + uz * front[2];
-    if (z < 0.03) continue;
+    if (z < LAND_MIN_DEPTH) continue;
     const x = cx + radius * (ux * right[0] + uy * right[1] + uz * right[2]);
     const y = cy - radius * (ux * up[0] + uy * up[1] + uz * up[2]);
     if (x < -2 || x > width + 2 || y < -2 || y > height + 2) continue;
     const mark = `M${Math.round(x * 10) / 10} ${Math.round(y * 10) / 10}h.01`;
     const tile = Math.floor((y + 2) / LAND_TILE_SIZE) * columns + Math.floor((x + 2) / LAND_TILE_SIZE);
-    const depth = z > NEAR_DEPTH ? 2 : z > MID_DEPTH ? 1 : 0;
+    const depth = Math.min(tiles.length - 1, Math.floor((z - LAND_MIN_DEPTH) / (1 - LAND_MIN_DEPTH) * tiles.length));
     tiles[depth][tile] += mark;
   }
   dotCache = { key, tiles };
@@ -453,34 +455,52 @@ function backdrop(view, idPrefix = "") {
   const shadeId = `${pfx}-${SHADE_ID}`;
   const glowId = `${pfx}-${GLOW_ID}`;
   const veilId = `${pfx}-${VEIL_ID}`;
+  const landGradId = `${pfx}-${LAND_GRAD_ID}`;
   const arcGlowId = `${pfx}-arcglow`;
   const cx = fixed(view.cx), cy = fixed(view.cy), radius = fixed(view.radius);
+  const glowRadius = fixed(view.radius + GLOW);
+  const needsBottomVeil = view.cy + view.radius > view.height - LIMB_FRAME_GAP;
+  const stageHeight = view.height + STAGE_BOTTOM_INSET;
+  const top = needsBottomVeil ? 0 : Math.min(0, Math.floor(cy - glowRadius));
+  const bottom = needsBottomVeil ? stageHeight : Math.max(stageHeight, Math.ceil(cy + glowRadius));
+  const viewBox = `0 ${top} ${view.width} ${bottom - top}`;
 
   const shade = createSVGEl("radialGradient", { id: shadeId, cx: "0.38", cy: "0.22", r: "0.76" });
   shade.append(stop(0, "a-lm-stop-paper"), stop(0.66, "a-lm-stop-mid"), stop(1, "a-lm-stop-rim"));
   const glow = createSVGEl("radialGradient", { id: glowId });
   glow.append(stop(Number((view.radius / (view.radius + GLOW)).toFixed(4)), "a-lm-stop-glow"), stop(1, "a-lm-stop-clear"));
-  const veil = createSVGEl("linearGradient", { id: veilId, x1: 0, y1: 0, x2: 0, y2: 1 });
-  veil.append(stop(0, "a-lm-stop-veil"), stop(1, "a-lm-stop-veil-end"));
+  const landGradient = createSVGEl("radialGradient", { id: landGradId, gradientUnits: "userSpaceOnUse", cx, cy, r: radius });
+  landGradient.append(stop(0, "a-lm-land-center"), stop(0.48, "a-lm-land-inner"), stop(0.72, "a-lm-land-middle"),
+    stop(0.88, "a-lm-land-outer"), stop(1, "a-lm-land-edge"));
 
   const defs = createSVGEl("defs", { "data-refresh-key": `lm-defs-${pfx}` });
-  defs.append(shade, glow, veil, buildGlowFilter(arcGlowId, view, 1.6));
+  defs.append(shade, glow, landGradient, buildGlowFilter(arcGlowId, view, 1.6));
 
   const grat = graticule(view);
   const dots = landDots(view);
   const globe = createSVGEl("g", { "aria-hidden": "true", "pointer-events": "none", "data-refresh-key": "lm-globe" });
   globe.append(
-    createSVGEl("circle", { cx, cy, r: fixed(view.radius + GLOW), fill: `url(#${glowId})` }),
+    createSVGEl("circle", { cx, cy, r: glowRadius, fill: `url(#${glowId})` }),
     createSVGEl("circle", { cx, cy, r: radius, fill: `url(#${shadeId})` }),
     createSVGEl("path", { d: grat.minor, class: "a-lm-grid" }),
     createSVGEl("path", { d: grat.major, class: "a-lm-grid is-major" }),
     ...dots.tiles.flatMap((paths, depth) => paths.flatMap((d, tile) => d ? [createSVGEl("path", {
-      d, class: LAND_DEPTH_CLASSES[depth], "data-refresh-key": `land-${depth}-${tile}`,
+      d, class: "a-lm-land", stroke: `url(#${landGradId})`, "stroke-width": LAND_DOT_WIDTHS[depth],
+      "data-refresh-key": `land-${depth}-${tile}`,
     })] : [])),
     createSVGEl("circle", { cx, cy, r: radius, class: "a-lm-limb" }),
-    createSVGEl("rect", { x: 0, y: view.height - VEIL, width: view.width, height: VEIL, fill: `url(#${veilId})` }),
   );
-  return { defs, globe, arcGlowId };
+  if (needsBottomVeil) {
+    const veil = createSVGEl("linearGradient", { id: veilId, x1: 0, y1: 0, x2: 0, y2: 1 });
+    veil.append(stop(0, "a-lm-stop-veil"), stop(0.45, "a-lm-stop-veil-mid"),
+      stop(0.82, "a-lm-stop-veil-near"), stop(1, "a-lm-stop-veil-end"));
+    defs.append(veil);
+    globe.append(
+      createSVGEl("rect", { x: 0, y: view.height - VEIL - 1, width: view.width, height: VEIL, fill: `url(#${veilId})` }),
+      createSVGEl("rect", { x: 0, y: view.height - 1, width: view.width, height: STAGE_BOTTOM_INSET + 4, class: "a-lm-veil-floor" }),
+    );
+  }
+  return { defs, globe, arcGlowId, viewBox };
 }
 
 function landing(view, vector) {
@@ -1407,7 +1427,7 @@ export function renderLinkMap(group, {
   };
   const svg = createSVGEl("svg", {
     class: "a-lm is-pannable",
-    viewBox: `0 0 ${size.width} ${size.height + STAGE_BOTTOM_INSET}`,
+    viewBox: bd.viewBox,
     role: "group",
     "aria-label": `${group.groupName} 链路图`,
     "data-refresh-key": "lm-svg",
@@ -1480,9 +1500,10 @@ export function renderFleetLinkMap(groups, {
 } = {}) {
   const size = linkMapSize(width, sizeOpts);
   const view = makeView(camera || fleetLinkCamera(groups, width, sizeOpts), size);
+  const bd = backdrop(view, idPrefix);
   const svg = createSVGEl("svg", {
     class: "a-lm is-fleet is-pannable",
-    viewBox: `0 0 ${size.width} ${size.height + STAGE_BOTTOM_INSET}`,
+    viewBox: bd.viewBox,
     role: "group",
     "aria-label": "全球链路延迟 3D 地球全景图",
     "data-refresh-key": "lm-svg",
@@ -1527,7 +1548,6 @@ export function renderFleetLinkMap(groups, {
   const nudged = nudgeCoLocated(rawSpots, size, { clampToFrame: false });
   recKeys.forEach((rec, i) => { rec.spot = nudged[i]; });
 
-  const bd = backdrop(view, idPrefix);
   const shapeForHop = ({ fromRec, toRec, isL1, crossesLimb, laneScale, sway = 0 }) => archShape(view, fromRec.vec, toRec.vec, {
     altitudeScale: isL1 ? 1.04 : laneScale,
     strictLimb: !isL1 && crossesLimb,

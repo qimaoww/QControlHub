@@ -164,7 +164,8 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
 
     const syncOptions = (selectEl, items, preferred) => {
       const btn = selectEl.querySelector("button");
-      const optsList = items.map(([val, label, disabled = false]) => node("option", { value: val, disabled }, label));
+      const optsList = items.map(([val, label, disabled = false, status]) =>
+        node("option", { value: val, disabled, "data-status": status }, label));
       selectEl.replaceChildren(...(btn ? [btn] : []), ...optsList);
       if (items.some(([val, , dis]) => val === preferred && !dis)) selectEl.value = preferred;
       else selectEl.value = items.find(([, , dis]) => !dis)?.[0] || "";
@@ -184,12 +185,12 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       const items = orderedNodes
         .filter((item) => !excludeAgentIDs.has(item.agent_id))
         .map((item) => {
-          const suffix = !item.online
-            ? " · 离线"
-            : item.instance_id && item.instance_id !== "main"
-              ? ` · ${item.context || item.instance_id}`
-              : "";
-          return [nodeKey(item), [diagnosticNodeLabel(item), suffix], false];
+          const label = diagnosticNodeLabel(item);
+          if (item.instance_id && item.instance_id !== "main") {
+            const context = item.context || item.instance_id;
+            label.append(node("small", { className: "a-probe-id", title: context }, context));
+          }
+          return [nodeKey(item), label, false, item.online ? "online" : "offline"];
         });
       if (currentHop?.key && !items.some(([val]) => val === currentHop.key)) {
         const label = currentHop.name

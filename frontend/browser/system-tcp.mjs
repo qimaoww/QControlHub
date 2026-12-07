@@ -32,7 +32,6 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   assert.equal(region().scrollWidth <= region().clientWidth + 1, true, 'TCP 记录横向溢出');
   if (innerWidth <= 640) {
     assert.equal(getComputedStyle(document.querySelector('.a-tcp-stats')).flexWrap, 'nowrap', '移动端统计条不应换行');
-    assert.ok(!persistence.querySelector('.a-tcp-task-time'), '空任务占用移动端空间');
   }
   let lastEditor, lastDetails;
   const editor = () => { const active = [...document.querySelectorAll('dialog[open]')].find(box => box.querySelector('h2')?.textContent === 'TCP 参数调优'); if (active) lastEditor = active; return lastEditor; };
@@ -125,10 +124,15 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   testAPI.tcpFailure = false; editor().querySelector('form').requestSubmit(); tcpAccept(await waitFor(tcpConfirmation, '重试无确认'));
   await waitFor(() => testAPI.tcpTasks.length === 1 && !editor().open, '任务未创建或编辑器未关闭'); await tcpSettle();
   const payload = testAPI.tcpMutations.at(-1); assert.equal(payload.action, 'configure-tcp'); assert.equal(payload.engine, ''); assert.equal(Object.keys(payload.tcp_settings).length, 1); assert.equal(payload.tcp_settings['net.ipv4.tcp_rmem'], '4096 262144 33554432');
-  assert.ok(tcpButton(card(), '切换 CUBIC').disabled); assert.match(card().textContent, /等待执行/);
+  assert.ok(tcpButton(card(), '切换 CUBIC').disabled);
+  assert.equal(persistence.textContent, '未托管', '排队任务占用了托管状态列');
   const agent = testAPI.agents.find(entry => entry.id === 'alpha');
   testAPI.tcpTasks[0].status = 'succeeded'; agent.metrics.bbr.parameters['net.ipv4.tcp_rmem'] = '4096 262144 33554432'; agent.metrics.bbr.persistence = 'managed'; agent.metrics.bbr.configured_parameters = { 'net.ipv4.tcp_rmem': '4096 262144 33554432' }; await refresh();
-  assert.match(card().textContent, /执行成功/); assert.match(state().title, /托管 1 项/); assert.ok(!tcpButton(card(), '切换 CUBIC').disabled);
+  assert.equal(persistence.textContent, '托管 1 项', '托管状态列显示了任务结果');
+  assert.match(state().title, /托管 1 项/); assert.ok(!tcpButton(card(), '切换 CUBIC').disabled);
+  const taskDetails = tcpButton(card(), '任务详情');
+  assert.ok(taskDetails?.matches('[role=menuitem]'), '更多操作缺少任务详情');
+  taskDetails.closest('[popover]').hidePopover();
   openEditor(); edit('4096 524288 67108864'); tcpButton(editor(), '清空选择').click(); tcpCancel(await waitFor(tcpConfirmation, '清空未确认')); await delay(50);
   assert.equal(field().value, '4096 524288 67108864'); assert.ok(editor().matches(':modal'));
   testAPI.agentsFailure = true; tcpButton(editor(), '清空选择').click(); tcpAccept(await waitFor(tcpConfirmation, '清空未确认')); await delay(80);

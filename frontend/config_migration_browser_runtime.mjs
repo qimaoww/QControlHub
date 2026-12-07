@@ -173,7 +173,9 @@ async function testPendingAndRejectedSource(){
       assert(sourceForm()===form&&input.value===draft&&new URLSearchParams(location.hash.split('?')[1]).get('engine')===engine,'pending source target switch discarded workspace');
       assert(test.calls.filter(call=>call.path.endsWith('/source')).length===2,'pending source submitted twice');
       release();await test.settle(1);assert(test.writes[0].content===draft&&test.saved().version===2&&!form.querySelector('[type=submit]').disabled,'retry did not save exact source once');
-      assert(form.querySelector('.a-save-state')?.textContent === `已保存 · ${compactDate(test.saved().updated_at)}`,'accepted source lost save date');
+      assert(!document.querySelector('dialog.a-source-dialog[open]'),'source editor did not close after saving');
+      const savedTime = test.root.querySelector('.a-top .a-live-saved .a-save-state[role=status]');
+      assert(savedTime?.textContent === `已保存 · ${compactDate(test.saved().updated_at)}`,'accepted source lost save date');
     }finally{test.dispose()}
   }
   const late=await createConfigFixture('xray',{content:source});let release;late.gate=new Promise(resolve=>{release=resolve});late.confirm=true;sourceForm().requestSubmit();await waitFor(()=>late.calls.some(call=>call.path.endsWith('/source')),'late source submission not started');late.dispose();const next=await createConfigFixture('sing-box');release();await pause();assert(!document.querySelector('dialog[open]')&&next.saved().version===1,'late source response entered new account/workspace');next.dispose();

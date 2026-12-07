@@ -331,11 +331,12 @@ export async function liveConfigPage(ctx) {
         ctx.announce("配置已保存，部署状态读取失败，可稍后重试。", "error");
       }
     }
+    element.elements.content.defaultValue = element.elements.content.value;
+    if (!sourceBlocked) element.closest('dialog.a-source-dialog')?.close();
     if (pendingTask) {
       ctx.announce("配置已保存，任务已提交");
       if (ctx.can("tasks.read")) await taskDetail(ctx, pendingTask.id);
     }
-    element.elements.content.defaultValue = element.elements.content.value;
   });
   bindJSONEditor(form.elements.content, engine === 'mihomo' ? 'YAML' : 'JSON', ctx.signal);
   function blockSource(error, committed, hasTask = false) {
@@ -368,11 +369,17 @@ export async function liveConfigPage(ctx) {
         });
       })));
   }
-  const sourcePreviewHost=node('div',{className:'a-live-source-preview'});
+  const sourcePreviewHost=node('div',{className:'a-live-source-preview',id:'live-source-preview'});
+  const expandSource=button('展开源码', () => {
+    const expanded = sourcePreviewHost.classList.toggle('is-expanded');
+    expandSource.setAttribute('aria-expanded', String(expanded));
+    expandSource.textContent = expanded ? '收起源码' : '展开源码';
+  }, {'aria-controls':sourcePreviewHost.id, 'aria-expanded':'false'});
   let previewedContent=null;
   function showSource() {
     if (sourceSection.hidden) return;
     const value=form.elements.content.value;
+    expandSource.hidden = !value;
     if(value===previewedContent)return;
     previewedContent=value;
     sourcePreviewHost.replaceChildren(value?sourcePreview(value,engine):muted(importSource?'尚未读取系统配置':'暂无配置正文'));
@@ -383,6 +390,7 @@ export async function liveConfigPage(ctx) {
     ctx.setDirty(changed);
     if (reset) reset.disabled = !changed;
     showSource();
+    if (inbounds.commonFields) inbounds.commonFields.hidden = !saved;
     liveNotice.textContent = changed ? "有未保存的修改" : source ? `已读取 · ${date(source.readAt)}` : saved ? `已保存 · ${compactDate(saved.updated_at)}` : "尚未保存";
   };
   function acceptSavedSource(config, sourceContent = config.content) {
@@ -425,7 +433,7 @@ export async function liveConfigPage(ctx) {
   deployNotice.hidden = !deployNotice.textContent || importSource;
   if (!editable) form.querySelector('button[type="submit"]').remove();
   else if (sourceBlocked || !importSource && !canDeploy) form.querySelector('button[type="submit"]').disabled = true;
-  form.append(deployNotice);
+  form.querySelector('fieldset').append(deployNotice);
   const read = canReadCurrent && readAction && button(mode === "import" ? "读取系统配置" : "读取托管配置", async event => {
     const control = event.currentTarget;
     if (form.elements.content.value !== form.elements.content.defaultValue &&
@@ -507,7 +515,6 @@ export async function liveConfigPage(ctx) {
     historyBox.classList.add('a-revision-history');
   }));
   if (readHistory) readHistory.disabled = !saved;
-  const sourceTools = actions();
   const inbounds = configStudio(ctx, {
     onAgent(fresh) {
       patch(nodeState, status(fresh.status));
@@ -518,7 +525,7 @@ export async function liveConfigPage(ctx) {
       const submit = form.querySelector("button[type=submit]");
       if (submit && !sourceBlocked && form.getAttribute("aria-busy") !== "true") submit.toggleAttribute('disabled', !importSource && !canDeploy);
     },
-    sourceTools, serviceState, inboundColumns, outboundColumns, readOnly: importSource,
+    serviceState, inboundColumns, outboundColumns, readOnly: importSource,
     agent, engine, base, workspace, getDraft: () => JSON.stringify([form.elements.name.value,form.elements.description.value,form.elements.content.value]),
     dirty,
     accept(config, sourceContent) {
@@ -526,9 +533,9 @@ export async function liveConfigPage(ctx) {
     },
     beforeDeploy,
   });
+  if (inbounds.commonFields) inbounds.commonFields.hidden = !saved;
   studioHost.replaceChildren(...(importSource && !canImport ? [notice(errorText || "当前未发现可导入的系统服务配置。")] : []), inbounds);
-  const editorTools=actions(read,reset,format);
-  const editor=stack(form,editorTools);
+  const editor=stack(actions(read,reset,format),form);
   editor.hidden=true;
   const openEditor=()=>{
     const box=ctx.dialog(importSource?'系统配置快照':editable?'编辑配置源码':'查看配置源码',editor,{wide:true});
@@ -544,9 +551,9 @@ export async function liveConfigPage(ctx) {
     box.addEventListener('close',()=>{if(ctx.current()){editor.hidden=true;sourceBody.append(editor);savedSlot.replaceChildren(liveNotice);showSource();}},{once:true});
   };
   renderSource = showSource;
-  sourceBody.replaceChildren(sourcePreviewHost, sourceTools, editor);
+  sourceBody.replaceChildren(sourcePreviewHost, editor);
   showSource();
-  sourceActions.replaceChildren(button(importSource?'查看快照':editable?'编辑源码':'查看源码',openEditor));
+  sourceActions.replaceChildren(...[inbounds.commonFields, expandSource, button(importSource?'查看快照':editable?'编辑源码':'查看源码',openEditor)].filter(Boolean));
   historySlot.replaceChildren(...(readHistory?[readHistory]:[]));
   return page;
   }

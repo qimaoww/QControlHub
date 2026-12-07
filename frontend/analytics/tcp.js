@@ -3,7 +3,6 @@ import { actionMenu } from './action-menu.js';
 import { bindPreferenceFields } from './preferences.js';
 import { panelNavigation } from './panel-layout.js';
 import { resourceField, selectMenuOpen } from './resource-picker.js';
-import { captureReadTimes } from './appearance.js';
 import { tcpBatch } from './tcp-batch.js';
 import { pageSizePreference, recordPages } from './page-size.js';
 import { readRegion, loadingTable } from "./loading.js";
@@ -19,7 +18,6 @@ import { date, taskDetail } from './operations.js';
 export async function tcpPage(ctx) {
   let agents = [], rules = [], tasks = [], order = null, agentsReady = false, rulesReady = false, tasksReady = !ctx.can('tasks.read');
   const latest = new Map();
-  const captureTaskTimes = captureReadTimes();
   const drafts = ctx.state?.data ? (ctx.state.data.analyticsTCPDrafts ||= new Map()) : new Map();
   const submitting = new Set();
   const results = node('div');
@@ -353,7 +351,6 @@ export async function tcpPage(ctx) {
         attention:drift || !current.controllable || Boolean(metrics.error || metrics.qdisc_error) || task?.status === 'failed'};
       return {agent, metrics, current, task, flags, drift};
     });
-    const taskTimes = captureTaskTimes(records.flatMap(({task}) => task ? [task.created_at] : []));
     const counts = {'':records.length};
     for (const key of ['bbr','managed','attention']) counts[key] = records.filter(record => record.flags[key]).length;
     stats.update(counts,state.value);
@@ -373,20 +370,16 @@ export async function tcpPage(ctx) {
       const writable = owned(agent) && ctx.can('tasks.execute');
       const persistence = drift ? '配置漂移' : flags.managed ? `托管 ${Object.keys(metrics.configured_parameters || {}).length} 项` : metrics.persistence === 'error' ? '配置冲突' : '未托管';
       const diagnostic = metrics.error && '部分参数读取失败';
+      const receipt = task?.status === 'submitted' && taskLabel(task.status);
       const nodeState = flags.offline ? statusBadge('离线', 'bad') : current.controllable ? statusBadge('在线', 'ok') : statusBadge(current.text, current.tone);
       nodeState.title = [current.text, persistence, diagnostic, hasDraft && '有草稿'].filter(Boolean).join(' · ');
       const menu = actionMenu('更多操作', [button('查看系统参数',()=>parameters(agent.id)), task && ctx.can('tasks.read') &&
         button('任务详情',event=>void ctx.mutate(event.currentTarget,()=>taskDetail(ctx,task.id,{targetAgent:agent})))]);
-      const taskDate = task && date(task.created_at, {now:taskTimes.get(task.created_at)});
       const row = [
         name,
-        node('span', {className:'a-record-line'}, nodeState, hasDraft && muted('有草稿')),
+        node('span', {className:'a-record-line'}, nodeState, hasDraft && muted('有草稿'), receipt && muted(receipt)),
         node('code',{className:'a-tcp-congestion'},[metrics.congestion_control || '—',metrics.default_qdisc || '—'].join(' · ')),
-        node('span', {className:'a-stack a-tcp-persistence'},
-          statusBadge(persistence, drift || metrics.persistence === 'error' ? 'warn' : flags.managed ? 'ok' : ''),
-          task && node('span', {className:'a-record-line',title:task.error ? diagnosticError(task.error) : taskDate},
-            statusBadge(taskLabel(task.status), ({pending:'warn',running:'warn',succeeded:'ok',failed:'bad'})[task.status]),
-            node('time',{className:'a-tcp-task-time'},taskDate))),
+        statusBadge(persistence, drift || metrics.persistence === 'error' ? 'warn' : flags.managed ? 'ok' : ''),
         node('span', {title:[metrics.kernel_release, [agent.os,agent.arch].filter(Boolean).join('/')].filter(Boolean).join(' · ')}, metrics.kernel_release || '—'),
         actions(writable && button(flags.bbr ? '切换 CUBIC' : '启用 BBR',event=>void ctx.mutate(event.currentTarget,()=>action(agent.id,flags.bbr ? 'disable-bbr' : 'enable-bbr')),{
           className:'a-tcp-toggle', disabled:!editable(agent) || !hasTCPParameter(metrics.parameters,'net.core.default_qdisc') || !hasTCPParameter(metrics.parameters,'net.ipv4.tcp_congestion_control')}),
@@ -413,7 +406,7 @@ export async function tcpPage(ctx) {
   results.className = 'a-tcp-list';
   const toolbar = node('div', {className:'a-summary-toolbar'}, stats.element, filters);
   if (batch) ctx.pageActions(batch);
-  ctx.onRefresh(() => { captureTaskTimes([]); return refreshView(); });
+  ctx.onRefresh(refreshView);
   poll(ctx, refreshView, 5000);
   void refreshView();
   const feedback = node('div', {className:'a-refresh-feedback'}, agentRead.element, taskRead.element, rulesRead.element, orderRead.element);

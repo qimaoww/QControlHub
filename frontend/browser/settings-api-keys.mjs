@@ -2,6 +2,7 @@ import { startAnalytics } from '../analytics/app.js';
 import { rowAction, assert, waitFor, delay } from './assertions.mjs';
 
 export async function testSettingsAPIKeysRuntime({ preview = false, dense = false } = {}) {
+  const docsPreview = preview && location.hash === '#api?tab=docs';
   const nativeFetch = globalThis.fetch;
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
   const session = { user_id: 'key-owner', username: 'key-owner', role: 'admin', csrf_token: 'key-fixture' };
@@ -15,11 +16,27 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     prefix:`qch_live_${String(1000+index)}`,permissions:scopePermissions.slice(0,index%3?5:scopePermissions.length),
     ip_allowlist:index%2?[]:['192.0.2.10'],status:'active',revoked_at:null,expires_at:index%2?null:key.created_at})));
   let readError = 503, writeError = false, gate, release, copied, reads = 0, keepMounted = false;
+  const uiPreferences = {values:{},revision:0};
   const writes = [];
   const response = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
   globalThis.fetch = async (url, options = {}) => {
     const path = String(url).replace('/api/v1', ''), method = options.method || 'GET';
     if (path === '/auth/session') return response(session);
+    if (path === '/preferences/ui') {
+      if (method === 'PATCH') {
+        const {revision,values} = JSON.parse(options.body);
+        if (revision !== uiPreferences.revision) return response({error:'preference revision conflict'},409);
+        for (const [page,fields] of Object.entries(values)) Object.assign(uiPreferences.values[page] ||= {},fields);
+        uiPreferences.revision++;
+      }
+      return response(uiPreferences);
+    }
+    if (path === '/openapi.json') return response({openapi:'3.1.0', paths:{
+      '/api/v1/agents': {get:{summary:'列出节点', 'x-authentication':'session_or_api_key', responses:{200:{description:'节点列表'}}}},
+      '/api/v1/templates': {get:{summary:'列出模板', 'x-authentication':'session_or_api_key', responses:{200:{description:'模板列表'}}}},
+      '/api/v1/templates/{id}/apply': {post:{summary:'应用模板', 'x-effect':'write', 'x-authentication':'session_or_api_key',
+        responses:{200:{description:'已应用'},404:{description:'模板不存在'}}}},
+    }});
     if (path === '/settings/check-update') {
       assert.equal(method, 'POST');
       assert.equal(new Headers(options.headers).get('X-QControlHub-CSRF'), session.csrf_token);
@@ -75,6 +92,12 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     if (preview) {
       readError = 0;
       await mount();
+      if (docsPreview) {
+        button('接口规范').click();
+        await waitFor(() => document.querySelector('.a-api-document .a-api-operations'), '接口规范预览未加载');
+        keepMounted = true;
+        return;
+      }
       assert.equal(getComputedStyle(document.querySelector('.a-api-tabs')).flexDirection, 'row', 'API tabs are not a horizontal segmented control');
       await waitFor(() => document.querySelector('.a-rail .a-site-name')?.textContent === 'QControlHub', 'default rail brand did not render');
       await waitFor(() => section()?.querySelectorAll('tbody tr').length === 12, '20 API keys did not render');
@@ -120,6 +143,22 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
       assert.equal(getComputedStyle(strip).overflowX, 'auto', 'API status counters cannot scroll on mobile');
     }
     assert.equal(getComputedStyle(document.querySelector('.a-api-tabs')).flexDirection, 'row', 'API tabs are not a horizontal segmented control');
+    button('接口规范').click();
+    const docs = await waitFor(() => document.querySelector('.a-api-document .a-api-operations'), '接口规范未加载');
+    const split = docs.closest('.a-panel-split'), groups = split.querySelector('.a-panel-nav');
+    const horizontal = document.querySelector('.a-main').clientWidth < 900;
+    assert.equal(getComputedStyle(groups).flexDirection, horizontal ? 'row' : 'column');
+    if (!horizontal) assert.equal(Math.round(groups.getBoundingClientRect().width),196);
+    button('配置', groups).click();
+    assert.equal(button('配置', groups).getAttribute('aria-pressed'),'true');
+    const filter = split.querySelector('input[name=api-filter]');
+    filter.value = 'post'; filter.dispatchEvent(new Event('input', {bubbles:true}));
+    assert.equal(split.querySelectorAll('[data-operation]').length,1);
+    button('/api/v1/templates/{id}/apply',split).click();
+    assert.ok(split.querySelector('.a-api-operation-detail:not([hidden])').textContent.includes('模板不存在'));
+    assert.equal(document.querySelector('a[download="openapi.json"]').getAttribute('href'),'/api/v1/openapi.json');
+    button('密钥').click();
+    assert.ok(split.hidden && !groups.checkVisibility() && section().checkVisibility());
     assert.equal(document.querySelectorAll('.a-api-workspace .a-card-head h2').length, 0, 'API page repeated its heading in the key card');
     assert.equal(document.querySelectorAll('.a-api-keys .a-button.primary').length, 0, 'key table contains a filled primary action');
     assert.equal(document.querySelectorAll('.a-top-inner .a-button.primary').length, 1, 'API page must have one filled primary action');

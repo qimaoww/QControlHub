@@ -55,7 +55,7 @@ func TestMotionSystemCoversWorkspaceInteractions(t *testing.T) {
 func TestNativeConsoleStylesRemainExact(t *testing.T) {
 	styles := mustReadFrontendFile(t, "analytics/theme.css")
 	// Pin the generated surface after browser review of the desktop and mobile workspaces.
-	const expected = "81ac73003b1ac2dca02baf6cfbf4135dd30b2cd5795ed5fb137ccd4df69a5ef3"
+	const expected = "524499049706a9bb4fdedd796a7ab64552d61fc07260315c19842f5c4c058a7a"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(styles)); actual != expected {
 		t.Fatalf("native theme hash = %s, want approved surface %s", actual, expected)
 	}
@@ -76,8 +76,8 @@ func TestGlobeStylesMatchReviewedTopology(t *testing.T) {
 	if start < 0 || tools <= start || hint <= tools || end <= hint {
 		t.Fatal("missing the original PR #414 globe styles")
 	}
-	const expected = "5caf9a416852e5107de0f8972c744eff116408e0e81fc054600fe19ebb3a1569"
+	const expected = "b0e51eeb3ced4db0dfe19a07aa5ad634b4942965fd2a68f38c0afc8aaf6c62b8"
 	if actual := fmt.Sprintf("%x", sha256.Sum256([]byte(styles[start:tools]+styles[hint:end]))); actual != expected {
-		t.Fatalf("PR #414 globe styles changed: got %s", actual)
+		t.Fatalf("reviewed globe styles changed: got %s", actual)
 	}
 }

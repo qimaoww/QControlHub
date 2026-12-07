@@ -101,6 +101,10 @@ export async function testDashboardRuntime(mode, preview = false) {
       diagNodes.push({ agent_id: agent.id, instance_id: "main", name, region_code: region, online: true, capabilities: { tools: { ping: {} }, addresses: [address] } });
     }
   }
+  if (preview) diagNodes.push({
+    agent_id:"frankfurt", instance_id:"main", name:"法兰克福 · DE-04 · 冗长节点名称测试", region_code:"DE",
+    online:false, capabilities:{tools:{ping:{}},addresses:["192.0.2.40"]},
+  });
 
   const fixture = {
     calls: [],
@@ -659,7 +663,37 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => groupKey() === currentGroup, "first group did not restore");
   const isDefaultCamera = () => /^\d+%$/.test(globeControls("zoom-reset").textContent) && globeControls("zoom-reset").disabled;
   await waitFor(isDefaultCamera, "group transition did not settle at the default camera");
-  const landPaths = () => all(".a-lm-land", globe()).map(path => path.getAttribute("d"));
+  const landPaths = () => all(".a-lm-land", globe()).map(path => path.outerHTML);
+  const checkLand = (expectAllSizes) => {
+    const globeSVG = globe(), limb = find(".a-lm-limb", globeSVG);
+    const gradient = find('radialGradient[id$="-a-lm-land-grad"]', globeSVG);
+    assert(gradient?.getAttribute("gradientUnits") === "userSpaceOnUse", "land gradient is not shared in globe coordinates");
+    for (const attribute of ["cx","cy","r"])
+      assert(gradient.getAttribute(attribute) === limb.getAttribute(attribute), "land gradient does not match the sphere");
+    const stops = all("stop",gradient);
+    assert(stops.map(stop => stop.getAttribute("offset")).join() === "0,0.48,0.72,0.88,1", "land gradient lost its smooth stops");
+    assert(new Set(stops.map(stop => getComputedStyle(stop).stopColor)).size === stops.length, "land gradient stop colors did not apply");
+    const paths = all(".a-lm-land",globeSVG), sizes = [...new Set(paths.map(path => Number(path.getAttribute("stroke-width"))))].sort((a,b) => a - b);
+    assert(paths.length && paths.every(path => path.getAttribute("stroke") === `url(#${gradient.id})` && getComputedStyle(path).stroke.includes(gradient.id)), "land dots do not use the shared gradient");
+    if (expectAllSizes) assert(sizes.join() === "1.26,1.4,1.54,1.69,1.84,2", "full sphere did not render six land dot sizes");
+  };
+  const checkBottomVeil = (expected) => {
+    const globeSVG = globe(), frame = globeSVG.viewBox.baseVal;
+    const body = find('[data-refresh-key="lm-globe"]', globeSVG);
+    const floor = find(".a-lm-veil-floor",body), veil = find('linearGradient[id$="-a-lm-veil"]', globeSVG);
+    assert(Boolean(floor) === expected && Boolean(veil) === expected, "bottom veil does not match the framing");
+    if (expected) {
+      const fade = floor.previousElementSibling;
+      assert(fade.getAttribute("fill") === `url(#${veil.id})` && fade.height.baseVal.value === 56, "cropped globe lost its fade");
+      assert(fade.y.baseVal.value + fade.height.baseVal.value === floor.y.baseVal.value && floor.y.baseVal.value + floor.height.baseVal.value >= frame.y + frame.height, "cropped globe shows a bottom seam");
+      assert(body.nextElementSibling?.getAttribute("data-refresh-key")?.startsWith("lm-"), "bottom veil sits above interactive layers");
+    } else {
+      const halo = body.firstElementChild, top = halo.cy.baseVal.value - halo.r.baseVal.value, bottom = halo.cy.baseVal.value + halo.r.baseVal.value;
+      assert(frame.y <= top + .01 && frame.y + frame.height >= bottom - .01, "full sphere clips its halo");
+    }
+  };
+  checkLand(false);
+  checkBottomVeil(true);
   const pointer = (target, type, x) => target.dispatchEvent(new PointerEvent(type, {
     bubbles: true, pointerId: 7, pointerType: "mouse", isPrimary: true, button: 0, clientX: x, clientY: 100,
   }));
@@ -690,6 +724,15 @@ export async function testDashboardRuntime(mode, preview = false) {
   find('.a-rail a[href="#topology"]').click();
   await waitFor(() => document.title.startsWith("网络拓扑") && globe()?.classList.contains("is-fleet"), "side navigation did not open the panorama");
   assert(find(".a-topo-inspector", topology()) && find(".a-lm-fleet-rail", globe()), "fleet globe or inspector missing");
+  await waitFor(isDefaultCamera, "panorama camera did not settle");
+  checkBottomVeil(false);
+  checkLand(true);
+  globeControls("zoom-in").click();
+  await waitFor(() => find(".a-lm-veil-floor",globe()), "zoomed panorama did not restore the bottom veil");
+  checkBottomVeil(true);
+  globeControls("zoom-reset").click();
+  await waitFor(isDefaultCamera, "panorama did not restore its full sphere");
+  checkBottomVeil(false);
   if (wideWorkspace) {
     assert(columns(".a-topo-console-grid") === 3 && find(".a-topo-rail-shell", topology()), "wide topology lost the monitoring group column");
     assert(globe().getBoundingClientRect().height >= 470, "wide topology globe is compressed");

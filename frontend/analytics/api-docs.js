@@ -116,8 +116,6 @@ export function apiDocsPage(ctx) {
   const read = readRegion(ctx, '接口', signal => ctx.api('/openapi.json', { signal }), value => { specification = value; draw(); }, { clear() { specification = null; results.replaceChildren(); } });
   ctx.onRefresh(read.load); void read.load();
   navigation.select('');
-  const body = stack(node('h2', {}, 'OpenAPI 接口规范'), search, category, read.element, results);
-  body.classList.add('a-api-document');
-  body.groupNavigation = navigation.element;
-  return body;
+  return node('div', { className: 'a-panel-split a-api-document' }, navigation.element,
+    stack(node('h2', {}, 'OpenAPI 接口规范'), search, category, read.element, results));
 }

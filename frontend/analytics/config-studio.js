@@ -32,7 +32,7 @@ const sameInstance = (left, right, engine) => left?.id === right?.id &&
   left?.runtime?.[engine]?.instance?.id === right?.runtime?.[engine]?.instance?.id;
 
 // All operations stay bound to one account/agent/engine workspace revision.
-export function configStudio(ctx, { agent, engine, base, workspace, getDraft, accept, beforeDeploy, dirty, sourceTools, serviceState, inboundColumns, outboundColumns, readOnly = false, onAgent }) {
+export function configStudio(ctx, { agent, engine, base, workspace, getDraft, accept, beforeDeploy, dirty, serviceState, inboundColumns, outboundColumns, readOnly = false, onAgent }) {
   let current = {...workspace, agent:{...workspace.agent}};
   const surface = node('div', {className:'a-stack'});
   const receipt = notice(''); receipt.hidden = true;
@@ -546,7 +546,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     child?.addEventListener('close',()=>{if(parent?.isConnected&&parent.open)restoreDirty?.();},{once:true});
   }
   function files(selection) {
-    return preparedDialog(ctx, '展开源码', ['完整配置'], local => filesLoaded(local, selection));
+    return preparedDialog(ctx, '编辑配置源码', ['完整配置'], local => filesLoaded(local, selection));
   }
   async function filesLoaded(ctx, selection) {
     if(!await latest(ctx, selection)||!current.config)return;
@@ -558,7 +558,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       const result=await write(`${base}/source`,{name:config.name,description:config.description,version:config.version,snapshot_task_id:chosen.snapshot_task_id,content:form.elements.content.value,intent:'deploy'},box);
       await committed(result,box);
     });
-    const box=ctx.dialog('展开源码',form,{wide:true});
+    const box=ctx.dialog('编辑配置源码',form,{wide:true});
     bindJSONEditor(form.elements.content, engine==='mihomo'?'YAML':'JSON', ctx.signal);
     track(form,box);
     if(!editable)form.querySelector('button[type=submit]').remove();
@@ -879,14 +879,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       outboundSection.classList.add('a-outbound-inventory');
     }
     surface.replaceChildren(...[receipt,deployment.feedback,inboundSection,outboundSection].filter(Boolean));
-    sourceTools?.replaceChildren(...(current.config?[
-      button('展开源码',()=>files()),
-      writable&&button('通用配置项',()=>fieldChooser()),
-    ].filter(Boolean):[]));
   }
-  function fieldChooser(inbound) {
-    return commonEditor(inbound);
-  }
+  surface.commonFields = writable && button('通用配置项', () => commonEditor());
   draw();
   const url = new URL(location.href);
   const [route, query] = url.hash.split('?');

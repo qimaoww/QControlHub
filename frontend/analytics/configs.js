@@ -1,5 +1,6 @@
 import { bindPreferenceFields } from './preferences.js';
 import { resourceField } from './resource-picker.js';
+import { actionMenu } from './action-menu.js';
 import { segmentedField } from './preset-picker.js';
 import { nodeName, nodeDialogContext } from './node-region.js';
 import { summaryStrip } from './summary-strip.js';
@@ -15,6 +16,8 @@ import { readableConfigSource } from '../modules/code-format.js';
 import { sourcePreview } from './json-editor.js';
 import { filterbar, node, button, actions, stack, grid, section, table, badge, field, code, muted, pathID, list, notice } from "./ui.js";
 import { savedAt } from './appearance.js';
+
+const templateColumns = ["模板名称", "内核", "更新时间", "操作"];
 import { taskDetail } from "./operations.js";
 
 const initial = engine => configDefaults[engine];
@@ -47,7 +50,7 @@ export async function archivePage(ctx) {
   }
   const drafts = ctx.state.data.analyticsArchiveDrafts ||= new Map();
   const results = node("div", {className:'a-archive-table'}, loadingTable(["所属节点", "配置档案名称", "内核", "保存时间", "操作"], "配置档案"));
-  const templateResults = node("div", {}, loadingTable(["名称", "内核", "保存时间", "操作"], "配置模板"));
+  const templateResults = node("div", {className:'a-template-inventory'}, loadingTable(templateColumns, "配置模板", {inlineActions:true}));
   function draw() {
     const q = search.querySelector('input').value.trim().toLowerCase();
     const scope = items.filter(config => (!options.value || config.agent_id === options.value) &&
@@ -268,8 +271,8 @@ export async function archivePage(ctx) {
     box.classList.add('a-archive-deploy-dialog');
   }
   function drawTemplates() {
-    patch(templateResults, node("div", { className:'a-template-inventory' }, table(["名称", "内核", "保存时间", "操作"], list(templates).map(template => [
-      node('strong',{},template.name), badge(template.engine), muted('更新于 ' + savedAt(template.updated_at)),
+    patch(templateResults, node("div", {className:'a-template-inventory'}, table(templateColumns, templates.map(template => [
+      node('strong', {className:'a-ellipsis', title:template.name}, template.name), badge(template.engine), savedAt(template.updated_at),
       actions(button("预览", () => ctx.dialog(template.name, sourcePreview(template.content,template.engine), { wide: true })),
         ctx.can("templates.write") && ctx.can("agent-config.write") && button("应用到节点", () => {
           const eligible = [...agentsByID.values()].filter(agent => agent.status === "online" && agent.runtime?.[template.engine]?.installed &&
@@ -283,7 +286,7 @@ export async function archivePage(ctx) {
           });
           const box = ctx.dialog("应用模板", eligible.length ? form : muted("没有可用节点"));
         }, { disabled: !agentsReady }),
-        ctx.can("templates.delete") && button("删除", async event => {
+        ctx.can("templates.delete") && actionMenu(`${template.name} 的模板操作`, [button("删除", async event => {
           const control = event.currentTarget;
           if (!await ctx.confirm(`删除模板“${template.name}”？`, "删除模板", {tone:"danger",facts:[["模板",template.name],["内核",template.engine]]}) || !ctx.current()) return;
           await ctx.mutate(control, async () => {
@@ -291,8 +294,8 @@ export async function archivePage(ctx) {
             templates.splice(templates.indexOf(template), 1);
             drawTemplates();
           });
-        }, { tone: "danger" })),
-    ]), { label: "配置模板", rowKey: (_, index) => templates[index].id })));
+        }, { tone: "danger" })])),
+    ]), { label: "配置模板", inlineActions: true, rowKey: (_, index) => templates[index].id })));
   }
   const addTemplate = ctx.can("templates.write") && button("新建模板", () => {
     const draft = ctx.state.data.analyticsTemplateDraft ||= createArchiveDraft();

@@ -2,6 +2,7 @@ import { startAnalytics } from '../analytics/app.js';
 import { assert, delay, waitFor } from './assertions.mjs';
 
 export async function testUsersLayoutRuntime({ mode, testAPI }) {
+  const listPreview = location.hash === '#users?preview=list' && new URLSearchParams(location.search).has('preview');
   window.dispatchEvent(new Event('pagehide'));
   document.querySelectorAll('link[rel=stylesheet]').forEach(link => link.remove());
   const stylesheet = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/assets/analytics/theme.css' });
@@ -49,6 +50,12 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
   const usersTable = document.querySelector('.a-users-page .a-table-scroll');
   assert.ok(usersTable.scrollWidth <= usersTable.clientWidth + 1, '用户列表需要横向滚动');
   assert.equal(getComputedStyle(usersTable.querySelector('th[data-column="操作"]')).textAlign, 'right', '用户操作表头未靠右');
+  for (const cell of usersTable.querySelectorAll('td[data-column="状态"]')) {
+    const badge = cell.querySelector('.a-status-badge'), bounds = badge.getBoundingClientRect();
+    assert.ok(bounds.width < cell.clientWidth && badge.scrollWidth <= badge.clientWidth && bounds.right <= cell.getBoundingClientRect().right,
+      '用户状态胶囊被拉伸或裁切');
+  }
+  if (listPreview) return;
   await openUser('cdn');
   assert.equal(form(), null, '已保存分配仍是批量编辑表单');
   assert.equal(dialog().querySelectorAll('tbody tr').length, 2, '已保存分配数量不正确');

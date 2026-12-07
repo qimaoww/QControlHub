@@ -17,10 +17,11 @@ export async function testConfigOutboundsRuntime() {
   source.outbounds = source.outbounds.filter(item => !item.tag.startsWith('qch-trf-'));
   workspace.source_content = JSON.stringify(source, null, 2);
   separated.workspaceResponses = [workspace];
-  separated.clickButton('展开源码');
+  await separated.reenter();
+  assert(!document.querySelector('.a-main form [name=content]').value.includes('qch-trf-'), 'workspace reread filled main source with runtime exits');
+  separated.clickButton('编辑源码');
   await waitFor(() => outboundDialog()?.querySelector('[name=content]'), 'source editor missing');
   assert(!outboundDialog().querySelector('[name=content]').value.includes('qch-trf-'), 'compiled exits filled editable source');
-  assert(!document.querySelector('.a-main form [name=content]').value.includes('qch-trf-'), 'workspace reread filled main source with runtime exits');
   assert(separated.saved().content.includes('qch-trf-'), 'source view obscured actual runtime fixture');
   separated.dispose();
   for (const {engine,protocol} of [{engine:'xray'},{engine:'sing-box'},{engine:'xray',protocol:'wireguard'},{engine:'sing-box',protocol:'wireguard'}]) {

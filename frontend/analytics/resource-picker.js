@@ -1,4 +1,4 @@
-import { node, icon, field } from './ui.js';
+import { node, icon, field, statusBadge } from './ui.js';
 import { anchoredPopover } from './action-menu.js';
 
 let sequence = 0;
@@ -112,15 +112,23 @@ export function bindResourcePickers(signal) {
     }
     function render() {
       const query = search.value.trim().toLocaleLowerCase();
-      visible = [...select.options].filter(o => !o.hidden && (o.textContent+' '+o.value+' '+(o.querySelector('[data-region-code]')?.dataset.regionCode || '')).toLocaleLowerCase().includes(query));
+      const isNodePicker = !select.dataset.resourceKind && Boolean(select.querySelector('option .a-probe-name'));
+      panel.classList.toggle('a-node-picker', isNodePicker);
+      visible = [...select.options].filter(o => !o.hidden && (o.textContent+' '+o.value+' '+(o.querySelector('.a-probe-flag')?.dataset.regionCode || o.querySelector('[data-region-code]')?.dataset.regionCode || '')).toLocaleLowerCase().includes(query));
       const duplicates = select.hidden ? duplicateNames(select) : new Set();
       active = -1;
       list.replaceChildren(...visible.map((option,i) => {
-        const name = select.dataset.resourceKind ? null : option.querySelector('.a-probe-name');
+        const name = isNodePicker ? option.querySelector('.a-probe-name') : null;
         const status = option.dataset.status || name?.dataset.status || "unknown";
+        const badge = name && (status === 'online' ? statusBadge('在线', 'ok') :
+          status === 'offline' ? statusBadge('离线', 'bad') : statusBadge('未知'));
+        if (badge) {
+          badge.classList.add('a-picker-status');
+          badge.dataset.status = status;
+        }
         return node('div', {role:'option',id:id+'-'+i,'aria-selected':String(option.selected), 'aria-disabled':String(option.matches(':disabled'))},
           node('span',{className:'a-picker-label'}, optionLabel(option,duplicates.has(resourceName(option)))),
-          name && node('span',{className:'a-picker-status','data-status':status,role:'img','aria-label':status==='online'?'在线':status==='offline'?'离线':'状态未知'}),
+          badge,
           option.selected && icon('check'));
       }));
       if (!visible.length) list.append(node('p',{className:'a-empty'},'没有匹配项'));

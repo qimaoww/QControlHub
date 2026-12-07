@@ -142,6 +142,9 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
   await expectRows('VMess/VMess/端口转发');
   await click('源码','document.querySelector(".a-live-view")');
   await click('展开源码','document.querySelector(".a-main")');
+  await until("document.querySelector('.a-live-source-preview').classList.contains('is-expanded') && !document.querySelector('dialog[open]')");
+  await click('收起源码','document.querySelector(".a-main")');
+  await click('编辑源码','document.querySelector(".a-main")');
   await until(`!!${form}?.elements.content`);
   await editSource(portable);
   await submit();

@@ -66,7 +66,7 @@ export function nodeName(ctx, agent, peers = []) {
       node('strong', { title: agent?.name || agent?.id || '节点' }, agent?.name || agent?.id || '节点'),
       node('small', { className: 'a-probe-id', title: agent?.id || '' }, agent?.id || ''))
     : node('strong', { title: agent?.name || agent?.id || '节点' }, agent?.name || agent?.id || '节点');
-  return node('span', { className: 'a-probe-name' }, nodeRegionFlag(ctx, agent), label);
+  return node('span', { className: 'a-probe-name', 'data-status': agent?.status }, nodeRegionFlag(ctx, agent), label);
 }
 
 function regionOptions(codes) {

@@ -206,12 +206,8 @@ export function apiPage(ctx) {
       const child = { ...ctx, onRefresh(read) { refreshes.set(id, read); }, pageActions() {} };
       const panel = id === "keys" ? apiKeysPanel(child) : apiDocsPage(child);
       panels.set(id, panel); content.append(panel);
-      if (panel.groupNavigation) content.prepend(panel.groupNavigation);
     }
-    for (const [name, panel] of panels) {
-      panel.hidden = name !== id;
-      if (panel.groupNavigation) panel.groupNavigation.hidden = name !== id;
-    }
+    for (const [name, panel] of panels) panel.hidden = name !== id;
     const panel = panels.get(id);
     ctx.pageActions(download, ...(id === "keys" && panel?.primaryAction ? [panel.primaryAction] : []));
     history.replaceState(null, "", id === "docs" ? "#api?tab=docs" : "#api");
