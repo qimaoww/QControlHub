@@ -1,4 +1,4 @@
-import { isValidProbeIPAddress, shortProbeNodeName } from "../modules/dashboard-model.js";
+import { isProbeRunning, isValidProbeIPAddress, shortProbeNodeName } from "../modules/dashboard-model.js";
 import { orderNodesBySavedOrder } from "../modules/node-order.js";
 import { nodeName } from "./node-region.js";
 import { segmentedField } from "./preset-picker.js";
@@ -8,7 +8,7 @@ const nodeKey = (endpoint) => `${endpoint?.agent_id || ""}/${endpoint?.instance_
 const isIPv6 = (addr) => String(addr || "").includes(":");
 const addressLabel = (address) => `${isIPv6(address) ? "IPv6" : "IPv4"} · ${address}`;
 
-export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, getProbes, reloadProbes, onSaved, onDeleted }) {
+export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, getProbes, applyProbeReceipt, reloadProbes, onSaved, onDeleted }) {
   const canExecute = () => ctx.can("tasks.execute");
   const canView = () => ctx.can("agents.read") && ctx.can("tasks.read");
   const inFlightOps = new Set();
@@ -531,13 +531,17 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       await ctx.mutate(btn, async () => {
         try {
           if (action === "run") {
-            await ctx.api(`/dashboard/probes/${pathID(pair.id)}/run`, { method: "POST" });
-            ctx.announce(`已启动“${label}”测量`);
+            const updated = await ctx.api(`/dashboard/probes/${pathID(pair.id)}/run`, { method: "POST" });
+            if (!ctx.current()) return;
+            applyProbeReceipt(updated);
+            ctx.announce(isProbeRunning(updated) ? `已启动“${label}”测量` : `“${label}”测量已结束`);
           } else if (action === "stop") {
-            await ctx.api(`/dashboard/probes/${pathID(pair.id)}/stop`, { method: "POST" });
-            ctx.announce(`已发送“${label}”停止指令`);
+            const updated = await ctx.api(`/dashboard/probes/${pathID(pair.id)}/stop`, { method: "POST" });
+            if (!ctx.current()) return;
+            applyProbeReceipt(updated);
+            ctx.announce(isProbeRunning(updated) ? `已发送“${label}”停止指令` : `“${label}”测量已结束`);
           } else if (action === "toggle") {
-            await ctx.api(`/dashboard/probes/${pathID(pair.id)}`, {
+            const updated = await ctx.api(`/dashboard/probes/${pathID(pair.id)}`, {
               method: "PUT",
               body: {
                 name: pair.name || "",
@@ -553,13 +557,15 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
                 revision: Number(pair.revision || 0),
               },
             });
-            ctx.announce(!pair.auto_enabled ? `已启用“${label}”自动探测` : `已暂停“${label}”自动探测`);
+            if (!ctx.current()) return;
+            applyProbeReceipt(updated);
+            ctx.announce(updated.auto_enabled ? `已启用“${label}”自动探测` : `已暂停“${label}”自动探测`);
           } else if (action === "delete") {
             await ctx.api(`/dashboard/probes/${pathID(pair.id)}`, { method: "DELETE" });
             await onDeleted?.(pair);
             ctx.announce(`监测分组“${label}”已删除`);
           }
-          await reloadProbes();
+          void reloadProbes();
         } catch (error) {
           if (error?.status === 409) {
             void reloadProbes?.();

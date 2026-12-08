@@ -196,6 +196,7 @@ type DiagnosticResult struct {
 	At       time.Time       `json:"at"`
 }
 type DiagnosticSession struct {
+	TopologyProbe    *bool                       `json:"topology_probe,omitempty"`
 	BindAddresses    map[string]string           `json:"bind_addresses,omitempty"`
 	ClientDispatched bool                        `json:"client_dispatched,omitempty"`
 	DispatchedHops   []string                    `json:"dispatched_hops,omitempty"`

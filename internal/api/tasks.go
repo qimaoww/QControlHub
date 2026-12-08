@@ -32,7 +32,14 @@ func (s *Server) listTasks(w http.ResponseWriter, request *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid task action filter")
 		return
 	}
-	tasks, err := s.store.ListTasksFiltered(request.Context(), request.URL.Query().Get("agent_id"), status, action, limit)
+	agentID := request.URL.Query().Get("agent_id")
+	var tasks []core.Task
+	var err error
+	if request.URL.Query().Get("exclude_topology_probes") == "true" {
+		tasks, err = s.store.ListForegroundTasks(request.Context(), agentID, status, action, limit)
+	} else {
+		tasks, err = s.store.ListTasksFiltered(request.Context(), agentID, status, action, limit)
+	}
 	if err != nil {
 		writeInternalError(w, err)
 		return

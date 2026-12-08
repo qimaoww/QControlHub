@@ -1143,10 +1143,15 @@ export function createDashboardTopologySection(ctx, {
 
   // ==================== Shared Group Action & Rail Renderers ====================
 
+  const settlingProbeLabel = (group) => ({ stopping: "停止中", cleanup_pending: "等待清理" }[group.activeState]);
+
   const railProbeButton = (group) => {
     if (!canExecuteProbes()) return null;
     const act = (kind) => (event) => void probeController.mutatePair(group.raw, event.currentTarget, kind);
-    if (group.running) return button("停止", act("stop"), { className: "a-topo-mini-btn", "data-refresh-key": `stop-${group.id}` });
+    if (group.running) {
+      const pending = settlingProbeLabel(group);
+      return button(pending || "停止", act("stop"), { className: "a-topo-mini-btn", disabled: Boolean(pending), "data-refresh-key": `${pending ? "settling" : "stop"}-${group.id}` });
+    }
     return button("立即探测", act("run"), { className: "a-topo-mini-btn", disabled: !group.availability.ready, title: group.availability.reason, "data-refresh-key": `run-${group.id}` });
   };
 
@@ -1179,7 +1184,7 @@ export function createDashboardTopologySection(ctx, {
     const hopFocus = focusType === "hop" ? group.hops[index] : null;
     const target = hopFocus || group.overall;
     const ready = hopFocus?.ready ?? group.availability.ready;
-    const status = group.running ? { label: "探测中", tone: "warn" }
+    const status = group.running ? { label: settlingProbeLabel(group) || "探测中", tone: "warn" }
       : nodeFocus?.issue ? { label: nodeFocus.issue, tone: "bad" }
       : hopFocus ? { label: hopFocus.statusLabel || "待采样", tone: hopFocus.tone }
       : group.overall.statusBadge;
@@ -1441,7 +1446,8 @@ export function createDashboardTopologySection(ctx, {
     const hop = type === "hop" ? group.hops[index] : null;
     const target = hop || group.overall;
     const ready = hop?.ready ?? group.availability.ready;
-    const status = group.overall.statusBadge;
+    const pending = settlingProbeLabel(group);
+    const status = pending ? { label: pending, tone: "warn" } : group.overall.statusBadge;
     const pill = endpoint
       ? keyedStatus(endpoint.role, endpoint.issue || !endpoint.online ? "bad" : "ok", "role")
       : hop ? keyedStatus(`第 ${index + 1}/${group.hopCount} 跳`, hop.tone, "hop")
@@ -1863,6 +1869,8 @@ export function createDashboardTopologySection(ctx, {
         groupName: g.groupName,
         remark: g.remark,
         running: g.running,
+        activeState: g.activeState,
+        revision: g.revision,
         autoEnabled: g.autoEnabled,
         autoIntervalSeconds: g.autoIntervalSeconds,
         availability: g.availability,

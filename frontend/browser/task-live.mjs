@@ -22,6 +22,7 @@ export async function testLiveTaskRuntime(preview = false) {
     if (path === '/agents') { agentReads++; return reply(agentsStatus === 200 ? agents : {error: '节点读取失败'}, agentsStatus); }
     if (path === '/preferences/node-order') { orderReads++; return reply({ids: ['beta', 'alpha'], revision: 1}); }
     if (path === '/tasks') {
+      assert.equal(parsed.searchParams.get('exclude_topology_probes'), 'true', '任务列表未排除拓扑探测');
       reads++;
       const result = tasks.filter(task => !parsed.searchParams.get('agent_id') || task.agent_id === parsed.searchParams.get('agent_id'));
       if (hold) await new Promise(resolve=>{release=resolve;});

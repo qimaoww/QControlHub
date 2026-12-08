@@ -97,3 +97,179 @@ func TestDiagnosticExpiryWaitsForCleanup(t *testing.T) {
 		t.Fatalf("expired=%d terminal=%d: %v", waiting, terminal, err)
 	}
 }
+
+func TestTopologyProbesDoNotCrowdOutForegroundHistory(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	a, _ := enrollTaskTestAgent(t, ctx, db)
+	b, _ := enrollTaskTestAgent(t, ctx, db)
+	falseValue, trueValue := false, true
+	for i := range 33 {
+		d := core.DiagnosticSession{
+			ID: fmt.Sprintf("ndg_history_%02d", i),
+			Request: core.DiagnosticRequest{
+				RequestID:  fmt.Sprintf("dpr_%016x", i),
+				Node1:      core.DiagnosticEndpoint{AgentID: a.ID},
+				Node2:      core.DiagnosticEndpoint{AgentID: b.ID},
+				Parameters: core.DiagnosticParameters{Tool: "ping"},
+			},
+			State: "succeeded", Deadline: time.Now(),
+		}
+		switch i {
+		case 0:
+			// An explicit manual source wins over an internal-looking request ID.
+			d.TopologyProbe = &falseValue
+		case 32:
+			// A marked topology session does not depend on the request ID convention.
+			d.TopologyProbe = &trueValue
+			d.Request.RequestID = "topology-fixture"
+		}
+		if _, err := db.pool.Exec(ctx, `INSERT INTO tasks(id,engine,action,status,attempt,created_at)
+			VALUES ($1,'','network-diagnostic','succeeded',1,now()+make_interval(secs=>$2))`, d.ID, float64(i)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.pool.Exec(ctx, `INSERT INTO network_diagnostic_sessions
+			(id,owner_id,owner_admin,request_id,node1,node2,document,state,deadline,created_at)
+			VALUES ($1,'',true,$2,$3,$4,$5,'succeeded',now(),now()+make_interval(secs=>$6))`,
+			d.ID, d.Request.RequestID, a.ID, b.ID, d, float64(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy, err := db.GetDiagnostic(ctx, "ndg_history_31")
+	if err != nil || legacy.TopologyProbe == nil || !*legacy.TopologyProbe {
+		t.Fatalf("legacy probe with no surviving group should still be identifiable: %+v, %v", legacy, err)
+	}
+	filtered, err := db.ListDiagnosticsForTool(ctx, "ping", true)
+	if err != nil || len(filtered) != 1 || filtered[0].ID != "ndg_history_00" {
+		t.Fatalf("filtered diagnostics = %+v, %v", filtered, err)
+	}
+	all, err := db.ListDiagnosticsForTool(ctx, "ping", false)
+	if err != nil || len(all) != 30 || all[0].ID != "ndg_history_32" {
+		t.Fatalf("unfiltered diagnostics: %d entries, %v", len(all), err)
+	}
+	tasks, err := db.ListForegroundTasks(ctx, "", core.TaskSucceeded, core.ActionNetworkDiagnostic, 1)
+	if err != nil || len(tasks) != 1 || tasks[0].ID != "ndg_history_00" {
+		t.Fatalf("filtered tasks = %+v, %v", tasks, err)
+	}
+	allTasks, err := db.ListTasksFiltered(ctx, "", core.TaskSucceeded, core.ActionNetworkDiagnostic, 1)
+	if err != nil || len(allTasks) != 1 || allTasks[0].ID != "ndg_history_32" {
+		t.Fatalf("unfiltered tasks = %+v, %v", allTasks, err)
+	}
+}
+
+func TestDetachedTopologyProbeReleasesNodesAfterDeadline(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	var endpoints []core.DiagnosticEndpoint
+	for i := range 2 {
+		a, _ := enrollTaskTestAgent(t, ctx, db)
+		address := fmt.Sprintf("192.0.2.%d", i+1)
+		if err := db.Heartbeat(ctx, a.ID, core.HeartbeatRequest{Features: append(a.Features, core.AgentFeatureNetworkDiagnostics)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpdateDiagnosticCapabilities(ctx, a.ID, &core.DiagnosticCapabilities{
+			Addresses: []string{address},
+			Tools:     map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		endpoints = append(endpoints, core.DiagnosticEndpoint{AgentID: a.ID, Address: address})
+	}
+
+	req := core.DashboardProbePairRequest{
+		GroupName: "Old group",
+		Node1:     endpoints[0], Node2: endpoints[1],
+		Parameters: core.DiagnosticParameters{Tool: "ping", Protocol: "icmp", Count: 3, IntervalMS: 200, TimeoutMS: 1000, Size: 56},
+	}
+	old, err := db.CreateDashboardProbePair(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err = db.RunDashboardProbePair(ctx, old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands, err := db.AgentDiagnosticCommands(ctx, endpoints[0].AgentID)
+	if err != nil || len(commands) != 1 {
+		t.Fatalf("old probe dispatch = %+v, %v", commands, err)
+	}
+	if err = db.DeleteDashboardProbePair(ctx, old.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	req.GroupName = "New group"
+	group, err := db.CreateDashboardProbePair(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.RunDashboardProbePair(ctx, group.ID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("old probe should still reserve the node before its deadline: %v", err)
+	}
+	stale, err := db.GetDiagnostic(ctx, old.LastSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Exercise recovery for a pre-upgrade session with no retained group.
+	if _, err = db.pool.Exec(ctx, `UPDATE network_diagnostic_sessions SET document=document-'topology_probe' WHERE id=$1`, stale.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.RunDueDashboardProbes(ctx, stale.Deadline.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	stale, err = db.GetDiagnostic(ctx, stale.ID)
+	if err != nil || stale.State != "failed" || stale.Results[commands[0].ID].Cleaned {
+		t.Fatalf("expired probe did not finish honestly: %+v, %v", stale, err)
+	}
+	if current, err := db.RunDashboardProbePair(ctx, group.ID); err != nil || !current.Availability.Running {
+		t.Fatalf("replacement group could not probe after expiry: %+v, %v", current, err)
+	}
+}
+
+func TestDiagnosticAcceptsCleanStopAfterAgentLosesSequence(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	a, _ := enrollTaskTestAgent(t, ctx, db)
+	address := "192.0.2.1"
+	if err := db.Heartbeat(ctx, a.ID, core.HeartbeatRequest{Features: append(a.Features, core.AgentFeatureNetworkDiagnostics)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateDiagnosticCapabilities(ctx, a.ID, &core.DiagnosticCapabilities{
+		Addresses: []string{address}, Tools: map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	input := core.DiagnosticRequest{
+		RequestID: "stop-after-restart", TargetMode: "ip",
+		Node1: core.DiagnosticEndpoint{AgentID: a.ID, Address: address},
+		Node2: core.DiagnosticEndpoint{Address: "192.0.2.2"},
+		Parameters: core.DiagnosticParameters{
+			Tool: "ping", Protocol: "icmp", Count: 3, IntervalMS: 200, TimeoutMS: 1000,
+			Size: 56, MaxHops: 16, Port: 5201, Duration: 2, Streams: 1, Provider: "disable-geoip",
+		},
+	}
+	d, err := db.CreateDiagnostic(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands, err := db.AgentDiagnosticCommands(ctx, a.ID)
+	if err != nil || len(commands) != 1 {
+		t.Fatalf("probe dispatch = %+v, %v", commands, err)
+	}
+	progress := core.DiagnosticResult{ID: commands[0].ID, State: "running", Sequence: 5}
+	if err = db.CompleteDiagnosticCommand(ctx, a.ID, progress); err != nil {
+		t.Fatal(err)
+	}
+	stop := core.DiagnosticResult{ID: progress.ID, State: "canceled", Cleaned: true}
+	if err = db.CompleteDiagnosticCommand(ctx, a.ID, stop); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := db.GetDiagnostic(ctx, d.ID); err != nil || current.State != "running" {
+		t.Fatalf("stale receipt ended a running measurement: %+v, %v", current, err)
+	}
+	if err = db.StopDiagnostic(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.CompleteDiagnosticCommand(ctx, a.ID, stop); err != nil {
+		t.Fatal(err)
+	}
+	if current, err := db.GetDiagnostic(ctx, d.ID); err != nil || current.State != "canceled" {
+		t.Fatalf("Agent cleanup receipt did not release stopped measurement: %+v, %v", current, err)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,15 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/netpolicy"
 )
+
+const topologyProbeRequestPrefix = "dpr"
+const legacyTopologyProbeRequestPattern = "^" + topologyProbeRequestPrefix + "_[0-9a-f]{16}$"
+
+// Older topology sessions used a generated request ID, even after the
+// originating monitoring group or its samples were deleted.
+var legacyTopologyProbeRequestID = regexp.MustCompile(legacyTopologyProbeRequestPattern)
+
+const diagnosticIsTopologyProbe = `COALESCE((ds.document->>'topology_probe')::boolean, ds.request_id ~ '` + legacyTopologyProbeRequestPattern + `')`
 
 func (s *Store) UpdateDiagnosticCapabilities(ctx context.Context, id string, c *core.DiagnosticCapabilities) error {
 	if c == nil {
@@ -392,7 +402,8 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	}
 	now = now.UTC()
 	deadline = deadline.UTC()
-	session := core.DiagnosticSession{ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline, BindAddresses: bindAddresses}
+	topologyProbe := dashboardPairID != ""
+	session := core.DiagnosticSession{TopologyProbe: &topologyProbe, ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline, BindAddresses: bindAddresses}
 	if in.Parameters.Tool == "iperf3" && in.Parameters.Protocol == "tcp" && in.Parameters.Bandwidth == 0 {
 		for _, ep := range endpoints {
 			if ep.InstanceID != "" {
@@ -445,6 +456,10 @@ func (s *Store) GetDiagnostic(ctx context.Context, id string) (core.DiagnosticSe
 	if err = json.Unmarshal(b, &d); err != nil {
 		return d, err
 	}
+	if d.TopologyProbe == nil {
+		topologyProbe := legacyTopologyProbeRequestID.MatchString(d.Request.RequestID)
+		d.TopologyProbe = &topologyProbe
+	}
 	if time.Now().After(d.Deadline) && slices.Contains([]string{"preparing", "running", "stopping"}, d.State) {
 		d.State = "cleanup_pending"
 
@@ -472,10 +487,16 @@ func (s *Store) ExpireDiagnosticSessions(ctx context.Context) error {
 }
 
 func (s *Store) ListDiagnostics(ctx context.Context) ([]core.DiagnosticSession, error) {
-	return s.ListDiagnosticsForTool(ctx, "")
+	return s.ListDiagnosticsForTool(ctx, "", false)
 }
-func (s *Store) ListDiagnosticsForTool(ctx context.Context, tool string) ([]core.DiagnosticSession, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id FROM network_diagnostic_sessions WHERE owner_id=$1 AND ($2='' OR document->'request'->'parameters'->>'tool'=$2) AND (created_at>now()-interval '7 days' OR state IN ('preparing','running','stopping','cleanup_pending')) ORDER BY created_at DESC LIMIT 30`, scopeForConfig(ctx).OwnerID, tool)
+func (s *Store) ListDiagnosticsForTool(ctx context.Context, tool string, excludeTopologyProbes bool) ([]core.DiagnosticSession, error) {
+	where := `owner_id=$1 AND ($2='' OR document->'request'->'parameters'->>'tool'=$2)
+		AND (created_at>now()-interval '7 days' OR state IN ('preparing','running','stopping','cleanup_pending'))`
+	if excludeTopologyProbes {
+		where += " AND NOT " + diagnosticIsTopologyProbe
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id FROM network_diagnostic_sessions ds WHERE `+where+`
+		ORDER BY created_at DESC LIMIT 30`, scopeForConfig(ctx).OwnerID, tool)
 	if err != nil {
 		return nil, err
 	}
@@ -823,7 +844,13 @@ func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r
 	old, exists := d.Results[r.ID]
 	if exists {
 		if old.Sequence > r.Sequence {
-			return nil
+			// An Agent with a lost journal can acknowledge a stop without
+			// the previous sequence. Only ping has no persistent resources
+			// to verify when the old command is unknown to the Agent.
+			stoppingPing := d.Request.Parameters.Tool == "ping" && (d.State == "stopping" || d.State == "cleanup_pending")
+			if !stoppingPing || r.Sequence != 0 || r.State != "canceled" || !r.Cleaned {
+				return nil
+			}
 		}
 		if old.Terminal() && old.Cleaned {
 			return nil

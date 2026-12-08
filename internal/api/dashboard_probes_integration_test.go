@@ -254,6 +254,21 @@ func TestDashboardProbePairsCRUDPermissionsAndScheduling(t *testing.T) {
 		t.Fatalf("missing completed probe sample: %+v", listAfter.Pairs)
 	}
 	sample := listAfter.Pairs[0].Latest
+	var probeSession core.DiagnosticSession
+	alice.call("GET", "/network-diagnostics/"+sample.SessionID, nil, 200, &probeSession)
+	if probeSession.TopologyProbe == nil || !*probeSession.TopologyProbe {
+		t.Fatal("scheduled diagnostic did not retain its topology source")
+	}
+	var foregroundDiagnostics []core.DiagnosticSession
+	alice.call("GET", "/network-diagnostics?tool=ping&exclude_topology_probes=true", nil, 200, &foregroundDiagnostics)
+	if len(foregroundDiagnostics) != 0 {
+		t.Fatal("scheduled probe appeared in Tools history")
+	}
+	var foregroundTasks []core.Task
+	alice.call("GET", "/tasks?action=network-diagnostic&exclude_topology_probes=true", nil, 200, &foregroundTasks)
+	if len(foregroundTasks) != 0 {
+		t.Fatal("scheduled probe appeared in foreground tasks")
+	}
 	if sample.Forward == nil || sample.Reverse == nil || sample.Forward.AvgMS == nil || *sample.Forward.AvgMS != 14.2 || *sample.Reverse.AvgMS != 17.3 {
 		t.Fatalf("unexpected bidirectional sample metrics: %+v", sample)
 	}
