@@ -80,9 +80,10 @@ export function networkToolsPage(ctx) {
     snapshot,
     pending,
     grantEpoch = 0;
+  const recordStateClass = "a-actions a-tools-record-state";
   const feedback = notice(""),
     results = node("div", { className: "a-tools-results-body" }),
-    recordState = actions(), recordActions = actions(),
+    recordState = node("div", {className:recordStateClass}), recordActions = actions(),
     capability = node("div", {className:"a-tools-readiness", role:"status"});
   const requestedID = new URLSearchParams(
     location.hash.split("?")[1] || "",
@@ -105,6 +106,24 @@ export function networkToolsPage(ctx) {
     options: [], searchLabel: "搜索测量记录", "data-resource-kind": "measurement",
   }),
     recordSelect = recordPicker.querySelector("select");
+  const recordCurrent = recordPicker.querySelector(".a-resource-current");
+  function updateRecordDivider() {
+    const record = recordCurrent.querySelector(".a-tools-record");
+    if (!record) return;
+    const [route, meta] = record.children;
+    const routeBox = route.getBoundingClientRect(), metaBox = meta.getBoundingClientRect();
+    record.classList.toggle("is-inline", routeBox.height > 0 &&
+      routeBox.top < metaBox.bottom && metaBox.top < routeBox.bottom);
+  }
+  // Content and available width can both change without replacing the picker.
+  const recordResize = new ResizeObserver(updateRecordDivider);
+  const recordContent = new MutationObserver(updateRecordDivider);
+  recordResize.observe(recordCurrent);
+  recordContent.observe(recordCurrent, {childList:true,subtree:true});
+  ctx.signal.addEventListener("abort", () => {
+    recordResize.disconnect();
+    recordContent.disconnect();
+  }, {once:true});
   recordSelect.addEventListener("change", () => {
     saveRecordField("record", value("tool"), recordSelect.selectedIndex === 0 ? "" : recordSelect.value);
     snapshot = undefined;
@@ -649,7 +668,7 @@ export function networkToolsPage(ctx) {
     const stateLabel = labels[d.state] || d.state;
     const serverLabel = server?.cleaned ? "服务端已回收" : server?.state === "ready" ? "服务端就绪" :
       terminal(d.state) || d.state === "cleanup_pending" ? "等待确认资源回收" : "服务端准备中";
-    patch(recordState, actions(
+    patch(recordState, node("div", {className:recordStateClass},
       badge(stateLabel, stateTone(d.state)),
       req.bidirectional && badge("双向"), params.reverse && badge("反向测速"),
       server && serverLabel !== stateLabel && badge(serverLabel,server.cleaned ? "ok" : "warn"),

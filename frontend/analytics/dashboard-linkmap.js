@@ -1,6 +1,5 @@
-import { probeHistorySeries } from "../modules/dashboard-model.js";
 import { geoRegionDetails } from "../modules/region-model.js";
-import { createSVGEl } from "./dashboard-panel.js";
+import { createSVGEl, monotonePath } from "./dashboard-panel.js";
 import { clipLabel, formatDirBadgeMetric, resolveNodeGeoPoint, visualUnits } from "./dashboard-topo-shared.js";
 import { PACIFIC_LAND_PATH, PACIFIC_MAP_BOUNDS, projectPacificGeo } from "./pacific-map-data.js";
 
@@ -82,20 +81,51 @@ function shortNodeName(name) {
   return s;
 }
 
-// Only mark real latency/loss degradation, not merely offline historical nodes.
-function markToneForDir(dir) {
-  if (!dir || !dir.available) return "";
-  if (dir.state === "failed" || dir.error || !dir.reached || (dir.lossPercent ?? 0) >= 100) return "bad";
-  if ((dir.lossPercent ?? 0) > 0 || (isNumber(dir.avgMS) && dir.avgMS >= 220)) return "warn";
-  return "";
+const LINE_SEVERITY = { broken: 4, degraded: 3, warn: 2, running: 1.5, ok: 1, unavailable: 0, idle: 0 };
+
+function dirState(dir) {
+  if (!dir?.available) return "idle";
+  const loss = dir.lossPercent ?? 0;
+  if (dir.state === "failed" || dir.error || !dir.reached || loss >= 100) return "broken";
+  if (loss >= 20) return "degraded";
+  if (loss > 0 || dir.jitterHigh || dir.latencyHigh || (isNumber(dir.avgMS) && dir.avgMS >= 220)) return "warn";
+  return "ok";
 }
 
-function resolveConduitTone({ combinedMark, isL1, pinnedSlot, isIdle = false }) {
-  if (combinedMark === "bad") return "is-tone-bad";
-  if (combinedMark === "warn") return "is-tone-warn";
-  if (isIdle) return "is-tone-idle";
-  if (isL1 && pinnedSlot != null) return compareColorClass(pinnedSlot);
-  return isL1 ? "is-tone-accent" : "is-tone-quiet";
+function resolveHopLineState({ group, hop, showFwd, showRev, isL1, pinnedSlot }) {
+  const dirs = [showFwd && hop.forward, showRev && hop.reverse];
+  const states = dirs.map(dirState);
+  const reachable = states.map(state => state !== "broken" && state !== "idle");
+  let kind = "idle";
+  if (hop.ready === false) kind = "unavailable";
+  else if (group?.running || dirs.some(dir => dir?.state === "running" || dir?.state === "preparing")) kind = "running";
+  else if (states.includes("broken")) kind = reachable.some(Boolean) ? "degraded" : "broken";
+  else if (states.includes("degraded")) kind = "degraded";
+  else if (states.includes("warn")) kind = "warn";
+  else if (reachable.some(Boolean)) kind = "ok";
+  const paused = group?.autoEnabled === false && kind !== "running" && kind !== "unavailable" && kind !== "idle";
+  const tone = kind === "ok"
+    ? (isL1 ? (pinnedSlot != null ? compareColorClass(pinnedSlot) : "is-tone-accent") : "is-tone-quiet")
+    : `is-tone-${kind === "broken" ? "bad" : kind}`;
+  const mark = paused && kind !== "broken" ? (isL1 ? "paused" : "") : ["broken", "degraded", "warn"].includes(kind) ? kind : "";
+  return { kind, tone, paused, mark, sev: paused ? 0.5 : LINE_SEVERITY[kind],
+    animated: !paused && kind !== "unavailable" && kind !== "idle",
+    forward: showFwd && (kind === "running" || reachable[0]),
+    reverse: showRev && (kind === "running" || reachable[1]) };
+}
+
+// Keep the existing lane placement order separate from state/paint priority.
+// Otherwise changing sample state would also shift the established arc paths.
+function corridorGeometryRank(hop, metricDir) {
+  const previouslyMarked = dir => {
+    if (!dir?.available) return 0;
+    if (dir.state === "failed" || dir.error || !dir.reached || (dir.lossPercent ?? 0) >= 100) return 3;
+    return (dir.lossPercent ?? 0) > 0 || (isNumber(dir.avgMS) && dir.avgMS >= 220) ? 2 : 0;
+  };
+  const rank = Math.max(metricDir !== "reverse" ? previouslyMarked(hop.forward) : 0,
+    hop.bidirectional && metricDir !== "forward" ? previouslyMarked(hop.reverse) : 0);
+  const sampled = dir => dir?.available && dir.reached && isNumber(dir.avgMS) && (dir.lossPercent ?? 0) < 100;
+  return rank || Number(Boolean(sampled(hop.forward) || (hop.bidirectional && sampled(hop.reverse))));
 }
 
 function titleElement(text) {
@@ -111,7 +141,7 @@ export function linkMapSize(width, { minHeight = 220, maxHeight = 320, ratio = 0
 
 function resolveNodeGeo(item) {
   if (!item || item.kind === "ext") return { vector: null, flag: null };
-  const geo = resolveNodeGeoPoint({ name: item.name, id: item.agentID, regionCode: item.region }, 0);
+  const geo = resolveNodeGeoPoint({ name: item.name, id: item.agentID, regionCode: item.region || item.region_code || item.regionCode, timeZone: item.timeZone }, 0);
   const rawRegion = String(item.region || item.regionCode || item.region_code || "").trim().toUpperCase();
   const flagCodeSrc = (rawRegion === "CN" && (geo?.country === "HK" || geo?.country === "MO"))
     ? geo.country
@@ -178,11 +208,15 @@ function project(view, point, lift = 1) {
   return { x: view.cx + reach * dot3(point, view.right), y: view.cy - reach * dot3(point, view.up), z: lift * dot3(point, view.front) };
 }
 
+export function projectGeo(camera, size, lat, lon) {
+  return landing(makeView(camera, size), geoVector(lat, lon));
+}
+
 function fits(view, vectors, minZ = 0.14) {
-  const side = clamp(view.width * 0.12, 36, 112);
+  const side = clamp(view.width * 0.08, 26, 76);
   return vectors.every((vector) => {
     const p = project(view, vector);
-    return p.z > minZ && p.x >= side && p.x <= view.width - side && p.y >= HORIZON + 28 && p.y <= view.height - 24;
+    return p.z > minZ && p.x >= side && p.x <= view.width - side && p.y >= HORIZON + 20 && p.y <= view.height - 18;
   });
 }
 
@@ -240,8 +274,9 @@ export function fleetLinkCamera(groups, width, sizeOpts = undefined) {
     }
   }
   const vectors = [...byID.values()];
-  const { floor } = cameraBounds(size);
-  if (!vectors.length) return { look: DEFAULT_LOOK, radius: floor };
+  const fullRadius = Math.min((size.height - HORIZON - LIMB_FRAME_GAP) / 2, size.width / 2 - 14);
+  const floor = Math.min(cameraBounds(size).floor, fullRadius);
+  if (!vectors.length) return { look: DEFAULT_LOOK, radius: fullRadius };
   let look = vectors.length <= 8
     ? sphericalCenter(vectors)
     : (unit3(vectors.reduce((sum, vec) => mix3(sum, 1, vec, 1), [0, 0, 0])) || DEFAULT_LOOK);
@@ -252,13 +287,13 @@ export function fleetLinkCamera(groups, width, sizeOpts = undefined) {
     look = [look[0] * scale, look[1] * scale, clampedZ];
   }
   // Start with the whole sphere in frame, then fit the visible endpoints.
-  let radius = Math.min((size.height - HORIZON - LIMB_FRAME_GAP) / 2, size.width / 2 - GLOW);
+  let radius = fullRadius;
   const fitsFleet = (view) => {
-    const side = clamp(view.width * 0.08, 28, 72);
+    const side = clamp(view.width * 0.06, 20, 52);
     let inside = 0;
     for (const vec of vectors) {
       const p = project(view, vec);
-      if (p.z > 0.08 && p.x >= side && p.x <= view.width - side && p.y >= HORIZON + 24 && p.y <= view.height - 26) inside++;
+      if (p.z > 0.08 && p.x >= side && p.x <= view.width - side && p.y >= HORIZON + 18 && p.y <= view.height - 20) inside++;
     }
     return inside >= Math.ceil(vectors.length * (vectors.length <= 6 ? 1 : 0.85));
   };
@@ -266,9 +301,9 @@ export function fleetLinkCamera(groups, width, sizeOpts = undefined) {
   return { look, radius: Math.max(radius, floor) };
 }
 
-export function rotateLinkCamera(camera, dx, dy, width) {
+export function rotateLinkCamera(camera, dx, dy) {
   if (!camera) return { look: DEFAULT_LOOK, radius: 180 };
-  const sensitivity = 1.65 / Math.max(160, camera.radius, (Number(width) || 600) * 0.45);
+  const sensitivity = 1.2 / Math.max(120, camera.radius);
   const dLon = -dx * sensitivity;
   const dLat = dy * sensitivity * 0.88;
   const cos = Math.cos(dLon), sin = Math.sin(dLon);
@@ -505,10 +540,7 @@ function backdrop(view, idPrefix = "") {
 
 function landing(view, vector) {
   const p = project(view, vector);
-  if (p.z >= 0.05) return { x: p.x, y: p.y, on: true };
-  const dx = p.x - view.cx, dy = p.y - view.cy;
-  const reach = view.radius * 0.985 / Math.max(1, Math.hypot(dx, dy));
-  return { x: view.cx + dx * reach, y: view.cy + dy * reach, on: false };
+  return { ...p, on: p.z >= 0.01 };
 }
 
 function beside(anchor, item, view, way) {
@@ -517,31 +549,6 @@ function beside(anchor, item, view, way) {
   const next = anchor.x + way * step;
   const side = next > view.width - 64 || next < 64 ? -way : way;
   return { x: anchor.x + side * step, y: anchor.y, on: false };
-}
-
-// Preserves every city's true geographic coordinate on the 3D globe; applies only
-// a minimal radial micro-offset when distinct agents share the exact same city (< 11px).
-function nudgeCoLocated(spots, view, { clampToFrame = true } = {}) {
-  const placed = spots.map(spot => ({
-    x: clampToFrame ? clamp(spot.x, 22, view.width - 22) : spot.x,
-    y: clampToFrame ? clamp(spot.y, 20, view.height - 20) : spot.y,
-    on: spot.on,
-  }));
-  placed.forEach((spot, index) => {
-    let ring = 0;
-    while (ring < 10) {
-      const clash = placed.slice(0, index).some(other => other.on === spot.on && Math.hypot(other.x - spot.x, other.y - spot.y) < 11);
-      if (!clash) break;
-      const angle = (ring * Math.PI) / 4 + Math.PI / 6;
-      const step = ring < 4 ? 10.5 : 15;
-      const nx = spot.x + Math.cos(angle) * step;
-      const ny = spot.y + Math.sin(angle) * step;
-      spot.x = clampToFrame ? clamp(nx, 22, view.width - 22) : nx;
-      spot.y = clampToFrame ? clamp(ny, 20, view.height - 20) : ny;
-      ring++;
-    }
-  });
-  return placed;
 }
 
 function place(view, vectors, nodes) {
@@ -553,7 +560,7 @@ function place(view, vectors, nodes) {
   for (let index = first + 1; index < spots.length; index++) {
     if (!spots[index]) spots[index] = beside(spots[index - 1], nodes[index], view, 1);
   }
-  return nudgeCoLocated(spots, view);
+  return spots;
 }
 
 function arcPoints(view, a, b, lift, sway = 0) {
@@ -669,7 +676,7 @@ function archShape(view, a, b, from, to, { altitudeScale = 1, strictLimb = false
   const mid = unit3(mix3(a, 1, b, 1));
   if (!mid) return null;
   const omega = Math.acos(clamp(dot3(a, b), -1, 1));
-  const rawFrom = project(view, a), rawTo = project(view, b), ground = project(view, mid);
+  const ground = project(view, mid);
   const dx = to.x - from.x, dy = to.y - from.y;
   const span = Math.hypot(dx, dy);
   if (!span) return null;
@@ -685,15 +692,13 @@ function archShape(view, a, b, from, to, { altitudeScale = 1, strictLimb = false
   const flip = dx < 0 || (dx === 0 && dy > 0) ? -1 : 1;
   const samples = (height, transition) => arcPoints(view, a, b, height, sway).map((p, i) => {
     const t = i / ARC_STEPS, u = 1 - t;
-    const x = p.x + u * (from.x - rawFrom.x) + t * (to.x - rawTo.x);
-    const y = p.y + u * (from.y - rawFrom.y) + t * (to.y - rawTo.y);
     if (i === 0) return { ...p, x: from.x, y: from.y };
     if (i === ARC_STEPS) return { ...p, x: to.x, y: to.y };
-    if (!bothVisible || transition === 1) return { ...p, x, y };
+    if (!bothVisible || transition === 1) return p;
     const bend = 4 * t * u * bow * flip / span;
     const planarX = from.x + t * dx + bend * dy;
     const planarY = from.y + t * dy - bend * dx;
-    return { ...p, x: planarX + (x - planarX) * transition, y: planarY + (y - planarY) * transition };
+    return { ...p, x: planarX + (p.x - planarX) * transition, y: planarY + (p.y - planarY) * transition };
   });
   let outer = samples(lift, blend);
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -762,23 +767,24 @@ function lensShape(from, to) {
   };
 }
 
-function railTone(dir) {
-  const tone = dir?.status?.tone || "";
-  if (tone === "bad" || tone === "warn") return tone;
-  return tone === "ok" ? "" : "idle";
-}
-
-function railMark(apex, tone, { compact = false } = {}) {
-  if (!apex || (tone !== "bad" && tone !== "warn")) return NO_VALUES;
-  const x = apex.x, y = apex.y;
-  const r = compact ? 5.0 : 6.0;
-  const d = compact ? 2.6 : 3.1;
-  const cross = `M${fixed(x - d)} ${fixed(y - d)}L${fixed(x + d)} ${fixed(y + d)}M${fixed(x - d)} ${fixed(y + d)}L${fixed(x + d)} ${fixed(y - d)}`;
-  const wedge = `M${fixed(x)} ${fixed(y - d - 0.8)}L${fixed(x + d + 0.8)} ${fixed(y + d)}L${fixed(x - d - 0.8)} ${fixed(y + d)}Z`;
-  return [
-    createSVGEl("circle", { cx: fixed(x), cy: fixed(y), r, class: "a-lm-bed" }),
-    createSVGEl("path", { d: tone === "bad" ? cross : wedge, class: `a-lm-mark ${tone}` }),
-  ];
+function railMark(apex, kind, { compact = false, paused = false } = {}) {
+  if (!apex || !kind) return NO_VALUES;
+  const { x, y } = apex;
+  const r = compact ? 5.4 : 6.8;
+  const d = compact ? 2.15 : 2.75;
+  const circle = (radius, className) => createSVGEl("circle", { cx: x, cy: y, r: radius, class: className });
+  const at = (dx, dy) => `${fixed(x + dx)} ${fixed(y + dy)}`;
+  const glyph = {
+    broken: `M${at(-d, -d)}L${at(d, d)}M${at(d, -d)}L${at(-d, d)}`,
+    degraded: `M${at(0, -d)}L${at(0, d - 1.6)}`,
+    warn: `M${at(0, -d)}L${at(d, d * .75)}L${at(-d, d * .75)}Z`,
+    paused: `M${at(-1.35, -d)}L${at(-1.35, d)}M${at(1.35, -d)}L${at(1.35, d)}`,
+  };
+  const mark = createSVGEl("g", { class: `a-lm-status-mark ${kind}${paused ? " is-paused" : ""}`, "aria-hidden": "true" });
+  mark.append(circle(r + 1.15, "a-lm-bed"), circle(r, `a-lm-mark-ring ${kind}`),
+    createSVGEl("path", { d: glyph[kind], class: `a-lm-mark ${kind}` }));
+  if (kind === "degraded") mark.append(createSVGEl("circle", { cx: x, cy: y + d, r: .8, class: "a-lm-mark-dot" }));
+  return [mark];
 }
 
 function hopPillElement(apex, text, view, colorClass, hasMark, { alwaysVisible = false, avoidBoxes = null, recordBox = false } = {}) {
@@ -827,112 +833,46 @@ function hopPillElement(apex, text, view, colorClass, hasMark, { alwaysVisible =
   return g;
 }
 
-function isDirReachable(dir) {
-  return Boolean(dir?.available && dir.reached && isNumber(dir.avgMS) && (dir.lossPercent ?? 0) < 100);
-}
-
-function motionPace(dir, group, hop) {
-  const probing = Boolean(group.running && hop.ready);
-  if (probing || dir.avgMS <= 60) return "is-quick";
+function motionPace(dir) {
+  if (dir?.avgMS == null || dir.avgMS <= 60) return "is-quick";
   if (dir.avgMS <= 160) return "is-steady";
   return "is-slow";
 }
 
-// Architectural hollow twin-wall conduit across every health & hierarchy state:
-// overpass clearance halo + outer conduit wall + hollow optical channel + caution spine.
-function renderConduitLayers({
-  shape,
-  lineColor = "is-tone-accent",
-  isL1 = true,
-  isBroken = false,
-  isAlertHop = false,
-  tierClass = "is-l1",
-  isChainHop = false,
-}) {
-  if (!shape?.path) return NO_VALUES;
-  const out = [];
-  const tier = isL1 ? "is-l1" : tierClass;
-  const shortCls = !isL1 && shape.span < 48 ? " is-short" : "";
-  const chainCls = isL1 && isChainHop ? " is-chain-hop" : "";
-  const baseRailCls = isL1
-    ? `a-lm-rail ${lineColor}${isBroken ? " is-broken" : ""}${chainCls}`.trim()
-    : `a-lm-fleet-rail ${tierClass} ${lineColor}${isBroken ? " is-broken" : ""}${isAlertHop ? " is-alert-hop" : ""}`.trim();
-
-  if (isL1 && shape.track) {
-    out.push(createSVGEl("path", { d: shape.track, class: `a-lm-track${chainCls}` }));
+function renderConduitLayers({ shape, state, tier = "is-l1", isChainHop = false }) {
+  const isL1 = tier === "is-l1";
+  const singleWall = ["broken", "idle", "unavailable"].includes(state.kind);
+  const classes = `${tier} ${state.tone}${state.kind === "broken" ? " is-broken" : ""}${isChainHop ? " is-chain-hop" : ""}${state.paused ? " is-paused" : ""}`;
+  const path = (d, className) => createSVGEl("path", { d, class: className });
+  const layers = [];
+  if (!singleWall) {
+    if (isL1 && shape.track) layers.push(path(shape.track, `a-lm-track ${classes}`));
+    layers.push(path(shape.path, `${isL1 ? "a-lm-halo" : "a-lm-conduit-halo"} ${classes}`));
   }
-  if (isL1) {
-    out.push(createSVGEl("path", { d: shape.path, class: `a-lm-halo${chainCls}` }));
-  } else {
-    out.push(createSVGEl("path", { d: shape.path, class: `a-lm-conduit-halo ${tier}${shortCls}`.trim() }));
-  }
-  out.push(
-    createSVGEl("path", { d: shape.path, class: `${baseRailCls} is-conduit-outer${shortCls}` }),
-    createSVGEl("path", { d: shape.path, class: `a-lm-line-cut ${tier} ${lineColor}${isBroken ? " is-broken" : ""}${shortCls}${chainCls}`.trim() }),
-  );
-  if (isL1 && lineColor === "is-tone-warn" && !isBroken) {
-    out.push(createSVGEl("path", { d: shape.path, class: "a-lm-conduit-warn-dash" }));
-  }
-  return out;
+  layers.push(path(shape.path, `${isL1 ? "a-lm-rail" : "a-lm-fleet-rail"} is-conduit-outer ${classes}`));
+  if (!singleWall) layers.push(path(shape.path, `a-lm-line-cut ${classes}`));
+  return layers;
 }
 
-// Dual-layer optical laser sweep traveling inside the twin-wall conduit channel:
-// soft gaussian aura + focused optical beam + bidirectional return echo + crimson fault pulse.
-function renderLaserSweepLayers({
-  shape,
-  group,
-  hop,
-  showFwd = true,
-  showRev = false,
-  forwardTone = "",
-  reverseTone = "",
-  lineColor = "is-tone-accent",
-  isL1 = true,
-  isBroken = false,
-  staggerSlot = 0,
-  arcGlowId = "",
-}) {
-  if (!shape?.path || lineColor === "is-tone-idle") return NO_VALUES;
+function renderLaserSweepLayers({ shape, hop, state, isL1 = true, staggerSlot = 0, arcGlowId = "" }) {
+  if (!state.animated) return NO_VALUES;
   const out = [];
   const glowAttr = arcGlowId ? { filter: `url(#${arcGlowId})` } : {};
-  const modeClass = isL1 ? "is-l1" : "is-ambient";
-  const slot = ((staggerSlot % STAGGER_SLOTS) + STAGGER_SLOTS) % STAGGER_SLOTS;
-  const staggerClass = slot > 0 ? `is-stagger-${slot}` : "";
-
-  let emitted = false;
-  const emitSweep = (wakeD, rec, tone, slotOffset, isRev = false) => {
-    if (!wakeD || !isDirReachable(rec)) return;
-    emitted = true;
-    const pace = motionPace(rec, group, hop);
-    const s = (((staggerSlot + slotOffset) % STAGGER_SLOTS) + STAGGER_SLOTS) % STAGGER_SLOTS;
-    const stg = s > 0 ? `is-stagger-${s}` : "";
-    const revCls = isRev ? "is-rev" : "";
-    const strokeTone = lineColor || tone;
+  const mode = isL1 ? "is-l1" : "is-ambient";
+  if (state.kind === "broken") {
+    return [createSVGEl("path", { d: shape.path, class: `a-lm-wave-fault ${mode}`, ...glowAttr })];
+  }
+  const emit = (wake, dir, reverse) => {
+    if (!wake) return;
+    const slot = (staggerSlot + (reverse ? 3 : 0)) % STAGGER_SLOTS;
+    const classes = `${motionPace(dir)} ${mode} is-stagger-${slot} ${state.tone}${reverse ? " is-rev" : ""}`;
     out.push(
-      createSVGEl("path", {
-        d: wakeD,
-        pathLength: 100,
-        class: `a-lm-wave-glow ${pace} ${modeClass} ${stg} ${strokeTone} ${revCls}`.replace(/\s+/g, " ").trim(),
-        ...glowAttr,
-      }),
-      createSVGEl("path", {
-        d: wakeD,
-        pathLength: 100,
-        class: `a-lm-wave-band ${pace} ${modeClass} ${stg} ${strokeTone} ${revCls}`.replace(/\s+/g, " ").trim(),
-      }),
+      createSVGEl("path", { d: wake, pathLength: 100, class: `a-lm-wave-glow ${classes}`, ...glowAttr }),
+      createSVGEl("path", { d: wake, pathLength: 100, class: `a-lm-wave-band ${classes}` }),
     );
   };
-
-  if (showFwd) emitSweep(shape.forwardWake, hop.forward, forwardTone, 0, false);
-  if (showRev && isL1) emitSweep(shape.reverseWake, hop.reverse, reverseTone, 3, true);
-  if (!emitted && (isBroken || lineColor === "is-tone-bad")) {
-    out.push(createSVGEl("path", {
-      d: shape.path,
-      pathLength: 100,
-      class: `a-lm-wave-fault ${modeClass} ${staggerClass}`.replace(/\s+/g, " ").trim(),
-      ...glowAttr,
-    }));
-  }
+  if (state.forward) emit(shape.forwardWake, hop.forward, false);
+  if (state.reverse && (isL1 || !state.forward)) emit(shape.reverseWake, hop.reverse, true);
   return out;
 }
 
@@ -948,7 +888,7 @@ function focusState(focusKey) {
 
 // Continuous multi-hop fiber-optic relay comet gliding unbroken across consecutive reachable hops.
 function renderChainRelayWaves(scene, hopRecords) {
-  const { group, metricDir = "both", arcGlowId = "" } = scene;
+  const { metricDir = "both", arcGlowId = "" } = scene;
   const glowAttr = arcGlowId ? { filter: `url(#${arcGlowId})` } : {};
   const layer = createSVGEl("g", { class: "a-lm-chain-waves", "aria-hidden": "true", "data-refresh-key": "lm-chain-waves" });
 
@@ -957,14 +897,13 @@ function renderChainRelayWaves(scene, hopRecords) {
     let cur = [];
     for (const rec of hopRecords) {
       const dir = isRev ? rec.hop.reverse : rec.hop.forward;
-      const enabled = isRev ? rec.showRev : rec.showFwd;
-      const ok = enabled && isDirReachable(dir) && rec.shape?.visible?.length >= 2;
-      if (ok) {
-        cur.push({ rec, dir });
-      } else if (cur.length) {
+      const { state, shape } = rec;
+      const active = state?.animated && (isRev ? state.reverse : state.forward) && shape?.visible.length >= 2;
+      if (cur.length && (!active || cur[0].rec.state.tone !== state.tone)) {
         runs.push(cur);
         cur = [];
       }
+      if (active) cur.push({ rec, dir });
     }
     if (cur.length) runs.push(cur);
 
@@ -972,10 +911,8 @@ function renderChainRelayWaves(scene, hopRecords) {
       const d = joinPointPaths(run.map(item => item.rec.shape.visible), !isRev);
       if (!d) continue;
       const avgMS = run.reduce((sum, item) => sum + (item.dir.avgMS || 0), 0) / run.length;
-      const probing = run.some(item => group.running && item.rec.hop.ready);
-      const pace = (probing || avgMS <= 55) ? "is-quick" : avgMS <= 145 ? "is-steady" : "is-slow";
-      const hasWarn = run.some(item => markToneForDir(item.dir) === "warn");
-      const toneCls = hasWarn ? "is-tone-warn" : "is-tone-accent";
+      const pace = avgMS <= 55 ? "is-quick" : avgMS <= 145 ? "is-steady" : "is-slow";
+      const toneCls = run[0].rec.state.tone;
       const revCls = isRev ? " is-rev" : "";
 
       if (!isRev) {
@@ -1027,7 +964,11 @@ function hopElement(scene, hop, index) {
   const from = spots[index], to = spots[index + 1];
   const showFwd = metricDir !== "reverse";
   const showRev = hop.bidirectional && metricDir !== "forward";
-  const shape = (from.on && to.on ? archShape(view, vectors[index], vectors[index + 1], from, to, { altitudeScale: isMultiHop ? 0.62 : 1 }) : null) || lensShape(from, to);
+  const a = vectors[index], b = vectors[index + 1];
+  const shape = a && b ? archShape(view, a, b, from, to, { altitudeScale: isMultiHop ? 0.62 : 1, strictLimb: !(from.on && to.on) })
+    : !a && !b || from.on || to.on ? lensShape(from, to) : null;
+  if (!shape) return { hop };
+  const state = resolveHopLineState({ group, hop, showFwd, showRev, isL1: true });
   const flags = { running: group.running, ready: hop.ready };
   const key = `hop:${index}`;
   const outbound = formatDirBadgeMetric(hop.forward, flags);
@@ -1041,7 +982,7 @@ function hopElement(scene, hop, index) {
       : outbound;
 
   const element = createSVGEl("g", {
-    class: `${focus.dimHop(index) ? "a-lm-hop is-dim" : "a-lm-hop"}${isMultiHop ? " is-chain-hop" : ""}`,
+    class: `${focus.dimHop(index) ? "a-lm-hop is-dim" : "a-lm-hop"}${isMultiHop ? " is-chain-hop" : ""} ${state.tone}${state.paused ? " is-paused" : ""}`,
     tabindex: 0,
     role: "button",
     "aria-pressed": String(focus.key === key),
@@ -1049,46 +990,18 @@ function hopElement(scene, hop, index) {
     "data-lm-key": key,
     "data-refresh-key": `lm-hop-${index}`,
   });
-  const forwardTone = railTone(hop.forward), reverseTone = railTone(hop.reverse);
-  const fwdMark = showFwd ? markToneForDir(hop.forward) : "";
-  const revMark = showRev ? markToneForDir(hop.reverse) : "";
-  const combinedMark = (fwdMark === "bad" || revMark === "bad") ? "bad" : (fwdMark || revMark);
-  const isIdle = !combinedMark && (!showFwd || !isDirReachable(hop.forward)) && (!showRev || !isDirReachable(hop.reverse));
-  const lineColor = resolveConduitTone({ combinedMark, isL1: true, pinnedSlot: null, isIdle });
-
   element.append(titleElement(label), createSVGEl("rect", { ...shape.box, rx: 6, class: "a-lm-focus" }));
-  element.append(...renderConduitLayers({
-    shape,
-    lineColor,
-    isL1: true,
-    isBroken: combinedMark === "bad",
-    isAlertHop: Boolean(combinedMark),
-    tierClass: "is-l1",
-    isChainHop: isMultiHop,
-  }));
-  if (!useChainWave || combinedMark === "bad") {
-    element.append(...renderLaserSweepLayers({
-      shape,
-      group,
-      hop,
-      showFwd: !useChainWave && showFwd,
-      showRev: !useChainWave && showRev,
-      forwardTone,
-      reverseTone,
-      lineColor,
-      isL1: true,
-      isBroken: combinedMark === "bad",
-      staggerSlot: isMultiHop ? ((STAGGER_SLOTS - (index % STAGGER_SLOTS)) % STAGGER_SLOTS) : index,
-      arcGlowId,
-    }));
+  element.append(...renderConduitLayers({ shape, state, isChainHop: isMultiHop }));
+  if (!useChainWave || state.kind === "broken") {
+    element.append(...renderLaserSweepLayers({ shape, hop, state, staggerSlot: index, arcGlowId }));
   }
-  if (combinedMark) element.append(...railMark(shape.apex, combinedMark, { compact: shape.span < 44 }));
-  const pill = hopPillElement(shape.apex, pillText, view, lineColor, Boolean(combinedMark), {
+  element.append(...railMark(shape.apex, state.mark, { compact: shape.span < 44, paused: state.paused }));
+  const pill = hopPillElement(shape.apex, pillText, view, state.tone, Boolean(state.mark), {
     avoidBoxes: scene.pillAvoidBoxes,
   });
   if (pill) element.append(pill);
   element.append(createSVGEl("path", { d: shape.hit, class: "a-lm-hit is-line" }));
-  return { element, hop, shape, showFwd, showRev };
+  return { element, hop, shape, state };
 }
 
 function pipElement(item, x, y, size = PIP) {
@@ -1196,7 +1109,7 @@ function computeClusterOutwardVec(index, spots, radius = 56) {
     const d = Math.hypot(dx, dy);
     if (d < nearestDist) nearestDist = d;
     if (d < radius) {
-      const weight = 1 / Math.max(8, d);
+      const weight = d < 24 ? 2 / Math.max(3, d) : 1 / d;
       sumX += (d > 1e-3 ? dx / d : Math.cos(index * 2.1)) * weight;
       sumY += (d > 1e-3 ? dy / d : Math.sin(index * 2.1)) * weight;
       count++;
@@ -1302,7 +1215,7 @@ function solveLabelPlacement({
     let score = idx * 3;
     if (Math.abs(x - raw.x) > 4 || Math.abs(cy - raw.cy) > 4) score += 280;
     for (let o = 0; o < occupied.length; o++) {
-      if (o === skipObstacleIndex) continue;
+      if (o === skipObstacleIndex || !occupied[o]) continue;
       const weight = o < pipCount ? 72 : 30;
       score += overlapArea(box, occupied[o]) * weight;
     }
@@ -1349,9 +1262,17 @@ function preferredSide(index, spots) {
   return pull > 0 ? -1 : 1;
 }
 
+function appendNodeHits(element, spot, placement, labelWidth, labelHeight, nearest, maxRadius) {
+  const radius = clamp(nearest / 2, 3, maxRadius);
+  element.append(createSVGEl("circle", { cx: spot.x, cy: spot.y, r: radius, class: "a-lm-hit" }));
+  if (placement) element.append(createSVGEl("rect", {
+    x: placement.x, y: placement.cy - labelHeight / 2, width: labelWidth, height: labelHeight, class: "a-lm-hit",
+  }));
+}
+
 function nodeElement(scene, item, index, occupied) {
   const { view, spots, flags, focus } = scene;
-  const x = fixed(spots[index].x), y = fixed(spots[index].y);
+  const { x, y } = spots[index];
   const key = `node:${index}`;
   const pressed = focus.key === key;
   const flag = flags[index];
@@ -1410,8 +1331,7 @@ function nodeElement(scene, item, index, occupied) {
     textClass: "a-lm-name",
     isExt: item.kind === "ext",
   });
-  const hitHalf = isTight ? 10 : 18;
-  element.append(createSVGEl("rect", { x: fixed(x - hitHalf), y: fixed(y - hitHalf), width: hitHalf * 2, height: hitHalf * 2, class: "a-lm-hit" }));
+  appendNodeHits(element, spots[index], placement, totalW, tagH, prox.nearestDist, 18);
   return element;
 }
 
@@ -1452,14 +1372,18 @@ export function renderLinkMap(group, {
     "aria-label": `${group.groupName} 链路图`,
     "data-refresh-key": "lm-svg",
   });
-  const occupied = spots.map(s => ({ x1: s.x - 10, y1: s.y - 10, x2: s.x + 10, y2: s.y + 10 }));
+  const visibleSpots = spots.map((spot, i) => spot.on || !vectors[i] ? spot : null);
+  const nodeScene = { ...scene, spots: visibleSpots };
+  const occupied = visibleSpots.map(s => s && ({ x1: s.x - 10, y1: s.y - 10, x2: s.x + 10, y2: s.y + 10 }));
   const nodes = createSVGEl("g", { "data-refresh-key": "lm-nodes" });
-  nodes.append(...group.nodes.map((item, index) => nodeElement(scene, item, index, occupied)));
-  scene.pillAvoidBoxes = occupied;
+  group.nodes.forEach((item, index) => {
+    if (visibleSpots[index]) nodes.append(nodeElement(nodeScene, item, index, occupied));
+  });
+  scene.pillAvoidBoxes = occupied.filter(Boolean);
 
   const hops = createSVGEl("g", { "data-refresh-key": "lm-hops" });
   const hopRecords = group.hops.map((hop, index) => hopElement(scene, hop, index));
-  hops.append(...hopRecords.map(rec => rec.element));
+  for (const { element } of hopRecords) if (element) hops.append(element);
   if (useChainWave) hops.append(renderChainRelayWaves(scene, hopRecords));
 
   svg.append(bd.defs, bd.globe, hops, nodes);
@@ -1533,8 +1457,6 @@ export function renderFleetLinkMap(groups, {
   const hasHighlight = Boolean(highlightName || pinnedNodeID);
 
   const nodeMap = new Map();
-  const rawSpots = [];
-  const recKeys = [];
   for (const group of groups || NO_VALUES) {
     for (const item of group.nodes || NO_VALUES) {
       if (item.kind === "ext" || !item.agentID) continue;
@@ -1556,8 +1478,6 @@ export function renderFleetLinkMap(groups, {
           degree: 0,
         };
         nodeMap.set(item.agentID, rec);
-        recKeys.push(rec);
-        rawSpots.push(spot);
       }
       rec.groupNames.add(group.groupName);
       rec.degree++;
@@ -1565,12 +1485,9 @@ export function renderFleetLinkMap(groups, {
       if (item.issue && !rec.issue) rec.issue = item.issue;
     }
   }
-  const nudged = nudgeCoLocated(rawSpots, size, { clampToFrame: false });
-  recKeys.forEach((rec, i) => { rec.spot = nudged[i]; });
-
   const shapeForHop = ({ fromRec, toRec, isL1, crossesLimb, laneScale, sway = 0 }) => archShape(view, fromRec.vec, toRec.vec, fromRec.spot, toRec.spot, {
     altitudeScale: isL1 ? 1.04 : laneScale,
-    strictLimb: !isL1 && crossesLimb,
+    strictLimb: crossesLimb,
     sway,
   });
 
@@ -1623,11 +1540,7 @@ export function renderFleetLinkMap(groups, {
       if (!fromRec || !toRec || (!fromRec.spot.on && !toRec.spot.on)) return;
       const aID = String(fromRec.agentID || ""), bID = String(toRec.agentID || "");
       const pairKey = aID < bID ? `${aID}::${bID}` : `${bID}::${aID}`;
-      const fwdMark = metricDir !== "reverse" ? markToneForDir(hop.forward) : "";
-      const revMark = (hop.bidirectional && metricDir !== "forward") ? markToneForDir(hop.reverse) : "";
-      const comb = (fwdMark === "bad" || revMark === "bad") ? "bad" : (fwdMark || revMark);
-      const idle = !comb && !isDirReachable(hop.forward) && (!hop.bidirectional || !isDirReachable(hop.reverse));
-      const sev = comb === "bad" ? 3 : comb === "warn" ? 2 : idle ? 0 : 1;
+      const sev = corridorGeometryRank(hop, metricDir);
       const crossesLimb = !fromRec.spot.on || !toRec.spot.on;
       const existing = allCorridors.get(pairKey);
       if (!existing) {
@@ -1738,23 +1651,16 @@ export function renderFleetLinkMap(groups, {
       const crossesLimb = !fromRec.spot.on || !toRec.spot.on;
 
       const showFwd = metricDir !== "reverse";
-      const showRev = isL1 && hop.bidirectional && metricDir !== "forward";
-      const fwdMark = showFwd ? markToneForDir(hop.forward) : "";
-      const revMark = showRev ? markToneForDir(hop.reverse) : "";
-      const combinedMark = (fwdMark === "bad" || revMark === "bad") ? "bad" : (fwdMark || revMark);
-      const bgRevMark = (hop.bidirectional && metricDir !== "forward") ? markToneForDir(hop.reverse) : "";
-      const bgCombinedMark = (fwdMark === "bad" || bgRevMark === "bad") ? "bad" : (fwdMark || bgRevMark);
-      const isIdle = !combinedMark && !isDirReachable(hop.forward) && (!hop.bidirectional || !isDirReachable(hop.reverse));
-      const bgIdle = !bgCombinedMark && !isDirReachable(hop.forward) && (!hop.bidirectional || !isDirReachable(hop.reverse));
-
+      const showRev = hop.bidirectional && metricDir !== "forward";
+      const state = resolveHopLineState({ group, hop, showFwd, showRev, isL1, pinnedSlot });
       if (isL1) {
-        fgEntries.push({ group, groupIdx, hop, hopIdx, fromRec, toRec, crossesLimb, showFwd, showRev, combinedMark, isIdle, pinnedSlot });
+        fgEntries.push({ group, hop, hopIdx, fromRec, toRec, crossesLimb, state });
         return;
       }
 
       const aID = String(fromRec.agentID || ""), bID = String(toRec.agentID || "");
       const pairKey = aID < bID ? `${aID}::${bID}` : `${bID}::${aID}`;
-      const sev = bgCombinedMark === "bad" ? 3 : bgCombinedMark === "warn" ? 2 : bgIdle ? 0 : 1;
+      const { sev } = state;
       const existing = bgCorridors.get(pairKey);
       if (!existing) {
         bgCorridors.set(pairKey, {
@@ -1766,8 +1672,7 @@ export function renderFleetLinkMap(groups, {
           fromRec,
           toRec,
           crossesLimb,
-          bgCombinedMark,
-          bgIdle,
+          state,
           sev,
           groupNames: new Set([group.groupName]),
         });
@@ -1781,8 +1686,7 @@ export function renderFleetLinkMap(groups, {
           existing.fromRec = fromRec;
           existing.toRec = toRec;
           existing.crossesLimb = crossesLimb;
-          existing.bgCombinedMark = bgCombinedMark;
-          existing.bgIdle = bgIdle;
+          existing.state = state;
           existing.sev = sev;
         }
       }
@@ -1792,17 +1696,13 @@ export function renderFleetLinkMap(groups, {
   // Paint deduplicated background corridors sorted idle -> ok -> warn -> bad.
   const sortedCorridors = [...bgCorridors.values()].sort((a, b) => a.sev - b.sev || a.groupIdx - b.groupIdx);
   sortedCorridors.forEach((rec) => {
-    const { group, groupIdx, hop, hopIdx, fromRec, toRec, crossesLimb, bgCombinedMark, bgIdle, groupNames } = rec;
+    const { group, groupIdx, hop, hopIdx, fromRec, toRec, crossesLimb, state, groupNames } = rec;
     const shape = shapeForStableCorridor({ fromRec, toRec, crossesLimb });
     if (!shape || !shape.path) return;
 
-    const broken = bgCombinedMark === "bad";
-    const isAlertHop = bgCombinedMark === "bad" || bgCombinedMark === "warn";
-    const tierClass = hasHighlight ? "is-dim" : (isAlertHop ? "is-l2" : "is-l3");
-    const bgCol = resolveConduitTone({ combinedMark: bgCombinedMark, isL1: false, pinnedSlot: null, isIdle: bgIdle });
-    const forwardTone = railTone(hop.forward);
-    const reverseTone = railTone(hop.reverse);
-    const chosenDir = metricDir === "reverse" && hop.bidirectional ? hop.reverse : hop.forward;
+    const broken = state.kind === "broken";
+    const tier = state.sev >= 1.5 ? "is-l2" : "is-l3";
+    const bgCol = state.tone;
     const flags = { running: group.running, ready: hop.ready };
     const metricLabel = hop.bidirectional
       ? `去程 ${formatDirBadgeMetric(hop.forward, flags)}，回程 ${formatDirBadgeMetric(hop.reverse, flags)}`
@@ -1811,7 +1711,7 @@ export function renderFleetLinkMap(groups, {
     const label = `${sharedPrefix}${hop.from.name} ${hop.bidirectional ? "⇄" : "→"} ${hop.to.name}，${metricLabel}`;
 
     const el = createSVGEl("g", {
-      class: `a-lm-fleet-hop ${tierClass} ${bgCol}`,
+      class: `a-lm-fleet-hop ${tier} ${bgCol}${hasHighlight ? " is-dim" : ""}${state.paused ? " is-paused" : ""}`,
       tabindex: !hasHighlight ? 0 : -1,
       role: "button",
       "aria-pressed": String(group.groupName === focusGroupName),
@@ -1821,39 +1721,18 @@ export function renderFleetLinkMap(groups, {
       "data-refresh-key": `lm-fcor-${rec.pairKey}`,
     });
     el.append(titleElement(label));
-    el.append(...renderConduitLayers({
-      shape,
-      lineColor: bgCol,
-      isL1: false,
-      isBroken: broken,
-      isAlertHop,
-      tierClass,
-    }));
+    el.append(...renderConduitLayers({ shape, state, tier }));
     if (crossesLimb && !hasHighlight) {
       for (const exit of shape.limbExits.slice(0, 1)) {
         el.append(createSVGEl("circle", { cx: fixed(exit.x), cy: fixed(exit.y), r: 2.3, class: `a-lm-limb-exit ${bgCol}` }));
       }
     }
-    if (!hasHighlight && !crossesLimb && ((ambientBudget > 0 && isDirReachable(chosenDir)) || broken)) {
-      if (!broken) ambientBudget--;
-      const isRevOnly = chosenDir === hop.reverse && metricDir === "reverse";
-      el.append(...renderLaserSweepLayers({
-        shape,
-        group,
-        hop,
-        showFwd: !isRevOnly,
-        showRev: isRevOnly,
-        forwardTone,
-        reverseTone,
-        lineColor: bgCol,
-        isL1: false,
-        isBroken: broken,
-        staggerSlot: groupIdx + hopIdx,
-        arcGlowId: bd.arcGlowId,
-      }));
+    if (!hasHighlight && state.animated && (broken || state.kind === "running" || (!crossesLimb && ambientBudget > 0))) {
+      if (!broken && state.kind !== "running") ambientBudget--;
+      el.append(...renderLaserSweepLayers({ shape, hop, state, isL1: false, staggerSlot: groupIdx + hopIdx, arcGlowId: bd.arcGlowId }));
     }
-    if (!hasHighlight && !crossesLimb && broken && shape.span >= 44) {
-      el.append(...railMark(shape.apex, "bad", { compact: true }));
+    if (!hasHighlight && state.mark) {
+      el.append(...railMark(shape.apex, state.mark, { compact: true, paused: state.paused }));
     }
     el.append(createSVGEl("path", { d: shape.path, class: "a-lm-hit is-line" }));
     bgLayer.append(el);
@@ -1862,7 +1741,7 @@ export function renderFleetLinkMap(groups, {
   // Paint active foreground L1 hops on identical stable corridor geometry.
   const fgPairUsage = new Map();
   fgEntries.forEach((rec) => {
-    const { group, hop, hopIdx, fromRec, toRec, crossesLimb, showFwd, showRev, combinedMark, isIdle, pinnedSlot } = rec;
+    const { group, hop, hopIdx, fromRec, toRec, crossesLimb, state } = rec;
     const aID = String(fromRec.agentID || ""), bID = String(toRec.agentID || "");
     const pairKey = aID < bID ? `${aID}::${bID}` : `${bID}::${aID}`;
     const extraSlot = fgPairUsage.get(pairKey) || 0;
@@ -1870,9 +1749,7 @@ export function renderFleetLinkMap(groups, {
     const shape = shapeForStableCorridor({ fromRec, toRec, crossesLimb, extraSlot });
     if (!shape || !shape.path) return;
 
-    const lineCol = resolveConduitTone({ combinedMark, isL1: true, pinnedSlot, isIdle });
-    const forwardTone = railTone(hop.forward);
-    const reverseTone = railTone(hop.reverse);
+    const lineCol = state.tone;
     const flags = { running: group.running, ready: hop.ready };
     const metricLabel = hop.bidirectional
       ? `去程 ${formatDirBadgeMetric(hop.forward, flags)}，回程 ${formatDirBadgeMetric(hop.reverse, flags)}`
@@ -1880,7 +1757,7 @@ export function renderFleetLinkMap(groups, {
     const label = `${group.groupName} · ${hop.from.name} ${hop.bidirectional ? "⇄" : "→"} ${hop.to.name}，${metricLabel}`;
 
     const el = createSVGEl("g", {
-      class: `a-lm-fleet-hop is-l1 ${lineCol}`,
+      class: `a-lm-fleet-hop is-l1 ${lineCol}${state.paused ? " is-paused" : ""}`,
       tabindex: 0,
       role: "button",
       "aria-pressed": String(group.groupName === focusGroupName),
@@ -1890,29 +1767,9 @@ export function renderFleetLinkMap(groups, {
       "data-refresh-key": `lm-fhop-${group.id}-${hopIdx}`,
     });
     el.append(titleElement(label));
-    el.append(...renderConduitLayers({
-      shape,
-      lineColor: lineCol,
-      isL1: true,
-      isBroken: combinedMark === "bad",
-      isAlertHop: Boolean(combinedMark),
-      tierClass: "is-l1",
-    }));
-    el.append(...renderLaserSweepLayers({
-      shape,
-      group,
-      hop,
-      showFwd,
-      showRev,
-      forwardTone,
-      reverseTone,
-      lineColor: lineCol,
-      isL1: true,
-      isBroken: combinedMark === "bad",
-      staggerSlot: group.hops.length >= 2 ? ((STAGGER_SLOTS - (hopIdx % STAGGER_SLOTS)) % STAGGER_SLOTS) : hopIdx,
-      arcGlowId: bd.arcGlowId,
-    }));
-    if (combinedMark) el.append(...railMark(shape.apex, combinedMark, { compact: shape.span < 44 }));
+    el.append(...renderConduitLayers({ shape, state }));
+    el.append(...renderLaserSweepLayers({ shape, hop, state, staggerSlot: hopIdx, arcGlowId: bd.arcGlowId }));
+    el.append(...railMark(shape.apex, state.mark, { compact: shape.span < 44, paused: state.paused }));
     if (hoverGroupName && group.groupName === hoverGroupName && group.hops.length <= 4) {
       const outText = formatDirBadgeMetric(hop.forward, flags);
       const inText = hop.bidirectional ? formatDirBadgeMetric(hop.reverse, flags) : "";
@@ -1921,7 +1778,7 @@ export function renderFleetLinkMap(groups, {
         : hop.bidirectional && metricDir === "both" && outText !== inText
           ? `${outText} / ${inText}`
           : outText;
-      const pill = hopPillElement(shape.apex, pillText, size, lineCol, Boolean(combinedMark), {
+      const pill = hopPillElement(shape.apex, pillText, size, lineCol, Boolean(state.mark), {
         alwaysVisible: true,
         avoidBoxes: hoverPillBoxes,
         recordBox: true,
@@ -2049,6 +1906,7 @@ export function renderFleetLinkMap(groups, {
   }
 
   const allSpots = nodeList.map(rec => rec.spot);
+  const proximity = allSpots.map((_, index) => computeClusterOutwardVec(index, allSpots, 54));
   const occupied = [
     ...nodeList.map(rec => ({
       x1: rec.spot.x - 7.5,
@@ -2076,7 +1934,7 @@ export function renderFleetLinkMap(groups, {
       : clipLabel(shortNodeName(rec.name), 12);
     const textW = visualUnits(short) * (isAct ? UNIT_PX : 6.0);
     const totalW = (rec.flag ? fw + fg : 0) + textW;
-    const prox = computeClusterOutwardVec(i, allSpots, 54);
+    const prox = proximity[i];
     const prefer = prox.awayVec
       ? (prox.awayVec.x < -0.2 ? -1 : prox.awayVec.x > 0.2 ? 1 : 0)
       : (rec.spot.x > size.width * 0.65 ? -1 : 1);
@@ -2100,8 +1958,8 @@ export function renderFleetLinkMap(groups, {
     if (!isAct) idlePlacedCount++;
   }
 
-  for (const rec of nodeList) {
-    const x = fixed(rec.spot.x), y = fixed(rec.spot.y);
+  for (const [index, rec] of nodeList.entries()) {
+    const { x, y } = rec.spot;
     const isPinned = rec.agentID === pinnedNodeID;
     const isActive = isPinned || activeNodeIDs.has(rec.agentID);
     const isDim = hasHighlight && !isActive;
@@ -2153,8 +2011,8 @@ export function renderFleetLinkMap(groups, {
         textClass: isActive ? "a-lm-name" : "a-lm-name is-fleet-sub",
       });
     }
-    const hitHalf = isTight ? 8.5 : 14;
-    g.append(createSVGEl("rect", { x: fixed(x - hitHalf), y: fixed(y - hitHalf), width: hitHalf * 2, height: hitHalf * 2, class: "a-lm-hit" }));
+    const nearest = proximity[index].nearestDist;
+    appendNodeHits(g, rec.spot, placed?.placement, placed?.totalW, placed?.labelH, nearest, 14);
     nodesLayer.append(g);
   }
 
@@ -2162,34 +2020,51 @@ export function renderFleetLinkMap(groups, {
   return svg;
 }
 
-function tracePath(series, count, scale) {
-  let d = "", pen = false;
-  series.forEach((value, index) => {
-    if (!isNumber(value)) { pen = false; return; }
-    const x = count > 1 ? index / (count - 1) * 120 : 120;
-    d += `${pen ? "L" : "M"}${fixed(x)} ${fixed(25 - (value - scale.low) / (scale.high - scale.low) * 22)}`;
-    pen = true;
-  });
-  return d;
-}
-
-function traceScale(values) {
+export function renderLinkTrace(group, metricDir = "both") {
+  const primary = metricDir === "reverse" && group.bidirectional ? "reverse" : "forward";
+  const directions = group.bidirectional && metricDir === "both" ? [primary, "reverse"] : [primary];
+  const samples = [...group.history]
+    .sort((a, b) => Date.parse(a.sampled_at) - Date.parse(b.sampled_at))
+    .slice(-TRACE_SAMPLES);
+  const series = directions.map(dir => samples.map(sample => sample[dir]?.reached ? sample[dir].avg_ms : null));
+  if (series.every(values => values.filter(isNumber).length < 2)) return null;
+  const values = series.flat().filter(isNumber);
   const low = Math.min(...values), high = Math.max(...values);
   const spread = Math.max(high - low, high * 0.1, 1);
-  return { low: Math.max(0, low - spread), high: high + spread * 0.25 };
-}
+  const min = Math.max(0, low - spread), max = high + spread * 0.25;
+  const count = samples.length;
+  const width = 248, base = 48, inset = 3;
+  const svg = createSVGEl("svg", { class: "a-topo-trace", viewBox: `0 0 ${width} ${base}`, "aria-hidden": "true" });
+  svg.append(createSVGEl("line", { x1: 0, y1: base - 0.5, x2: width, y2: base - 0.5, class: "a-con-trace-base" }));
 
-export function renderLinkTrace(group) {
-  const forward = probeHistorySeries(group.history, "forward").slice(-TRACE_SAMPLES).map(sample => sample.avgMS);
-  const reverse = group.bidirectional ? probeHistorySeries(group.history, "reverse").slice(-TRACE_SAMPLES).map(sample => sample.avgMS) : NO_VALUES;
-  const values = [...forward, ...reverse].filter(isNumber);
-  if (Math.max(forward.filter(isNumber).length, reverse.filter(isNumber).length) < 2) return null;
-  const scale = traceScale(values);
-  const count = Math.max(forward.length, reverse.length);
-  const svg = createSVGEl("svg", { class: "a-con-trace a-lm-trace", viewBox: "0 0 120 28", preserveAspectRatio: "none", "aria-hidden": "true" });
-  svg.append(
-    createSVGEl("line", { x1: 0, y1: 27.5, x2: 120, y2: 27.5, class: "a-con-trace-base", "vector-effect": "non-scaling-stroke" }),
-    createSVGEl("path", { d: tracePath(forward, count, scale), class: "a-con-trace-line", "vector-effect": "non-scaling-stroke" }));
-  if (reverse.length) svg.append(createSVGEl("path", { d: tracePath(reverse, count, scale), class: "a-con-trace-line a-lm-trace-rev", "vector-effect": "non-scaling-stroke" }));
+  const paths = [], fills = [];
+  const primaryHasSamples = series[0].some(isNumber);
+  let latest;
+  series.forEach((samples, directionIndex) => {
+    let points = [];
+    const appendSegment = () => {
+      if (points.length > 1) {
+        const d = monotonePath(points, inset, base);
+        if (!directionIndex) fills.push(createSVGEl("path", {
+          d: `${d} L${points.at(-1)[0]} ${base} L${points[0][0]} ${base} Z`, class: "a-topo-trace-wash",
+        }));
+        paths.push(createSVGEl("path", {
+          d, class: directionIndex ? "a-con-trace-line a-topo-trace-return" : "a-con-trace-line",
+          "vector-effect": "non-scaling-stroke",
+        }));
+      }
+      points = [];
+    };
+    samples.forEach((value, index) => {
+      if (!isNumber(value)) { appendSegment(); return; }
+      const x = inset + index / (count - 1) * (width - 2 * inset);
+      const y = base - inset - (value - min) / (max - min) * (base - 2 * inset);
+      points.push([x, y]);
+      if (!directionIndex || !primaryHasSamples) latest = points.at(-1);
+    });
+    appendSegment();
+  });
+  svg.append(...fills, ...paths);
+  svg.append(createSVGEl("circle", { cx: latest[0], cy: latest[1], r: 2.25, class: "a-topo-trace-point", "vector-effect": "non-scaling-stroke" }));
   return { svg, count };
 }

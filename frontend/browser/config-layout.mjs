@@ -60,7 +60,8 @@ export async function testConfigLayoutRuntime({ testAPI }) {
   await settled();
   assert.equal(target().elements.engine.options.length, 4, "缺少已安装内核");
   assert.equal(document.querySelectorAll('.a-rail a[href="#agents"]').length, 0, "仍存在重复预设导航");
-  if (!new URLSearchParams(location.search).has("preview")) {
+  const previewMode = new URLSearchParams(location.search).has("preview");
+  if (!previewMode) {
     await checkPendingRefresh();
     for (const [hash, agent, engine] of [
       ["#agents", "alpha", "xray"], ["#preset-node-bravo", "bravo", "xray"],
@@ -215,21 +216,43 @@ export async function testConfigLayoutRuntime({ testAPI }) {
   button("源码",document.querySelector(".a-live-view")).click();
   const workspace=editor().closest(".a-card");
   assert.ok(!inbound.checkVisibility() && workspace.querySelector('.a-live-source-preview').checkVisibility(), "对象与源码视图未独立切换");
-  assert.equal(workspace.querySelector(".a-live-source-preview pre").textContent,
+  const preview = workspace.querySelector(".a-live-source-preview pre");
+  assert.equal(preview.textContent,
     readableConfigSource(editor().value, target().elements.engine.value), "切换后未展示当前源码");
+  if (!compact && innerHeight >= 720) {
+    const gap = innerHeight - workspace.getBoundingClientRect().bottom;
+    assert.ok(gap >= 0 && gap <= 28, `源码卡片未贴近视口底部：${gap}px`);
+    assert.equal(getComputedStyle(preview).overflowY, 'auto', '源码不是独立滚动区');
+  }
+  button("展开源码").click();
+  assert.equal(getComputedStyle(preview).overflowY, 'visible', '展开后源码仍被内部滚动区限制');
+  assert.ok(preview.parentElement.classList.contains('is-expanded'));
+  button("收起源码").click();
   const heading=workspace.querySelector("h2"), style=getComputedStyle(heading);
   assert.ok(heading.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom)<=parseFloat(style.lineHeight)+1,"源码标题换行");
+  if (previewMode) return;
   const edit=button("编辑源码");
   edit.focus(); edit.click();
   const dialog=await confirm("编辑配置源码");
+  await Promise.all(dialog.getAnimations().map(animation => animation.finished.catch(() => {})));
   const inputField=dialog.querySelector('textarea[name=content]'), frame=inputField.getBoundingClientRect(), panel=dialog.getBoundingClientRect();
   assert.ok(frame.width>0 && panel.right<=innerWidth+1 && frame.left>=panel.left+12 && frame.right<=panel.right-12,"源码编辑框溢出");
   assert.ok(button("重置修改",dialog) && button("格式化 JSON",dialog),"编辑弹窗缺少重置或格式化");
+  if (!compact && innerHeight >= 720) {
+    const body = dialog.querySelector('.a-dialog-body');
+    const footer = inputField.form.querySelector(':scope > .a-actions:last-child').getBoundingClientRect();
+    assert.ok(Math.abs(panel.height - Math.min(innerHeight * .92, innerHeight - 32)) <= 1, '源码弹窗未撑满视口');
+    assert.ok(frame.height >= 320 && footer.top - frame.bottom <= 72 && footer.bottom <= panel.bottom,
+      `弹窗编辑区未占满剩余空间：${frame.height}px，底部间距 ${footer.top - frame.bottom}px`);
+    if (frame.height > 321) assert.ok(body.scrollHeight <= body.clientHeight + 1, '正常桌面视口出现双重内滚');
+    for (const layer of dialog.querySelectorAll('.a-source-highlight:not([hidden]),.a-source-lines:not([hidden])')) {
+      assert.ok(Math.abs(layer.getBoundingClientRect().height - frame.height) <= 2, '源码高亮或行号未随编辑框伸展');
+    }
+  }
   for(const control of target().querySelectorAll('select')){
     if(!control.checkVisibility())continue;
     const bounds=control.getBoundingClientRect();assert.ok(bounds.left>=0 && bounds.right<=innerWidth+1,"选择器溢出视口");
   }
   await close(dialog);assert.equal(document.activeElement,edit,"关闭源码编辑器未返回入口");
   assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, "实时配置横向溢出");
-  if (new URLSearchParams(location.search).has("preview")) await new Promise(() => {});
 }

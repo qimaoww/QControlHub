@@ -137,46 +137,28 @@ function rulerMarks(days, geom) {
   return marks;
 }
 
-function splitCollectedSegments(coords) {
-  const segments = [];
-  let cur = [];
-  for (const item of coords) {
-    if (item.hasRows) {
-      cur.push(item);
-    } else if (cur.length) {
-      segments.push(cur);
-      cur = [];
+function appendCurves(svg, coords, gradId) {
+  if (!coords.length) return;
+  if (coords.length === 1) {
+    const pt = coords[0];
+    for (const [direction, x, y] of [["rx", pt.rxX, pt.rxY], ["tx", pt.txX, pt.txY]]) {
+      const height = Math.max(3, PLOT_BASE - y);
+      svg.append(createSVGEl("rect", { x: x - 3, y: PLOT_BASE - height, width: 6, height, rx: 3, class: `a-flux-solo-${direction}` }));
     }
+    return;
   }
-  if (cur.length) segments.push(cur);
-  return segments;
-}
 
-function appendCurves(svg, segments, gradId) {
-  for (const seg of segments) {
-    if (seg.length === 1) {
-      const pt = seg[0];
-      for (const [direction, x, y] of [["rx", pt.rxX, pt.rxY], ["tx", pt.txX, pt.txY]]) {
-        const height = Math.max(3, PLOT_BASE - y);
-        svg.append(createSVGEl("rect", { x: x - 3, y: PLOT_BASE - height, width: 6, height, rx: 3, class: `a-flux-solo-${direction}` }));
-      }
-      continue;
-    }
-    const rxPts = seg.map(pt => [pt.x, pt.rxY]);
-    const txPts = seg.map(pt => [pt.x, pt.txY]);
-    const rxLine = monotonePath(rxPts, PLOT_TOP, PLOT_BASE);
-    const txLine = monotonePath(txPts, PLOT_TOP, PLOT_BASE);
-    const firstX = fixed(rxPts[0][0]);
-    const lastX = fixed(rxPts.at(-1)[0]);
-    svg.append(
-      createSVGEl("path", {
-        d: `${rxLine} L${lastX} ${PLOT_BASE} L${firstX} ${PLOT_BASE} Z`,
-        fill: `url(#${gradId})`, class: "a-flux-area-rx",
-      }),
-      createSVGEl("path", { d: txLine, class: "a-flux-line-tx" }),
-      createSVGEl("path", { d: rxLine, class: "a-flux-line-rx" }),
-    );
-  }
+  const rxLine = monotonePath(coords.map(pt => [pt.x, pt.rxY]), PLOT_TOP, PLOT_BASE, { flatEnds: true });
+  const txLine = monotonePath(coords.map(pt => [pt.x, pt.txY]), PLOT_TOP, PLOT_BASE, { flatEnds: true });
+  const firstX = fixed(coords[0].x), lastX = fixed(coords.at(-1).x);
+  svg.append(
+    createSVGEl("path", {
+      d: `${rxLine} L${lastX} ${PLOT_BASE} L${firstX} ${PLOT_BASE} Z`,
+      fill: `url(#${gradId})`, class: "a-flux-area-rx",
+    }),
+    createSVGEl("path", { d: txLine, class: "a-flux-line-tx" }),
+    createSVGEl("path", { d: rxLine, class: "a-flux-line-rx" }),
+  );
 }
 
 function hitMark(entry, index, geom, height, bytes) {
@@ -195,7 +177,7 @@ function hitMark(entry, index, geom, height, bytes) {
   });
 }
 
-// Render the selected UTC period without joining across uncollected days.
+// Uncollected dates sit on the baseline; summaries still use only actual samples.
 function drawPlot(view, width, bytes) {
   const days = visibleDays(view);
   const height = PLOT_BASE + RULER_HEIGHT;
@@ -219,16 +201,9 @@ function drawPlot(view, width, bytes) {
     const x = geom.center(index);
     const hasRows = Boolean(entry.rows);
     const y = value => hasRows && scale > 0 ? PLOT_BASE - (Math.max(0, value || 0) / scale) * usableH : PLOT_BASE;
-    return { x, rxX: x, txX: x, rxY: y(entry.received), txY: y(entry.sent), hasRows };
+    const barOffset = days.length === 1 ? 5 : 0;
+    return { x, rxX: x - barOffset, txX: x + barOffset, rxY: y(entry.received), txY: y(entry.sent) };
   });
-  const segments = splitCollectedSegments(coords);
-  for (const segment of segments) {
-    if (segment.length !== 1) continue;
-    const pt = segment[0];
-    const center = Math.max(PAD_LEFT + 9, Math.min(width - PAD_RIGHT - 9, pt.x));
-    pt.rxX = center - 5;
-    pt.txX = center + 5;
-  }
 
   if (seriesPeak > 0) svg.append(...gridMarks(scale, width, bytes));
   svg.append(
@@ -236,12 +211,7 @@ function drawPlot(view, width, bytes) {
     ...rulerMarks(days, geom),
   );
 
-  for (const pt of coords) {
-    if (!pt.hasRows) {
-      svg.append(createSVGEl("circle", { cx: fixed(pt.x), cy: PLOT_BASE - 3.5, r: "1.4", class: "a-flux-void-dot" }));
-    }
-  }
-  appendCurves(svg, segments, gradId);
+  appendCurves(svg, coords, gradId);
 
   // O(1) hover / pin focus guide & monochrome hollow dots
   svg.append(
@@ -440,7 +410,6 @@ function paintHead(stage) {
   const view = stage.view;
   const ready = Boolean(view.sources.at(-1).value);
   if (stage.detailsButton.disabled !== !ready) stage.detailsButton.disabled = !ready;
-  stage.voidKey.toggleAttribute("hidden", !ready || !visibleDays(view).some(day => !day.rows));
   const stamp = `${view.revision}|${ready}`;
   if (stage.detailStamp === stamp) return;
   stage.detailStamp = stamp;
@@ -580,19 +549,18 @@ function applyCursor(stage) {
 
   if (guide && dotRx && dotTx) {
     guide.toggleAttribute("hidden", !coord);
-    dotRx.toggleAttribute("hidden", !coord?.hasRows);
-    dotTx.toggleAttribute("hidden", !coord?.hasRows);
+    dotRx.toggleAttribute("hidden", !coord);
+    dotTx.toggleAttribute("hidden", !coord);
     if (coord) {
       const x = fixed(coord.x);
       setAttr(guide, "x1", x);
       setAttr(guide, "x2", x);
       setAttr(guide, "class", active === stage.pinned ? "a-flux-guide is-pinned" : "a-flux-guide");
-      if (coord.hasRows) {
-        setAttr(dotRx, "cx", fixed(coord.rxX));
-        setAttr(dotRx, "cy", fixed(coord.rxY));
-        setAttr(dotTx, "cx", fixed(coord.txX));
-        setAttr(dotTx, "cy", fixed(coord.txY));
-      }
+      const centered = coord.rxY === coord.txY && coord.rxY === PLOT_BASE;
+      setAttr(dotRx, "cx", fixed(centered ? coord.x : coord.rxX));
+      setAttr(dotRx, "cy", fixed(coord.rxY));
+      setAttr(dotTx, "cx", fixed(centered ? coord.x : coord.txX));
+      setAttr(dotTx, "cy", fixed(coord.txY));
     }
   }
 
@@ -605,7 +573,7 @@ function applyCursor(stage) {
       ? [span("a-flux-tip-total", `合计 ${stage.bytes(entry.total)}`),
         legendKey("is-rx", `接收 ${stage.bytes(entry.received)}`),
         legendKey("is-tx", `发送 ${stage.bytes(entry.sent)}`)]
-      : [span("a-muted", "未采集")];
+      : [span("a-flux-tip-total", stage.bytes(0)), span("a-muted", "未采集")];
     const content = el("div", "a-flux-tip-body", node("strong", {}, title), detail);
     if (tip.firstChild) patch(tip.firstChild, content);
     else tip.append(content);
@@ -843,8 +811,6 @@ function buildStage(ctx, options) {
   stage.rankModalList = node("ol", { className: "a-flux-lane-list a-flux-rank-modal-list", "aria-label": "全部节点流量排行" });
   stage.rankModalEmpty = el("p", "a-flux-lanes-empty a-muted", "当前周期暂无节点流量记录");
   stage.rankModalEmpty.hidden = true;
-  stage.voidKey = legendKey("is-void", "未采集");
-  stage.voidKey.hidden = true;
   stage.monthField = field("月份（YYYY-MM）", "traffic_month", options.getMonth(), {
     type: "text", pattern: MONTH_PATTERN, maxlength: 7, size: 7, placeholder: "YYYY-MM", required: true,
   });
@@ -857,8 +823,6 @@ function buildStage(ctx, options) {
   stage.detailPeriod = el("span", "a-muted");
   stage.detailsButton = button("明细", () => openDetails(stage));
 
-  stage.voidKey.classList.add("a-flux-void-key");
-  stage.mainPane.append(stage.voidKey);
   const tools = el("div", "a-actions a-con-tools", stage.monthField, stage.scopeField, stage.detailsButton);
   const tabGroup = node("div", { className: "a-flux-tabs", role: "radiogroup", "aria-label": "统计周期" }, stage.tabs.map(t => t.element));
   const head = el("div", "a-card-head a-flux-head",

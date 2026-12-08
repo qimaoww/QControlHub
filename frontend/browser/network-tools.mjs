@@ -46,6 +46,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     const r = structuredClone(records[0]);
     r.id = tool;
     Object.assign(r.request.parameters,{tool,protocol:'tcp',provider:'NextTrace-API',max_hops:30,count:5,port:443,duration:1,streams:1});
+    if (tool === 'iperf3') r.request.parameters.reverse = true;
     r.request.bidirectional = tool !== 'iperf3';
     r.results = {[tool]:{id:tool,state:'succeeded',output,stderr:'diagnostic output'}};
     if (r.request.bidirectional) r.results[tool+'-reverse'] = {...r.results[tool],id:tool+'-reverse'};
@@ -135,6 +136,18 @@ export async function testDiagnosticNodeFlags(preview = false) {
     }
     assert.ok(!latest.includes('最新') && !latest.includes('共享实例'),'记录保留冗余标签');
     const path = selectedLabel('measurement').querySelector('[data-record-endpoints]');
+    const checkBadges = () => {
+      const badges = host.querySelectorAll('.a-tools-record-state > .a-badge');
+      assert.ok(badges.length, '结果头缺少状态胶囊');
+      for (const badge of badges) {
+        const style = getComputedStyle(badge);
+        assert.equal(badge.getBoundingClientRect().height, 24, '结果状态胶囊高度不一致');
+        assert.equal(style.borderTopWidth, '1px', '结果状态胶囊缺少细框');
+        assert.notEqual(style.borderTopColor, 'rgba(0, 0, 0, 0)', '结果状态胶囊边框透明');
+        assert.notEqual(style.backgroundColor, 'rgba(0, 0, 0, 0)', '结果状态胶囊缺少底色');
+      }
+      return [...badges];
+    };
     assert.equal(path.querySelector('.a-tools-record-direction').textContent,'↔','历史选择器丢失方向');
     assert.ok(summary().textContent.includes('2001:****::1') && summary().textContent.includes('2001:****::2'),'两端掩码未显示');
     assert.ok(!host.querySelector('.a-tools-route'),'结果重复显示端点栏');
@@ -182,6 +195,27 @@ export async function testDiagnosticNodeFlags(preview = false) {
     for (const [mode,cols] of [['traceroute',6],['mtr',11],['iperf3',4],['ping',4]]) {
       host.querySelector(`[aria-label="诊断工具"] [data-choice="${mode}"]`).click();
       const view = await waitFor(()=>host.querySelector(`.a-tools-measurement:not([hidden]) [data-tool="${mode}"]`),mode+' 结果未显示');
+      const badges = checkBadges();
+      if (mode === 'iperf3') {
+        const record = selectedLabel('measurement').querySelector('.a-tools-record');
+        const [route, meta] = record.children;
+        const wide = view.closest('.a-tools-results').clientWidth > 42 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+        const trigger = record.closest('.a-resource-trigger');
+        for (const action of host.querySelectorAll('.a-tools-result-head .a-actions:last-child > :is(.a-button,.a-check)')) {
+          assert.equal(action.getBoundingClientRect().height, 34, '结果头动作控件未对齐');
+        }
+        if (wide) {
+          await waitFor(() => record.classList.contains('is-inline'), '桌面常规记录未单行显示');
+          assert.ok(Math.abs(route.getBoundingClientRect().top - meta.getBoundingClientRect().top) <= 2, '线路与元数据未对齐');
+          assert.ok(trigger.getBoundingClientRect().height <= 36, '桌面触发器未收紧');
+          assert.equal(getComputedStyle(route, '::after').width, '1px', '桌面缺少单行分隔线');
+        } else {
+          assert.ok(meta.getBoundingClientRect().top >= route.getBoundingClientRect().bottom, '窄屏记录未分行');
+          assert.equal(getComputedStyle(route, '::after').content, 'none', '窄屏出现孤立分隔线');
+        }
+        assert.equal(badges.map(badge => badge.textContent).join(' · '), '测量结束 · 反向测速 · 服务端已回收');
+        assert.equal(new Set(badges.map(badge => getComputedStyle(badge).backgroundColor)).size, 3, '三层状态底色未区分');
+      }
       assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, mode + ' 页面横向溢出');
       assert.equal(view.querySelector('table').tHead.rows[0].cells.length,cols);
       for (const region of view.querySelectorAll('.a-table-scroll')) {
@@ -273,6 +307,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
       pingRecord.results[pingRecord.id].error = '测量已停止';
       await refresh();
       assert.ok(host.querySelector('.a-tools-result-head').textContent.includes(label),'缺少状态 '+label);
+      assert.equal(checkBadges()[0].textContent, label);
       const buttons = [...host.querySelectorAll('.a-tools-result-head button')];
       if (state==='stopping') assert.ok(buttons.find(b=>b.textContent==='停止中')?.disabled);
       if (state==='failed'||state==='canceled') assert.ok(buttons.some(b=>b.textContent==='重试'));
@@ -308,6 +343,8 @@ export async function testDiagnosticNodeFlags(preview = false) {
     const selectedRecord = selectedLabel('measurement');
     assert.ok(summary().textContent.includes(records[0].request.node1.address),'记录截断 IPv6 数据');
     assert.ok(selectedRecord.scrollWidth<=selectedRecord.clientWidth+1,'长记录信息超出分组');
+    const longRoute = selectedRecord.querySelector('.a-tools-record-route');
+    assert.equal(getComputedStyle(longRoute, '::after').content, 'none', '长记录折行后仍有分隔线');
     const recordTrigger = control('measurement').nextElementSibling;
     recordTrigger.click();
     const picker = await waitFor(()=>document.querySelector('.a-resource-picker[data-resource-kind=measurement]:popover-open'),'历史记录下拉未打开');

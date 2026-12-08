@@ -837,7 +837,9 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       const name = ext
         ? (address || ep?.name || "公网目标")
         : String(meta?.name || ep?.name || liveAgent?.name || agentID || address || `节点 ${idx + 1}`);
-      const region = ext ? "" : String(meta?.region || liveAgent?.region_code || liveAgent?.labels?.region_code || "").trim().toUpperCase();
+      const region = ext ? "" : String(meta?.region || meta?.region_code || ep?.region || ep?.region_code || liveAgent?.region_code || liveAgent?.labels?.region_code || "").trim().toUpperCase();
+      const zone = liveAgent?.time_zone;
+      const timeZone = typeof zone === "string" ? zone : zone?.applied_time_zone || zone?.time_zone || "";
       const online = ext ? true : (meta ? Boolean(meta.online) : liveAgent ? liveAgent.status === "online" : false);
       const granted = ext ? true : (meta ? Boolean(meta.granted) : true);
       const ping = ext ? true : (meta ? Boolean(meta.ping) : true);
@@ -852,6 +854,7 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
         publicIP: ext ? address : String(liveAgent?.public_ipv4 || liveAgent?.metrics?.public_ipv4 || liveAgent?.public_ipv6 || liveAgent?.metrics?.public_ipv6 || address || "").trim(),
         name,
         region,
+        timeZone,
         address,
         online,
         granted,

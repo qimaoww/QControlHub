@@ -193,11 +193,12 @@ export async function testDashboardRuntime(mode, preview = false) {
           sampled_at: new Date(Date.now() - 30000).toISOString(),
           forward: { state: "succeeded", sent: 5, received: 5, loss_percent: 0, min_ms: 2.1, avg_ms: 2.4, max_ms: 2.8, stdev_ms: 0.2, reached: true },
         },
-        history: [],
+        history: probeHistory().map(({ reverse, ...sample }) => sample),
       },
     ],
   };
   const longGroup = "跨洋六跳极速链";
+  const longGroupRemark = "新加坡→香港→东京→悉尼→洛杉矶→温哥华专线";
   if (hasPanel) {
     const first = fixture.probes[0];
     const chain = [2, 1, 0, 3, 4, 5].map(index => diagNodes[index]).map(agent => ({
@@ -205,7 +206,7 @@ export async function testDashboardRuntime(mode, preview = false) {
       address: agent.capabilities.addresses[0], online: agent.online, granted: true, ping: true,
     }));
     fixture.probes.push({
-      ...first, id: "prb_long", group_name: longGroup, name: "",
+      ...first, id: "prb_long", group_name: longGroup, name: longGroupRemark,
       node1: chain[0], node2: chain.at(-1), nodes: chain, chain,
       node1_name: chain[0].name, node1_region: chain[0].region, node2_name: chain.at(-1).name, node2_region: chain.at(-1).region,
       latest: {
@@ -216,6 +217,31 @@ export async function testDashboardRuntime(mode, preview = false) {
           forward: first.latest.forward, reverse: { ...first.latest.reverse, loss_percent: index === 4 ? 4 : 0 },
         })),
       },
+    });
+  }
+  const extraPublicTargets = ["203.0.113.1", "198.51.100.1", "192.0.2.1"];
+  const addPublicTargets = () => {
+    const source = fixture.probes.find(pair => pair.id === "prb_2");
+    extraPublicTargets.forEach((address, index) => {
+      const target = { name: address, address };
+      fixture.probes.push({
+        ...source, id: `prb_external_${index}`, name: "", group_name: `公网出口 ${index + 2}`,
+        node2: target, nodes: [source.nodes[0], target],
+        latest: { ...source.latest, forward: { ...source.latest.forward, avg_ms: 183, loss_percent: 5 } },
+      });
+    });
+  };
+  if (preview && location.hash === "#topology") addPublicTargets();
+  const singlePreview = mode === "dashboard-topology-single";
+  const doublePreview = mode === "dashboard-topology-double";
+  const singlePreviewGroup = "跨洋单向链路";
+  if (preview && singlePreview) {
+    const source = fixture.probes.find(pair => pair.id === "prb_long");
+    const withoutReturn = ({ reverse, ...sample }) => sample;
+    fixture.probes.push({
+      ...source, id: "prb_one_way", group_name: singlePreviewGroup, bidirectional: false,
+      latest: { ...withoutReturn(source.latest), hops: source.latest.hops.map(withoutReturn) },
+      history: source.history.map(withoutReturn),
     });
   }
   window.__dashboardBrowserTestAPI = fixture;
@@ -251,7 +277,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     if (path === "/auth/session") return json(session);
     if (path === "/agent-access") return json({ isolated: false, shares: [] });
     if (path === "/overview") return json({ agents: limited ? 4 : agents.length, agents_online: limited ? 3 : agents.filter(agent => agent.status === "online").length, node_configs: 12, configs: 2, tasks_pending: 2, tasks_queued: 1, tasks_running: 1, tasks_failed: 1 });
-    if (path === "/settings") return json({ panel_name: "QControlHub", ui_font_scale: 100, time_display: "relative", task_poll_interval_ms: 5000 });
+    if (path === "/settings") return json({ panel_name: "QControlHub", ui_font_scale: 100, time_display: "absolute-relative", task_poll_interval_ms: 5000 });
     if (path === "/agents") {
       assert(canSession("agents.read"), "unauthorized /agents request");
       return json(agents.map((agent) => ({ ...agent, metrics: { ...agent.metrics, collected_at: new Date().toISOString() } })));
@@ -279,6 +305,7 @@ export async function testDashboardRuntime(mode, preview = false) {
         month,
         timezone: "UTC",
         days: Array.from({ length: dayCount }, (_, index) => {
+          if (month === fixture.wideAxisMonth && (index === 12 || index === dayCount - 1)) return null;
           const received = (1.2 + ((index * 7) % 11) * 0.43) * GiB * multiplier;
           const sent = (0.7 + ((index * 3) % 7) * 0.32) * GiB * multiplier;
           const agentID = agents[index % agents.length].id;
@@ -292,7 +319,7 @@ export async function testDashboardRuntime(mode, preview = false) {
             peak_receive_bps: 3 * 1024 ** 2,
             peak_send_bps: 1.2 * 1024 ** 2,
           };
-        }),
+        }).filter(Boolean),
       });
     }
     if (path === "/traffic-policies") {
@@ -494,6 +521,10 @@ export async function testDashboardRuntime(mode, preview = false) {
 
   if (topologyPreview) {
     await waitFor(() => document.title.startsWith("网络拓扑") && globe()?.classList.contains("is-fleet"), "topology preview not ready");
+    if (singlePreview || doublePreview) {
+      chooseGroup(singlePreview ? singlePreviewGroup : longGroup, "topo");
+      await waitFor(() => find(".a-probe-history-hit", topology()), "topology detail preview not ready");
+    }
     return;
   }
   await waitFor(() => document.title.startsWith("仪表盘") && kpiValue("节点")?.includes("/"), "dashboard not ready");
@@ -667,6 +698,26 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => all(".a-flux-grid-label", traffic()).some(label => label.textContent === "240\u00a0GB"), "historical fixture did not exercise the wide Y-axis label");
   assertTrafficAxis();
   await waitFor(() => fixture.uiPrefs.values.dashboard?.traffic_month === historicMonth, "month not saved");
+  const base = find(".a-flux-base", traffic());
+  const missingDays = picks().filter(hit => hit.getAttribute("aria-label").endsWith("未采集"));
+  assert(missingDays.some(hit => Number(hit.dataset.day) === 12) && missingDays.at(-1) === picks().at(-1), "fixture lacks intermediate and trailing gaps");
+  for (const series of ["rx", "tx"]) {
+    const paths = all(`.a-flux-line-${series}`, traffic());
+    assert(paths.length === 1 && paths[0].getAttribute("d").match(/M/g).length === 1, "uncollected dates split the curve");
+    const length = paths[0].getTotalLength();
+    const end = paths[0].getPointAtLength(length);
+    assert(Math.abs(end.x - base.x2.baseVal.value) <= .11 && Math.abs(end.y - base.y1.baseVal.value) <= .1, "curve did not fall to zero on the last day");
+    for (let i = 0; i <= 100; i++) assert(paths[0].getPointAtLength(i * length / 100).y <= base.y1.baseVal.value + .1, "curve overshot the zero baseline");
+  }
+  assert(!find(".a-flux-void-key,.a-flux-void-dot", traffic()), "obsolete uncollected legend or marker remains");
+  missingDays.at(-1).focus({ preventScroll: true });
+  press(missingDays.at(-1), "Enter");
+  const gapTip = find(".a-flux-tooltip:not([hidden])", traffic());
+  assert(gapTip?.textContent.includes("0") && gapTip.textContent.includes("未采集"), "uncollected tooltip lost its zero value or provenance");
+  for (const dot of all(".a-flux-dot-rx,.a-flux-dot-tx", traffic())) {
+    assert(!dot.hasAttribute("hidden") && dot.cy.baseVal.value === base.y1.baseVal.value && Math.abs(dot.cx.baseVal.value - base.x2.baseVal.value) <= .11, "uncollected cursor dot is not on the baseline");
+  }
+  press(missingDays.at(-1), "Escape");
   period("month").click();
   await waitFor(() => month().value === baselineMonth && period("month").checked, "period did not return to the live month");
 
@@ -710,7 +761,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   const otherGroup = "新加坡外部测速";
   const stageTitle = () => find(".a-lm-stage-title", topology());
   const checkLongStageTitle = () => {
-    assert(stageTitle()?.textContent.includes("6 站 · 5 跳") && stageTitle().textContent.includes("SG-02 ⇄ CA-11"), "stage did not abbreviate the six-station chain");
+    assert(stageTitle()?.textContent.includes("6 站 · 5 跳") && find(".a-lm-stage-route", stageTitle()).textContent === "SG-02 ⇄ CA-11", "stage did not abbreviate the six-station chain");
     assert(!stageTitle().textContent.includes("HK-01") && stageTitle().title.includes("香港 · HK-01"), "full route must be available on hover");
   };
   await waitFor(() => groupKey() === currentGroup, "dashboard did not select its first group");
@@ -723,10 +774,14 @@ export async function testDashboardRuntime(mode, preview = false) {
   const columns = selector => getComputedStyle(find(selector)).gridTemplateColumns.split(" ").length;
   assert(columns(".a-dash-kpis") === (wideWorkspace ? 4 : 2), "dashboard KPI columns do not match the available workspace");
   assert(columns(".a-dash-ops-row") === (wideWorkspace ? 2 : 1), "host and edge status do not match the available workspace");
+  const stageLayout = () => getComputedStyle(find(".a-topo-body", topology())).getPropertyValue("--topology-layout").trim();
+  const globeHeight = () => globe().getBoundingClientRect().height;
+  const minHeight = wide => stageLayout() === "wide" ? wide : 300;
+  assert(globeHeight() >= minHeight(360), `dashboard globe is compressed: ${globeHeight()}`);
   assert(find(".a-lm-land", globe()) && find(".a-lm-rail", globe()), "dashboard does not render the 3D land and route layers");
   const inspector = find(".a-dash-inspector", topology());
   assert(inspector.textContent.includes("43.8") && inspector.textContent.includes("45.4"), "inspector did not display both directions");
-  const { linkMapCamera, renderLinkMap, renderFleetLinkMap } = await import("./analytics/dashboard-linkmap.js");
+  const { linkMapCamera, linkMapSize, projectGeo, renderLinkMap, renderFleetLinkMap } = await import("./analytics/dashboard-linkmap.js");
   const europe = [
     { kind: "node", agentID: "de", name: "法兰克福 · DE-05", region: "DE", online: true },
     { kind: "node", agentID: "nl", name: "阿姆斯特丹 · NL-09", region: "NL", online: true },
@@ -747,7 +802,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     const len = path.getTotalLength(), dx = to.x - from.x, dy = to.y - from.y, chord = Math.hypot(dx, dy);
     assert(chord >= 8 && chord < 26, `fixture is not a short projected hop: ${chord}`);
     const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-    assert(distance(path.getPointAtLength(0), from) <= .5 && distance(path.getPointAtLength(len), to) <= .5, "close hop missed the displaced node center");
+    assert(distance(path.getPointAtLength(0), from) <= .15 && distance(path.getPointAtLength(len), to) <= .15, "close hop missed its true node centers");
     let previous = -0.5;
     for (let i = 0; i <= 40; i++) {
       const p = path.getPointAtLength(len * i / 40);
@@ -757,6 +812,176 @@ export async function testDashboardRuntime(mode, preview = false) {
       previous = projection;
     }
   }
+  const { resolveNodeGeoPoint } = await import("./analytics/dashboard-topo-shared.js");
+  const { buildProbeGroupModels } = await import("./modules/dashboard-model.js");
+  const geoCases = [
+    [{ region: "CA", name: "温哥华 · CA-11" }, 49.28, -123.12, "city"],
+    [{ region_code: "JP", name: "大阪 · JP-02" }, 34.69, 135.50, "city"],
+    [{ region: "RU", name: "海参崴 · RU-02" }, 43.12, 131.89, "city"],
+    [{ region: "US", name: "纽约 · US-04" }, 40.71, -74.01, "city"],
+    [{ region: "US", name: "美东节点", timeZone: "America/New_York" }, 40.71, -74.01, "timezone"],
+    [{ region: "AU", id: "AU-01", timeZone: "Australia/Perth" }, -31.95, 115.86, "timezone"],
+    [{ region: "DE", timeZone: "Europe/Berlin" }, 52.52, 13.40, "timezone"],
+    [{ region: "CA", id: "CA-11", timeZone: "America/Vancouver" }, 49.28, -123.12, "timezone"],
+    [{ name: "vvo · RU-02" }, 43.12, 131.89, "city"],
+    [{ name: "JP-02", timeZone: "Europe/Berlin" }, 35.68, 139.69, "prefix"],
+    [{ timeZone: "Asia/Vladivostok" }, 43.12, 131.89, "timezone"],
+  ];
+  assert(!resolveNodeGeoPoint({ region: "ZZ", name: "纽约 · US-04", timeZone: "America/New_York" }).matched, "unknown country borrowed another country's coordinates");
+  assert(!resolveNodeGeoPoint({ name: "Unknown endpoint" }).matched, "unknown location acquired false coordinates");
+  assert(resolveNodeGeoPoint({ region: "JP", name: "温哥华", timeZone: "America/Los_Angeles" }).source === "country", "foreign hints overrode a known country");
+  const normalized = buildProbeGroupModels({
+    pairs: [{ id: "time-zone", nodes: [{ agent_id: "ny" }, { agent_id: "de" }] }],
+    agents: [{ id: "ny", name: "美东节点", region_code: "US", time_zone: { applied_time_zone: "America/New_York" } }],
+  })[0].nodes[0];
+  assert(normalized.timeZone === "America/New_York" && resolveNodeGeoPoint(normalized).lon === -74.01, "agent time zone was not forwarded to the globe");
+  const radians = Math.PI / 180;
+  const vector = (lat, lon) => [Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat)];
+  for (const [hint, lat, lon, source] of geoCases) {
+    const geo = resolveNodeGeoPoint(hint);
+    assert(geo.lat === lat && geo.lon === lon && geo.source === source, `wrong geographic resolution for ${JSON.stringify(hint)}`);
+    const node = { ...hint, name: hint.name || hint.id || "节点", agentID: hint.id || "geo", kind: "node", online: true };
+    const camera = { look: vector(lat * radians, lon * radians), radius: 150 };
+    const size = linkMapSize(360), expected = projectGeo(camera, size, lat, lon);
+    const location = { ...nearby, nodes: [node], hops: [] };
+    for (const map of [renderLinkMap(location, { width: 360, camera }), renderFleetLinkMap([location], { width: 360, camera })]) {
+      const dot = find(".a-lm-pip-core,.a-lm-fleet-core", map);
+      assert(dot && Math.hypot(dot.cx.baseVal.value - expected.x, dot.cy.baseVal.value - expected.y) <= .001, "resolved hub drifted from its orthographic projection");
+    }
+  }
+
+  const healthy = { available: true, reached: true, avgMS: 16.5, lossPercent: 0 };
+  const fault = { available: true, reached: false, lossPercent: 100 };
+  const makeLine = (id, { forward = healthy, reverse = null, ready = true, ...groupFlags } = {}) => ({
+    ...nearby, ...groupFlags, id, groupName: id,
+    hops: [{ ...nearby.hops[0], ready, forward, reverse, bidirectional: Boolean(reverse) }],
+  });
+  const lineCases = [
+    ["ok", "accent", {}, "", true, ".a-lm-wave-band"],
+    ["warn", "warn", { forward: { ...healthy, lossPercent: 10 } }, "warn", true, ".a-lm-wave-band"],
+    ["latency", "warn", { forward: { ...healthy, avgMS: 219, latencyHigh: true } }, "warn", true, ".a-lm-wave-band"],
+    ["jitter", "warn", { forward: { ...healthy, jitterHigh: true } }, "warn", true, ".a-lm-wave-band"],
+    ["degraded", "degraded", { forward: { ...healthy, lossPercent: 25 } }, "degraded", true, ".a-lm-wave-band"],
+    ["asymmetric", "degraded", { forward: fault, reverse: healthy }, "degraded", true, ".a-lm-wave-band"],
+    ["broken", "bad", { forward: fault }, "broken", false, ".a-lm-wave-fault"],
+    ["running", "running", { running: true, forward: { available: false } }, "", true, ".a-lm-wave-band"],
+    ["preparing", "running", { forward: { available: false, state: "preparing" }, autoEnabled: false }, "", true, ".a-lm-wave-band"],
+    ["unavailable", "unavailable", { ready: false, running: true }, "", false, ""],
+    ["paused", "warn", { autoEnabled: false, forward: { ...healthy, lossPercent: 7 } }, "paused", true, ""],
+    ["paused-broken", "bad", { autoEnabled: false, forward: fault }, "broken", false, ""],
+    ["idle", "idle", { autoEnabled: false, forward: { available: false } }, "", false, ""],
+  ];
+  const waveSelector = ".a-lm-wave-band,.a-lm-wave-glow,.a-lm-wave-fault,.a-lm-chain-beam";
+  const lineOptions = { width: 360, camera: closeCamera };
+  const renderCases = (group, metricDir = "both") => [
+    renderLinkMap(group, { ...lineOptions, metricDir }),
+    renderFleetLinkMap([group], { ...lineOptions, metricDir }),
+    renderFleetLinkMap([group], { ...lineOptions, metricDir, focusGroupName: group.groupName }),
+  ];
+  const ancestors = ".a-lm-hop,.a-lm-fleet-hop";
+  const lineHost = document.createElement("div");
+  lineHost.hidden = true;
+  document.body.append(lineHost);
+  try {
+    for (const [id, tone, input, mark, twin, wave] of lineCases) {
+      const group = makeLine(id, input);
+      renderCases(group).forEach((map, index) => {
+        lineHost.replaceChildren(map);
+        const hop = find(ancestors, map), rail = find(".a-lm-rail,.a-lm-fleet-rail", hop);
+        assert(rail.classList.contains(`is-tone-${tone === "accent" && index === 1 ? "quiet" : tone}`), `${id}: wrong line tone at tier ${index}`);
+        assert(Boolean(find(".a-lm-line-cut", hop)) === twin && !find(".a-lm-conduit-warn-dash", hop), `${id}: wrong stroke layering`);
+        assert(hop.classList.contains("is-paused") === id.startsWith("paused"), `${id}: wrong pause state`);
+        assert(Boolean(find(wave || waveSelector, hop)) === Boolean(wave), `${id}: wrong animation layer`);
+        assert(!hop.querySelector("[style]"), `${id}: CSP-incompatible style`);
+        const stroke = getComputedStyle(rail);
+        assert(stroke.strokeLinecap === "round" && (stroke.strokeDasharray === "none") === twin, `${id}: wrong dash geometry`);
+        assert((find(".a-lm-mark-ring", hop)?.classList[1] || "") === (id === "paused" && index === 1 ? "" : mark), `${id}: wrong midpoint symbol`);
+        if (tone === "degraded") assert(find(".a-lm-mark-dot", hop), "degraded line lost the exclamation dot");
+        if (wave && matchMedia("(prefers-reduced-motion: no-preference)").matches && document.documentElement.dataset.themeMotion !== "off") {
+          const motion = getComputedStyle(find(wave, hop));
+          if (tone === "running") assert(motion.animationDuration === "1.45s", "running scan lost its cadence");
+          if (tone === "degraded") assert(motion.animationDuration === "1.85s", "degraded sweep lost its cadence");
+        }
+      });
+    }
+    const oneWayFault = makeLine("asymmetric", { forward: fault, reverse: healthy });
+    for (const map of renderCases(oneWayFault, "forward")) assert(find(".is-broken", map), "forward filter did not expose the broken direction");
+    for (const map of renderCases(oneWayFault, "reverse")) assert(!find(".is-broken,.is-tone-degraded", map), "hidden forward failure overrode the healthy return");
+    const low = makeLine("offline", { ready: false });
+    const paused = makeLine("paused", { autoEnabled: false, forward: fault });
+    const high = makeLine("degraded", { forward: { ...healthy, lossPercent: 25 } });
+    const failed = makeLine("broken", { forward: fault });
+    for (const groups of [[low, paused, high, failed], [failed, high, paused, low]]) {
+      const fleet = renderFleetLinkMap(groups, lineOptions);
+      assert(all(".a-lm-fleet-hop", fleet).length === 1 && find(".a-lm-fleet-hop", fleet).dataset.lmGroup === "broken", "shared corridor lost the most severe available state");
+    }
+    const mixed = makeLine("mixed");
+    mixed.hops = [...mixed.hops, makeLine("warning", { forward: { ...healthy, lossPercent: 7 } }).hops[0], high.hops[0]];
+    mixed.nodes = [europe[0], europe[1], europe[0], europe[1]];
+    const relay = renderLinkMap(mixed, lineOptions);
+    assert(all(".a-lm-chain-beam", relay).map(beam => beam.classList[2]).join() === "is-tone-accent,is-tone-warn,is-tone-degraded", "relay crossed a semantic state boundary");
+  } finally {
+    lineHost.remove();
+  }
+  const geoStations = [
+    [{ kind: "node", agentID: "hk", name: "香港 · HK-02", region: "HK", online: true }, 22.32, 114.17],
+    [{ kind: "node", agentID: "sg", name: "新加坡 · SG-03", region: "SG", online: true }, 1.35, 103.82],
+    [europe[0], 50.11, 8.68],
+    [europe[1], 52.37, 4.90],
+    [{ ...europe[1], agentID: "nl-duplicate" }, 52.37, 4.90],
+  ];
+  const geoNodes = geoStations.map(([station]) => station);
+  const geoChain = { ...nearby, id: "eu-asia", groupName: "欧亚四跳", nodes: geoNodes,
+    hops: geoNodes.slice(1).map((to, i) => ({ ...nearby.hops[0], from: geoNodes[i], to })) };
+  const sizeOpts = { minHeight: 460, maxHeight: 460 };
+  const width = 800, size = linkMapSize(width, sizeOpts);
+  let visibleCount = 0, hiddenCount = 0;
+  for (const radius of [150, 280, 420, 1200]) {
+    for (const [latitude, longitude] of [[32, 63], [50, 5], [52, -12], [49, 16], [45, 30], [21, 100], [15, 145], [-22, -125]]) {
+      const lookLat = latitude * radians, lookLon = longitude * radians;
+      const camera = { look: vector(lookLat, lookLon), radius };
+      const options = { width, camera, sizeOpts };
+      const chain = renderLinkMap(geoChain, options);
+      const fleet = renderFleetLinkMap([geoChain], options);
+      const anchorY = size.height * .56;
+      const sin = Math.max(.06, Math.min(.766, 1 - (anchorY - 16) / radius));
+      const tilt = Math.asin(sin);
+      const centerY = Math.min(16 + radius, anchorY + radius * sin);
+      for (const [map, selector] of [[chain, (_, i) => `[data-lm-key="node:${i}"]`],
+        [fleet, station => `[data-lm-node="${station.agentID}"]`]]) {
+        const centers = geoStations.map(([station, lat, lon], index) => {
+          const phi = lat * radians, delta = lon * radians - lookLon;
+          const pitch = lookLat - tilt;
+          const along = Math.cos(phi) * Math.cos(delta);
+          const expected = {
+            x: size.width / 2 + radius * Math.cos(phi) * Math.sin(delta),
+            y: centerY - radius * (Math.sin(phi) * Math.cos(pitch) - along * Math.sin(pitch)),
+            z: Math.sin(phi) * Math.sin(pitch) + along * Math.cos(pitch),
+          };
+          const projected = projectGeo(camera, size, lat, lon);
+          assert(Math.hypot(projected.x - expected.x, projected.y - expected.y) < 1e-8, "camera basis is not orthographic");
+          const pin = find(selector(station, index), map);
+          if (expected.z < .01) {
+            assert(!pin, "rear node was rendered or snapped to the limb");
+            hiddenCount++;
+            return null;
+          }
+          const dot = pin && find(".a-lm-pip-core,.a-lm-fleet-core", pin);
+          const x = dot && Number(dot.getAttribute("cx")), y = dot && Number(dot.getAttribute("cy"));
+          assert(dot && Math.hypot(x - expected.x, y - expected.y) <= .15,
+            `geographic node drift: ${station.agentID} at ${latitude},${longitude} r=${radius} (${x},${y}) vs (${expected.x},${expected.y})`);
+          visibleCount++;
+          return { x, y };
+        });
+        const [, , frankfurt, amsterdam, sameCity] = centers;
+        if (amsterdam) assert(amsterdam.x === sameCity.x && amsterdam.y === sameCity.y, "co-located agents left their shared city");
+        if (longitude >= -12 && longitude <= 30) assert(amsterdam.x < frankfurt.x && amsterdam.y < frankfurt.y, "Amsterdam is no longer northwest of Frankfurt in the European views");
+      }
+      assert(!find('[data-lm-key="hop:3"]', chain) && !find('[data-lm-hop="3"]', fleet), "identical coordinates rendered a spurious connection");
+      assert(all(".a-lm-rail,.a-lm-fleet-rail", chain).every(path => !/Q/.test(path.getAttribute("d"))), "geographic arc fell back to a 2D lens");
+    }
+  }
+  assert(visibleCount > 0 && hiddenCount > 0, "projection matrix did not exercise both sides of the globe");
   const history = () => find(".a-probe-history", topology());
   const historyTab = range => find(`[data-refresh-key="${range}"]`, history());
   const historyHits = () => all(".a-probe-history-hit", history());
@@ -887,12 +1112,48 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(globeControls("zoom-reset").textContent === zoom, "refresh reset the globe camera");
   globeControls("zoom-reset").click();
   await waitFor(isDefaultCamera, "globe reset did not restore the original camera");
+  addPublicTargets();
   find('.a-rail a[href="#topology"]').click();
   await waitFor(() => document.title.startsWith("网络拓扑") && globe()?.classList.contains("is-fleet"), "side navigation did not open the panorama");
   assert(find(".a-topo-inspector", topology()) && find(".a-lm-fleet-rail", globe()), "fleet globe or inspector missing");
   await waitFor(isDefaultCamera, "panorama camera did not settle");
   checkBottomVeil(false);
   checkLand(true);
+  assert(globeHeight() >= (stageLayout() === "wide" ? 540 : 320), `panorama globe is compressed: ${globeHeight()}`);
+  const css = (element, pseudo) => getComputedStyle(element, pseudo);
+  const count = find('.a-dash-topo-filter-btn[aria-pressed="true"] .a-topo-filter-count');
+  assert(css(count).backgroundColor === "rgba(0, 0, 0, 0)", "filter count has an opaque background");
+  const dock = find(".a-topo-ext-dock", topology());
+  const chips = all(".a-topo-ext-chip", dock);
+  const dockRect = dock?.getBoundingClientRect();
+  assert(chips.length === 4, "panorama did not render four public targets");
+  assert(dock.scrollWidth <= dock.clientWidth && css(dock).overflowX === "visible", "public target dock scrolls or clips horizontally");
+  for (const chip of chips) {
+    const box = chip.getBoundingClientRect();
+    assert(box.left >= dockRect.left - 0.5 && box.right <= dockRect.right + 0.5 && chip.scrollWidth <= chip.clientWidth, "public target chip extends past the dock");
+    const metric = find(".a-topo-ext-metric", chip).getBoundingClientRect();
+    assert(metric.right <= box.right, "public target metric is clipped");
+    assert(css(chip).backgroundColor === css(find(".a-topo-globe-stage")).backgroundColor && find(".a-topo-dot", chip), "public target chip uses a colored background or lost its status dot");
+  }
+  const publicTargetRows = new Set(chips.map(chip => chip.offsetTop)).size;
+  if (innerWidth >= 1400) assert(publicTargetRows === 1, "desktop public targets did not fit a single row");
+  if (innerWidth === 990) assert(publicTargetRows > 1, "narrow public targets did not wrap");
+  if (innerWidth <= 640) {
+    assert(publicTargetRows === 2, "mobile public targets did not use two columns");
+    const strip = find(".a-topo-strip-bar").getBoundingClientRect();
+    const filterBar = find(".a-dash-topo-filter-group", find(".a-topo-strip-bar")).getBoundingClientRect();
+    const direction = find(".a-dash-topo-mode-switch", find(".a-topo-strip-bar")).getBoundingClientRect();
+    const selects = all(".a-topo-strip-select");
+    assert(selects.length === 2 && selects[0].offsetTop === selects[1].offsetTop && Math.abs(selects[0].offsetWidth - selects[1].offsetWidth) <= 1, "mobile selects do not share the first row equally");
+    assert(filterBar.width >= strip.width - 1 && direction.width >= strip.width - 1 && direction.top >= filterBar.bottom, "mobile segmented controls do not fill separate rows");
+    for (const track of all(".a-topo-strip-bar .a-view-control")) {
+      const buttons = [...track.children];
+      const widths = buttons.map(button => button.getBoundingClientRect().width);
+      assert(Math.max(...widths) - Math.min(...widths) <= 1 && Math.min(...widths) >= track.clientWidth / buttons.length - 5,
+        "mobile segmented buttons do not equally fill their track");
+    }
+  }
+  assertPageWidth();
   globeControls("zoom-in").click();
   await waitFor(() => find(".a-lm-veil-floor",globe()), "zoomed panorama did not restore the bottom veil");
   checkBottomVeil(true);
@@ -901,15 +1162,77 @@ export async function testDashboardRuntime(mode, preview = false) {
   checkBottomVeil(false);
   if (wideWorkspace) {
     assert(columns(".a-topo-console-grid") === 3 && find(".a-topo-rail-shell", topology()), "wide topology lost the monitoring group column");
-    assert(globe().getBoundingClientRect().height >= 470, "wide topology globe is compressed");
   } else {
     assert(find('select[name="topo_group_picker"]', topology()), "compact topology lost the group picker");
+  }
+  const assertInspectorSubtitle = expected => {
+    const subtitle = all(".a-topo-inspector-subject .a-topo-inspector-route", topology());
+    assert(subtitle.length === 1, "chain inspector must display exactly one subtitle");
+    if (expected != null) assert(subtitle[0].textContent === expected, "chain inspector did not prefer the remark");
+    else assert(subtitle[0].querySelectorAll(".a-topo-route-stop").length === 2, "chain inspector lost the fallback route");
+  };
+  const hoverTarget = find(`.a-con-link-item[data-group-name="${longGroup}"]`, topology());
+  if (hoverTarget) {
+    hoverTarget.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "mouse" }));
+    await waitFor(() => find(".a-topo-inspector-subject .a-con-link-name", topology())?.textContent === longGroup, "fleet hover did not open a chain preview");
+    assertInspectorSubtitle(longGroupRemark);
+    hoverTarget.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
   }
   find("[data-lm-group]", globe()).dispatchEvent(new MouseEvent("click", { bubbles: true }));
   await waitFor(() => globe() && !globe().classList.contains("is-fleet"), "fleet link did not open the selected group");
   chooseGroup(longGroup, "topo");
   await waitFor(() => stageTitle()?.textContent.includes(longGroup), "standalone topology did not open the six-station chain");
   checkLongStageTitle();
+  assert(globeHeight() >= (stageLayout() === "wide" ? 430 : 320), `single-chain globe is compressed: ${globeHeight()}`);
+  await waitFor(isDefaultCamera, "Pacific chain did not settle at its default camera");
+  assert(globeControls("zoom-reset").textContent === "100%", "Pacific chain did not open at 100%");
+  const pacificLimb = find(".a-lm-limb", globe());
+  const cx = pacificLimb.cx.baseVal.value, cy = pacificLimb.cy.baseVal.value, r = pacificLimb.r.baseVal.value;
+  for (const index of [2, 3, 4]) { // Tokyo–Sydney, Sydney–Los Angeles, Los Angeles–Vancouver
+    const path = find(`[data-lm-key="hop:${index}"] .a-lm-rail`, globe());
+    assert(path, `missing Pacific arc ${index}`);
+    const length = path.getTotalLength();
+    const from = path.getPointAtLength(0), to = path.getPointAtLength(length);
+    const dx = to.x - from.x, dy = to.y - from.y, span = Math.hypot(dx, dy);
+    let bow = 0;
+    for (let i = 0; i <= 64; i++) {
+      const pt = path.getPointAtLength(i * length / 64);
+      assert(Math.hypot(pt.x - cx, pt.y - cy) <= r + .15, `Pacific arc ${index} bulges beyond the globe`);
+      bow = Math.max(bow, Math.abs((pt.x - from.x) * dy - (pt.y - from.y) * dx) / span);
+    }
+    assert(bow >= 5, `Pacific arc ${index} has lost its visible curvature`);
+  }
+
+  const detailPane = () => find(".a-topo-hops-pane", topology());
+  const samplesPane = () => find(".a-topo-samples-pane", topology());
+  const assertDetailLayout = (bidirectional) => {
+    const hops = detailPane(), samples = samplesPane(), lower = find(".a-topo-lower-deck", topology());
+    assert(Boolean(find('th[data-column="回程"]', hops)) === bidirectional && Boolean(find('th[data-column="回程"]', samples)) === bidirectional, "return columns do not match the group directions");
+    assert(!hops.textContent.includes("点击行高亮弧线") && find('th[data-column="路径与地址"]', hops), "hop table has redundant copy or separate path columns");
+    const timestamps = all(".a-topo-time-cell", samples);
+    assert(timestamps.length > 0, "recent samples did not render timestamps");
+    for (const stamp of timestamps) {
+      assert(stamp.textContent.split(" · ").length === 2 && /前$/.test(stamp.textContent), "sample timestamp must have exactly one relative time");
+    }
+    for (const cell of all(".a-topo-metric-cell", hops)) assert(css(cell).whiteSpace === "nowrap", "hop reading can split its unit");
+    assert(Math.abs(samples.getBoundingClientRect().width - lower.getBoundingClientRect().width) <= 1 && !find(".a-table-scroll", find(".a-topo-history-pane")), "samples are not an independent full-width section");
+    for (const label of all(".a-topo-inspector-reading .a-con-label", topology())) {
+      assert(!/[←→]/.test(label.textContent) && !/[←→]/.test(css(label, "::before").content), "direction has decorative arrows");
+    }
+    for (const pane of [hops, samples]) {
+      const table = find(".a-table-scroll", pane);
+      if (table.clientWidth) assert(table.scrollWidth <= table.clientWidth + 1, "detail table overflows in a standard fixture");
+    }
+    assertPageWidth();
+  };
+  assertDetailLayout(true);
+  assertInspectorSubtitle(longGroupRemark);
+  const trace = find(".a-topo-trace", topology());
+  assert(find(".a-topo-trace-return", trace) && find(".a-topo-trace-point", trace) && find(".a-con-trace-line", trace).getAttribute("d").includes("C"), "bidirectional inspector lost its smooth trace");
+  find("tbody td[data-column='路径与地址']", detailPane()).click();
+  await waitFor(() => find('[data-refresh-key="topo-unfocus"]', topology()), "hop row did not focus the inspector");
+  find('[data-refresh-key="topo-unfocus"]', topology()).click();
+  await waitFor(() => !find('[data-refresh-key="topo-unfocus"]', topology()), "hop inspector did not return to the chain");
   await waitFor(() => historyHits().length === 30, "standalone history did not load its own default");
   await waitFor(historyUsesPixelCoordinates, "standalone history SVG does not match its pixel dimensions");
   historyTab("24h").click();
@@ -924,6 +1247,16 @@ export async function testDashboardRuntime(mode, preview = false) {
       assert(getComputedStyle(find("tbody tr", table)).display === "grid", "compact topology details are not stacked as cards");
     }
   }
+  chooseGroup(otherGroup, "topo");
+  await waitFor(() => stageTitle()?.textContent.includes(otherGroup), "standalone topology did not open a one-way chain");
+  assertDetailLayout(false);
+  assertInspectorSubtitle("Cloudflare IP");
+  fixture.probes.find(pair => pair.id === "prb_2").name = "";
+  await refresh("/dashboard/probes");
+  await waitFor(() => find(".a-topo-route-stop", topology()), "inspector route did not appear after removing the remark");
+  assertInspectorSubtitle(null);
+  assert(find('th[data-column="丢包率"]', samplesPane()), "one-way samples lost the loss column");
+  assert(!find(".a-topo-trace-return", topology()), "one-way trace rendered a return series");
   if (mode === "dashboard-mobile") {
     assertPageWidth();
     cspClean();

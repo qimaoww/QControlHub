@@ -15,12 +15,12 @@ export function createSVGEl(tag, attrs = {}, text = "") {
 
 // Fritsch-Carlson monotone cubic Bezier path: silky smooth curves that never
 // overshoot below zero or above local peaks.
-export function monotonePath(points, top, bottom) {
+export function monotonePath(points, top, bottom, { flatEnds = false } = {}) {
   const fixed = value => value.toFixed(1);
   const n = points.length;
   if (!n) return "";
   if (n === 1) return `M${fixed(points[0][0])} ${fixed(points[0][1])}`;
-  if (n === 2) return `M${fixed(points[0][0])} ${fixed(points[0][1])} L${fixed(points[1][0])} ${fixed(points[1][1])}`;
+  if (n === 2 && !flatEnds) return `M${fixed(points[0][0])} ${fixed(points[0][1])} L${fixed(points[1][0])} ${fixed(points[1][1])}`;
   const dx = new Array(n - 1);
   const dy = new Array(n - 1);
   const slope = new Array(n - 1);
@@ -30,8 +30,8 @@ export function monotonePath(points, top, bottom) {
     slope[i] = dx[i] ? dy[i] / dx[i] : 0;
   }
   const tangents = new Array(n);
-  tangents[0] = slope[0];
-  tangents[n - 1] = slope[n - 2];
+  tangents[0] = flatEnds ? 0 : slope[0];
+  tangents[n - 1] = flatEnds ? 0 : slope[n - 2];
   for (let i = 1; i < n - 1; i++) {
     if (slope[i - 1] * slope[i] <= 0) {
       tangents[i] = 0;
