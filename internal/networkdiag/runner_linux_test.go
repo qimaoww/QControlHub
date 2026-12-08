@@ -378,6 +378,19 @@ func TestTopologyReceiptSurvivesRestartUntilMatchingAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const rejectedID = "ndg_rejected-forward"
+	rejected := m.Apply([]core.DiagnosticCommand{{
+		ID: rejectedID, SessionID: "ndg_rejected", Role: "probe", TopologyPing: true,
+		Deadline: now.Add(time.Minute), Parameters: core.DiagnosticParameters{Tool: "ping"},
+	}})
+	if len(rejected) != 1 || rejected[0].State != "failed" || !rejected[0].Cleaned || rejected[0].Sequence != 1 {
+		t.Fatalf("rejected probe did not produce a sequenced receipt: %+v", rejected)
+	}
+	select {
+	case <-m.TopologyReceiptsReady():
+	default:
+		t.Fatal("rejected probe did not notify the delivery loop")
+	}
 	cancel()
 
 	ctx2, cancel2 := context.WithCancel(context.Background())
@@ -392,8 +405,12 @@ func TestTopologyReceiptSurvivesRestartUntilMatchingAck(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if pending := m.PendingTopologyReceipts(); len(pending) != 1 || pending[0].Sequence != 2 {
+	if pending := m.PendingTopologyReceipts(); len(pending) != 2 || pending[0].ID != id || pending[0].Sequence != 2 ||
+		pending[1].ID != rejectedID || pending[1].Sequence != 1 {
 		t.Fatalf("unacknowledged receipt lost on restart: %+v", pending)
+	}
+	if err := m.AcknowledgeTopologyReceipt(core.TopologyProbeAck{ID: rejectedID, Sequence: 1}); err != nil {
+		t.Fatalf("acknowledge rejected probe: %v", err)
 	}
 	if err := m.AcknowledgeTopologyReceipt(core.TopologyProbeAck{ID: id, Sequence: 1}); err != nil || len(m.PendingTopologyReceipts()) != 1 {
 		t.Fatalf("stale acknowledgment retired a newer receipt: %v", err)
@@ -403,7 +420,7 @@ func TestTopologyReceiptSurvivesRestartUntilMatchingAck(t *testing.T) {
 	}
 	raw, err := os.ReadFile(path)
 	var entries map[string]entry
-	if err != nil || json.Unmarshal(raw, &entries) != nil || !entries[id].TopologyAcknowledged {
+	if err != nil || json.Unmarshal(raw, &entries) != nil || !entries[id].TopologyAcknowledged || !entries[rejectedID].TopologyAcknowledged {
 		t.Fatalf("acknowledgment was not durable: %v", err)
 	}
 }

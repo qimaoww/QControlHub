@@ -1012,6 +1012,10 @@ func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResu
 				reserved = true
 			}
 		}
+		if c.TopologyPing && r.Terminal() {
+			// A rejected probe has a terminal receipt even though it never ran.
+			r.Sequence = 1
+		}
 		e = &entry{Command: c, Result: r, renewed: now}
 		if err := m.record(e, now); err != nil {
 			if reserved {
@@ -1030,6 +1034,8 @@ func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResu
 			e.cancel = cancel
 			m.wg.Add(1)
 			go m.run(ctx, c, reserved)
+		} else {
+			m.notifyTopologyReceipt(e, now)
 		}
 		results = append(results, r)
 	}
@@ -1142,7 +1148,11 @@ func (m *Manager) run(ctx context.Context, c core.DiagnosticCommand, locked bool
 		e.Result.State = "failed"
 		e.Result.Error = "结果持久化失败"
 	}
-	if e.pendingTopologyReceipt(time.Now()) {
+	m.notifyTopologyReceipt(e, time.Now())
+}
+
+func (m *Manager) notifyTopologyReceipt(e *entry, now time.Time) {
+	if e.pendingTopologyReceipt(now) {
 		select {
 		case m.topologyReady <- struct{}{}:
 		default:
