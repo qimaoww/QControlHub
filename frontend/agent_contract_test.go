@@ -20,7 +20,7 @@ func TestNodeSidebarsUseDraggedNodeSettingsOrder(t *testing.T) {
 		"analytics/observability.js": {`orderNodesBySavedOrder(coreLogSourceAgents(sources), nodeOrder)`},
 		"analytics/traffic.js":       {`orderNodesBySavedOrder(agents, ordering.ids())`},
 		"analytics/client-access.js": {`orderNodesBySavedOrder(agents, ordering.ids())`},
-		"analytics/connections.js":   {`orderNodesBySavedOrder(sources.map`, `connectionQuery(filters, target, nodeOrder)`},
+		"analytics/connections.js":   {`orderNodesBySavedOrder(sources.map`, `connectionQuery(filters, target, nodeOrder, timeZone)`},
 		"analytics/substore.js":      {`savedNodeOrder()`, `groupSubStoreProfiles`},
 		"analytics/tcp.js":           {`orderNodesBySavedOrder(list(agents), order?.ids)`},
 		"analytics/ip-quality.js":    {`orderNodesBySavedOrder(list(snapshot.agents), nodeOrder)`},

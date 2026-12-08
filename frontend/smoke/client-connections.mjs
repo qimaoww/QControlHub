@@ -26,6 +26,15 @@ try {
   assert.equal(defaultConnectionFilters().period, "day");
   assert.equal(defaultConnectionFilters(Date.parse("2026-09-19T20:00:00Z")).date, "2026-09-20");
   assert.equal(connectionQuery({ date: "2026-09-20" }).get("since"), "2026-09-19T16:00:00.000Z");
+  const midnight = Date.parse("2026-09-19T20:00:00Z");
+  assert.equal(defaultConnectionFilters(midnight, "UTC").date, "2026-09-19");
+  assert.equal(defaultConnectionFilters(midnight, "Asia/Shanghai").date, "2026-09-20");
+  const utcMonth = connectionQuery({ date: "2026-09-20", period: "month" }, "", [], "UTC");
+  assert.equal(utcMonth.get("since"), "2026-09-01T00:00:00.000Z");
+  assert.equal(utcMonth.get("until"), "2026-10-01T00:00:00.000Z");
+  const shanghai = connectionQuery({ date: "2026-09-20" }, "", [], "Asia/Shanghai");
+  assert.equal(shanghai.get("since"), "2026-09-19T16:00:00.000Z");
+  assert.equal(shanghai.get("until"), "2026-09-20T16:00:00.000Z");
   for (const date of ["", "bad", "2026-02-30", "2026-13-01"]) assert.throws(() => connectionQuery({ date }), /日期/);
 } finally {
   if (previousTZ === undefined) delete process.env.TZ;

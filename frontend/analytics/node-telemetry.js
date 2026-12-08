@@ -1,10 +1,11 @@
+import { panelClockTime as clockTime } from './appearance.js';
 import { node, list, pathID } from './ui.js';
 
 const mib = 1024 ** 2;
 const finite = Number.isFinite;
 export const rate = value => finite(value) ? (value / mib).toFixed(2) : '—';
 export const percent = value => finite(value) ? value.toFixed(1) + '%' : '—';
-export const clockTime = stamp => new Date(stamp).toLocaleTimeString('zh-CN', {hour12:false});
+export { clockTime };
 export function binaryBytes(value) {
   if (!finite(value) || value < 0) return '—';
   const index = Math.min(4, Math.floor(Math.log(Math.max(1,value)) / Math.log(1024)));

@@ -114,7 +114,7 @@ export function startAnalytics({ app, session }) {
   let drawer, shellTitle, pageHeadingExtras, navigationToggle, pageActions, refreshButton, pageRefresh;
   document.body.className = "analytics";
   app.replaceChildren(layout);
-  applyAppearance();
+  applyAppearance(session || {});
 
   let readSession, reads;
   const sessionReads = bound => {
@@ -144,7 +144,9 @@ export function startAnalytics({ app, session }) {
     if (path === "/settings" && state.session === bound && !lifetime.signal.aborted) {
       state.data.settings = result;
       for (const name of document.querySelectorAll(".a-site-name")) name.textContent = result.panel_name || "QControlHub";
-      applyAppearance(result);
+      if (bound && result.time_zone) bound.time_zone = result.time_zone;
+      if (bound && result.time_display) bound.time_display = result.time_display;
+      applyAppearance({ ...bound, ...result });
     }
     return result;
   };
@@ -158,7 +160,7 @@ export function startAnalytics({ app, session }) {
     document.querySelectorAll("dialog.a-dialog").forEach(box => box.close());
     setStorageAccount(state.session);
     state.data = {};
-    applyAppearance();
+    applyAppearance(state.session || {});
     presentation.setEnabled(true);
     dirty = false;
     navigationTouched = false;
@@ -538,6 +540,7 @@ export function startAnalytics({ app, session }) {
       const authenticated = await api("/auth/login", { method: "POST", body: values, signal: AbortSignal.timeout(15000) });
       stopSessionRequests();
       state.session = authenticated;
+      applyAppearance(authenticated);
       setStorageAccount(state.session);
       dirty = false;
       app.replaceChildren(layout);

@@ -5,7 +5,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
   const docsPreview = preview && location.hash === '#api?tab=docs';
   const nativeFetch = globalThis.fetch;
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
-  const session = { user_id: 'key-owner', username: 'key-owner', role: 'admin', csrf_token: 'key-fixture' };
+  const session = { user_id: 'key-owner', username: 'key-owner', role: 'admin', time_zone: 'Asia/Shanghai', csrf_token: 'key-fixture' };
   const scopePermissions = ['overview.read', 'agents.read', 'deployments.read', 'presets.read', 'configs.read', 'archives.read', 'tasks.read', 'settings.read', 'audit.read', 'metrics.read', 'host-metrics.read', 'host-logs.read', 'traffic.read', 'templates.read', 'certificates.read', 'preferences.read', 'agent-access.read', 'future.scope.read'];
   const key = { id: 'first', name: '只读排查', prefix: 'qch_preview', status: 'active', revision: 3,
     permissions: scopePermissions, ip_allowlist: ['192.0.2.10', '2001:db8:1234::/48'], disabled: false,
@@ -203,6 +203,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     button('18 项权限', row('revoked')).click(); await waitFor(() => dialog()?.textContent.includes('不限制'), 'revoked scope not readable');
     dialog().querySelector('[aria-label=关闭]').click(); await waitFor(() => !dialog(), 'revoked scope did not close');
     button('创建密钥').click(); await waitFor(() => form(), 'API Key create form missing');
+    input('expires_at', '2027-01-02T01:14');
     input('name', '新建密钥'); input('ip_allowlist', '192.0.2.11\n2001:db8::/32');
     form().elements.namedItem('permission:tasks.read').checked = false;
     form().elements.namedItem('permission:agents.read').checked = true;
@@ -215,12 +216,14 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     dialog().querySelector('[aria-label=关闭]').click(); assert.ok(form(), 'pending key create closed');
     release(); gate = null; await waitFor(() => dialog()?.textContent.includes('密钥仅显示一次'), 'one-time key result missing'); await settled();
     assert.equal(writes.length, before + 1, 'duplicate key create request');
+    assert.equal(writes.at(-1).body.expires_at, '2027-01-01T17:14:00.000Z', 'expiry was submitted in browser time instead of panel time');
     assert.equal(writes.at(-1).body.permissions.join(','), 'agents.read'); assert.equal(writes.at(-1).body.ip_allowlist.join(','), '192.0.2.11,2001:db8::/32');
     const secret = dialog().querySelector('pre'); button('复制密钥', dialog()).click(); await waitFor(() => copied, 'key copy failed'); await settled();
     assert.equal(copied, 'synthetic-one-time-key');
     dialog().querySelector('[aria-label=关闭]').click(); await waitFor(() => secret.textContent === '', 'closed key result retains secret');
     assert.ok(!document.body.textContent.includes(copied), 'key secret leaked into listing');
     button('编辑授权', row('first')).click(); await waitFor(() => form(), 'key edit missing');
+    assert.equal(form().elements.expires_at.value, '2027-01-01T20:34', 'existing expiry did not open in panel time');
     input('name', '已更新排查密钥'); form().requestSubmit(); await waitFor(() => !dialog(), 'key edit did not finish'); await settled();
     assert.equal(writes.at(-1).body.expires_at, '2027-01-01T12:34:56.123Z', 'unchanged expiry lost seconds');
     assert.equal(writes.at(-1).body.revision, 3, 'key edit lost revision');

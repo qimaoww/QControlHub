@@ -284,7 +284,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     if (path === "/auth/session") return json(session);
     if (path === "/agent-access") return json({ isolated: false, shares: [] });
     if (path === "/overview") return json({ agents: limited ? 4 : agents.length, agents_online: limited ? 3 : agents.filter(agent => agent.status === "online").length, node_configs: 12, configs: 2, tasks_pending: 2, tasks_queued: 1, tasks_running: 1, tasks_failed: 1 });
-    if (path === "/settings") return json({ panel_name: "QControlHub", ui_font_scale: 100, time_display: "absolute-relative", task_poll_interval_ms: 5000 });
+    if (path === "/settings") return json({ panel_name: "QControlHub", ui_font_scale: 100, time_zone: "Asia/Shanghai", time_display: "absolute-relative", task_poll_interval_ms: 5000 });
     if (path === "/agents") {
       assert(canSession("agents.read"), "unauthorized /agents request");
       return json(agents.map((agent) => ({ ...agent, metrics: { ...agent.metrics, collected_at: new Date().toISOString() } })));
@@ -393,7 +393,7 @@ export async function testDashboardRuntime(mode, preview = false) {
       if (!pair) return json({ error: "not found" }, 404);
       const range = url.searchParams.get("range"), hop = url.searchParams.get("hop");
       const [size, count] = { "1h": [120, 30], "6h": [600, 36], "24h": [1800, 48], "7d": [10800, 56] }[range];
-      const now = Date.now(), start = now - size * count * 1000;
+      const now = Date.UTC(2026, 0, 1, 17, 16), start = now - size * count * 1000;
       const stats = (ms, loss) => ({ avg_ms: ms, min_ms: ms - 2, max_ms: ms + 4, sample_count: 1, reached_count: 1, loss_percent: loss });
       const points = Array.from({ length: count }, (_, i) => ({
         bucket_start: new Date(start + i * size * 1000).toISOString(),
@@ -577,6 +577,9 @@ export async function testDashboardRuntime(mode, preview = false) {
   const pulseBox = pulse.getBoundingClientRect();
   pulse.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", clientX: pulseBox.right - 1 }));
   assert(find(".a-host-throughput-cursor:not([hidden])") && find(".a-host-pulse-tip:not([hidden])")?.textContent.includes("↓ 接收") && find(".a-host-pulse-tip").textContent.includes("↑ 发送"), "pulse lost the sampled rates");
+  const sampleTime = new Date(fixture.metrics.history.at(-1).collected_at)
+    .toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
+  assert(find(".a-host-pulse-tip").textContent.startsWith(sampleTime + " · "), "throughput tooltip did not use the panel time zone");
   pulse.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
   assert(find(".a-host-pulse-tip").hidden, "pulse tooltip remained after pointer exit");
   assert(all(".a-edge-pulse rect").length === 24, "edge card must show the complete 24-hour pulse");
@@ -1025,6 +1028,11 @@ export async function testDashboardRuntime(mode, preview = false) {
       "loss label and value do not share the right edge of their column");
   };
   await waitFor(() => historyHits().length === 30, "one-hour history did not load");
+  historyHits().at(-1).dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }));
+  const historyReadout = find(".a-probe-history-readout", history());
+  assert(historyReadout.textContent.startsWith("01:14 ·") && historyReadout.title.startsWith("01/02 01:14 ·") &&
+    historyHits().at(-1).getAttribute("aria-label").startsWith("01/02 01:14 ·"),
+    "history showed the UTC bucket time instead of the panel time zone");
   await waitFor(historyUsesPixelCoordinates, "dashboard history SVG does not match its pixel dimensions");
   assertLossRightAligned();
   assert(inspector.textContent.includes("丢包率") && find(".a-probe-history-loss", inspector) && !find(".a-dash-probe-loss-dot", inspector), "loss was not moved to its own track");
@@ -1033,6 +1041,8 @@ export async function testDashboardRuntime(mode, preview = false) {
     await waitFor(() => historyHits().length === count && fixture.uiPrefs.values.dashboard?.topo_history_range === range, `dashboard did not load or persist ${range}`);
   }
   const hit = historyHits()[4];
+  assert(historyHits()[0].getAttribute("aria-label").startsWith("12/26 01:16 ·"),
+    "seven-day history did not convert the bucket date across midnight");
   assert(!hit.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true })),
     "mouse press can move focus onto the history bucket");
   assert(getComputedStyle(hit).outlineStyle === "none" && getComputedStyle(hit).stroke === "none",

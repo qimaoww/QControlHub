@@ -1,3 +1,4 @@
+import { panelCalendarDate } from './appearance.js';
 import { nodeName } from './node-region.js';
 import { node, field, button, notice, muted, actions, list } from './ui.js';
 
@@ -37,7 +38,7 @@ export function bindAnalyticsCertificateSelector(ctx, { form, protocol, plan = {
     const targetLabels = {pending:'等待同步',running:'同步中',synced:'已同步',failed:'同步失败',blocked:'同步受阻',disabled:'未启用同步'};
     return [list(cert.domains).filter(domain => domain.toLowerCase() !== cert.name?.trim().toLowerCase()).join('、'), ({node:'节点证书',caddy:'Caddy',acme:'ACME',import:'导入','self-signed':'自签'})[cert.source] || cert.source,
       reason || (Date.parse(cert.not_after) - Date.now() < 30 * 86400000 ? '临近到期' : '有效'),
-      cert.not_after && Number.isFinite(Date.parse(cert.not_after)) && `${new Date(cert.not_after).toLocaleDateString('zh-CN')} 到期`, sync,
+      cert.not_after && Number.isFinite(Date.parse(cert.not_after)) && `${panelCalendarDate(cert.not_after)} 到期`, sync,
       renewal && `${renewal}${reason ? '' : '，现有证书有效'}`, bindings.synced && (bindings.pending || bindings.running || bindings.failed || bindings.blocked) && '部分完成',
       ...Object.entries(bindings).filter(([,count]) => count).map(([key,count]) => `${targetLabels[key] || key} ${count}`),
     ].filter(Boolean).join(' · ');

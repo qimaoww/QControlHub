@@ -6,6 +6,8 @@ import { loadingTable } from "./loading.js";
 import { userPermissions } from "../modules/user-model.js";
 import { node, icon, button, actions, stack, section, table, badge, statusBadge, field, filterbar, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
 import { date } from "./operations.js";
+import { panelTimeZone } from "./appearance.js";
+import { wallTime, wallTimeInstant } from "../modules/wall-time.js";
 import { patch } from "./live-dom.js";
 
 const keyColumns = ["名称", "前缀", "模式", "状态", "授权范围", "最近使用", "操作"];
@@ -77,7 +79,8 @@ function apiKeysPanel(ctx) {
     const available = list(resource.permissions?.length ? resource.permissions : resource.read_permissions);
     const controls = available.map(permission => field(labels[permission] || permission, `permission:${permission}`,
       key ? key.permissions.includes(permission) : false, { type: "checkbox" }));
-    const localTime = key?.expires_at ? new Date(new Date(key.expires_at).getTime() - new Date(key.expires_at).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+    const timeZone = panelTimeZone();
+    const localTime = key?.expires_at ? wallTime(key.expires_at, timeZone) : "";
     const form = ctx.form([
       field("名称", "name", key?.name || "", { required: true, maxlength: 100 }),
       field("模式", "mode", key?.mode || "read_only", { options: [["read_only", "只读"], ["read_write", "读写"]] }),
@@ -85,7 +88,13 @@ function apiKeysPanel(ctx) {
       field("来源 IP / CIDR", "ip_allowlist", key?.ip_allowlist?.join("\n") || "", { multiline: 3, hint: "每行一个，留空不限制" }),
       section("业务权限", node("div", { className: "a-card-body a-grid" }, controls)),
     ], key ? "保存授权" : "创建密钥", async (values, element) => {
-      const payload = { name: values.name, mode: values.mode, expires_at: values.expires_at === localTime ? key?.expires_at || null : values.expires_at ? new Date(values.expires_at).toISOString() : null,
+      let expiresAt = key?.expires_at || null;
+      if (values.expires_at !== localTime) {
+        const instant = values.expires_at ? wallTimeInstant(values.expires_at, timeZone) : null;
+        if (instant && !Number.isFinite(+instant)) throw new Error("请选择面板时区内有效的到期时间");
+        expiresAt = instant?.toISOString() ?? null;
+      }
+      const payload = { name: values.name, mode: values.mode, expires_at: expiresAt,
         ip_allowlist: values.ip_allowlist.split(/[\s,，]+/).filter(Boolean),
         permissions: available.filter(permission => { const control = element.elements.namedItem(`permission:${permission}`); return !control.disabled && control.checked; }),
         ...(key ? { revision: key.revision, disabled: key.disabled } : {}),

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { bytes, actionName } from "./analytics/operations.js";
-import { applyAppearance, formatDate } from "./analytics/appearance.js";
+import { applyAppearance, compactDate, formatDate, panelCalendarDate, panelClockTime } from "./analytics/appearance.js";
+import { wallTime, wallTimeInstant } from "./modules/wall-time.js";
 
 const normalize = value => value.replaceAll("\u00a0", " ");
 for (const [value, expected] of [[0,"0 B"],[1024,"1 KB"],[1024 ** 2,"1 MB"],[-1,"0 B"],[null,"0 B"]])
@@ -41,6 +42,24 @@ try {
       assert.equal(formatDate(value), `${new Date(value).toLocaleString("zh-CN", { hour12: false, timeZone: "UTC" })} · ${new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" }).format(Math.round(delta / seconds), unit)}`);
     }
   } finally { Date.now = now; }
+  process.env.TZ = "America/New_York";
+  const midnight = "2026-01-01T17:14:23Z";
+  applyAppearance({ time_zone: "Asia/Shanghai", time_display: "absolute-relative" });
+  assert.equal(compactDate(midnight), "01/02 01:14");
+  assert.equal(panelClockTime(Date.parse(midnight)), "01:14:23");
+  assert.equal(panelCalendarDate(midnight), "2026/1/2");
+  assert.equal(formatDate(midnight, { relative: false }), "2026/1/2 01:14:23");
+  applyAppearance({ time_zone: "UTC" });
+  assert.equal(panelClockTime(midnight), "17:14:23");
+  applyAppearance({ time_zone: "browser" });
+  assert.equal(panelClockTime(midnight), "12:14:23");
+
+  assert.equal(wallTime(midnight, "Asia/Shanghai"), "2026-01-02T01:14");
+  assert.equal(wallTimeInstant("2026-01-02T01:14", "Asia/Shanghai").toISOString(), "2026-01-01T17:14:00.000Z");
+  assert.equal(wallTimeInstant("2026-01-02T01:14", "UTC").toISOString(), "2026-01-02T01:14:00.000Z");
+  assert.equal(wallTimeInstant("2026-11-01T01:10", "America/New_York").toISOString(), "2026-11-01T05:10:00.000Z");
+  assert.ok(Number.isNaN(+wallTimeInstant("2026-03-08T02:10", "America/New_York")));
+  assert.ok(Number.isNaN(+wallTimeInstant("2026-03-08T02:10")));
   applyAppearance({});
 } finally {
   globalThis.document = previousDocument;

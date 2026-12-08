@@ -152,7 +152,7 @@ func (s *Server) login(w http.ResponseWriter, request *http.Request) {
 	if userID != "" && s.store != nil {
 		_ = s.store.RecordUserLogin(request.Context(), userID)
 	}
-	writeJSON(w, http.StatusOK, s.sessionResponse(apiSession{Role: role, UserID: userID, ConfigOwnerID: configOwnerID, Username: username, Permissions: permissions, CSRF: csrf, ExpiresAt: expires}))
+	writeJSON(w, http.StatusOK, s.sessionResponse(auditRequest.Context(), apiSession{Role: role, UserID: userID, ConfigOwnerID: configOwnerID, Username: username, Permissions: permissions, CSRF: csrf, ExpiresAt: expires}))
 }
 
 func (s *Server) session(w http.ResponseWriter, request *http.Request) {
@@ -171,17 +171,45 @@ func (s *Server) session(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, s.sessionResponse(value))
+	writeJSON(w, http.StatusOK, s.sessionResponse(store.WithConfigScope(request.Context(), value.ConfigOwnerID, value.Role == core.RoleAdmin), value))
 }
 
-func (s *Server) sessionResponse(value apiSession) map[string]any {
+func (s *Server) sessionResponse(ctx context.Context, value apiSession) sessionInfo {
 	authType := "environment_token"
 	if value.UserID != "" {
 		authType = "database_account"
 	}
-	return map[string]any{"role": value.Role, "user_id": value.UserID, "workspace_id": value.ConfigOwnerID,
-		"username": value.Username, "permissions": value.Permissions, "csrf_token": value.CSRF, "expires_at": value.ExpiresAt,
-		"preference_id": store.NodeOrderAccount(value.ConfigOwnerID), "auth_type": authType, "token_admin_available": s.tokenAdministratorAvailable()}
+	// All signed-in viewers need these two presentation settings, without
+	// gaining access to the rest of the account's panel settings.
+	appearance := core.DefaultPanelSettings()
+	if s.store != nil {
+		if saved, err := s.store.PanelSettings(ctx); err == nil {
+			appearance = saved
+		} else {
+			slog.WarnContext(ctx, "session appearance unavailable", "error", err)
+		}
+	}
+	return sessionInfo{
+		Role: value.Role, UserID: value.UserID, WorkspaceID: value.ConfigOwnerID,
+		Username: value.Username, Permissions: value.Permissions, CSRF: value.CSRF, ExpiresAt: value.ExpiresAt,
+		PreferenceID: store.NodeOrderAccount(value.ConfigOwnerID), AuthType: authType,
+		TokenAdminAvailable: s.tokenAdministratorAvailable(), TimeZone: appearance.TimeZone, TimeDisplay: appearance.TimeDisplay,
+	}
+}
+
+type sessionInfo struct {
+	Role                core.Role         `json:"role"`
+	UserID              string            `json:"user_id"`
+	WorkspaceID         string            `json:"workspace_id"`
+	Username            string            `json:"username"`
+	Permissions         []core.Permission `json:"permissions"`
+	CSRF                string            `json:"csrf_token"`
+	ExpiresAt           time.Time         `json:"expires_at"`
+	PreferenceID        string            `json:"preference_id"`
+	AuthType            string            `json:"auth_type"`
+	TokenAdminAvailable bool              `json:"token_admin_available"`
+	TimeZone            string            `json:"time_zone"`
+	TimeDisplay         string            `json:"time_display"`
 }
 
 func (s *Server) logout(w http.ResponseWriter, request *http.Request) {

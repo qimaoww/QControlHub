@@ -3,6 +3,7 @@ import { createPoller } from "./poller.js";
 
 export function createIPQualityController(ctx, view) {
   const { state, api, can, notify, confirmAction,
+    timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     setTimer = (fn, delay) => (state.ipQualityPollTimer = setTimeout(fn, delay)),
     clearTimer = clearTimeout } = ctx;
   let accountData = state.data, serial = 0, snapshot = null, pendingAgents = null;
@@ -13,7 +14,6 @@ export function createIPQualityController(ctx, view) {
   const daySnapshots = new Map();
   let submitting = new Set();
   let creating = new Set(), creationErrors = new Map();
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   const current = (data, epoch) => data === state.data && epoch === state.navigationEpoch && state.route === "ip-quality";
   const editable = (agent) => agent?.can_manage !== false && can("agents.manage", agent) && can("tasks.execute");
   const bind = ctx.bind?.({ state, load, runCheck, setSchedule, select, showMonth }) || (() => {});
@@ -84,8 +84,12 @@ export function createIPQualityController(ctx, view) {
       recordsRemoved = new Set();
     }
     // The shell supplies route options as the first argument on page entry.
-    const date = typeof requestedDate === "string" ? requestedDate : data.ipQualityDate || ipQualityLatest;
-    if (date !== ipQualityLatest && (!validIPQualityDate(date) || date > ipQualityToday())) return false;
+    let date = typeof requestedDate === "string" ? requestedDate : data.ipQualityDate || ipQualityLatest;
+    if (date !== ipQualityLatest && !validIPQualityDate(date)) return false;
+    if (date !== ipQualityLatest && date > ipQualityToday(new Date(), timezone)) {
+      if (availableDates) return false;
+      date = ipQualityLatest;
+    }
     if (typeof requestedDate === "string" && date !== ipQualityLatest && availableDates && !availableDates.includes(date)) return false;
     watchLifecycle(epoch);
     poller.stop();
@@ -123,7 +127,7 @@ export function createIPQualityController(ctx, view) {
       if (!current(data, epoch) || request !== serial) return false;
       if (!Array.isArray(agents)) throw new Error("检测节点返回了无效数据");
       validateIPQualityHistory(history, date, timezone);
-      availableDates = ipQualityAvailableDates(history.dates);
+      availableDates = ipQualityAvailableDates(history.dates, timezone);
       readFailed = false;
       readError = "";
       pendingAgents = null;
@@ -179,7 +183,7 @@ export function createIPQualityController(ctx, view) {
     const agent = snapshot?.agents.find((item) => item.id === agentID);
     const record = snapshot?.history.records.find((item) => item.agent_id === agentID);
     const scheduling = typeof enabled === "boolean";
-    const canOperate = () => selectedDate === ipQualityLatest || selectedDate === ipQualityToday();
+    const canOperate = () => selectedDate === ipQualityLatest || selectedDate === ipQualityToday(new Date(), timezone);
     if (!canOperate() || snapshot?.date !== selectedDate || foregroundLoading) return false;
     if (accountData !== data || !current(data, epoch) || !agent || !editable(agent) || readFailed || pending.has(agentID)) return false;
     if (!scheduling && ipQualityBlockReason(agent, record)) return false;
@@ -208,7 +212,7 @@ export function createIPQualityController(ctx, view) {
       // successful report. Do not put another day's reused task into history.
       if (!scheduling && snapshot?.date === selectedDate && task?.id && task.agent_id === agentID &&
           task.action === "ip-quality" && ["pending", "running"].includes(task.status) &&
-          (selectedDate === ipQualityLatest || ipQualityToday(new Date(task.created_at)) === selectedDate)) {
+          (selectedDate === ipQualityLatest || ipQualityToday(task.created_at, timezone) === selectedDate)) {
         const accepted = { task_id: task.id, agent_id: agentID, status: task.status,
           created_at: task.created_at, started_at: task.started_at,
           last_successful: ipQualityReportRecord(record, selectedDate, timezone) };
