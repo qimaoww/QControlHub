@@ -53,6 +53,12 @@ func (g *generator) annotateField(name string, field object) {
 	case "prefer_cached":
 		field["default"] = false
 		field["description"] = "仅 read-config/read-managed-config 可用；允许复用最近验证快照，部署前核对不要使用。"
+	case "agent_up_to_date":
+		field["description"] = "上报版本与面板实际提供的 Agent 安装包版本是否一致。无主机管理权限或任一版本未知时省略。"
+	case "skip_if_current":
+		field["type"] = []string{"boolean", "null"}
+		field["default"] = false
+		field["description"] = "仅 upgrade-agent 可设为 true。按创建任务时的上报版本检查；与面板安装包版本一致时返回 204，不创建任务。版本未知时不跳过。省略、null 或 false 保留手动更新行为。"
 	case "install_if_missing":
 		field["default"] = false
 		field["description"] = "仅配置专用任务入口允许；须指定当前配置和目标实例，并满足安装权限。"
@@ -223,7 +229,12 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		case "putAgentConfig":
 			required = []string{"version"}
 		case "createTask":
-			required = []string{"agent_id", "engine", "action"}
+			required = []string{"agent_id", "action"}
+			copySchema["properties"].(object)["engine"] = object{
+				"anyOf":       []any{g.named("core.Engine"), object{"const": ""}},
+				"description": "内核任务必填；主机级任务（如 upgrade-agent）省略或传空字符串。",
+			}
+			media["example"] = object{"agent_id": "agt_0000000000000001", "action": "upgrade-agent", "skip_if_current": true}
 		case "createConfigExecutionTask":
 			required = []string{"agent_id", "action", "expected_config_version", "expected_instance_id"}
 		case "restoreConfigRevision":
@@ -367,6 +378,10 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			schema = object{"anyOf": []any{schema, g.named("api.workspaceDeploymentView")}}
 		}
 		response["200"] = object{"description": "所选配置工作区视图。", "content": object{"application/json": object{"schema": schema}}}
+	case "listAgents":
+		response["200"] = object{"description": "当前账号可访问的节点。", "content": object{"application/json": object{
+			"schema": object{"type": "array", "items": g.named("api.agentListItem")},
+		}}}
 	case "getAPIKeyAuthorization":
 		response["200"] = object{
 			"description": "当前 Key 的有效授权与可调用路由模板。具体资源仍需单独授权。",
@@ -394,6 +409,9 @@ func (g *generator) annotate(op object, handler, method, path string) {
 	case "createTask", "createConfigExecutionTask":
 		response["201"] = object{"description": "已受理新任务；按 id 查询直到终态", "content": object{"application/json": object{"schema": g.named("core.Task")}}}
 		response["200"] = object{"description": "复用已有任务；核对任务状态与实际结果", "content": object{"application/json": object{"schema": g.named("core.Task")}}}
+		if handler == "createTask" {
+			response["204"] = object{"description": "skip_if_current 为 true，且 Agent 已是最新版；不创建任务或失败记录。"}
+		}
 	case "getTask":
 		response["200"] = object{"description": "真实任务状态及结果；view=status 省略完整内容", "content": object{"application/json": object{"schema": g.named("core.Task")}}}
 	case "downloadManagementSkill", "getRegionFlag", "getIPQualityArchive", "certificatePublicChain":

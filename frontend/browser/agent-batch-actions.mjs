@@ -33,7 +33,9 @@ export async function openNativeBatch(fixture) {
   return form;
 }
 export async function testAgentBatchActions(fixture) {
+  await testBatchAgentVersions(fixture);
   const { testAPI, onlineAgent, populatedAgents } = fixture;
+  testAPI.taskMode = 'immediate';
   testAPI.agents = populatedAgents.map(agent => structuredClone(agent));
   const form = await openNativeBatch(fixture);
   const box = form.closest('dialog'), choose = id => form.elements[`batch:${id}`];
@@ -163,4 +165,56 @@ export async function testAgentBatchActions(fixture) {
     assert.ok(current.elements['batch:shared-batch'].disabled, '共享批量操作允许管理宿主');
     current.requestSubmit(); await idle(); assert.equal(writes(), sharedBefore, '共享批量操作提交宿主任务');
   }
+}
+
+async function testBatchAgentVersions(fixture) {
+  const { testAPI, onlineAgent, populatedAgents } = fixture;
+  testAPI.agents = populatedAgents.map(agent => ({ ...structuredClone(agent), agent_up_to_date: agent.id === 'bravo' }));
+  if (location.hash === '#node-settings?preview=batch-current') {
+    await startNativeNodes();
+    nativeBatchButton('批量操作').click();
+    await new Promise(() => {});
+  }
+
+  const beforeReview = onlineAgent('current-before-review'), afterReview = onlineAgent('current-after-review');
+  testAPI.agents.push(beforeReview, afterReview, onlineAgent('current-at-submit'));
+  const form = await openNativeBatch(fixture);
+  const box = form.closest('dialog'), current = form.elements['batch:bravo'];
+  assert.ok(current.disabled && !current.checked && current.closest('tr').textContent.includes('已是最新版'),
+    '全选包含最新版节点或未显示版本状态');
+  const changeAction = action => {
+    form.elements.action.value = action;
+    form.elements.action.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  changeAction('restart');
+  assert.ok(!current.disabled, '版本状态影响非 Agent 更新操作');
+  changeAction('upgrade-agent');
+  assert.ok(current.disabled && !current.checked, '切换回 Agent 更新未恢复版本限制');
+
+  testAPI.taskMode = 'deferred';
+  const before = testAPI.pendingTasks.length;
+  beforeReview.agent_up_to_date = true;
+  form.requestSubmit();
+  const confirmation = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(item => item !== box),
+    '版本变化后其余节点未进入确认');
+  assert.ok(confirmation.textContent.includes('3 个节点') && !confirmation.textContent.includes('CURRENT-BEFORE-REVIEW'),
+    '核对时未移除已更新的节点');
+  afterReview.agent_up_to_date = true;
+  nativeBatchButton('执行批量操作', confirmation).click();
+  await waitFor(() => testAPI.pendingTasks.length === before + 1, '未提交可更新节点');
+  const alpha = testAPI.pendingTasks[before];
+  assert.ok(alpha.payload.agent_id === 'alpha' && alpha.payload.skip_if_current === true, '批量请求未启用服务端版本复核');
+  alpha.ok({ id: 'task-alpha-current-test' });
+  await waitFor(() => testAPI.pendingTasks.length === before + 2, '确认后已更新的节点未跳过');
+  const race = testAPI.pendingTasks[before + 1];
+  assert.equal(race.payload.agent_id, 'current-at-submit', '向已更新节点提交了任务');
+  race.skip();
+  await waitFor(() => box.dataset.batchPhase === 'result', '跳过后没有结果');
+  assert.ok(form.textContent.includes('已提交 1，提交失败 0，已跳过 2'), '跳过被误算为提交失败');
+  for (const id of ['current-after-review', 'current-at-submit']) {
+    const row = form.elements[`batch:${id}`].closest('tr');
+    assert.ok(row.textContent.includes('已是最新版') && row.textContent.includes('已跳过'), '跳过原因未呈现');
+    assert.ok(nativeBatchButton('重试此项', row).hidden, '跳过的节点提供了重试入口');
+  }
+  box.querySelector('[aria-label=关闭]').click();
 }

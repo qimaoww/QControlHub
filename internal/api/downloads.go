@@ -81,6 +81,14 @@ func (s *Server) serveAgentBinaryForAgent(w http.ResponseWriter, r *http.Request
 	s.writeAgentBinary(w, r)
 }
 
+func (s *Server) agentUpgradePackageVersion() string {
+	// The default dev marker does not identify a specific build.
+	if len(s.agentBinary) == 0 || s.agentVersion == "dev" {
+		return ""
+	}
+	return s.agentVersion
+}
+
 func (s *Server) serveAgentInstaller(w http.ResponseWriter, r *http.Request) {
 	if len(s.agentInstaller) == 0 {
 		http.NotFound(w, r)

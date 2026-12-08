@@ -311,6 +311,159 @@
         },
         "type": "object"
       },
+      "api_agentListItem": {
+        "additionalProperties": false,
+        "properties": {
+          "admin_hidden": {
+            "type": "boolean"
+          },
+          "agent_up_to_date": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "上报版本与面板实际提供的 Agent 安装包版本是否一致。无主机管理权限或任一版本未知时省略。"
+          },
+          "arch": {
+            "type": "string"
+          },
+          "can_hide": {
+            "type": "boolean"
+          },
+          "can_manage": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "items": {
+              "$ref": "#/components/schemas/core_Engine"
+            },
+            "type": "array"
+          },
+          "capability_transitions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/core_CapabilityTransition"
+            },
+            "type": "object"
+          },
+          "enrolled_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "enrollment_command_available": {
+            "type": "boolean"
+          },
+          "features": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "last_seen": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "managed_proxies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/core_ProxyStatus"
+            },
+            "type": "object"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/core_HostMetrics"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node_ips": {
+            "description": "节点设置解析出的当前公网 IP，每个地址族最多一个；未获得对应地址时不返回该地址族。",
+            "items": {
+              "$ref": "#/components/schemas/core_NodeIP"
+            },
+            "type": "array"
+          },
+          "observed_public_ip_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observed_public_ip_changed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "os": {
+            "type": "string"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "runtime": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/core_RuntimeState"
+            },
+            "type": "object"
+          },
+          "shared_allocation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_AgentShare"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shared_engines": {
+            "items": {
+              "$ref": "#/components/schemas/core_Engine"
+            },
+            "type": "array"
+          },
+          "status": {
+            "type": "string"
+          },
+          "supported_capabilities": {
+            "items": {
+              "$ref": "#/components/schemas/core_Engine"
+            },
+            "type": "array"
+          },
+          "time_zone": {
+            "$ref": "#/components/schemas/core_AgentTimeZoneState"
+          },
+          "version": {
+            "description": "并发校验标识；编辑时回传最新读取值；不在界面展示内部编号。",
+            "minimum": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "api_apiKeyAuthorization": {
         "additionalProperties": false,
         "properties": {
@@ -8766,11 +8919,128 @@
           "200": {
             "content": {
               "application/json": {
-                "example": null,
-                "schema": {}
+                "example": [
+                  {
+                    "admin_hidden": false,
+                    "agent_up_to_date": false,
+                    "arch": "example",
+                    "can_hide": false,
+                    "can_manage": false,
+                    "capabilities": [
+                      "mihomo"
+                    ],
+                    "capability_transitions": {},
+                    "enrolled_at": "2026-11-10T12:00:00Z",
+                    "enrollment_command_available": false,
+                    "features": [
+                      "example"
+                    ],
+                    "id": "resource_example",
+                    "labels": {},
+                    "last_seen": "2026-11-10T12:00:00Z",
+                    "managed_proxies": {},
+                    "metrics": {
+                      "bbr": null,
+                      "clock_sync": null,
+                      "collected_at": "2026-11-10T12:00:00Z",
+                      "cpu_available": false,
+                      "cpu_percent": 1,
+                      "disk_available": false,
+                      "disk_total_bytes": 1,
+                      "disk_used_bytes": 1,
+                      "memory_available": false,
+                      "memory_total_bytes": 1,
+                      "memory_used_bytes": 1,
+                      "network_available": false,
+                      "network_interfaces": [
+                        null
+                      ],
+                      "network_rate_available": false,
+                      "network_rx_bps": 1,
+                      "network_rx_bytes": 1,
+                      "network_sampled_at": "2026-11-10T12:00:00Z",
+                      "network_tx_bps": 1,
+                      "network_tx_bytes": 1,
+                      "observed_public_ip": "example",
+                      "public_ipv4": "example",
+                      "public_ipv4_changed_at": "2026-11-10T12:00:00Z",
+                      "public_ipv4_observed_at": "2026-11-10T12:00:00Z",
+                      "public_ipv4_source": "example",
+                      "public_ipv6": "example",
+                      "public_ipv6_changed_at": "2026-11-10T12:00:00Z",
+                      "public_ipv6_observed_at": "2026-11-10T12:00:00Z",
+                      "public_ipv6_source": "example"
+                    },
+                    "name": "example",
+                    "node_ips": [
+                      {
+                        "address": "example",
+                        "interface": "example",
+                        "source": "example"
+                      }
+                    ],
+                    "observed_public_ip_at": "2026-11-10T12:00:00Z",
+                    "observed_public_ip_changed_at": "2026-11-10T12:00:00Z",
+                    "os": "example",
+                    "region_code": "example",
+                    "runtime": {},
+                    "shared_allocation": {
+                      "agent_id": "example",
+                      "agent_name": "example",
+                      "created_at": "2026-11-10T12:00:00Z",
+                      "display_name": "example",
+                      "enabled": false,
+                      "engines": [
+                        null
+                      ],
+                      "http_domains": [
+                        null
+                      ],
+                      "id": "resource_example",
+                      "invitation_revision": 1,
+                      "limit_bytes": 1,
+                      "owner_username": "example",
+                      "ports": [
+                        null
+                      ],
+                      "proxy_ingress_error": "example",
+                      "proxy_ingress_status": "example",
+                      "proxy_ingresses": [
+                        null
+                      ],
+                      "status": null,
+                      "updated_at": "2026-11-10T12:00:00Z",
+                      "used_bytes": 1,
+                      "user_id": "example",
+                      "username": "example"
+                    },
+                    "shared_engines": [
+                      "mihomo"
+                    ],
+                    "status": "example",
+                    "supported_capabilities": [
+                      "mihomo"
+                    ],
+                    "time_zone": {
+                      "applied_time_zone": "example",
+                      "error": "example",
+                      "mode": "example",
+                      "revision": 1,
+                      "status": "example",
+                      "time_zone": "example"
+                    },
+                    "version": "example"
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/api_agentListItem"
+                  },
+                  "type": "array"
+                }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "当前账号可访问的节点。"
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -30400,17 +30670,9 @@
           "content": {
             "application/json": {
               "example": {
-                "action": "check-caddy",
-                "agent_id": "example",
-                "config_id": "example",
-                "core_source": "example",
-                "core_version": "example",
-                "engine": "mihomo",
-                "existing_source_id": "example",
-                "expected_config_version": 1,
-                "expected_instance_id": "example",
-                "prefer_cached": false,
-                "tcp_settings": {}
+                "action": "upgrade-agent",
+                "agent_id": "agt_0000000000000001",
+                "skip_if_current": true
               },
               "schema": {
                 "additionalProperties": false,
@@ -30431,7 +30693,15 @@
                     "type": "string"
                   },
                   "engine": {
-                    "$ref": "#/components/schemas/core_Engine"
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/core_Engine"
+                      },
+                      {
+                        "const": ""
+                      }
+                    ],
+                    "description": "内核任务必填；主机级任务（如 upgrade-agent）省略或传空字符串。"
                   },
                   "existing_source_id": {
                     "type": "string"
@@ -30456,13 +30726,20 @@
                     "description": "仅 read-config/read-managed-config 可用；允许复用最近验证快照，部署前核对不要使用。",
                     "type": "boolean"
                   },
+                  "skip_if_current": {
+                    "default": false,
+                    "description": "仅 upgrade-agent 可设为 true。按创建任务时的上报版本检查；与面板安装包版本一致时返回 204，不创建任务。版本未知时不跳过。省略、null 或 false 保留手动更新行为。",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
                   "tcp_settings": {
                     "$ref": "#/components/schemas/core_TCPSettings"
                   }
                 },
                 "required": [
                   "agent_id",
-                  "engine",
                   "action"
                 ],
                 "type": "object"
@@ -30669,6 +30946,9 @@
               }
             },
             "description": "已受理新任务；按 id 查询直到终态"
+          },
+          "204": {
+            "description": "skip_if_current 为 true，且 Agent 已是最新版；不创建任务或失败记录。"
           },
           "400": {
             "$ref": "#/components/responses/error400"

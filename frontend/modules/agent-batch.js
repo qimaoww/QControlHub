@@ -42,7 +42,7 @@ export function batchSelectAllState(inputs) {
 // Capture the version once so confirmation and retries use the same request.
 export function batchTaskOptions(values) {
   const action = String(values.get("action"));
-  if (action === "upgrade-agent") return { action };
+  if (action === "upgrade-agent") return { action, skip_if_current: true };
   const options = { action, engine: String(values.get("engine")) };
   if (action === "install") {
     const channel = String(values.get("release_channel"));
