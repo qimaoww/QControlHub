@@ -131,12 +131,14 @@ type DiagnosticCapabilities struct {
 	Addresses []string                  `json:"addresses"`
 }
 type DiagnosticEndpoint struct {
+	UseNodeIP  bool   `json:"use_node_ip,omitempty"`
 	AgentID    string `json:"agent_id"`
 	InstanceID string `json:"instance_id"`
 	Name       string `json:"name"`
 	Address    string `json:"address"`
 }
 type DiagnosticNode struct {
+	NodeIPs      []NodeIP               `json:"node_ips"`
 	AgentID      string                 `json:"agent_id"`
 	InstanceID   string                 `json:"instance_id"`
 	Name         string                 `json:"name"`
@@ -194,6 +196,7 @@ type DiagnosticResult struct {
 	At       time.Time       `json:"at"`
 }
 type DiagnosticSession struct {
+	BindAddresses    map[string]string           `json:"bind_addresses,omitempty"`
 	ClientDispatched bool                        `json:"client_dispatched,omitempty"`
 	DispatchedHops   []string                    `json:"dispatched_hops,omitempty"`
 	RevokedAgents    []string                    `json:"revoked_agents,omitempty"`

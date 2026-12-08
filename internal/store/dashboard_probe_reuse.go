@@ -14,11 +14,13 @@ import (
 type dashboardProbeHop struct {
 	source core.DiagnosticEndpoint
 	target core.DiagnosticEndpoint
+	bind   string
 }
 
-func dashboardHopOf(c core.DiagnosticCommand) dashboardProbeHop {
+func dashboardHopOf(c core.DiagnosticCommand, d core.DiagnosticSession) dashboardProbeHop {
 	c.Source.Name, c.Target.Name = "", ""
-	return dashboardProbeHop{source: c.Source, target: c.Target}
+	c.Source.UseNodeIP, c.Target.UseNodeIP = false, false
+	return dashboardProbeHop{source: c.Source, target: c.Target, bind: d.BindAddresses[c.Source.AgentID]}
 }
 
 // Reuse only fresh physical receipts from another completed dashboard run.
@@ -42,7 +44,7 @@ func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticS
 
 	needed := make(map[dashboardProbeHop]string)
 	for _, target := range plannedDiagnosticCommands(*d) {
-		needed[dashboardHopOf(target)] = target.ID
+		needed[dashboardHopOf(target, *d)] = target.ID
 	}
 	for rows.Next() {
 		var raw []byte
@@ -57,7 +59,7 @@ func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticS
 			continue
 		}
 		for _, cmd := range plannedDiagnosticCommands(previous) {
-			id, matches := needed[dashboardHopOf(cmd)]
+			id, matches := needed[dashboardHopOf(cmd, previous)]
 			if !matches || !slices.Contains(previous.DispatchedHops, cmd.ID) {
 				continue
 			}

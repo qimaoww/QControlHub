@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -579,5 +580,96 @@ func TestDashboardProbeChainABCDExtension(t *testing.T) {
 	key.call("POST", "/dashboard/probes/"+fresh.ID+"/run", nil, 201, &fresh)
 	if fresh.ActiveState == "" || fresh.Latest != nil {
 		t.Fatalf("different API authorization incorrectly reused results: %+v", fresh)
+	}
+}
+
+func TestDashboardProbeFollowsConfiguredNodeIPBehindNAT(t *testing.T) {
+	db, ctx, admin, owner, other := newConfigScopeAPIFixture(t)
+	source, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "private-source")
+	target, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "private-target")
+	locals := []string{"172.24.107.4", "172.26.76.13"}
+	public := []string{"93.184.216.34", "198.35.26.96"}
+	agents := []core.Agent{source, target}
+	report := func(i int, address string) {
+		t.Helper()
+		agent := agents[i]
+		metrics := core.HostMetrics{
+			PublicIPv4:        address,
+			NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{locals[i]}}},
+		}
+		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{
+			Features: []string{core.AgentFeatureNetworkDiagnostics}, Metrics: &metrics,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		caps := core.DiagnosticCapabilities{
+			Tools: map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}}, Addresses: []string{locals[i]},
+		}
+		if err := db.UpdateDiagnosticCapabilities(ctx, agent.ID, &caps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range agents {
+		report(i, public[i])
+	}
+	sourcePath := "/agents/" + source.ID + "/client-address"
+	other.call("PUT", sourcePath, map[string]string{"ip_source": "probe"}, 404, nil)
+	owner.call("PUT", sourcePath, map[string]string{"ip_source": "interface"}, 400, nil)
+	owner.call("PUT", sourcePath, map[string]string{"ip_source": "probe"}, 200, nil)
+
+	var nodes []core.DiagnosticNode
+	owner.call("GET", "/network-diagnostics/nodes", nil, 200, &nodes)
+	for _, n := range nodes {
+		i := slices.IndexFunc(agents, func(a core.Agent) bool { return a.ID == n.AgentID })
+		if i < 0 {
+			continue
+		}
+		if len(n.NodeIPs) != 1 || n.NodeIPs[0].Address != public[i] || len(n.Capabilities.Addresses) != 1 || n.Capabilities.Addresses[0] != locals[i] {
+			t.Fatalf("node public IP and bind address were not distinct: %+v", n)
+		}
+	}
+	input := core.DashboardProbePairRequest{
+		GroupName: "NAT topology", Bidirectional: true,
+		Nodes: []core.DiagnosticEndpoint{
+			{AgentID: source.ID, Address: public[0], UseNodeIP: true},
+			{AgentID: target.ID, Address: public[1], UseNodeIP: true},
+		},
+	}
+	var pair core.DashboardProbePair
+	owner.call("POST", "/dashboard/probes", input, 201, &pair)
+	revisedIP := "1.1.1.1"
+	report(1, revisedIP)
+	owner.call("POST", "/dashboard/probes/"+pair.ID+"/run", nil, 201, &pair)
+	if !pair.Availability.Ready || pair.Chain[1].Address != revisedIP {
+		t.Fatalf("saved route did not follow the new node address: %+v", pair)
+	}
+	for i, agent := range agents {
+		cmds, err := db.AgentDiagnosticCommands(ctx, agent.ID)
+		targetIP := revisedIP
+		if i == 1 {
+			targetIP = public[0]
+		}
+		if err != nil || len(cmds) != 1 || cmds[0].Source.Address != locals[i] || cmds[0].Target.Address != targetIP {
+			t.Fatalf("unexpected probe command on agent %d: %+v %v", i, cmds, err)
+		}
+	}
+	var session core.DiagnosticSession
+	owner.call("GET", "/network-diagnostics/"+pair.LastSessionID, nil, 200, &session)
+	if len(session.BindAddresses) != 0 || session.Request.Nodes[1].Address != revisedIP {
+		t.Fatalf("public diagnostic response has wrong addresses: %+v", session)
+	}
+
+	// Explicit interface mode on a private-only NIC does not silently use
+	// the probe IP, and switching back to auto restores the current address.
+	admin.call("PUT", sourcePath, map[string]string{"ip_source": "interface", "ip_interface": "eth0"}, 200, nil)
+	var list core.DashboardProbeListResponse
+	owner.call("GET", "/dashboard/probes", nil, 200, &list)
+	if len(list.Pairs) != 1 || list.Pairs[0].Availability.Ready || list.Pairs[0].Chain[0].Address != "" {
+		t.Fatalf("explicit interface mode unexpectedly fell back: %+v", list)
+	}
+	owner.call("PUT", sourcePath, map[string]string{"ip_source": "auto"}, 200, nil)
+	owner.call("GET", "/dashboard/probes", nil, 200, &list)
+	if !list.Pairs[0].Availability.Ready || list.Pairs[0].Chain[0].Address != public[0] {
+		t.Fatalf("automatic mode did not restore the probe address: %+v", list.Pairs[0])
 	}
 }

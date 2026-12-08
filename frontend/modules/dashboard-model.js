@@ -833,7 +833,7 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       const agentID = ext ? "" : String(ep?.agent_id || meta?.agent_id || "").trim();
       const instanceID = ext ? "" : String(ep?.instance_id || meta?.instance_id || "").trim();
       const liveAgent = agentID ? agentByID.get(agentID) || null : null;
-      const address = String(ep?.address || meta?.address || "").trim();
+      const address = String(ep?.use_node_ip && meta ? meta.address || "" : ep?.address || meta?.address || "").trim();
       const name = ext
         ? (address || ep?.name || "公网目标")
         : String(meta?.name || ep?.name || liveAgent?.name || agentID || address || `节点 ${idx + 1}`);
@@ -851,7 +851,7 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
         agentID,
         instanceID,
         shared: Boolean(!ext && instanceID && instanceID !== "main"),
-        publicIP: ext ? address : String(liveAgent?.public_ipv4 || liveAgent?.metrics?.public_ipv4 || liveAgent?.public_ipv6 || liveAgent?.metrics?.public_ipv6 || address || "").trim(),
+        publicIP: ext ? address : String(liveAgent?.node_ips?.[0]?.address || liveAgent?.public_ipv4 || liveAgent?.metrics?.public_ipv4 || liveAgent?.public_ipv6 || liveAgent?.metrics?.public_ipv6 || address || "").trim(),
         name,
         region,
         timeZone,

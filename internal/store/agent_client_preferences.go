@@ -29,7 +29,11 @@ func (s *Store) SetAgentClientDetails(ctx context.Context, id string, address, n
 // automatic address mode is represented by an absent label so older Agents and
 // control-plane versions keep their original behavior.
 func (s *Store) SetAgentClientPreferences(ctx context.Context, id string, address, name, addressMode *string) error {
-	return s.setAgentClientPreferences(ctx, id, "client_name", "", "", address, name, addressMode)
+	return s.SetAgentAddressPreferences(ctx, id, address, name, addressMode, nil, "")
+}
+
+func (s *Store) SetAgentAddressPreferences(ctx context.Context, id string, address, name, addressMode, source *string, iface string) error {
+	return s.setAgentClientPreferences(ctx, id, "client_name", "", "", address, name, addressMode, source, iface)
 }
 
 // SetAgentClientProfilePreferences scopes the client display parameters to one
@@ -44,10 +48,10 @@ func (s *Store) SetAgentClientProfilePreferences(ctx context.Context, id, nameLa
 		return fmt.Errorf("%w: invalid client profile name scope", ErrInvalid)
 	}
 	suffix := strings.TrimPrefix(nameLabel, core.ClientProfileNameLabelPrefix)
-	return s.setAgentClientPreferences(ctx, id, nameLabel, core.ClientProfileAddressLabelPrefix+suffix, core.ClientProfileFamilyLabelPrefix+suffix, address, name, addressMode)
+	return s.setAgentClientPreferences(ctx, id, nameLabel, core.ClientProfileAddressLabelPrefix+suffix, core.ClientProfileFamilyLabelPrefix+suffix, address, name, addressMode, nil, "")
 }
 
-func (s *Store) setAgentClientPreferences(ctx context.Context, id, nameLabel, addressLabel, addressModeLabel string, address, name, addressMode *string) error {
+func (s *Store) setAgentClientPreferences(ctx context.Context, id, nameLabel, addressLabel, addressModeLabel string, address, name, addressMode, source *string, iface string) error {
 	if name != nil && (!utf8.ValidString(*name) || utf8.RuneCountInString(*name) > 100 || strings.ContainsFunc(*name, unicode.IsControl)) {
 		return fmt.Errorf("%w: client name must not exceed 100 characters or contain control characters", ErrInvalid)
 	}
@@ -93,7 +97,21 @@ func (s *Store) setAgentClientPreferences(ctx context.Context, id, nameLabel, ad
 			return err
 		}
 	}
-	if address == nil && name == nil && addressMode == nil {
+	if source != nil || address != nil && addressLabel == "" {
+		patch := map[string]string{}
+		if source != nil && *source != core.NodeIPModeAuto {
+			patch[core.NodeIPModeLabel] = *source
+			if *source == core.NodeIPModeInterface {
+				patch[core.NodeIPInterfaceLabel] = iface
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agents SET labels =
+			(COALESCE(NULLIF(labels, 'null'::jsonb), '{}'::jsonb) - $2::text - $3::text) || $4::jsonb
+			WHERE id=$1 AND revoked_at IS NULL`, id, core.NodeIPModeLabel, core.NodeIPInterfaceLabel, patch); err != nil {
+			return err
+		}
+	}
+	if address == nil && name == nil && addressMode == nil && source == nil {
 		return nil
 	}
 	var exists bool

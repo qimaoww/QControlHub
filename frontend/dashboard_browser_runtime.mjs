@@ -86,7 +86,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   ].map((task, index) => ({ ...task, created_at: new Date(Date.now() - (index + 1) * 60000).toISOString() }));
 
   const diagNodes = [
-    { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region_code: "JP", online: true, capabilities: { tools: { ping: {} }, addresses: ["192.0.2.30"] } },
+    { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region_code: "JP", online: true, node_ips: [{ address: "192.0.2.30", source: "probe" }], capabilities: { tools: { ping: {} }, addresses: ["172.26.76.13"] } },
     { agent_id: "hongkong", instance_id: "main", name: "香港 · HK-01", region_code: "HK", online: true, capabilities: { tools: { ping: {} }, addresses: ["203.0.113.10"] } },
     { agent_id: "singapore", instance_id: "main", name: "新加坡 · SG-02", region_code: "SG", online: true, capabilities: { tools: { ping: {} }, addresses: ["198.51.100.20", "2001:db8::20"] } },
   ];
@@ -1297,6 +1297,8 @@ export async function testDashboardRuntime(mode, preview = false) {
   find("form", dialog()).requestSubmit();
   await waitFor(() => !dialog() && fixture.probes.some(pair => pair.group_name === group && pair.nodes.length === 3), "creating a multi-hop group failed");
   const created = fixture.probes.find(pair => pair.group_name === group);
+  const tokyo = created.nodes.find(endpoint => endpoint.agent_id === "tokyo");
+  assert(tokyo?.address === "192.0.2.30" && tokyo.use_node_ip === true, "managed topology defaulted to a NAT interface instead of the node IP");
   await waitFor(() => find(`[data-refresh-key="edit-${created.id}"]`, topology()), "new group could not be edited");
   fixture.nodeGate = new Promise(resolve => { release = resolve; });
   find(`[data-refresh-key="edit-${created.id}"]`, topology()).click();

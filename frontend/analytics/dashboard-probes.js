@@ -36,6 +36,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
           key: ep?.agent_id ? nodeKey(ep) : "",
           name: ep?.name || "",
           address: ep?.address || "",
+          useNodeIP: Boolean(ep?.use_node_ip),
         }))
       : [
           existingNodes[0]?.agent_id
@@ -201,11 +202,8 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       return items;
     };
 
-    const compatibleAddrsForHop = (agentItem, baseAddr) => {
-      const allAddrs = agentItem?.capabilities?.addresses || [];
-      if (!baseAddr) return allAddrs;
-      return allAddrs.filter((addr) => isIPv6(addr) === isIPv6(baseAddr));
-    };
+    const compatibleAddrs = (addresses, baseAddr) =>
+      addresses.filter((addr) => !baseAddr || isIPv6(addr) === isIPv6(baseAddr));
 
     const updatePreviewText = () => {
       const names = hopsState.map((hop) => nodeByKey.get(hop.key)?.name || hop.name);
@@ -253,19 +251,32 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
 
         const syncRowAddrs = (baseAddr) => {
           const item = nodeByKey.get(hop.key);
-          const allAddrs = item?.capabilities?.addresses || [];
-          const compat = idx === 0 ? allAddrs : compatibleAddrsForHop(item, baseAddr);
-          let addrItems;
-          if (compat.length) {
-            addrItems = compat.map((addr) => [addr, addressLabel(addr), false]);
-          } else if (hop.address && (!nodesLoaded || !item)) {
-            addrItems = [[hop.address, addressLabel(hop.address), false]];
-          } else {
-            addrItems = [["", allAddrs.length ? "无匹配 IP 协议族地址" : (nodesLoaded ? "节点无可用探测地址" : "请选择"), true]];
+          const knownNodeIPs = Array.isArray(item?.node_ips);
+          const nodeIPs = compatibleAddrs((item?.node_ips || []).map(({ address }) => address), baseAddr);
+          const allLocals = item?.capabilities?.addresses || [];
+          const locals = compatibleAddrs(allLocals, baseAddr).filter(address => !nodeIPs.includes(address));
+          const saved = compatibleAddrs(hop.address ? [hop.address] : [], baseAddr)[0];
+          const preferred = hop.useNodeIP && saved
+            ? nodeIPs.find(address => isIPv6(address) === isIPv6(saved)) || saved : saved;
+          let addrItems = [...nodeIPs, ...locals].map(address => [address, addressLabel(address), false]);
+          if (preferred && !addrItems.some(([address]) => address === preferred)) {
+            addrItems.unshift([preferred, addressLabel(preferred), false]);
+          } else if (knownNodeIPs && !nodeIPs.length && !preferred && locals.length) {
+            // A node may intentionally use a private link, but never
+            // auto-select it in place of a missing public address.
+            addrItems.unshift(["", "请选择探测地址", false]);
+          } else if (!addrItems.length) {
+            addrItems = [["", allLocals.length ? "无匹配 IP 协议族地址" : (nodesLoaded ? "节点无可用探测地址" : "请选择"), true]];
           }
-          syncOptions(addrSelect, addrItems, hop.address);
-          if (addrSelect.value) hop.address = addrSelect.value;
-          else if (nodesLoaded) hop.address = "";
+          syncOptions(addrSelect, addrItems, preferred);
+          addrSelect.dataset.nodeIps = nodeIPs.join(",");
+          if (addrSelect.value) {
+            if (!saved) hop.useNodeIP = nodeIPs.includes(addrSelect.value);
+            hop.address = addrSelect.value;
+          } else if (nodesLoaded) {
+            hop.address = "";
+            hop.useNodeIP = false;
+          }
         };
 
         const baseAddr = idx === 0 ? "" : hopsState[0]?.address || "";
@@ -275,10 +286,12 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
           hop.key = nodeSelect.value;
           hop.name = nodeByKey.get(hop.key)?.name || "";
           hop.address = "";
+          hop.useNodeIP = false;
           renderChainRows(idx, "[data-hop-index]");
         });
         addrSelect.addEventListener("change", () => {
           hop.address = addrSelect.value;
+          hop.useNodeIP = addrSelect.dataset.nodeIps.split(",").includes(hop.address) && !!hop.address;
           if (idx === 0) renderChainRows(idx, "[data-hop-addr-index]");
           else updatePreviewText();
         });
@@ -421,6 +434,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
             instance_id: item.instance_id || "",
             name: item.name,
             address: hop.address,
+            ...(hop.useNodeIP ? { use_node_ip: true } : {}),
           };
         });
         payload = {

@@ -29,7 +29,7 @@ import { date, status, actionName, taskDetail } from './operations.js';
 
 const engineIDs = ['mihomo', 'xray', 'sing-box', 'ss-rust'];
 const taskTerminal = task => ['succeeded', 'failed', 'canceled'].includes(task.status);
-const addressRows = agent => publicAddressRows(agent.metrics || {}, agent.labels || {}, agent.features || []);
+const addressRows = agent => publicAddressRows(agent.metrics || {}, agent.labels || {}, agent.features || [], agent.node_ips);
 export async function nodesPage(context) {
   const instance = new URLSearchParams(location.hash.split('?')[1]).get('instance');
   if (instance) return (await import('./shared-instance.js')).sharedInstancePage(context,instance);
@@ -391,7 +391,7 @@ export async function nodesPage(context) {
       const visibility = nodeForm.elements.admin_hidden?.checked;
       const visibilityChanged = visibility != null && visibility !== savedVisibility;
       const zoneChanged = zone?.dirty(), regionChanged=region?.dirty();
-      if (addressChanged && !await ctx.confirm('更改节点默认地址将影响继承它的客户端配置，独立端口覆盖保持不变。', nodeForm.elements.node_address_mode.value === 'auto' ? '恢复自动获取' : '保存并应用') || !available()) return;
+      if (addressChanged && !await ctx.confirm('更改节点默认地址将影响继承它的客户端配置和跟随节点地址的拓扑探测；独立端口覆盖不变。', nodeForm.elements.node_address_mode.value === 'auto' ? '恢复自动获取' : '保存并应用') || !available()) return;
       savingNode = true;
       let savedCount = 0;
       try {

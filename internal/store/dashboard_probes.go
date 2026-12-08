@@ -47,7 +47,7 @@ func endpointsEqual(a, b []core.DiagnosticEndpoint) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].AgentID != b[i].AgentID || a[i].InstanceID != b[i].InstanceID || a[i].Address != b[i].Address {
+		if a[i].AgentID != b[i].AgentID || a[i].InstanceID != b[i].InstanceID || a[i].Address != b[i].Address || a[i].UseNodeIP != b[i].UseNodeIP {
 			return false
 		}
 	}
@@ -65,6 +65,8 @@ type probeEndpointMeta struct {
 	hasPing     bool
 	pingError   string
 	addresses   []string
+	nodeIPs     []core.NodeIP
+	metrics     core.HostMetrics
 }
 
 func loadProbeEndpointMeta(ctx context.Context, ex storeExecutor, agentID, instanceID string, now time.Time) (probeEndpointMeta, error) {
@@ -72,15 +74,17 @@ func loadProbeEndpointMeta(ctx context.Context, ex storeExecutor, agentID, insta
 		return probeEndpointMeta{}, nil
 	}
 	var meta probeEndpointMeta
-	var labelsJSON, featuresJSON, capsJSON []byte
+	var labelsJSON, featuresJSON, capsJSON, metricsJSON []byte
+	var observed string
 	var lastSeen time.Time
 	var offlineThreshold int
 	err := ex.QueryRow(ctx, `
-		SELECT a.name, a.owner_id, a.labels, a.features, a.last_seen, `+strings.ReplaceAll(agentOfflineThresholdSQL, "agents.", "a.")+`, COALESCE(c.capabilities, '{}'::jsonb)
+		SELECT a.name, a.owner_id, a.labels, a.features, a.last_seen, `+strings.ReplaceAll(agentOfflineThresholdSQL, "agents.", "a.")+`, COALESCE(c.capabilities, '{}'::jsonb), COALESCE(ls.metrics,'{}'::jsonb), a.observed_public_ip
 		FROM agents a
+		LEFT JOIN agent_live_state ls ON ls.agent_id=a.id
 		LEFT JOIN network_diagnostic_capabilities c ON c.agent_id = a.id
 		WHERE a.id = $1 AND a.revoked_at IS NULL`, agentID).Scan(
-		&meta.name, &meta.ownerID, &labelsJSON, &featuresJSON, &lastSeen, &offlineThreshold, &capsJSON,
+		&meta.name, &meta.ownerID, &labelsJSON, &featuresJSON, &lastSeen, &offlineThreshold, &capsJSON, &metricsJSON, &observed,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return meta, nil
@@ -90,10 +94,12 @@ func loadProbeEndpointMeta(ctx context.Context, ex storeExecutor, agentID, insta
 	}
 	meta.exists = true
 	meta.online = lastSeen.After(now.Add(-time.Duration(offlineThreshold) * time.Second))
-	var labels map[string]string
-	if len(labelsJSON) > 0 {
-		_ = json.Unmarshal(labelsJSON, &labels)
+	labels, metrics, err := probeNodeAddressData(labelsJSON, metricsJSON, observed)
+	if err != nil {
+		return meta, err
 	}
+	meta.metrics = metrics
+	meta.nodeIPs = core.ResolveNodeIPs(metrics, labels)
 	meta.region = strings.ToUpper(strings.TrimSpace(labels["region_code"]))
 	var features []string
 	if len(featuresJSON) > 0 {
@@ -149,13 +155,14 @@ func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []p
 		if m.exists && m.name != "" {
 			ep.Name = m.name
 		}
+		address := currentProbeAddress(*ep, m.nodeIPs)
 		pingReady := m.hasDiagFeat && m.hasPing
 		chain[i] = core.DashboardProbeNodeStatus{
 			AgentID:    ep.AgentID,
 			InstanceID: ep.InstanceID,
 			Name:       ep.Name,
 			Region:     m.region,
-			Address:    ep.Address,
+			Address:    address,
 			Online:     m.online,
 			Granted:    m.granted,
 			Ping:       pingReady,
@@ -192,8 +199,14 @@ func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []p
 			} else {
 				reason = hopLabel + "缺少 ping 检测能力"
 			}
-		case !slices.Contains(m.addresses, ep.Address):
-			reason = hopLabel + "探测地址已变更或未分配"
+		default:
+			if pair.TargetMode == "ip" {
+				if !slices.Contains(m.addresses, ep.Address) {
+					reason = hopLabel + "探测地址已变更或未分配"
+				}
+			} else if err := validateTopologyAddress(*ep, m.addresses, m.nodeIPs, m.metrics, pair.Bidirectional || i < len(eps)-1); err != nil {
+				reason = hopLabel + "：" + strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")
+			}
 		}
 	}
 
@@ -230,36 +243,27 @@ func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []p
 	pair.Availability = avail
 }
 
-func validateDashboardProbeEndpointWritableTx(ctx context.Context, ex storeExecutor, ep core.DiagnosticEndpoint, checkAddress bool) error {
+func validateDashboardProbeEndpointWritableTx(ctx context.Context, ex storeExecutor, ep core.DiagnosticEndpoint, checkAddress, managed, needsBind bool) error {
 	if err := diagnosticEndpointAccess(ctx, ex, ep); err != nil {
 		return err
 	}
-	var featuresJSON, capsJSON []byte
-	err := ex.QueryRow(ctx, `
-		SELECT a.features, COALESCE(c.capabilities, '{}'::jsonb)
-		FROM agents a
-		LEFT JOIN network_diagnostic_capabilities c ON c.agent_id = a.id
-		WHERE a.id = $1 AND a.revoked_at IS NULL`, ep.AgentID).Scan(&featuresJSON, &capsJSON)
+	m, err := loadProbeEndpointMeta(ctx, ex, ep.AgentID, ep.InstanceID, time.Now())
 	if err != nil {
-		return mapError(err)
+		return err
 	}
-	var features []string
-	if len(featuresJSON) > 0 {
-		_ = json.Unmarshal(featuresJSON, &features)
-	}
-	if !slices.Contains(features, core.AgentFeatureNetworkDiagnostics) {
+	if !m.hasDiagFeat {
 		return fmt.Errorf("%w: 所选节点 Agent 需升级后支持网络诊断", ErrConflict)
 	}
-	if checkAddress {
-		var caps core.DiagnosticCapabilities
-		if len(capsJSON) > 0 {
-			_ = json.Unmarshal(capsJSON, &caps)
-		}
-		if !slices.Contains(caps.Addresses, ep.Address) {
-			return fmt.Errorf("%w: 所选源/目标地址未分配给该节点", ErrInvalid)
-		}
+	if !checkAddress {
+		return nil
 	}
-	return nil
+	if !managed {
+		if !slices.Contains(m.addresses, ep.Address) {
+			return fmt.Errorf("%w: 所选源地址未分配给该节点", ErrInvalid)
+		}
+		return nil
+	}
+	return validateTopologyAddress(ep, m.addresses, m.nodeIPs, m.metrics, needsBind)
 }
 
 // CreateDashboardProbePair creates a persistent dashboard A/B probe pair for the caller.
@@ -299,7 +303,7 @@ func (s *Store) CreateDashboardProbePair(ctx context.Context, req core.Dashboard
 		if req.TargetMode == "ip" && i == len(req.Nodes)-1 {
 			continue
 		}
-		if err := validateDashboardProbeEndpointWritableTx(ctx, tx, ep, true); err != nil {
+		if err := validateDashboardProbeEndpointWritableTx(ctx, tx, ep, true, req.TargetMode != "ip", req.Bidirectional || i < len(req.Nodes)-1); err != nil {
 			return core.DashboardProbePair{}, err
 		}
 	}
@@ -410,9 +414,9 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 			continue
 		}
 		prev, existed := curByKey[ep.AgentID+"\x00"+ep.InstanceID]
-		epChanged := !existed || prev.Address != ep.Address
+		epChanged := !existed || prev.Address != ep.Address || prev.UseNodeIP != ep.UseNodeIP
 		if req.AutoEnabled || epChanged {
-			if err := validateDashboardProbeEndpointWritableTx(ctx, tx, ep, epChanged || req.AutoEnabled); err != nil {
+			if err := validateDashboardProbeEndpointWritableTx(ctx, tx, ep, epChanged || req.AutoEnabled, req.TargetMode != "ip", req.Bidirectional || i < len(req.Nodes)-1); err != nil {
 				return core.DashboardProbePair{}, err
 			}
 		} else if err := diagnosticEndpointAccess(ctx, tx, ep); err != nil {

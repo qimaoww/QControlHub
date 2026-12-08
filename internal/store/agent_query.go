@@ -63,6 +63,7 @@ func (s *Store) GetAgent(ctx context.Context, id string) (core.Agent, error) {
 }
 
 func scopeAgentPresentation(ctx context.Context, agent *core.Agent) {
+	agent.NodeIPs = core.ResolveNodeIPs(agent.Metrics, agent.Labels)
 	scope := scopeForConfig(ctx)
 	agent.CanManage = scope.Admin || agent.OwnerID == scope.OwnerID || strings.HasPrefix(scope.OwnerID, "token_")
 	if requestScope, requestScoped := requestConfigScope(ctx); requestScoped {

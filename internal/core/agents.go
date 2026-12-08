@@ -51,6 +51,7 @@ type SharedInstanceRuntime struct {
 }
 
 type Agent struct {
+	NodeIPs                    []NodeIP                        `json:"node_ips,omitzero"`
 	ObservedPublicIPAt         *time.Time                      `json:"observed_public_ip_at,omitempty"`
 	ObservedPublicIPChangedAt  *time.Time                      `json:"observed_public_ip_changed_at,omitempty"`
 	ManagedProxies             map[string]ProxyStatus          `json:"managed_proxies,omitempty"`
