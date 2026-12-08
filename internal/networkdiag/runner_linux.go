@@ -888,6 +888,8 @@ func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResu
 			expected := e.Command
 			received := c
 			received.Role = expected.Role
+			// Scheduling metadata may be absent after a panel rollback.
+			received.IndependentTopologyPing = expected.IndependentTopologyPing
 			eb, _ := json.Marshal(expected)
 			rb, _ := json.Marshal(received)
 			if !bytes.Equal(eb, rb) {
@@ -938,17 +940,23 @@ func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResu
 		if !local {
 			invalid("源地址未分配到此节点")
 		}
-		busy := false
+		backgroundPing := c.IndependentTopologyPing && c.Role == "probe" && c.Parameters.Tool == "ping"
+		c.IndependentTopologyPing = backgroundPing
+		active := 0
 		for _, other := range m.entries {
-			if !other.Result.Terminal() || !other.Result.Cleaned {
-				busy = true
+			if other.Command.IndependentTopologyPing == backgroundPing && (!other.Result.Terminal() || !other.Result.Cleaned) {
+				active++
 			}
 		}
-		if busy {
+		if backgroundPing {
+			if active >= core.MaxConcurrentTopologyPings {
+				invalid("节点拓扑探测并发已满")
+			}
+		} else if active > 0 {
 			invalid("节点正在执行其他网络诊断")
 		}
 		reserved := false
-		if !r.Terminal() {
+		if !r.Terminal() && !backgroundPing {
 			if !m.life.TryLock() {
 				invalid("节点正在执行部署或升级")
 			} else {
@@ -974,17 +982,16 @@ func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResu
 			ctx, cancel := context.WithDeadline(m.ctx, c.Deadline)
 			e.cancel = cancel
 			m.wg.Add(1)
-			go m.run(ctx, c)
+			go m.run(ctx, c, reserved)
 		}
 		results = append(results, r)
 	}
 	return results
 }
-func (m *Manager) run(ctx context.Context, c core.DiagnosticCommand) {
+func (m *Manager) run(ctx context.Context, c core.DiagnosticCommand, locked bool) {
 	defer m.wg.Done()
-	// Non-server probes hold the existing lifecycle lock. Server readiness
-	// releases admission immediately, allowing peer clients and stop controls.
-	locked := true
+	// Foreground diagnostics reserve the task lifecycle only as needed;
+	// independent topology pings do not install tools or open listeners.
 	defer func() {
 		if locked {
 			m.life.Unlock()
@@ -1172,13 +1179,13 @@ func processZombie(pid int) bool {
 	return at >= 0 && strings.HasPrefix(string(b)[at+1:], " Z ")
 }
 
-// Active is consulted under the existing lifecycle mutex. A dedicated server
-// releases that mutex but still prevents a deployment/upgrade from overlapping.
+// Active reports foreground diagnostics that still block deployment or upgrade.
+// A dedicated server may be active even after releasing the lifecycle mutex.
 func (m *Manager) Active() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, e := range m.entries {
-		if !e.Result.Terminal() || !e.Result.Cleaned {
+		if !e.Command.IndependentTopologyPing && (!e.Result.Terminal() || !e.Result.Cleaned) {
 			return true
 		}
 	}

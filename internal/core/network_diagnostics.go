@@ -8,6 +8,10 @@ import (
 )
 
 const AgentFeatureNetworkDiagnostics = "network-diagnostics-v1"
+const AgentFeatureIndependentTopologyPing = "independent-topology-ping-v1"
+
+// Bound background pings separately from a node's foreground diagnostics.
+const MaxConcurrentTopologyPings = 4
 const WireDiagnostics = "diagnostics"
 const WireDiagnosticResult = "diagnostic_result"
 
@@ -174,14 +178,15 @@ func DiagnosticAddress(s string) (netip.Addr, error) {
 }
 
 type DiagnosticCommand struct {
-	ByteLimit  int64                `json:"byte_limit,omitempty"`
-	ID         string               `json:"id"`
-	SessionID  string               `json:"session_id"`
-	Role       string               `json:"role"` // probe, server, client, stop
-	Source     DiagnosticEndpoint   `json:"source"`
-	Target     DiagnosticEndpoint   `json:"target"`
-	Parameters DiagnosticParameters `json:"parameters"`
-	Deadline   time.Time            `json:"deadline"`
+	IndependentTopologyPing bool                 `json:"independent_topology_ping,omitempty"`
+	ByteLimit               int64                `json:"byte_limit,omitempty"`
+	ID                      string               `json:"id"`
+	SessionID               string               `json:"session_id"`
+	Role                    string               `json:"role"` // probe, server, client, stop
+	Source                  DiagnosticEndpoint   `json:"source"`
+	Target                  DiagnosticEndpoint   `json:"target"`
+	Parameters              DiagnosticParameters `json:"parameters"`
+	Deadline                time.Time            `json:"deadline"`
 }
 type DiagnosticResult struct {
 	Stage    string          `json:"stage,omitempty"`
@@ -196,19 +201,21 @@ type DiagnosticResult struct {
 	At       time.Time       `json:"at"`
 }
 type DiagnosticSession struct {
-	TopologyProbe    *bool                       `json:"topology_probe,omitempty"`
-	BindAddresses    map[string]string           `json:"bind_addresses,omitempty"`
-	ClientDispatched bool                        `json:"client_dispatched,omitempty"`
-	DispatchedHops   []string                    `json:"dispatched_hops,omitempty"`
-	RevokedAgents    []string                    `json:"revoked_agents,omitempty"`
-	ByteLimit        int64                       `json:"byte_limit,omitempty"`
-	ID               string                      `json:"id"`
-	OwnerID          string                      `json:"owner_id"`
-	Request          DiagnosticRequest           `json:"request"`
-	State            string                      `json:"state"`
-	Results          map[string]DiagnosticResult `json:"results"`
-	CreatedAt        time.Time                   `json:"created_at"`
-	Deadline         time.Time                   `json:"deadline"`
+	IndependentTopologyPing bool                        `json:"independent_topology_ping,omitempty"`
+	ReservedAgents          []string                    `json:"reserved_agents,omitempty"`
+	TopologyProbe           *bool                       `json:"topology_probe,omitempty"`
+	BindAddresses           map[string]string           `json:"bind_addresses,omitempty"`
+	ClientDispatched        bool                        `json:"client_dispatched,omitempty"`
+	DispatchedHops          []string                    `json:"dispatched_hops,omitempty"`
+	RevokedAgents           []string                    `json:"revoked_agents,omitempty"`
+	ByteLimit               int64                       `json:"byte_limit,omitempty"`
+	ID                      string                      `json:"id"`
+	OwnerID                 string                      `json:"owner_id"`
+	Request                 DiagnosticRequest           `json:"request"`
+	State                   string                      `json:"state"`
+	Results                 map[string]DiagnosticResult `json:"results"`
+	CreatedAt               time.Time                   `json:"created_at"`
+	Deadline                time.Time                   `json:"deadline"`
 }
 
 func (r DiagnosticResult) Terminal() bool {

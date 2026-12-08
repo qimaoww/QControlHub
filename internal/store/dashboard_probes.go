@@ -20,7 +20,7 @@ import (
 const (
 	dashboardProbeMaxRetainedSamples = 45000
 	dashboardProbeBusyRetryDelay     = 5 * time.Second
-	dashboardProbeHopReuseWindow     = 2 * dashboardProbeBusyRetryDelay
+	dashboardProbeHopReuseWindow     = 30 * time.Second
 )
 
 func dashboardProbeDeadline(now time.Time, params core.DiagnosticParameters, hopCount int) time.Time {
@@ -1306,7 +1306,7 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 	if createErr != nil {
 		if errors.Is(createErr, ErrConflict) || errors.Is(createErr, ErrForbidden) || errors.Is(createErr, ErrNotFound) || errors.Is(createErr, ErrInvalid) {
 			backoff := time.Duration(pair.AutoIntervalSeconds) * time.Second
-			if strings.Contains(createErr.Error(), "已有未完成诊断") {
+			if strings.Contains(createErr.Error(), "已有未完成诊断") || strings.Contains(createErr.Error(), "拓扑探测并发已满") {
 				backoff = dashboardProbeBusyRetryDelay
 			}
 			if _, err := tx.Exec(ctx, `UPDATE dashboard_probe_pairs SET next_run_at=$2, updated_at=$3 WHERE id=$1`, pair.ID, now.Add(backoff), now); err != nil {

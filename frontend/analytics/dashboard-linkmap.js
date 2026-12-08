@@ -81,10 +81,10 @@ function shortNodeName(name) {
   return s;
 }
 
-const LINE_SEVERITY = { broken: 4, degraded: 3, warn: 2, running: 1.5, ok: 1, unavailable: 0, idle: 0 };
+const LINE_SEVERITY = { broken: 4, degraded: 3, warn: 2, ok: 1, unavailable: 0, idle: 0 };
 
 function dirState(dir) {
-  if (!dir?.available) return "idle";
+  if (!dir?.available || dir.state === "running" || dir.state === "preparing") return "idle";
   const loss = dir.lossPercent ?? 0;
   if (dir.state === "failed" || dir.error || !dir.reached || loss >= 100) return "broken";
   if (loss >= 20) return "degraded";
@@ -97,21 +97,21 @@ function resolveHopLineState({ group, hop, showFwd, showRev, isL1, pinnedSlot })
   const states = dirs.map(dirState);
   const reachable = states.map(state => state !== "broken" && state !== "idle");
   let kind = "idle";
-  if (hop.ready === false) kind = "unavailable";
-  else if (group?.running || dirs.some(dir => dir?.state === "running" || dir?.state === "preparing")) kind = "running";
+  const hasSample = states.some(state => state !== "idle");
+  if (hop.ready === false && !(group?.running && hasSample)) kind = "unavailable";
   else if (states.includes("broken")) kind = reachable.some(Boolean) ? "degraded" : "broken";
   else if (states.includes("degraded")) kind = "degraded";
   else if (states.includes("warn")) kind = "warn";
   else if (reachable.some(Boolean)) kind = "ok";
-  const paused = group?.autoEnabled === false && kind !== "running" && kind !== "unavailable" && kind !== "idle";
+  const paused = group?.autoEnabled === false && kind !== "unavailable" && kind !== "idle";
   const tone = kind === "ok"
     ? (isL1 ? (pinnedSlot != null ? compareColorClass(pinnedSlot) : "is-tone-accent") : "is-tone-quiet")
     : `is-tone-${kind === "broken" ? "bad" : kind}`;
   const mark = paused && kind !== "broken" ? (isL1 ? "paused" : "") : ["broken", "degraded", "warn"].includes(kind) ? kind : "";
   return { kind, tone, paused, mark, sev: paused ? 0.5 : LINE_SEVERITY[kind],
     animated: !paused && kind !== "unavailable" && kind !== "idle",
-    forward: showFwd && (kind === "running" || reachable[0]),
-    reverse: showRev && (kind === "running" || reachable[1]) };
+    forward: showFwd && reachable[0],
+    reverse: showRev && reachable[1] };
 }
 
 // Keep the existing lane placement order separate from state/paint priority.
@@ -969,7 +969,7 @@ function hopElement(scene, hop, index) {
     : !a && !b || from.on || to.on ? lensShape(from, to) : null;
   if (!shape) return { hop };
   const state = resolveHopLineState({ group, hop, showFwd, showRev, isL1: true });
-  const flags = { running: group.running, ready: hop.ready };
+  const flags = { ready: hop.ready };
   const key = `hop:${index}`;
   const outbound = formatDirBadgeMetric(hop.forward, flags);
   const inbound = hop.bidirectional ? formatDirBadgeMetric(hop.reverse, flags) : "";
@@ -1398,7 +1398,7 @@ export function extractPublicTargets(groups) {
     const key = extNode.address || extNode.name;
     if (!key) continue;
     const tone = group.overall?.statusBadge?.tone || "";
-    const metricText = formatDirBadgeMetric(group.overall?.forward, { running: group.running, ready: group.availability?.ready });
+    const metricText = formatDirBadgeMetric(group.overall?.forward, { ready: group.availability?.ready });
     const entry = map.get(key);
     if (!entry) {
       map.set(key, {
@@ -1426,7 +1426,6 @@ export function extractPublicTargets(groups) {
 function toneRank(tone) {
   if (tone === "bad") return 3;
   if (tone === "warn") return 2;
-  if (tone === "running") return 1;
   return 0;
 }
 
@@ -1703,7 +1702,7 @@ export function renderFleetLinkMap(groups, {
     const broken = state.kind === "broken";
     const tier = state.sev >= 1.5 ? "is-l2" : "is-l3";
     const bgCol = state.tone;
-    const flags = { running: group.running, ready: hop.ready };
+    const flags = { ready: hop.ready };
     const metricLabel = hop.bidirectional
       ? `去程 ${formatDirBadgeMetric(hop.forward, flags)}，回程 ${formatDirBadgeMetric(hop.reverse, flags)}`
       : formatDirBadgeMetric(hop.forward, flags);
@@ -1727,8 +1726,8 @@ export function renderFleetLinkMap(groups, {
         el.append(createSVGEl("circle", { cx: fixed(exit.x), cy: fixed(exit.y), r: 2.3, class: `a-lm-limb-exit ${bgCol}` }));
       }
     }
-    if (!hasHighlight && state.animated && (broken || state.kind === "running" || (!crossesLimb && ambientBudget > 0))) {
-      if (!broken && state.kind !== "running") ambientBudget--;
+    if (!hasHighlight && state.animated && (broken || (!crossesLimb && ambientBudget > 0))) {
+      if (!broken) ambientBudget--;
       el.append(...renderLaserSweepLayers({ shape, hop, state, isL1: false, staggerSlot: groupIdx + hopIdx, arcGlowId: bd.arcGlowId }));
     }
     if (!hasHighlight && state.mark) {
@@ -1750,7 +1749,7 @@ export function renderFleetLinkMap(groups, {
     if (!shape || !shape.path) return;
 
     const lineCol = state.tone;
-    const flags = { running: group.running, ready: hop.ready };
+    const flags = { ready: hop.ready };
     const metricLabel = hop.bidirectional
       ? `去程 ${formatDirBadgeMetric(hop.forward, flags)}，回程 ${formatDirBadgeMetric(hop.reverse, flags)}`
       : formatDirBadgeMetric(hop.forward, flags);

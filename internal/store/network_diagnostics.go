@@ -23,6 +23,8 @@ const legacyTopologyProbeRequestPattern = "^" + topologyProbeRequestPrefix + "_[
 var legacyTopologyProbeRequestID = regexp.MustCompile(legacyTopologyProbeRequestPattern)
 
 const diagnosticIsTopologyProbe = `COALESCE((ds.document->>'topology_probe')::boolean, ds.request_id ~ '` + legacyTopologyProbeRequestPattern + `')`
+const excludeTopologyProbeTasks = ` AND (action <> 'network-diagnostic' OR NOT EXISTS (
+	SELECT 1 FROM network_diagnostic_sessions ds WHERE ds.id=tasks.id AND ` + diagnosticIsTopologyProbe + `))`
 
 func (s *Store) UpdateDiagnosticCapabilities(ctx context.Context, id string, c *core.DiagnosticCapabilities) error {
 	if c == nil {
@@ -295,6 +297,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		return fail(err)
 	}
 	bindAddresses := map[string]string{}
+	independentPingAgents := map[string]bool{}
 	var firstIs6 bool
 	for idx, ep := range endpoints {
 		var caps, labelsRaw, metricsRaw []byte
@@ -304,7 +307,12 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		if err = tx.QueryRow(ctx, `SELECT a.name,a.last_seen>now()-(`+strings.ReplaceAll(agentOfflineThresholdSQL, "agents.", "a.")+`)*interval '1 second',c.capabilities,a.features,a.labels,COALESCE(ls.metrics,'{}'::jsonb),a.observed_public_ip FROM agents a JOIN network_diagnostic_capabilities c ON c.agent_id=a.id LEFT JOIN agent_live_state ls ON ls.agent_id=a.id WHERE a.id=$1`, ep.AgentID).Scan(&ep.Name, &fresh, &caps, &features, &labelsRaw, &metricsRaw, &observed); err != nil {
 			return fail(fmt.Errorf("%w: 节点需要支持网络诊断的 Agent", ErrConflict))
 		}
-		if !strings.Contains(string(features), core.AgentFeatureNetworkDiagnostics) {
+		var agentFeatures []string
+		if err = json.Unmarshal(features, &agentFeatures); err != nil {
+			return fail(err)
+		}
+		independentPingAgents[ep.AgentID] = slices.Contains(agentFeatures, core.AgentFeatureIndependentTopologyPing)
+		if !slices.Contains(agentFeatures, core.AgentFeatureNetworkDiagnostics) {
 			return fail(fmt.Errorf("%w: 请升级 Agent 后执行网络诊断", ErrConflict))
 		}
 		if !fresh {
@@ -389,13 +397,6 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	if in.Bidirectional && in.Parameters.Tool != "ping" && in.Parameters.Tool != "mtr" && in.Parameters.Tool != "traceroute" {
 		return fail(ErrInvalid)
 	}
-	var busy bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM network_diagnostic_sessions WHERE state IN ('preparing','running','stopping','cleanup_pending') AND (node1=ANY($1::text[]) OR node2=ANY($1::text[]) OR node_ids && $1::text[]))`, ids).Scan(&busy); err != nil {
-		return fail(err)
-	}
-	if busy {
-		return fail(fmt.Errorf("%w: 节点已有未完成诊断或待确认的资源清理", ErrConflict))
-	}
 	id, err := core.NewID("ndg")
 	if err != nil {
 		return fail(err)
@@ -421,6 +422,43 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 			return fail(err)
 		}
 		diagnosticComplete(&session)
+	}
+	if session.State == "preparing" {
+		reserve := ids
+		limit := 1
+		if topologyProbe && in.Parameters.Tool == "ping" {
+			session.IndependentTopologyPing = true
+			for _, command := range plannedDiagnosticCommands(session) {
+				if session.Results[command.ID].Terminal() {
+					continue
+				}
+				id := command.Source.AgentID
+				session.IndependentTopologyPing = session.IndependentTopologyPing && independentPingAgents[id]
+				if !slices.Contains(session.ReservedAgents, id) {
+					session.ReservedAgents = append(session.ReservedAgents, id)
+				}
+			}
+			reserve = session.ReservedAgents
+			if session.IndependentTopologyPing {
+				limit = core.MaxConcurrentTopologyPings
+			}
+		}
+		var busy bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS (
+			SELECT 1 FROM unnest($1::text[]) AS endpoint(id)
+			JOIN network_diagnostic_sessions ds ON COALESCE(ds.document->'reserved_agents' ? endpoint.id,
+				ds.node1=endpoint.id OR ds.node2=endpoint.id OR endpoint.id=ANY(ds.node_ids))
+			WHERE ds.state IN ('preparing','running','stopping','cleanup_pending')
+			AND COALESCE((ds.document->>'independent_topology_ping')::boolean,false)=$2
+			GROUP BY endpoint.id HAVING COUNT(*) >= $3)`, reserve, session.IndependentTopologyPing, limit).Scan(&busy); err != nil {
+			return fail(err)
+		}
+		if busy {
+			if session.IndependentTopologyPing {
+				return fail(fmt.Errorf("%w: 节点拓扑探测并发已满，请稍后重试", ErrConflict))
+			}
+			return fail(fmt.Errorf("%w: 节点已有未完成诊断或待确认的资源清理", ErrConflict))
+		}
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO tasks(id,agent_id,owner_id,api_key_id,action,engine,status,attempt,created_at,started_at,output) VALUES($1,NULL,$2,$3,'network-diagnostic','','running',1,$4,$4,$5)`, id, session.OwnerID, keyID, now, "网络诊断 · "+in.Parameters.Tool); err != nil {
 		return fail(err)
@@ -546,7 +584,7 @@ func plannedDiagnosticCommands(d core.DiagnosticSession) []core.DiagnosticComman
 	p := d.Request.Parameters
 	path := d.Request.PathEndpoints()
 	makeCommand := func(suffix, role string, source, target core.DiagnosticEndpoint) core.DiagnosticCommand {
-		return core.DiagnosticCommand{ID: d.ID + suffix, SessionID: d.ID, Role: role, Source: source, Target: target, Parameters: p, Deadline: d.Deadline, ByteLimit: d.ByteLimit}
+		return core.DiagnosticCommand{IndependentTopologyPing: d.IndependentTopologyPing, ID: d.ID + suffix, SessionID: d.ID, Role: role, Source: source, Target: target, Parameters: p, Deadline: d.Deadline, ByteLimit: d.ByteLimit}
 	}
 	if p.Tool != "iperf3" {
 		if len(path) >= 3 && d.Request.TargetMode != "ip" {
@@ -678,20 +716,26 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT document,owner_admin,api_key_id FROM network_diagnostic_sessions WHERE (node1=$1 OR node2=$1 OR $1=ANY(node_ids)) AND state IN ('preparing','running','stopping','cleanup_pending') ORDER BY id FOR UPDATE`, agentID)
+	rows, err := tx.Query(ctx, `SELECT ds.document,ds.owner_admin,ds.api_key_id,
+		COALESCE((SELECT features ? $2 FROM agents WHERE id=$1), false)
+		FROM network_diagnostic_sessions ds
+		WHERE (ds.node1=$1 OR ds.node2=$1 OR $1=ANY(ds.node_ids))
+		AND ds.state IN ('preparing','running','stopping','cleanup_pending')
+		ORDER BY ds.id FOR UPDATE`, agentID, core.AgentFeatureIndependentTopologyPing)
 	if err != nil {
 		return nil, err
 	}
 	type pending struct {
-		d     core.DiagnosticSession
-		admin bool
-		key   string
+		d               core.DiagnosticSession
+		admin           bool
+		key             string
+		independentPing bool
 	}
 	list := []pending{}
 	for rows.Next() {
 		var b []byte
 		var p pending
-		if err = rows.Scan(&b, &p.admin, &p.key); err != nil {
+		if err = rows.Scan(&b, &p.admin, &p.key, &p.independentPing); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -709,6 +753,11 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 	result := []core.DiagnosticCommand{}
 	for _, p := range list {
 		d := p.d
+		// A downgraded Agent must not start commands admitted to a separate
+		// lane. End the affected run; later runs use the current features.
+		if d.IndependentTopologyPing && !p.independentPing && slices.Contains(d.ReservedAgents, agentID) && d.State != "cleanup_pending" {
+			d.State = "stopping"
+		}
 		currentAdmin := p.admin
 		if d.OwnerID != "" && !strings.HasPrefix(d.OwnerID, "token_") {
 			var currentRole string

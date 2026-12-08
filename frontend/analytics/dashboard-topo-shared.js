@@ -138,11 +138,10 @@ export function formatLoss(loss) {
   return `${loss.toFixed(loss % 1 === 0 ? 0 : 1)}%`;
 }
 
-export function formatDirBadgeMetric(dir, { prefix = "", running = false, ready = true } = {}) {
-  if (running && (!dir || !dir.available)) return `${prefix}探测中`;
+export function formatDirBadgeMetric(dir, { prefix = "", ready = true } = {}) {
   if (!ready && (!dir || !dir.available)) return `${prefix}暂不可用`;
   if (!dir || !dir.available) return `${prefix}待采样`;
-  if (dir.state === "running" || dir.state === "preparing") return `${prefix}探测中`;
+  if (dir.state === "running" || dir.state === "preparing") return `${prefix}待采样`;
   if (dir.state === "failed" || dir.error) return `${prefix}失败`;
   if (!dir.reached || (dir.lossPercent ?? 0) >= 100) return `${prefix}不可达`;
   const rtt = formatMsCompact(dir.avgMS);
@@ -152,18 +151,17 @@ export function formatDirBadgeMetric(dir, { prefix = "", running = false, ready 
 
 export function summarizeGroupMetricLine(group, metricDir = "both") {
   if (!group) return "—";
-  const { overall, bidirectional, running, availability } = group;
-  if (running && !overall?.forward?.available) return "探测中…";
+  const { overall, bidirectional, availability } = group;
   if (!availability?.ready && !overall?.forward?.available) return availability?.reason || "暂不可用";
   if (metricDir === "reverse") {
     if (!bidirectional) return "单向链路";
-    return formatDirBadgeMetric(overall.reverse, { prefix: "回 ", running, ready: availability?.ready });
+    return formatDirBadgeMetric(overall.reverse, { prefix: "回 ", ready: availability?.ready });
   }
   if (metricDir === "forward" || !bidirectional) {
-    return formatDirBadgeMetric(overall.forward, { prefix: bidirectional ? "去 " : "", running, ready: availability?.ready });
+    return formatDirBadgeMetric(overall.forward, { prefix: bidirectional ? "去 " : "", ready: availability?.ready });
   }
-  const f = formatDirBadgeMetric(overall.forward, { prefix: "去 ", running, ready: availability?.ready });
-  const r = formatDirBadgeMetric(overall.reverse, { prefix: "回 ", running, ready: availability?.ready });
+  const f = formatDirBadgeMetric(overall.forward, { prefix: "去 ", ready: availability?.ready });
+  const r = formatDirBadgeMetric(overall.reverse, { prefix: "回 ", ready: availability?.ready });
   return `${f} / ${r}`;
 }
 

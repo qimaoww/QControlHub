@@ -69,6 +69,8 @@ func (g *generator) annotateModel(name string, schema object) {
 	case "core.DiagnosticSession":
 		delete(fields, "bind_addresses")
 		fields["topology_probe"].(object)["description"] = "是否来自网络拓扑监测组；手动工具测量为 false。"
+		fields["independent_topology_ping"].(object)["description"] = "此轮拓扑 Ping 使用独立于工具测量和部署任务的执行队列；只有实际执行节点均支持时启用。"
+		fields["reserved_agents"].(object)["description"] = "拓扑测量实际需要执行未复用跳段的节点标识。"
 	case "core.DiagnosticEndpoint":
 		fields["use_node_ip"].(object)["description"] = "仅托管节点拓扑链路支持。为 true 时 address 只确定 IPv4/IPv6，执行时使用节点设置解析出的当前公网 IP。省略或 false 固定该地址。"
 	case "core.Agent", "core.DiagnosticNode":

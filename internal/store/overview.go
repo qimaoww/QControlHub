@@ -7,12 +7,19 @@ import (
 )
 
 func (s *Store) Overview(ctx context.Context) (core.Overview, error) {
+	return s.OverviewForView(ctx, false)
+}
+
+func (s *Store) OverviewForView(ctx context.Context, excludeTopologyProbes bool) (core.Overview, error) {
 	var result core.Overview
 	args := []any{}
 	configWhere := ownerClause(ctx, "owner_id", &args)
 	configWhere += configAgentAccessClause(ctx, "configs.agent_id", "configs.engine", &args)
 	taskWhere := ownerClause(ctx, "owner_id", &args)
 	taskWhere += agentEngineAccessClause(ctx, "tasks.agent_id", "tasks.engine", &args)
+	if excludeTopologyProbes {
+		taskWhere += excludeTopologyProbeTasks
+	}
 	agentWhere := agentAccessClause(ctx, "agents.id", &args)
 	err := s.pool.QueryRow(ctx, `
 		SELECT agents.total,agents.online,configs.archived,configs.node,

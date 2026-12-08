@@ -44,8 +44,7 @@ func (s *Store) listTasksFiltered(ctx context.Context, agentID string, status co
 	where += ownerClause(ctx, "owner_id", &args)
 	where += taskAccessClause(ctx, &args)
 	if excludeTopologyProbes && (action == "" || action == core.ActionNetworkDiagnostic) {
-		where += ` AND (action <> 'network-diagnostic' OR NOT EXISTS (
-			SELECT 1 FROM network_diagnostic_sessions ds WHERE ds.id=tasks.id AND ` + diagnosticIsTopologyProbe + `))`
+		where += excludeTopologyProbeTasks
 	}
 	args = append(args, limit)
 	rows, err := s.pool.Query(ctx, `

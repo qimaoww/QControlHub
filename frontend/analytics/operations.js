@@ -359,7 +359,7 @@ export async function dashboardPage(ctx) {
     // Persisted traffic history moves slowly, so it is read on a slower beat
     // than the live node and host samples.
     const historyDue = manual || !historyLastFetch || now - historyLastFetch >= 30000;
-    const sources = [["overview", "/overview"]];
+    const sources = [["overview", "/overview?exclude_topology_probes=true"]];
     if (can("agents.read")) sources.push(["agents", "/agents"], ["order", "/preferences/node-order"]);
     if (can("panel-metrics.read") && shouldPoll("metrics", manual)) sources.push(["metrics", "/panel-metrics"]);
     if (can("traffic.read")) {

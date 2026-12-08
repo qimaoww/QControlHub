@@ -122,3 +122,49 @@ func TestDiagnosticJournalProtectsRunningAndUncleanedEntries(t *testing.T) {
 		t.Fatal("failed journal write did not restore the previous entries")
 	}
 }
+
+func TestIndependentTopologyPingsDoNotTakeDeploymentLock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addresses := Capabilities(ctx).Addresses
+	if len(addresses) == 0 {
+		t.Skip("node interface required")
+	}
+	life := &sync.Mutex{}
+	manager, err := New(ctx, filepath.Join(t.TempDir(), "journal"), life)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := core.DiagnosticEndpoint{Address: addresses[0]}
+	params := core.DiagnosticParameters{
+		Tool: "ping", Protocol: "icmp", Provider: "disable-geoip", Count: 2, IntervalMS: 200,
+		TimeoutMS: 200, MaxHops: 1, Size: 56, Port: 443, Duration: 1, Streams: 1,
+	}
+	commands := make([]core.DiagnosticCommand, 0, core.MaxConcurrentTopologyPings+2)
+	for i := range core.MaxConcurrentTopologyPings + 2 {
+		id := fmt.Sprintf("ndg_fixture_%02d", i)
+		commands = append(commands, core.DiagnosticCommand{
+			ID: id + "-forward", SessionID: id, IndependentTopologyPing: i > 0, Role: "probe",
+			Source: source, Target: source, Parameters: params, Deadline: time.Now().Add(3 * time.Second),
+		})
+	}
+	life.Lock()
+	results := manager.Apply(commands)
+	life.Unlock()
+	if results[0].Error != "节点正在执行部署或升级" {
+		t.Fatalf("foreground diagnostic bypassed the deployment lock: %+v", results[0])
+	}
+	for _, result := range results[1 : len(results)-1] {
+		if result.State != "running" {
+			t.Fatalf("topology ping was blocked by a deployment or another topology ping: %+v", result)
+		}
+	}
+	if last := results[len(results)-1]; last.Error != "节点拓扑探测并发已满" || !last.Cleaned {
+		t.Fatalf("topology concurrency limit not enforced: %+v", last)
+	}
+	if manager.Active() {
+		t.Fatal("independent topology pings still block deployment or upgrade")
+	}
+	cancel()
+	manager.wg.Wait()
+}

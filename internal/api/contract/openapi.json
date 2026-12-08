@@ -3260,12 +3260,23 @@
           "id": {
             "type": "string"
           },
+          "independent_topology_ping": {
+            "description": "此轮拓扑 Ping 使用独立于工具测量和部署任务的执行队列；只有实际执行节点均支持时启用。",
+            "type": "boolean"
+          },
           "owner_id": {
             "description": "身份与资源归属由服务端决定；API Key 不得修改账户身份或指定其他所有者。",
             "type": "string"
           },
           "request": {
             "$ref": "#/components/schemas/core_DiagnosticRequest"
+          },
+          "reserved_agents": {
+            "description": "拓扑测量实际需要执行未复用跳段的节点标识。",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "results": {
             "additionalProperties": {
@@ -23597,6 +23608,7 @@
                       "example"
                     ],
                     "id": "resource_example",
+                    "independent_topology_ping": false,
                     "owner_id": "example",
                     "request": {
                       "bidirectional": false,
@@ -23635,6 +23647,9 @@
                       "request_id": "example",
                       "target_mode": "example"
                     },
+                    "reserved_agents": [
+                      "example"
+                    ],
                     "results": {},
                     "revoked_agents": [
                       "example"
@@ -23804,6 +23819,7 @@
                     "example"
                   ],
                   "id": "resource_example",
+                  "independent_topology_ping": false,
                   "owner_id": "example",
                   "request": {
                     "bidirectional": false,
@@ -23848,6 +23864,9 @@
                     "request_id": "example",
                     "target_mode": "example"
                   },
+                  "reserved_agents": [
+                    "example"
+                  ],
                   "results": {},
                   "revoked_agents": [
                     "example"
@@ -24045,6 +24064,7 @@
                     "example"
                   ],
                   "id": "resource_example",
+                  "independent_topology_ping": false,
                   "owner_id": "example",
                   "request": {
                     "bidirectional": false,
@@ -24089,6 +24109,9 @@
                     "request_id": "example",
                     "target_mode": "example"
                   },
+                  "reserved_agents": [
+                    "example"
+                  ],
                   "results": {},
                   "revoked_agents": [
                     "example"
@@ -24308,6 +24331,18 @@
     "/api/v1/overview": {
       "get": {
         "operationId": "overview_api_v1_overview",
+        "parameters": [
+          {
+            "description": "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。",
+            "in": "query",
+            "name": "exclude_topology_probes",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

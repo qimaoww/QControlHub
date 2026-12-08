@@ -244,6 +244,11 @@ export async function testDashboardRuntime(mode, preview = false) {
       history: source.history.map(withoutReturn),
     });
   }
+  if (preview && doublePreview) {
+    const active = fixture.probes.find(pair => pair.id === "prb_long");
+    active.active_state = "running";
+    active.availability.running = true;
+  }
   window.__dashboardBrowserTestAPI = fixture;
   const json = (value, status = 200) => new Response(JSON.stringify(value), {
     status, headers: { "Content-Type": "application/json" },
@@ -872,9 +877,12 @@ export async function testDashboardRuntime(mode, preview = false) {
     ["degraded", "degraded", { forward: { ...healthy, lossPercent: 25 } }, "degraded", true, ".a-lm-wave-band"],
     ["asymmetric", "degraded", { forward: fault, reverse: healthy }, "degraded", true, ".a-lm-wave-band"],
     ["broken", "bad", { forward: fault }, "broken", false, ".a-lm-wave-fault"],
-    ["running", "running", { running: true, forward: { available: false } }, "", true, ".a-lm-wave-band"],
-    ["preparing", "running", { forward: { available: false, state: "preparing" }, autoEnabled: false }, "", true, ".a-lm-wave-band"],
-    ["unavailable", "unavailable", { ready: false, running: true }, "", false, ""],
+    ["active-with-sample", "accent", { running: true }, "", true, ".a-lm-wave-band"],
+    ["active-with-sample-while-unready", "accent", { ready: false, running: true }, "", true, ".a-lm-wave-band"],
+    ["active-with-fault", "bad", { running: true, forward: fault }, "broken", false, ".a-lm-wave-fault"],
+    ["active-without-sample", "idle", { running: true, forward: { available: false } }, "", false, ""],
+    ["preparing", "idle", { forward: { available: false, state: "preparing" }, autoEnabled: false }, "", false, ""],
+    ["unavailable", "unavailable", { ready: false, forward: { available: false } }, "", false, ""],
     ["paused", "warn", { autoEnabled: false, forward: { ...healthy, lossPercent: 7 } }, "paused", true, ""],
     ["paused-broken", "bad", { autoEnabled: false, forward: fault }, "broken", false, ""],
     ["idle", "idle", { autoEnabled: false, forward: { available: false } }, "", false, ""],
@@ -907,7 +915,6 @@ export async function testDashboardRuntime(mode, preview = false) {
         if (tone === "degraded") assert(find(".a-lm-mark-dot", hop), "degraded line lost the exclamation dot");
         if (wave && matchMedia("(prefers-reduced-motion: no-preference)").matches && document.documentElement.dataset.themeMotion !== "off") {
           const motion = getComputedStyle(find(wave, hop));
-          if (tone === "running") assert(motion.animationDuration === "1.45s", "running scan lost its cadence");
           if (tone === "degraded") assert(motion.animationDuration === "1.85s", "degraded sweep lost its cadence");
         }
       });
@@ -1326,9 +1333,22 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(created.name === "验收备注" && created.revision === 2, `edit response did not update data: ${created.name}, revision ${created.revision}`);
 
   const operation = key => find(`[data-refresh-key="${key}-${created.id}"]`, topology());
+  const previousSample = structuredClone(fixture.probes.find(pair => pair.id === "prb_long").latest);
+  previousSample.hops = previousSample.hops.slice(0, 2);
+  created.latest = previousSample;
+  await refresh("/dashboard/probes");
+  const displayedReading = () => find(".a-topo-inspector-metrics", topology())?.textContent;
+  const previousLatency = previousSample.forward.avg_ms;
+  await waitFor(() => displayedReading()?.includes(previousLatency.toFixed(previousLatency >= 100 ? 0 : 1)),
+    "previous sample did not reach the topology inspector");
+  const previousReading = displayedReading();
   fixture.probeListGate = new Promise(resolve => { release = resolve; });
   operation("run").click();
   await waitFor(() => operation("stop") && !operation("stop").disabled, "run receipt waited for probe list refresh");
+  assert(find('.a-topo-inspector [data-refresh-key="status"]', topology())?.textContent === "探测中",
+    "topology lost the independent running label");
+  assert(displayedReading() === previousReading && !find(".is-tone-running", globe()),
+    "a running probe replaced previous metrics or added blue lines");
   operation("stop").click();
   await waitFor(() => created.active_state === "stopping", "the stop control did not submit");
   await waitFor(() => operation("settling")?.textContent === "停止中" && operation("settling").disabled,
