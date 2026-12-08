@@ -575,6 +575,9 @@ export async function testDashboardRuntime(mode, preview = false) {
   const pulseBox = pulse.getBoundingClientRect();
   pulse.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse", clientX: pulseBox.right - 1 }));
   assert(find(".a-host-throughput-cursor:not([hidden])") && find(".a-host-pulse-tip:not([hidden])")?.textContent.includes("↓ 接收") && find(".a-host-pulse-tip").textContent.includes("↑ 发送"), "pulse lost the sampled rates");
+  const sampleTime = new Date(fixture.metrics.history.at(-1).collected_at)
+    .toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
+  assert(find(".a-host-pulse-tip").textContent.startsWith(sampleTime + " · "), "throughput tooltip did not use the panel time zone");
   pulse.dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }));
   assert(find(".a-host-pulse-tip").hidden, "pulse tooltip remained after pointer exit");
   assert(all(".a-edge-pulse rect").length === 24, "edge card must show the complete 24-hour pulse");

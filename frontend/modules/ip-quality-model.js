@@ -1,3 +1,5 @@
+import { wallTime } from "./wall-time.js";
+
 export const ipQualityFeature = "ip-quality-v2";
 export const ipQualityLatest = "latest";
 
@@ -20,32 +22,28 @@ export function ipQualityReportRecord(record, date, timezone) {
   const previous = record?.last_successful;
   if (!previous || previous.agent_id !== record.agent_id || previous.status !== "succeeded") return null;
   if (date === ipQualityLatest) return previous;
-  const created = new Date(previous.created_at);
-  if (!Number.isFinite(created.getTime())) return null;
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(created);
-  const value = type => parts.find(part => part.type === type).value;
-  return `${value("year")}-${value("month")}-${value("day")}` === date ? previous : null;
+  return ipQualityToday(previous.created_at, timezone) === date ? previous : null;
 }
 
-export function ipQualityToday(now = new Date()) {
-  return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, "0"), String(now.getDate()).padStart(2, "0")].join("-");
+export function ipQualityToday(now = new Date(), timezone) {
+  return wallTime(now, timezone).slice(0, 10);
 }
 
 export function validIPQualityDate(value) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value || "")) return false;
-  const date = new Date(`${value}T12:00:00`);
-  return Number.isFinite(date.getTime()) && ipQualityToday(date) === value;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
 export function nextIPQualityDay(value, offset) {
   if (!validIPQualityDate(value)) return "";
-  const date = new Date(`${value}T12:00:00`);
-  date.setDate(date.getDate() + offset);
-  return ipQualityToday(date);
+  const date = new Date(`${value}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
 }
 
-export function ipQualityAvailableDates(values = []) {
-  const today = ipQualityToday();
+export function ipQualityAvailableDates(values = [], timezone) {
+  const today = ipQualityToday(new Date(), timezone);
   return [...new Set(values.filter((value) => validIPQualityDate(value) && value <= today))].sort().reverse();
 }
 
@@ -57,9 +55,9 @@ export function ipQualityHistoryNeighbor(dates, selected, direction) {
 
 export function nextIPQualityMonth(month, offset) {
   if (!validIPQualityDate(`${month}-01`)) return "";
-  const date = new Date(`${month}-01T12:00:00`);
-  date.setMonth(date.getMonth() + offset);
-  return ipQualityToday(date).slice(0, 7);
+  const date = new Date(`${month}-01T00:00:00Z`);
+  date.setUTCMonth(date.getUTCMonth() + offset);
+  return date.toISOString().slice(0, 7);
 }
 
 export function ipQualityValue(value) {

@@ -72,6 +72,12 @@ func (g *generator) annotateModel(name string, schema object) {
 	}
 	states := []string{"succeeded", "failed", "rolled_back", "recovery_incomplete"}
 	switch name {
+	case "api.sessionInfo":
+		fields["expires_at"].(object)["description"] = "浏览器会话到期时间（RFC3339）。"
+		fields["permissions"].(object)["description"] = "登录账号当前有效的业务权限。"
+		fields["permissions"].(object)["type"] = []string{"array", "null"}
+		fields["time_zone"].(object)["description"] = "当前登录账号的面板显示时区；browser 表示跟随浏览器。"
+		fields["time_display"].(object)["description"] = "当前登录账号的面板时间显示模式；absolute-relative 同时显示相对时间。"
 	case "core.DiagnosticSession":
 		delete(fields, "bind_addresses")
 		fields["topology_probe"].(object)["description"] = "是否来自网络拓扑监测组；手动工具测量为 false。"

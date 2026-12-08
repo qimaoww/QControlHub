@@ -143,6 +143,7 @@ COPY frontend/modules/ui-preferences.js frontend/modules/read-coordinator.js fro
     frontend/modules/theme-registry.js \
     frontend/modules/traffic-model.js \
     frontend/modules/user-model.js \
+    frontend/modules/wall-time.js \
     frontend/modules/xray-api.js \
     /usr/share/nginx/html/assets/modules/
 COPY frontend/startup.css /usr/share/nginx/html/assets/startup.css

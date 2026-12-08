@@ -3,8 +3,9 @@ import { bindPreferenceFields } from './preferences.js';
 import { dialogContext, loadingTable } from "./loading.js";
 import { badge, node, button, actions, stack, field, query, list, muted, notice } from './ui.js';
 import { binaryBytes as bytes } from './node-telemetry.js';
+import { formatDate } from './appearance.js';
 import { date, trafficDayColumns, trafficDayRows } from './operations.js';
-import { protocolName, cycleName, dateInputValue, trafficAccountingState } from '../modules/traffic-model.js';
+import { protocolName, cycleName, trafficAccountingState } from '../modules/traffic-model.js';
 import { patch } from './live-dom.js';
 
 export function trafficDetails(ctx, policy, agent, options = {}) {
@@ -38,7 +39,7 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
     const facts = [
       ['内核 / 协议', `${policy.engine} / ${protocolName(policy.protocol)}`],
       ['所属用户', policy.owner_name || (policy.is_current_user ? '当前用户' : '其他用户')],
-      ['统计周期', `${cycleName(policy.cycle)} · ${policy.period_start && policy.period_end ? `${dateInputValue(policy.period_start)} 至 ${dateInputValue(policy.period_end)}` : '等待周期确认'}`],
+      ['统计周期', `${cycleName(policy.cycle)} · ${policy.period_start && policy.period_end ? `${formatDate(policy.period_start, { relative: false })} 至 ${formatDate(policy.period_end, { relative: false })}` : '等待周期确认'}`],
       ['接收 / 发送', `${bytes(policy.received_bytes)} / ${bytes(policy.sent_bytes)}`],
       ['已用 / 配额', `${bytes(policy.used_bytes)} / ${policy.quota_enabled === false ? '持续统计' : bytes(policy.limit_bytes)}`],
       ['超额处理', policy.quota_enabled === false ? '未设置配额' : policy.auto_block === false ? '仅统计' : '自动封禁'],

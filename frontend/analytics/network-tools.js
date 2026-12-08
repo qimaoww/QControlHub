@@ -1,3 +1,4 @@
+import { panelClockTime } from "./appearance.js";
 import { resourceField } from './resource-picker.js';
 import { segmentedField } from './preset-picker.js';
 import {
@@ -821,7 +822,7 @@ export function networkToolsPage(ctx) {
         node("span", {className:"a-tools-record-target"}, node("span", {className:"a-tools-record-direction"},req.bidirectional ? "↔" : "→"), endpoint(to))),
       node("small", {className:"a-tools-record-meta"},
         node("span", {className:"a-tools-record-stamp"}, p.protocol.toUpperCase(), " · ",
-          node("time", {datetime:item.created_at}, new Date(item.created_at).toLocaleTimeString("zh-CN",{hour12:false}))),
+          node("time", {datetime:item.created_at}, panelClockTime(item.created_at))),
         node("span", {className:"a-tools-record-addresses"}, address(from),
           node("span", {className:"a-tools-record-target"}, "→", address(to)))));
   }

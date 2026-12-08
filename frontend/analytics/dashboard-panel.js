@@ -1,3 +1,4 @@
+import { panelClockTime } from "./appearance.js";
 import { patch } from "./live-dom.js";
 import { panelNetworkRatesValid } from "../modules/dashboard-model.js";
 import { node, section, statusBadge } from "./ui.js";
@@ -286,8 +287,7 @@ export function createPanelHostController(ctx, { bytes, rateBytes }) {
     cursor.setAttribute("transform", `translate(${x} 0)`);
     cursor.children[1].setAttribute("cy", throughputY(sample.tx, throughput));
     cursor.children[2].setAttribute("cy", throughputY(sample.total, throughput));
-    const time = new Date(sample.time).toISOString().slice(11, 19);
-    setText(pulseTip, `${time} UTC · ↓ 接收 ${formatRate(sample.rx)} · ↑ 发送 ${formatRate(sample.tx)}`);
+    setText(pulseTip, `${panelClockTime(sample.time)} · ↓ 接收 ${formatRate(sample.rx)} · ↑ 发送 ${formatRate(sample.tx)}`);
     const card = pulseTip.offsetWidth;
     move(Math.max(0, Math.min(pulseFrame.clientWidth - card, x - card / 2)), -pulseTip.offsetHeight - 3);
   }
