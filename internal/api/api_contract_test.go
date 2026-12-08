@@ -44,9 +44,48 @@ func TestAPIContractMatchesSourceAndEveryKeyPolicy(t *testing.T) {
 				} `json:"schema"`
 			} `json:"parameters"`
 		} `json:"paths"`
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
 	}
 	if err = json.Unmarshal(shipped, &document); err != nil {
 		t.Fatal(err)
+	}
+	const snapshot = "core_PanelMetricsSnapshot"
+	var panelResponse struct {
+		Content map[string]struct {
+			Schema struct {
+				Ref string `json:"$ref"`
+			} `json:"schema"`
+			Example core.PanelMetricsSnapshot `json:"example"`
+		} `json:"content"`
+	}
+	rawPanel := document.Paths["/api/v1/panel-metrics"]["get"].Responses["200"]
+	if err := json.Unmarshal(rawPanel, &panelResponse); err != nil {
+		t.Fatal(err)
+	}
+	panel := panelResponse.Content["application/json"]
+	if panel.Schema.Ref != "#/components/schemas/"+snapshot || panel.Example.CollectedAt.IsZero() ||
+		len(panel.Example.History) == 0 || panel.Example.PanelRuntime == nil {
+		t.Fatal("panel metrics must reference a snapshot schema and include an example with host, history and runtime metrics")
+	}
+	properties := document.Components.Schemas[snapshot].Properties
+	if !bytes.Contains(properties["history"], []byte(`"#/components/schemas/core_PanelMetricSample"`)) ||
+		!bytes.Contains(properties["panel_runtime"], []byte(`"#/components/schemas/core_PanelRuntimeStatus"`)) ||
+		len(document.Components.Schemas["core_PanelMetricSample"].Properties) == 0 ||
+		len(document.Components.Schemas["core_PanelRuntimeStatus"].Properties) == 0 {
+		t.Fatal("panel metrics must define and reference the history sample and runtime schemas")
+	}
+	deletion := document.Paths["/api/v1/dashboard/probes/{id}"]["delete"].Responses
+	for code, body := range deletion {
+		if strings.HasPrefix(code, "2") && (code != "204" || bytes.Contains(body, []byte(`"content"`))) {
+			t.Fatalf("dashboard probe deletion has unexpected success response %s", code)
+		}
+	}
+	if len(deletion["204"]) == 0 {
+		t.Fatal("dashboard probe deletion must declare 204 No Content")
 	}
 	ids := map[string]string{}
 	seen := map[string]bool{}

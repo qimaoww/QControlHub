@@ -4009,6 +4009,219 @@
         },
         "type": "object"
       },
+      "core_PanelMetricSample": {
+        "additionalProperties": false,
+        "properties": {
+          "collected_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cpu_available": {
+            "type": "boolean"
+          },
+          "cpu_percent": {
+            "type": "number"
+          },
+          "disk_available": {
+            "type": "boolean"
+          },
+          "disk_total_bytes": {
+            "type": "integer"
+          },
+          "disk_used_bytes": {
+            "type": "integer"
+          },
+          "memory_available": {
+            "type": "boolean"
+          },
+          "memory_total_bytes": {
+            "type": "integer"
+          },
+          "memory_used_bytes": {
+            "type": "integer"
+          },
+          "network_available": {
+            "type": "boolean"
+          },
+          "network_rate_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "network_rx_bps": {
+            "type": "integer"
+          },
+          "network_tx_bps": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "core_PanelMetricsSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "bbr": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_SystemBBRStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "clock_sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_ClockSyncStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "collected_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cpu_available": {
+            "type": "boolean"
+          },
+          "cpu_percent": {
+            "type": "number"
+          },
+          "disk_available": {
+            "type": "boolean"
+          },
+          "disk_total_bytes": {
+            "type": "integer"
+          },
+          "disk_used_bytes": {
+            "type": "integer"
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/core_PanelMetricSample"
+            },
+            "type": "array"
+          },
+          "memory_available": {
+            "type": "boolean"
+          },
+          "memory_total_bytes": {
+            "type": "integer"
+          },
+          "memory_used_bytes": {
+            "type": "integer"
+          },
+          "network_available": {
+            "type": "boolean"
+          },
+          "network_interfaces": {
+            "items": {
+              "$ref": "#/components/schemas/core_HostNetworkInterface"
+            },
+            "type": "array"
+          },
+          "network_rate_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "network_rx_bps": {
+            "type": "integer"
+          },
+          "network_rx_bytes": {
+            "type": "integer"
+          },
+          "network_sampled_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "network_tx_bps": {
+            "type": "integer"
+          },
+          "network_tx_bytes": {
+            "type": "integer"
+          },
+          "observed_public_ip": {
+            "type": "string"
+          },
+          "panel_runtime": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_PanelRuntimeStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "public_ipv4": {
+            "type": "string"
+          },
+          "public_ipv4_changed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "public_ipv4_observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "public_ipv4_source": {
+            "type": "string"
+          },
+          "public_ipv6": {
+            "type": "string"
+          },
+          "public_ipv6_changed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "public_ipv6_observed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "public_ipv6_source": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "core_PanelRuntimeStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "go_version": {
+            "type": "string"
+          },
+          "goroutines": {
+            "type": "integer"
+          },
+          "process_uptime_seconds": {
+            "type": "integer"
+          },
+          "sample_interval_seconds": {
+            "type": "integer"
+          },
+          "sample_window_capacity": {
+            "type": "integer"
+          },
+          "sample_window_count": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "core_PanelSettings": {
         "additionalProperties": false,
         "properties": {
@@ -21268,8 +21481,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "成功；无内容响应为 204。"
+          "204": {
+            "description": "操作成功，无响应体"
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -24046,11 +24259,55 @@
           "200": {
             "content": {
               "application/json": {
-                "example": null,
-                "schema": {}
+                "example": {
+                  "collected_at": "2026-11-10T12:00:00Z",
+                  "cpu_available": true,
+                  "cpu_percent": 12.5,
+                  "memory_available": true,
+                  "memory_used_bytes": 2147483648,
+                  "memory_total_bytes": 8589934592,
+                  "disk_available": true,
+                  "disk_used_bytes": 10737418240,
+                  "disk_total_bytes": 107374182400,
+                  "network_sampled_at": "2026-11-10T12:00:00Z",
+                  "network_rate_available": true,
+                  "network_available": true,
+                  "network_rx_bytes": 262144,
+                  "network_tx_bytes": 131072,
+                  "network_rx_bps": 8192,
+                  "network_tx_bps": 4096,
+                  "history": [
+                    {
+                      "collected_at": "2026-11-10T12:00:00Z",
+                      "cpu_available": true,
+                      "cpu_percent": 12.5,
+                      "memory_available": true,
+                      "memory_used_bytes": 2147483648,
+                      "memory_total_bytes": 8589934592,
+                      "disk_available": true,
+                      "disk_used_bytes": 10737418240,
+                      "disk_total_bytes": 107374182400,
+                      "network_available": true,
+                      "network_rate_available": true,
+                      "network_rx_bps": 8192,
+                      "network_tx_bps": 4096
+                    }
+                  ],
+                  "panel_runtime": {
+                    "sample_interval_seconds": 2,
+                    "sample_window_count": 1,
+                    "sample_window_capacity": 60,
+                    "goroutines": 24,
+                    "go_version": "go1.27.3",
+                    "process_uptime_seconds": 1
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/core_PanelMetricsSnapshot"
+                }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "面板主机指标、近期采样与运行状态。"
           },
           "400": {
             "$ref": "#/components/responses/error400"
