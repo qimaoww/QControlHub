@@ -302,6 +302,31 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}}}
 	}
 	switch handler {
+	case "getPanelMetrics":
+		now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+		rateAvailable := true
+		example := core.PanelMetricsSnapshot{
+			HostMetrics: core.HostMetrics{
+				CollectedAt: now, CPUAvailable: true, CPUPercent: 12.5,
+				MemoryAvailable: true, MemoryUsedBytes: 2147483648, MemoryTotalBytes: 8589934592,
+				DiskAvailable: true, DiskUsedBytes: 10737418240, DiskTotalBytes: 107374182400,
+				NetworkSampledAt: now, NetworkRateAvailable: &rateAvailable, NetworkAvailable: true,
+				NetworkRXBytes: 262144, NetworkTXBytes: 131072, NetworkRXBPS: 8192, NetworkTXBPS: 4096,
+			},
+			History: []core.PanelMetricSample{{
+				CollectedAt: now, CPUAvailable: true, CPUPercent: 12.5,
+				MemoryAvailable: true, MemoryUsedBytes: 2147483648, MemoryTotalBytes: 8589934592,
+				DiskAvailable: true, DiskUsedBytes: 10737418240, DiskTotalBytes: 107374182400,
+				NetworkAvailable: true, NetworkRateAvailable: &rateAvailable, NetworkRXBPS: 8192, NetworkTXBPS: 4096,
+			}},
+			PanelRuntime: &core.PanelRuntimeStatus{
+				SampleIntervalSeconds: 2, SampleWindowCount: 1, SampleWindowCapacity: 60,
+				Goroutines: 24, GoVersion: "go1.27.3", ProcessUptimeSeconds: 1,
+			},
+		}
+		response["200"] = object{"description": "面板主机指标、近期采样与运行状态。", "content": object{"application/json": object{
+			"schema": g.named("core.PanelMetricsSnapshot"), "example": example,
+		}}}
 	case "dashboardProbeHistory":
 		now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 		delay := 206.0
@@ -338,7 +363,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		response["200"] = object{"description": "节点代理上报", "content": object{"application/json": object{"schema": g.named("api.nodeProxyReport")}}}
 	case "checkManagedProxy", "updateManagedProxy":
 		response["202"] = object{"description": "已受理或复用的任务", "content": object{"application/json": object{"schema": g.named("core.Task")}}}
-	case "deleteConfig", "deleteTemplate", "cancelTask", "deleteAgent", "revokeAPIKey":
+	case "deleteConfig", "deleteTemplate", "cancelTask", "deleteAgent", "revokeAPIKey", "deleteDashboardProbePair":
 		response["204"] = object{"description": "操作成功，无响应体"}
 		delete(response, "200")
 	case "createTask", "createConfigExecutionTask":

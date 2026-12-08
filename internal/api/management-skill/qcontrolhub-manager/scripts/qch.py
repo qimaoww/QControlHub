@@ -24,7 +24,20 @@ import urllib.request
 BODY_LIMIT = 16 * 1024 * 1024
 RESPONSE_LIMIT = 32 * 1024 * 1024
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
-ID = re.compile(r"(?:agt|cfg|tsk|shr|usr|crt|key|req|tpl|ndg|trf|sst|ssi|cor|cac|log)_[0-9a-f]{16}")
+ID = re.compile(r"(?:agt|cfg|tsk|shr|usr|crt|key|req|tpl|ndg|trf|sst|ssi|cor|cac|log|dpb)_[0-9a-f]{16}")
+PROBE_PATH = re.compile(r"/dashboard/probes/dpb_[0-9a-f]{16}(?:/(history|run|stop))?")
+RFC3339 = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
+    r"(?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+DIAGNOSTIC_STATES = {"preparing", "running", "stopping", "cleanup_pending", "failed", "canceled", "succeeded"}
+# Only these audited pattern shapes are safe to echo. A schema pattern alone
+# does not make a string safe (it could still permit arbitrary prose).
+SAFE_PREFERENCE_PATTERNS = {
+    r"^\d{4}-\d{2}$", r"^\d{4}-\d{2}-\d{2}$", r"^(?:\d{4}-\d{2}-\d{2}|)$",
+    r"^(?:agt_[0-9a-f]{16}|)$", r"^(?:ndg_[0-9a-f]{16}|)$",
+    r"^(?:agt_[0-9a-f]{16}/(?:shr_[0-9a-f]{16})?|)$", r"^(?:main|shr_[0-9a-f]{16}|)$",
+}
 TASK_PATH = re.compile(r"(?:/tasks|/agents/agt_[0-9a-f]{16}/tls-migrations)/(tsk_[a-f0-9]{16})")
 MIGRATE_PATH = re.compile(r"(/agents/agt_[0-9a-f]{16})/configs/(?:xray|mihomo|sing-box)/server-inbounds/[^/]+/tls-frontend/migrate")
 SUBMISSION_PATH = re.compile(r"/agents/agt_[0-9a-f]{16}/configs/(?:mihomo|xray|sing-box|ss-rust)/(?:server-inbounds|source|outbounds)")
@@ -173,7 +186,7 @@ def resource(item):
     if not isinstance(item, dict):
         return {}
     result = {}
-    for field in ("id", "owner_id", "share_id", "certificate_id", "agent_id", "task_id", "submission_id", "config_id", "user_id", "workspace_id", "instance_id", "request_id"):
+    for field in ("id", "owner_id", "share_id", "certificate_id", "agent_id", "task_id", "submission_id", "config_id", "user_id", "workspace_id", "instance_id", "request_id", "pair_id", "last_session_id"):
         value = item.get(field)
         if isinstance(value, str) and ID.fullmatch(value):
             result[field] = value
@@ -186,7 +199,7 @@ def resource(item):
         if allowed(item.get(field), options):
             result[field] = item[field]
     if result.get("id", "").startswith("ndg_") and allowed(
-        item.get("state"), {"preparing", "running", "stopping", "cleanup_pending", "failed", "canceled", "succeeded"}
+        item.get("state"), DIAGNOSTIC_STATES
     ):
         result["state"] = item["state"]
     return result
@@ -247,6 +260,134 @@ def migration(value):
     return result
 
 
+def matches(value, pattern):
+    return isinstance(value, str) and re.fullmatch(pattern, value, re.ASCII) is not None
+
+
+def timestamp(value):
+    if not isinstance(value, str) or not RFC3339.fullmatch(value):
+        return False
+    try:
+        datetime.date.fromisoformat(value[:10])
+    except ValueError:
+        return False
+    return True
+
+
+def telemetry(item, *, booleans=(), integers=(), numbers=(), times=()):
+    result = {field: item[field] for field in booleans if type(item.get(field)) is bool}
+    result.update({field: item[field] for field in integers if type(item.get(field)) is int})
+    for field in numbers:
+        value = item.get(field)
+        if type(value) is int or (type(value) is float and math.isfinite(value)):
+            result[field] = value
+    result.update({field: item[field] for field in times if timestamp(item.get(field))})
+    return result
+
+
+def project_rows(rows, projection):
+    return [projection(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def probe_endpoint(item):
+    result = {}
+    if matches(item.get("agent_id"), r"agt_[0-9a-f]{16}"):
+        result["agent_id"] = item["agent_id"]
+    if matches(item.get("instance_id"), r"(?:shr_[0-9a-f]{16})?"):
+        result["instance_id"] = item["instance_id"]
+    return result
+
+
+def probe_directions(item, result, *, history=False):
+    for field in ("forward", "reverse"):
+        direction = item.get(field)
+        if not isinstance(direction, dict):
+            continue
+        latency = ("avg_ms", "min_ms", "max_ms", "loss_percent")
+        if history:
+            result[field] = telemetry(direction, integers=("sample_count", "reached_count"), numbers=latency)
+        else:
+            result[field] = telemetry(direction, booleans=("reached",), integers=("sent", "received"),
+                                      numbers=latency + ("stdev_ms",))
+    return result
+
+
+def probe_hop(item):
+    return probe_directions(item, telemetry(item, integers=("hop_index",)))
+
+
+def dashboard_probe_pair(item):
+    result = telemetry(item, booleans=("bidirectional", "auto_enabled"),
+                       integers=("revision", "auto_interval_seconds"),
+                       times=("created_at", "updated_at", "last_run_at", "next_run_at"))
+    for field, pattern in (("id", r"dpb_[0-9a-f]{16}"), ("last_session_id", r"ndg_[0-9a-f]{16}")):
+        if matches(item.get(field), pattern):
+            result[field] = item[field]
+    if allowed(item.get("target_mode"), {"", "ip"}):
+        result["target_mode"] = item["target_mode"]
+    if allowed(item.get("active_state"), DIAGNOSTIC_STATES):
+        result["active_state"] = item["active_state"]
+    if isinstance(item.get("group_name"), str):
+        result["group_name_sha256"] = hashlib.sha256(item["group_name"].encode()).hexdigest()
+    for field in ("node1", "node2"):
+        if isinstance(item.get(field), dict):
+            result[field] = probe_endpoint(item[field])
+    if isinstance(item.get("nodes"), list):
+        result["nodes"] = project_rows(item["nodes"], probe_endpoint)
+    if isinstance(item.get("availability"), dict):
+        result["availability"] = telemetry(item["availability"], booleans=(
+            "ready", "node1_online", "node1_granted", "node1_ping", "node2_online", "node2_granted", "node2_ping",
+        ))
+    latest = item.get("latest")
+    if isinstance(latest, dict):
+        sample = probe_directions(latest, telemetry(latest, times=("sampled_at",)))
+        if isinstance(latest.get("hops"), list):
+            sample["hops"] = project_rows(latest["hops"], probe_hop)
+        result["latest"] = sample
+    return result
+
+
+def probe_history_point(item):
+    result = telemetry(item, integers=("sample_count",), times=("bucket_start", "bucket_end"))
+    return probe_directions(item, result, history=True)
+
+
+def dashboard_probe_history(item):
+    result = telemetry(item, booleans=("bidirectional",), integers=("bucket_seconds", "hop_index"), times=("from", "to"))
+    if matches(item.get("pair_id"), r"dpb_[0-9a-f]{16}"):
+        result["pair_id"] = item["pair_id"]
+    if allowed(item.get("range"), {"1h", "6h", "24h", "7d"}):
+        result["range"] = item["range"]
+    if isinstance(item.get("summary"), dict):
+        summary = item["summary"]
+        result["summary"] = probe_directions(summary, telemetry(summary, integers=("sample_count",)), history=True)
+    result["points"] = project_rows(item.get("points"), probe_history_point)
+    return result
+
+
+def panel_metric_sample(item):
+    return telemetry(item, booleans=("cpu_available", "memory_available", "disk_available",
+                                     "network_available", "network_rate_available"),
+                     integers=("memory_used_bytes", "memory_total_bytes", "disk_used_bytes", "disk_total_bytes",
+                               "network_rx_bps", "network_tx_bps"),
+                     numbers=("cpu_percent",), times=("collected_at",))
+
+
+def panel_metrics(item):
+    result = panel_metric_sample(item)
+    result.update(telemetry(item, integers=("network_rx_bytes", "network_tx_bytes"), times=("network_sampled_at",)))
+    runtime = item.get("panel_runtime")
+    if isinstance(runtime, dict):
+        safe = telemetry(runtime, integers=("sample_interval_seconds", "sample_window_count", "sample_window_capacity",
+                                            "goroutines", "process_uptime_seconds"))
+        if matches(runtime.get("go_version"), r"go[0-9]+\.[0-9]+(?:\.[0-9]+)?"):
+            safe["go_version"] = runtime["go_version"]
+        result["panel_runtime"] = safe
+    if isinstance(item.get("history"), list):
+        result["history"] = project_rows(item["history"], panel_metric_sample)
+    return result
+
+
 def project(path, value, contract):
     path = urllib.parse.urlsplit(path).path
     if path == "/openapi.json":
@@ -263,6 +404,16 @@ def project(path, value, contract):
         if allowed(value.get("mode"), {"read_only", "read_write"}):
             result["mode"] = value["mode"]
         return result
+    if isinstance(value, dict):
+        if path == "/dashboard/probes":
+            if isinstance(value.get("pairs"), list):
+                return {"pairs": project_rows(value["pairs"], dashboard_probe_pair)}
+            return dashboard_probe_pair(value)
+        probe = PROBE_PATH.fullmatch(path)
+        if probe:
+            return dashboard_probe_history(value) if probe[1] == "history" else dashboard_probe_pair(value)
+        if path == "/panel-metrics":
+            return panel_metrics(value)
     if path == "/preferences/ui" and isinstance(value, dict):
         schema = contract["paths"]["/api/v1/preferences/ui"]["patch"]["requestBody"]["content"]["application/json"]["schema"]
         result = resource(value)
@@ -271,7 +422,11 @@ def project(path, value, contract):
             data = value.get("values", {}).get(page, {})
             for field, rule in spec["properties"].items():
                 v = data.get(field)
-                if type(v) is bool and rule.get("type") == "boolean" or allowed(v, rule.get("enum", [])):
+                pattern = rule.get("pattern")
+                if (type(v) is bool and rule.get("type") == "boolean"
+                        or allowed(v, rule.get("enum", []))
+                        or (rule.get("type") == "string" and allowed(pattern, SAFE_PREFERENCE_PATTERNS)
+                            and matches(v, pattern))):
                     pages.setdefault(page, {})[field] = v
         result["values"] = pages
         return result

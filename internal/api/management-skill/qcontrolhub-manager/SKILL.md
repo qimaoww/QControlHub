@@ -37,9 +37,20 @@ For a GET returning JSON, use `--field /path/to/value` to read one authorized sc
 
 Use only the two variables supplied to the current process. If either is missing, report its name. Reload the shell only as directed by the user. Never search shell configuration, environment snapshots or credential files. Obtain explicit permission for the specific field, purpose and scope before reading a sensitive value.
 
-## Link probe history
+## Link monitoring and history
 
-Use `GET /dashboard/probes` to resolve the authorized probe pair ID. Query `GET /dashboard/probes/{id}/history?range=24h` for time buckets, optionally adding a zero-based `hop`. Allowed ranges are `1h`, `6h`, `24h`, and `7d`; empty buckets are missing data, not zero latency. A read-only Key needs both `agents.read` and `tasks.read`; another owner's pair is not visible.
+Use `GET /dashboard/probes` to resolve an owned probe pair by its `dpb_…` ID and read its current revision. Query `GET /dashboard/probes/{id}/history?range=24h` for time buckets, optionally adding a zero-based `hop`. Allowed ranges are `1h`, `6h`, `24h`, and `7d`; empty buckets are missing data, not zero latency. A read-only Key needs both `agents.read` and `tasks.read`.
+
+- Create with `POST /dashboard/probes`: supply 2–10 ordered managed `nodes`, or use `target_mode: "ip"` for a single, one-way hop from a managed source to a custom IP. A duplicate `group_name` for the same owner returns 409.
+- Update with `PUT /dashboard/probes/{id}`: submit the intended configuration and the current `revision`, including the desired `auto_enabled` and `auto_interval_seconds` when changing automatic runs. A stale revision returns 409; reread the pair before deciding whether to retry.
+- Start a manual probe with `POST /dashboard/probes/{id}/run` and stop an in-flight run with `POST /dashboard/probes/{id}/stop`. Stopping a run does not disable the automatic schedule. Read the list and history to verify the resulting state or samples.
+- Delete with `DELETE /dashboard/probes/{id}`. Success is 204 with no response body.
+
+All mutations require a read-write Key with `agents.read`, `tasks.read` and `tasks.execute`. List, history and mutations are owner-scoped; node access does not grant access to another owner's pair. The default projection omits names and addresses and can correlate a known group name by its SHA-256 digest.
+
+## Panel metrics
+
+`GET /panel-metrics` requires `panel-metrics.read` and returns the current host CPU, memory, disk and network metrics, up to 60 recent samples in `history`, and sampler and process counters in `panel_runtime`. History may be absent during warmup; check the availability flags before interpreting readings.
 
 ## Node Nginx and Caddy
 
