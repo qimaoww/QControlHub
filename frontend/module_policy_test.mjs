@@ -84,6 +84,12 @@ function visitIndependent(path) {
   }
 }
 visitIndependent(resolve(analyticsRoot, "app.js"));
+for (const name of ["dashboard-console", "dashboard-panel", "dashboard-telemetry", "dashboard-traffic", "dashboard-probes", "dashboard-topology", "dashboard-topo-shared", "dashboard-linkmap", "pacific-map-data"]) {
+  assert.ok(independent.has(resolve(analyticsRoot, `${name}.js`)), `${name}: missing dashboard runtime module`);
+}
+for (const name of ["dashboard-map.js", "dashboard-ranking.js"]) {
+  assert.equal(existsSync(resolve(analyticsRoot, name)), false, `retired dashboard module must not return: ${name}`);
+}
 for (const name of readdirSync(analyticsRoot).filter(name => name.endsWith(".js"))) {
   assert.ok(independent.has(resolve(analyticsRoot, name)), `${name}: unreachable independent theme module`);
 }

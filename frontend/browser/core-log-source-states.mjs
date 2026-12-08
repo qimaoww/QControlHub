@@ -27,23 +27,48 @@ export async function testLogSourceStates() {
     document.body.replaceChildren(Object.assign(document.createElement('div'), { id: 'log-source-state-test' }));
     history.replaceState(null, '', '#core-logs');
     startAnalytics({ app: document.querySelector('#log-source-state-test'), session });
-    await waitFor(() => document.querySelector('[data-log-filters]') && !main().querySelector('[aria-busy=true]'), 'native source state page did not load');
-    if (button('暂停更新', main())) button('暂停更新', main()).click();
+    await waitFor(() => main()?.querySelector('[data-log-window=ready]') && document.querySelector('[data-log-source-status][data-tone]'), 'native source state page did not load');
+    main().querySelector('.a-log-live[aria-checked=true]')?.click();
   };
   const refresh = async () => {
-    button('刷新', document.querySelector('[data-log-filters]')).click();
-    await waitFor(() => !document.querySelector('[data-log-refresh-label][aria-busy=true]'), 'source state refresh did not settle');
+    const control = button('刷新', document.querySelector('.a-top'));
+    control.click();
+    await waitFor(() => !control.disabled && main().querySelector('[data-log-window=ready]'), 'source state refresh did not settle');
   };
   const open = () => { document.querySelector('[data-log-source-status]').click(); assert.ok(dialog(), 'collection state dialog missing'); };
   const close = () => dialog().close();
   const filter = async (name, value) => {
     const input = document.querySelector(`[data-log-filters] [name=${name}]`);
     input.value = value; input.dispatchEvent(new Event('change', { bubbles: true }));
-    await waitFor(() => !document.querySelector('[data-log-refresh-label][aria-busy=true]'), 'scope change did not settle');
+    await waitFor(() => main().querySelector('[data-log-window=ready]'), 'scope change did not settle');
   };
   try {
+    const privateToken = 'fixture-secret';
+    sources = [source('ss-rust')];
+    records = [row({message:'read failed token=' + privateToken})];
+    await boot();
+    const kpis = main().querySelectorAll('.nm-stat');
+    assert.equal(kpis.length, 4); kpis[3].click();
+    assert.equal(main().querySelector('[name=level]').value, 'error');
+    assert.equal(kpis[3].getAttribute('aria-pressed'), 'true');
+    const logRow = main().querySelector('[data-log-entry]');
+    assert.equal(logRow.cells.length, 5);
+    assert.ok(!logRow.querySelector('button'));
+    logRow.click(); assert.ok(!document.querySelector('.a-log-detail-dialog[open]'));
+    logRow.querySelector('pre').dispatchEvent(new MouseEvent('dblclick', {bubbles:true}));
+    const details = document.querySelector('.a-log-detail-dialog[open]');
+    assert.ok(details.querySelector('.a-dialog-head .a-probe-flag') && details.querySelector('.a-dialog-head .a-badge.bad'));
+    assert.ok(details.querySelector('.a-log-full').textContent.includes('[redacted]') && !details.textContent.includes(privateToken));
+    assert.equal(getComputedStyle(details.querySelector('.a-log-full')).borderLeftWidth, '3px');
+    details.close(); kpis[0].click();
+    sources = [source('ss-rust', {status:'offline', last_log_at:''})];
+    await refresh(); open();
+    const offline = dialog().querySelector('[data-log-source]');
+    assert.ok(offline.textContent.includes('节点离线') && offline.querySelector('[data-column="最近日志"]').textContent !== '尚无日志', 'offline source lost its retained observation time');
+    close(); sources = []; records = [];
+
     await boot(); open();
-    assert.equal(dialog().querySelector('.a-dialog-body > .a-stack > .a-actions').textContent, '来源 0', 'empty source totals leaked a duplicate zero'); close();
+    assert.equal(dialog().querySelectorAll('[data-log-source]').length, 0, 'empty source totals leaked a duplicate zero'); close();
     sources = [source('xray')]; await boot();
     for (const days of [1, 3, 7, 14, 30]) {
       settings = { ...settings, core_log_retention_days: days }; await boot(); open();
@@ -62,7 +87,7 @@ export async function testLogSourceStates() {
       assert.ok(main().textContent.includes(title), `empty source ${status} has the wrong state`);
       records = [row()]; await refresh();
       assert.ok(main().textContent.includes(records[0].message), `source ${status} hid retained history`);
-      open(); assert.ok(dialog().textContent.includes(title), `source ${status} missing from collection dialog`); close(); records = [];
+      open(); assert.ok(dialog().textContent.includes(status === 'failed' ? '读取失败' : title), `source ${status} missing from collection dialog`); close(); records = [];
     }
     for (const last_log_at of ['', 'not-a-date']) {
       sources = [source('ss-rust', { last_log_at })]; await refresh();
@@ -73,11 +98,11 @@ export async function testLogSourceStates() {
     assert.ok(dialog().textContent.includes('日志文件') && !dialog().textContent.includes('尚无日志'), 'legacy source transport or delivery time was lost'); close();
     sources = [source('xray'), source('sing-box', { status: 'failed', error: 'token=fixture-secret', instance_id: 'shared-alice', username: 'alice' }), source('ss-rust', { status: 'not-installed' })];
     records = [row({ engine: 'xray', message: 'xray healthy' })]; await refresh(); open();
-    assert.ok(dialog().textContent.includes('alice') && dialog().textContent.includes('日志采集失败') && !dialog().textContent.includes('fixture-secret'), 'shared source failure lost ownership or redaction'); close();
+    assert.ok(dialog().textContent.includes('alice') && dialog().textContent.includes('读取失败') && !dialog().textContent.includes('fixture-secret'), 'shared source failure lost ownership or redaction'); close();
     await filter('engine', 'xray'); open();
-    assert.ok(!dialog().textContent.includes('日志采集失败') && !dialog().textContent.includes('内核尚未安装'), 'out-of-scope sibling contaminated selected engine'); close();
+    assert.ok(!dialog().textContent.includes('读取失败') && !dialog().textContent.includes('内核尚未安装'), 'out-of-scope sibling contaminated selected engine'); close();
     await filter('engine', ''); await filter('instance_id', 'shared-alice'); open();
-    assert.ok(dialog().textContent.includes('alice') && dialog().textContent.includes('日志采集失败') && !dialog().textContent.includes('采集正常'), 'shared instance received the main source state'); close();
+    assert.ok(dialog().textContent.includes('alice') && dialog().textContent.includes('读取失败') && !dialog().textContent.includes('采集正常'), 'shared instance received the main source state'); close();
     await filter('instance_id', '');
     for (const instance_id of ['main', 'shared-alice']) for (const status of ['waiting', 'pending', 'not-configured', 'active']) {
       sources = [source('xray', { status: 'not-installed' }), source('ss-rust', { status, last_log_at: '', instance_id, username: 'alice' })];

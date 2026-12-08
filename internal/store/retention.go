@@ -123,6 +123,8 @@ func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bo
 		failures = append(failures, err)
 	}
 	if prune {
+		_, err = s.pool.Exec(ctx, "DELETE FROM dashboard_probe_samples WHERE sampled_at < $1", now.Add(-core.DashboardProbeRetentionWindow))
+		failures = append(failures, err)
 		failures = append(failures, s.pruneClientConnectionCache(ctx, now))
 		failures = append(failures, s.PruneClientConnectionLocations(ctx))
 		cutoff := now.Add(-time.Duration(longestLogRetention) * 24 * time.Hour)

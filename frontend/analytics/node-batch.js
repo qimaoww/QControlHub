@@ -2,6 +2,8 @@ import { batchAgentEligibility, batchTaskOptions, batchCoreVersionLabel } from '
 import { coreInstallBlockReason } from '../modules/core-install-state.js';
 import { coreSourceForInstall } from '../modules/core-install-source.js';
 import { createServiceActionGuard } from '../modules/agent-service-state.js';
+import { nodeName } from './node-region.js';
+import { pageSizes } from './page-size.js';
 import { poll } from './live-dom.js';
 import { node, button, actions, stack, table, field, muted, notice, list, pathID } from './ui.js';
 import { actionName, taskDetail } from './operations.js';
@@ -19,6 +21,8 @@ export function openNodeBatch(ctx, getAgents) {
   const operationFields = node('div', { className: 'a-filter-fields' }, action, engine, channel, version, source);
   const summary = notice('', 'ok'), stale = notice('');
   const selection = muted('');
+  const targetsHead = node('div', {className:'a-batch-target-head'});
+  let showingResults = false;
   selection.setAttribute('role', 'status');
   let agents = getAgents(), busy = false, box, targetTable, refreshSequence = 0;
   const active = () => ctx.current() && box?.isConnected;
@@ -50,6 +54,10 @@ export function openNodeBatch(ctx, getAgents) {
     const runtime = agent.runtime?.[options.engine] || {};
     return guard(options.action, true, runtime.installed, runtime.service_status, agent, options.engine) ? '内核状态或权限不支持此操作' : '';
   }
+  let restricted = false, inspectRestricted = false;
+  const restrictionText = muted('');
+  const inspect = button('查看节点', () => { inspectRestricted = !inspectRestricted; controls(); });
+  const restriction = node('div',{className:'a-batch-restriction',hidden:true},restrictionText,inspect);
   const all = button('全选', () => {
     if (busy) return;
     const eligible = [...rows.values()].filter(row => !row.reason);
@@ -82,8 +90,21 @@ export function openNodeBatch(ctx, getAgents) {
     all.disabled = busy || !eligible;
     const text = `已选 ${selected} / 可选 ${eligible} 个节点`;
     if (selection.textContent !== text) selection.textContent = text;
-    form.querySelector('[type=submit]').disabled = busy || !selected;
-    targetTable?.updateRows([...rows.values()].map(renderRow));
+    form.querySelector('[type=submit]').disabled = busy || showingResults || !selected;
+    const candidates = [...rows.values()];
+    const unavailable = !showingResults && !eligible && candidates.length > 0;
+    if (unavailable !== restricted) inspectRestricted = false;
+    restricted = unavailable;
+    restriction.hidden = !unavailable;
+    if (unavailable) {
+      const reasons = new Set(candidates.map(row => row.reason));
+      restrictionText.textContent = reasons.size === 1 ? [...reasons][0] + '。可切换操作或查看节点。' : '当前操作没有可执行的节点。可切换操作或查看限制原因。';
+      inspect.textContent = inspectRestricted ? '收起节点' : '查看 ' + candidates.length + ' 个节点';
+      inspect.setAttribute('aria-expanded',String(inspectRestricted));
+    }
+    listRegion.hidden = unavailable && !inspectRestricted;
+    const visibleRows = showingResults ? candidates.filter(row => row.result) : candidates.sort((a,b) => Number(Boolean(a.reason))-Number(Boolean(b.reason)));
+    targetTable?.updateRows(visibleRows.map(renderRow));
     // Reconciliation preserves input properties; synchronize from the model.
     for (const input of form.querySelectorAll('[name^="batch:"]')) input.checked = rows.get(input.name.slice(6)).selected;
   }
@@ -144,9 +165,9 @@ export function openNodeBatch(ctx, getAgents) {
   }
   const form = ctx.form([
     operationFields, stale,
-    actions(all, selection, muted('全选覆盖全部授权节点中的可执行项，包含其他分页。')),
-  ], '执行批量操作', async values => {
-    if (busy) return;
+    targetsHead,
+  ], '核对操作', async values => {
+    if (busy || showingResults) return;
     const options = readOptions(values);
     const targets = [...rows.values()].filter(row => row.selected).map(row => row.id);
     busy = true; controls();
@@ -155,7 +176,16 @@ export function openNodeBatch(ctx, getAgents) {
       if (!targets.length || targets.some(id => eligibility(agents.find(agent => agent.id === id), options))) throw new Error('所选节点状态已变化，请检查选择后重试');
       const hint = ({install:'更新后对应内核服务会重启。', 'upgrade-agent':'更新期间 Agent 短暂离线。', stop:'现有连接会立即中断。',restart:'连接会短暂中断。'})[options.action] || '';
       const context = [options.engine, options.core_version && batchCoreVersionLabel(options.core_version), options.core_source && ({official:'MetaCubeX 官方',mirror:'vernesong 镜像'}[options.core_source])].filter(Boolean).join(' · ');
-      if (!await ctx.confirm(`对 ${targets.length} 个节点执行“${actionName(options.action)}”${context ? ` · ${context}` : ''}？${hint}`, '执行批量操作') || !active()) return;
+      const facts = node('dl', {className:'a-confirm-facts'},
+        node('div',{},node('dt',{},'操作'),node('dd',{},[actionName(options.action),context].filter(Boolean).join(' · '))),
+        node('div',{},node('dt',{},'所选目标'),node('dd',{},`${targets.length} 个节点`)));
+      const names = targets.map(id => nodeName(ctx, agents.find(agent => agent.id === id)));
+      const targetsList = node('div', {className:'a-confirm-targets'}, names.slice(0,3));
+      if (names.length > 3) targetsList.append(node('details',{className:'a-node-fold'},
+        node('summary',{},'其余 ' + (names.length-3) + ' 个节点'),node('div',{className:'a-stack'},names.slice(3))));
+      if (!await ctx.confirm(stack(facts,targetsList,hint && notice(hint,'warn')), '执行批量操作', {
+        title:'确认批量操作', glyph:'list', surface:'a-node-sheet a-confirm-sheet',
+      }) || !active()) return;
       if (!await refresh()) return;
       for (const row of rows.values()) row.result = null;
       for (const id of targets) {
@@ -163,15 +193,21 @@ export function openNodeBatch(ctx, getAgents) {
         const original = JSON.parse(openedScopes.get(id).get(options.engine));
         await submitOne(id, { ...options, expected_instance_id: original[2] });
       }
+      if (active()) showPhase(true);
     } finally { busy = false; if (active()) { controls(); count(); } }
   });
   function renderRow(row) {
     return Object.assign(() => {
       const result = row.result;
       const text = result?.task ? ({pending:'等待执行',running:'执行中',succeeded:'执行成功',failed:'执行失败',canceled:'已取消'}[result.task.status] || '已提交') : result?.error || (result ? '正在提交' : '');
-      return [field(row.name, `batch:${row.id}`, row.selected, { type: 'checkbox', disabled: busy || Boolean(row.reason), 'aria-label': `批量操作：${row.name}`,
-        onchange(event) { row.selected = event.target.checked; controls(); } }), muted(row.reason || '可执行'), stack(result?.error ? notice(text, 'error') : node('span', {}, text), notice(result?.task?.error || '', 'error'), actions(
-        button('重试提交', () => void ctx.mutate(null, async () => {
+      const agent = agents.find(item => item.id === row.id);
+      const error = result?.error || result?.task?.error;
+      const receipt = error
+        ? node('details',{className:'a-batch-receipt'},node('summary',{},result?.error ? '提交失败 · 查看原因' : text + ' · 查看原因'),node('p',{},error))
+        : node('span',{className:'a-batch-receipt'},text);
+      return [field(nodeName(ctx, agent || {id:row.id, name:row.name, region_code:''}), `batch:${row.id}`, row.selected, { type: 'checkbox', disabled: busy || showingResults || Boolean(row.reason), 'aria-label': `批量操作：${row.name}`,
+        onchange(event) { row.selected = event.target.checked; controls(); } }), node('span', {className:row.reason?'a-muted':'a-batch-eligible'},row.reason || '可执行'), stack(receipt,actions(
+        button('重试此项', () => void ctx.mutate(null, async () => {
           if (busy || !row.result?.error) return;
           const options = { ...row.result.options };
           busy = true; controls();
@@ -183,13 +219,33 @@ export function openNodeBatch(ctx, getAgents) {
     }, { id: row.id });
   }
   targetTable = table(['节点', '条件', '执行结果'], [], {
-    label: '批量操作节点与结果', rowKey: row => row.id, emptyText: '暂无授权节点',
+    label: '批量操作节点与结果', paginate:pageSizes[0], rowKey: row => row.id, emptyText: '暂无授权节点',
   });
-  form.querySelector('fieldset').append(node('div', { className: 'a-port-list' }, targetTable));
-  form.append(summary);
+  const listRegion = node('div', {className:'a-batch-targets'},targetTable);
+  const footer = form.lastElementChild;
+  const submit = form.querySelector('[type=submit]');
+  const back = button('返回选择', () => showPhase(false), {hidden:true});
+  const dismiss = button('取消', () => box.querySelector('[aria-label=关闭]').click());
+  footer.prepend(dismiss,back);
+  targetsHead.append(stack(node('h3',{},'选择目标节点'),selection),all);
+  all.title = '选择全部授权节点中的可执行项，包含其他分页';
+  form.querySelector('fieldset').append(summary,restriction,listRegion);
+  function showPhase(result) {
+    showingResults = result;
+    box.dataset.batchPhase = result ? 'result' : 'select';
+    box.setHeading(result ? '批量提交结果' : '批量操作');
+    operationFields.hidden = targetsHead.hidden = submit.hidden = result;
+    summary.hidden = back.hidden = !result;
+    dismiss.textContent = result ? '返回列表' : '取消';
+    dismiss.classList.toggle('primary',result);
+    controls();
+    if (!result) all.focus();
+    else dismiss.focus();
+  }
   for (const control of [engine, action, channel, source]) element(control).addEventListener('change', controls);
   form.querySelector('[type=submit]').addEventListener('mutationend', controls);
-  box = ctx.dialog('批量操作', form, { wide: true });
+  box = ctx.dialog('批量操作', form, {surface:'a-node-sheet a-batch-sheet',glyph:'list'});
+  showPhase(false);
   syncCandidates();
   poll({ ...ctx, current: active, onRefreshError: () => { if (!stale.textContent) stale.textContent = '任务状态刷新失败，保留已有结果。'; } }, async () => {
     if (busy) return;

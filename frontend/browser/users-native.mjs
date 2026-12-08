@@ -1,7 +1,7 @@
 import { testNativeInvitations } from "./users-native-invitations.mjs";
 import { testNativeAllocations } from "./users-native-allocations.mjs";
 import { startAnalytics } from '../analytics/app.js';
-import { assert, waitFor, delay } from './assertions.mjs';
+import { rowAction, assert, waitFor, delay } from './assertions.mjs';
 
 // Keep the allocation and invitation regression suite while moving account
 // behavior onto the actual independent theme, including its modal locks.
@@ -47,19 +47,20 @@ export async function testNativeUsersRuntime() {
     }
     throw new Error(`Unexpected native users API: ${method} ${path}`);
   };
-  const button=(text,root=document)=>[...root.querySelectorAll('button')].find(item=>item.textContent===text);
+  const button=(text,root=document)=>[...root.querySelectorAll('button')].find(item=>item.textContent===text) || (root.matches('tr') && ['重置密码','停用','启用','永久删除'].includes(text) ? rowAction(root,text) : undefined);
   const dialog=()=>[...document.querySelectorAll('dialog[open]')].at(-1);
   const form=()=>dialog()?.querySelector('form');
   const input=(control,value)=>{control.value=value;control.dispatchEvent(new Event('input',{bubbles:true}));};
-  const row=id=>[...document.querySelectorAll('.a-main tbody tr')].find(item=>item.cells[0]?.textContent===id);
+  const row=id=>[...document.querySelectorAll('.a-main tbody tr')].find(item=>item.cells[0]?.querySelector('strong')?.textContent===id);
   const modal=async title=>waitFor(()=>dialog()?.querySelector('h2')?.textContent===title,`未显示弹窗：${title}`);
   const confirm=async title=>{await modal(title);button(title,dialog()).click();await delay(20);};
-  const fits=()=>{
+  const fits=async()=>{
     assert.ok(document.documentElement.scrollWidth<=innerWidth,'用户页面横向溢出');
     const box=dialog();if(!box)return;
     assert.ok(box.scrollWidth<=box.clientWidth+1,'账号弹窗横向溢出');
+    await Promise.all(box.getAnimations({subtree:true}).filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation => animation.finished.catch(() => {})));
     const submit=box.querySelector('[type=submit]');
-    if(submit){submit.scrollIntoView({block:'nearest'});const bounds=submit.getBoundingClientRect();assert.ok(bounds.left>=0&&bounds.right<=innerWidth&&bounds.bottom<=innerHeight+1,'账号保存操作不可达');}
+    if(submit){submit.scrollIntoView({block:'nearest'});const bounds=submit.getBoundingClientRect();assert.ok(bounds.left>=0&&bounds.right<=innerWidth&&bounds.bottom<=innerHeight+1,`账号保存操作不可达：${JSON.stringify(bounds.toJSON())} · 视口 ${innerWidth} × ${innerHeight}`);}
   };
   const restart = async (nextSession = session) => {
     window.dispatchEvent(new Event('pagehide'));
@@ -115,11 +116,11 @@ export async function testNativeUsersRuntime() {
     await waitFor(() => !button('永久删除',row('other-admin')).disabled, '重读后管理员仍被旧操作锁定');
     button('创建用户').click();await modal('创建用户');
     assert.ok(form().querySelector('details.a-disclosure')&&!form().querySelector('details.a-disclosure').open,'账号权限没有默认收起');
-    form().querySelector('summary').click();fits();form().querySelector('summary').click();
+    form().querySelector('summary').click();await fits();form().querySelector('summary').click();
     assert.equal(form().elements.password.minLength,12,'创建账号未约束密码长度');
     assert.equal(form().elements.password.maxLength,72,'创建账号未约束密码上限');
     input(form().elements.username,'native-user');input(form().elements.display_name,'原生主题测试用户');
-    input(form().elements.password,'only-test-password-12');fits();
+    input(form().elements.password,'only-test-password-12');await fits();
     failure='账号保存冲突';form().requestSubmit();
     await waitFor(()=>dialog()?.textContent.includes(failure)&&!form().querySelector('[type=submit]').disabled,'账号失败无反馈或未解锁');
     assert.equal(form().elements.password.value,'only-test-password-12','失败丢失密码草稿');
@@ -161,7 +162,7 @@ export async function testNativeUsersRuntime() {
     failure='';held=true;release=null;remove.click();await confirm('永久删除用户');await confirm('确认永久删除');
     await waitFor(()=>release,'删除未提交');const purgeCount=writes.filter(item=>item.path.endsWith('/purge')).length;
     remove.click();assert.equal(writes.filter(item=>item.path.endsWith('/purge')).length,purgeCount,'重复删除请求');
-    release();held=false;await waitFor(()=>!row('alice'),'删除后账号仍在列表');fits();
+    release();held=false;await waitFor(()=>!row('alice'),'删除后账号仍在列表');await fits();
     users.push({id:'alice',username:'alice',role:'user',permissions:['agents.read']});
     button('刷新', document.querySelector('.a-top')).click(); await waitFor(()=>row('alice'),'同一测试标识未重新载入');
     await checkDeletedDraft();

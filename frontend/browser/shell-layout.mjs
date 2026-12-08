@@ -7,7 +7,7 @@ export async function testShellLayoutRuntime({ mode }) {
   assert.ok(innerWidth <= 820, '外壳回归没有窄窗口');
   await startNativeNodes();
   const layout = document.querySelector('.a-layout'), main = document.querySelector('.a-main'), top = document.querySelector('.a-top');
-  const toggle = document.querySelector('[aria-label=切换导航]');
+  const toggle = document.querySelector('.a-nav-toggle');
   toggle.focus(); toggle.click();
   const drawer = await waitFor(() => document.querySelector('dialog.a-drawer[open]'), '窄窗口导航未打开');
   assert.ok(drawer.matches(':modal'), '窄窗口导航不是原生模态');
@@ -21,7 +21,7 @@ export async function testShellLayoutRuntime({ mode }) {
   const root = document.documentElement, original = root.style.fontSize;
   try {
     for (const [hash, selector, title] of [
-      ['#node-settings', '.a-probe-grid', '节点'], ['#settings-node-alpha', 'dialog[open] [data-refresh-key=mihomo]', '节点'],
+      ['#node-settings', 'article.a-node-card[data-agent-id]', '节点'], ['#settings-node-alpha', 'dialog[open] [data-refresh-key=mihomo]', '节点'],
       ['#client-access', '[data-client-agent]', '客户端接入'], ['#settings-engines', '#panel-settings-form', '面板设置'],
       ['#archive-config', '.a-main .a-card', '配置档案'],
     ]) {
@@ -31,7 +31,7 @@ export async function testShellLayoutRuntime({ mode }) {
         root.style.fontSize = scale;
         for (const animation of document.getAnimations()) if (Number.isFinite(animation.effect?.getComputedTiming().endTime)) animation.finish();
         assert.ok(root.scrollWidth <= innerWidth + 1, `${hash}/${scale} 页面横向溢出`);
-        for (const panel of document.querySelectorAll('.a-layout,.a-work,.a-main,.a-probe,.a-dialog[open],.a-card,.a-filterbar')) {
+        for (const panel of document.querySelectorAll('.a-layout,.a-work,.a-main,.a-node-card,.a-dialog[open],.a-card,.a-filterbar')) {
           if (!panel.checkVisibility()) continue;
           assert.ok(panel.scrollWidth <= panel.clientWidth + 1, `${hash}/${scale} 内容被裁切：${panel.className}`);
         }

@@ -37,6 +37,10 @@ For a GET returning JSON, use `--field /path/to/value` to read one authorized sc
 
 Use only the two variables supplied to the current process. If either is missing, report its name. Reload the shell only as directed by the user. Never search shell configuration, environment snapshots or credential files. Obtain explicit permission for the specific field, purpose and scope before reading a sensitive value.
 
+## Link probe history
+
+Use `GET /dashboard/probes` to resolve the authorized probe pair ID. Query `GET /dashboard/probes/{id}/history?range=24h` for time buckets, optionally adding a zero-based `hop`. Allowed ranges are `1h`, `6h`, `24h`, and `7d`; empty buckets are missing data, not zero latency. A read-only Key needs both `agents.read` and `tasks.read`; another owner's pair is not visible.
+
 ## Node Nginx and Caddy
 
 Read `GET /agents/{id}/proxies` for node support, cached versions and affected listener and shared instance counts. For either `nginx` or `caddy`, submit `POST /agents/{id}/proxies/{component}/check` to query the official candidate. Submitting a task requires a read-write key. An update also requires `agents.manage` and `tasks.execute`. Before using `POST /agents/{id}/proxies/{component}/update`, account for the reported connection interruption. Poll the same node report for queued, running or terminal tasks by action. Use check_error, update_state and update_error alongside the observed running and installed versions. A successful check preserves a previous update failure.

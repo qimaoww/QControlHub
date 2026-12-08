@@ -9,7 +9,37 @@ export function applyAppearance(settings = {}) {
   const scale = panelSettingOptions.ui_font_scale.includes(Number(settings.ui_font_scale)) ? Number(settings.ui_font_scale) : panelDefaults.ui_font_scale;
   document.documentElement.style.fontSize = `${scale}%`;
 }
-export function formatDate(value) {
+let compactFormatter, compactZone;
+export function compactDate(value) {
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) return '时间未知';
+  const zone = preferences.time_zone && preferences.time_zone !== 'browser' ? preferences.time_zone : undefined;
+  if (!compactFormatter || compactZone !== zone) {
+    const fields = { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false };
+    try { compactFormatter = new Intl.DateTimeFormat('zh-CN', {...fields, timeZone:zone}); }
+    catch { compactFormatter = new Intl.DateTimeFormat('zh-CN', fields); }
+    compactZone = zone;
+  }
+  return compactFormatter.format(timestamp);
+}
+
+export function savedAt(value) {
+  const formatted = formatDate(value);
+  return formatted === "—" ? "未知" : formatted;
+}
+
+// Polling keeps the time reference of each unchanged record. Store only keys
+// in the current result so removed records cannot accumulate across reads.
+export function captureReadTimes() {
+  let previous = new Map();
+  return keys => {
+    const now = Date.now();
+    previous = new Map(keys.map(key => [key, previous.get(key) ?? now]));
+    return previous;
+  };
+}
+
+export function formatDate(value, { now = Date.now() } = {}) {
   const timestamp = new Date(value).getTime();
   if (!value || !Number.isFinite(timestamp) || timestamp <= 0) return "—";
   const timeZone = preferences.time_zone && preferences.time_zone !== "browser" ? preferences.time_zone : undefined;
@@ -25,7 +55,7 @@ export function formatDate(value) {
   }
   const absolute = dateFormatter.format(timestamp);
   if (preferences.time_display !== "absolute-relative") return absolute;
-  const elapsed = (timestamp - Date.now()) / 1000;
+  const elapsed = (timestamp - now) / 1000;
   const [seconds, unit] = Math.abs(elapsed) < 60 ? [1, "second"] : Math.abs(elapsed) < 3600 ? [60, "minute"] : Math.abs(elapsed) < 86400 ? [3600, "hour"] : [86400, "day"];
   relativeFormatter ||= new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
   return `${absolute} · ${relativeFormatter.format(Math.round(elapsed / seconds), unit)}`;

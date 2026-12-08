@@ -138,7 +138,7 @@ func TestEnrollmentUsesARealDialogWithoutPersistentPanel(t *testing.T) {
 	dialogs := frontendSources(t, "analytics/app.js", "analytics/ui.js")
 	css := string(mustReadFrontendFile(t, "analytics/theme.css"))
 	for _, required := range []string{
-		`const box = ctx.dialog('添加节点', stack(form, history))`, `ctx.dialog('QAgent 安装命令'`,
+		`const box = ctx.dialog('添加节点', form,`, `ctx.dialog('QAgent 安装命令'`,
 		`enrollmentInstallCommand(created)`, `field('节点名称', 'name', ''`,
 		`field('对管理员隐藏此节点', 'admin_hidden', false`, `添加记录 · ${tokens.length}`,
 		`ctx.api('/enrollment-tokens')`, `/enrollment-tokens/${pathID(token.id)}/command`,

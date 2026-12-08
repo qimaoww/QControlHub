@@ -11,15 +11,19 @@ import { accountRequest, accountFailureRecorder } from "../modules/account-reque
 import { errorDiagnostic, errorMessage } from "../modules/errors.js";
 import { effectiveTheme } from "../modules/theme-registry.js";
 import { createPermissionChecker } from "../modules/permissions.js";
-import { routeForHash } from "../modules/routes.js";
+import { canonicalRouteHash, routeForHash } from "../modules/routes.js";
 import { createSessionWatch } from "../modules/session-watch.js";
 import { node, icon, button, actions, stack, section, notice, empty, field, formData, openDialog, code, copyText } from "./ui.js";
+import { bindResourcePickers } from "./resource-picker.js";
 import { createNotifications } from "./notifications.js";
 import { createRouteModuleLoader } from "../modules/route-loader.js";
 import { createRouteWarmup } from "../modules/route-warmup.js";
 
 const destinations = [
-  ["概览", [["dashboard", "仪表盘", "grid", "overview.read"]]],
+  ["概览", [
+    ["dashboard", "仪表盘", "grid", "overview.read"],
+    ["topology", "网络拓扑", "activity", ["agents.read", "traffic.read"]],
+  ]],
   ["节点与配置", [
     ["node-settings", "节点", "server", "agents.read"],
     ["live-config", "实时配置", "config-live", "agent-config.read"],
@@ -43,7 +47,7 @@ const destinations = [
 ];
 const pageModules = {
  'network-tools': ['network-tools','networkToolsPage'],
-  dashboard: ['dashboard', 'dashboardPage'], 'node-settings': ['agents', 'nodesPage'], tasks: ['tasks', 'tasksPage'],
+  dashboard: ['dashboard', 'dashboardPage'], topology: ['dashboard', 'topologyPage'], 'node-settings': ['agents', 'nodesPage'], tasks: ['tasks', 'tasksPage'],
   'my-quota': ['quota', 'quotaPage'], 'archive-config': ['archives', 'archivePage'], themes: ['themes', 'themePage'],
   certificates: ['certificates', 'certificatesPage'], 'ip-quality': ['ip-quality', 'ipQualityPage'], users: ['users', 'usersPage'],
   notifications: ['notifications', 'notificationsPage'], api: ['api-management', 'apiPage'],
@@ -72,7 +76,9 @@ export function startAnalytics({ app, session }) {
   const state = { session, data: {} };
   setStorageAccount(session);
   const can = createPermissionChecker(state);
+  const canOpen = permission => Array.isArray(permission) ? permission.some(can) : can(permission);
   const lifetime = new AbortController();
+  bindResourcePickers(lifetime.signal);
   let sessionAbort = new AbortController();
   const stopSessionRequests = () => { sessionAbort.abort(); sessionAbort = new AbortController(); };
   const warmup = createRouteWarmup(routeModules, { moduleName: pageModuleName, signal: lifetime.signal });
@@ -80,7 +86,7 @@ export function startAnalytics({ app, session }) {
   let routeAbort = null, routeEpoch = 0, dirty = false, pending = 0, loggingOut = false;
   let currentHash = location.hash, route = "", dialogSequence = 0, navigation = 0;
   const layout = node("div", { className: "a-layout" });
-  const main = node("main", { className: "a-main", id: "content", tabindex: "-1" });
+  const main = node("main", { className: "a-main a-main-shell", id: "content", tabindex: "-1" });
   const notifications = createNotifications(presentation);
   const work = node("div", { className: "a-work" });
   let activeContext, preferences, preferenceSession;
@@ -93,12 +99,19 @@ export function startAnalytics({ app, session }) {
         isCurrent: () => state.session === bound && !lifetime.signal.aborted,
         report: message => announce(message, "error"),
       });
+      const ownPreferences = preferences;
+      ownPreferences.subscribe(() => presentation.setEnabled(ownPreferences.get("themes").motion !== false));
     }
     return preferences;
   }
   const shownFailures = new Map();
   let navigationTouched = false;
-  let drawer, shellTitle, navigationToggle, pageActions, refreshButton, pageRefresh;
+  const narrowNavigation = matchMedia("(max-width: 56rem)");
+  narrowNavigation.addEventListener("change", () => {
+    if (!narrowNavigation.matches && drawer?.open) drawer.close();
+    syncNavigation();
+  }, { signal: lifetime.signal });
+  let drawer, shellTitle, pageHeadingExtras, navigationToggle, pageActions, refreshButton, pageRefresh;
   document.body.className = "analytics";
   app.replaceChildren(layout);
   applyAppearance();
@@ -130,6 +143,7 @@ export function startAnalytics({ app, session }) {
       .finally(() => { if (writing) invalidate(); });
     if (path === "/settings" && state.session === bound && !lifetime.signal.aborted) {
       state.data.settings = result;
+      for (const name of document.querySelectorAll(".a-site-name")) name.textContent = result.panel_name || "QControlHub";
       applyAppearance(result);
     }
     return result;
@@ -145,7 +159,10 @@ export function startAnalytics({ app, session }) {
     setStorageAccount(state.session);
     state.data = {};
     applyAppearance();
+    presentation.setEnabled(true);
     dirty = false;
+    navigationTouched = false;
+    layout.classList.remove("a-collapsed");
     shellTitle = null;
     void render();
   } });
@@ -184,19 +201,59 @@ export function startAnalytics({ app, session }) {
     const error=new Error(message);
     showFailure(error);
   };
-  function dialog(title, content, { wide = false, closeWhilePending = false } = {}) {
-    const active = document.activeElement;
+  function dialog(title, content, { wide = false, closeWhilePending = false, subject, subjectName, showSubject = true, glyph, surface = "" } = {}) {
+    const active = document.activeElement?.closest(".a-action-menu")?.returnFocus || document.activeElement;
     const closeButton = button("", () => {
-      if (pending && !box.closeWhilePending) { announce("操作正在提交，请等待结果。", "warn"); return; }
+      if (pending && !box.closeWhilePending) { announce("正在提交，请稍候。", "warn"); return; }
       if (box.onRequestClose) void box.onRequestClose();
       else box.close();
     }, { glyph: "close", title: "关闭", className: "a-icon-button" });
     closeButton.setAttribute("aria-label", "关闭");
-    const heading = node("h2", { id: `a-dialog-title-${++dialogSequence}` }, title);
-    const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""}`, "aria-labelledby": heading.id },
-      node("div", { className: "a-dialog-head" }, heading, closeButton),
+    const heading = node("h2", { id: `a-dialog-title-${++dialogSequence}` });
+    const setHeading = value => {
+      const prefix=subjectName && subjectName+" · ";
+      heading.replaceChildren(typeof value==="string" && prefix && value.startsWith(prefix) ? value.slice(prefix.length) : value);
+    };
+    setHeading(title);
+    const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""} ${surface}`.trim(), "aria-labelledby": heading.id },
+      node("div", { className: "a-dialog-head" }, glyph && icon(glyph), showSubject && subject ? stack(heading,subject) : heading, closeButton),
       node("div", { className: "a-dialog-body" }, content));
+    const workspace = document.body.dataset.page !== "node-settings";
+    function prepareActions(root) {
+      if (!workspace) return;
+      const form = root.tagName === "FORM" ? root : root.querySelector(":scope > form:only-of-type");
+      const footer = (form || root).lastElementChild;
+      if (!footer?.matches(".a-actions")) return;
+      footer.classList.add("a-dialog-footer");
+      if (form && ![...footer.querySelectorAll("button")].some(b => /^(取消|关闭|返回)$/.test(b.textContent.trim()))) {
+        footer.prepend(button("取消", () => closeButton.click(), {className:"a-form-cancel"}));
+      }
+    }
+    if (workspace) box.classList.add("a-workspace-dialog");
+    box.prepareActions = prepareActions;
+    // Editors can add secondary actions immediately after constructing the dialog.
+    queueMicrotask(() => { if (box.open) prepareActions(content); });
+    box.applyDialogOptions = options => {
+      if (!options) return;
+      if (options.wide !== undefined) box.classList.toggle("wide",options.wide);
+      if (options.surface) box.classList.add(...options.surface.split(/\s+/).filter(Boolean));
+      if (options.subject !== undefined || options.glyph !== undefined) {
+        subject = options.subject ?? subject;
+        subjectName = options.subjectName ?? subjectName;
+        glyph = options.glyph ?? glyph;
+        box.querySelector(".a-dialog-head").replaceChildren(...[glyph && icon(glyph),showSubject && subject ? stack(heading,subject) : heading,closeButton].filter(Boolean));
+      }
+    };
+    if (box.classList.contains('a-node-sheet')) {
+      // Scroll a normal block. Chromium can position a fieldset's last control
+      // under the footer when its anonymous content box is the scroll owner.
+      for (const fields of box.querySelectorAll('form > .a-form-fields')) {
+        const scroll = node('div', {className:'a-sheet-fields-scroll'});
+        fields.before(scroll); scroll.append(fields);
+      }
+    }
     box.closeWhilePending = closeWhilePending;
+    box.setHeading = setHeading;
     document.body.append(box);
     box.addEventListener("cancel", event => {
       if ((pending && !box.closeWhilePending) || box.onRequestClose) event.preventDefault();
@@ -211,17 +268,34 @@ export function startAnalytics({ app, session }) {
     notifications.position();
     return box;
   }
-  async function confirm(message, label = "确认") {
+  async function confirm(message, label = "确认", options) {
     return new Promise(resolve => {
-      const box = dialog(label, stack(node("p", {}, message), actions(
-        button("取消", () => box.close(), { autofocus: true }),
-        button(label, () => { resolve(true); box.close(); }, { tone: "primary" }),
-      )));
+      const inWorkspace = document.body.dataset.page !== "node-settings";
+      const danger = options?.tone === "danger";
+      const facts = [...(options?.facts || [])];
+      let mirror;
+      if (inWorkspace && options?.subject && !facts.some(([key]) => key === "目标节点")) {
+        const copy = options.subject.cloneNode(true);
+        facts.unshift(["目标节点",copy]);
+        mirror = new MutationObserver(() => copy.replaceChildren(...[...options.subject.childNodes].map(child => child.cloneNode(true))));
+        mirror.observe(options.subject,{childList:true,subtree:true,attributes:true,characterData:true});
+      }
+      const body = message instanceof Node ? message : node("p", {}, message);
+      const details = inWorkspace && (facts.length || danger)
+        ? node("dl", {className:"a-confirm-facts"}, [...facts, ["影响说明",body]].map(([key,value]) =>
+          node("div", {}, node("dt", {}, key), node("dd", {}, value))))
+        : body;
+      const box = dialog(options?.title || label, stack(details, actions(
+        button(options?.cancelLabel || "取消", () => box.close(), { autofocus: true }),
+        button(label, () => { resolve(true); box.close(); }, { tone: options?.tone || "primary" }),
+      )), inWorkspace ? {...options, subject:options?.subject,
+        glyph:danger ? "shield" : options?.glyph, surface:[options?.surface,"a-workspace-confirm",danger && "a-confirm-sheet a-danger-confirm"].filter(Boolean).join(" ")} : options);
+      if (mirror) box.addEventListener("close", () => mirror.disconnect(), { once:true });
       box.addEventListener("close", () => resolve(false), { once: true });
     });
   }
   async function mutate(control, run) {
-    if (pending) { announce("操作正在提交，请等待结果。", "warn"); return; }
+    if (pending) { announce("正在提交，请稍候。", "warn"); return; }
     if (control?.disabled) return;
     const disabled = control?.disabled;
     const operationSession = state.session, operationEpoch = routeEpoch;
@@ -239,6 +313,23 @@ export function startAnalytics({ app, session }) {
       if (control?.isConnected) { control.disabled = disabled; control.removeAttribute("aria-busy"); control.dispatchEvent(new Event("mutationend")); }
     }
   }
+  function showFieldError(control, message) {
+    const field = control.closest?.(".a-field");
+    if (!field || !control.id || document.body.dataset.page === "node-settings" || control.hasAttribute("aria-errormessage") && !field.querySelector(".a-field-error")) return false;
+    let error = field.querySelector(".a-field-error");
+    if (!error) {
+      error = node("span", {id:control.id+"-error", className:"a-field-error", role:"alert"});
+      field.append(error);
+      const clear = () => {
+        error.remove(); control.removeAttribute("aria-invalid"); control.removeAttribute("aria-errormessage");
+        control.removeEventListener("input",clear); control.removeEventListener("change",clear);
+      };
+      control.addEventListener("input",clear); control.addEventListener("change",clear);
+    }
+    control.setAttribute("aria-errormessage",error.id); control.setAttribute("aria-invalid","true");
+    error.textContent = message;
+    return true;
+  }
   function form(fields, label, save) {
     const formSession = state.session, formEpoch = routeEpoch;
     const feedback = notice("");
@@ -254,13 +345,17 @@ export function startAnalytics({ app, session }) {
         void recordFailure(Object.assign(new Error(`${first.labels?.[0]?.textContent || first.name}：${first.validationMessage}`),{field:first.name}),label,"form_validation");
         first.focus();
         const inline = document.getElementById(first.getAttribute("aria-errormessage"));
-        feedback.textContent = inline?.matches(".a-validation") ? "" : first.validity.customError ? first.validationMessage : first.validity.valueMissing ? "请填写此项。" : "请检查此项的格式或取值范围。";
+        const message = first.validity.customError ? first.validationMessage : first.validity.valueMissing ? "请填写此项。" : "请检查此项的格式或取值范围。";
+        if (inline?.matches(".a-validation") || showFieldError(first, message)) feedback.textContent = "";
+        else feedback.textContent = message;
       }
     }, true);
     element.addEventListener("submit", event => {
       event.preventDefault();
       if (pending || submit.disabled) return;
       const values = formData(element);
+      const cancel = element.querySelector(".a-form-cancel");
+      if (cancel) cancel.disabled = true;
       controls.disabled = true;
       element.setAttribute("aria-busy", "true");
       void mutate(submit, async () => {
@@ -275,11 +370,12 @@ export function startAnalytics({ app, session }) {
           invalid = error.field && element.elements.namedItem(error.field);
         } finally {
           controls.disabled = false;
+          if (cancel) cancel.disabled = false;
           element.removeAttribute("aria-busy");
           if (invalid && !invalid.disabled) {
             for (let parent = invalid.parentElement; parent && parent !== element; parent = parent.parentElement)
               if (parent.tagName === "DETAILS") parent.open = true;
-            invalid.focus();
+            if (invalid.focus) { showFieldError(invalid, feedback.querySelector("span")?.textContent || feedback.textContent); invalid.focus(); }
           }
         }
       });
@@ -287,69 +383,98 @@ export function startAnalytics({ app, session }) {
     return element;
   }
   function rail(mobile = false) {
-    return node("aside", { className: "a-rail" },
-      node("a", { className: "a-brand", href: "#dashboard" }, bindSiteLogo(node("span", { className: "a-mark" }, icon("brand"))), "QControlHub"),
-      mobile && button("", () => drawer.close(), { glyph: "close", title: "关闭导航", className: "a-icon-button a-drawer-close" }),
+    const role = state.session?.role === "admin" ? "管理员" : "普通用户";
+    const username = state.session?.username || role;
+    return node("aside", { className: "a-rail", id: mobile ? "a-drawer-rail" : "a-desktop-rail" },
+      node("div", { className: "a-rail-head" },
+        node("a", { className: "a-brand", href: "#dashboard", onclick: () => drawer?.close() },
+          bindSiteLogo(node("span", { className: "a-mark" }, icon("brand"))),
+          node("span", { className: "a-site-name" }, state.data.settings?.panel_name || "QControlHub")),
+        mobile && button("", () => drawer.close(), { glyph: "close", title: "关闭导航", "aria-label": "关闭导航", className: "a-icon-button a-drawer-close" })),
       node("nav", { "aria-label": "主导航" }, destinations.map(([group, entries]) => {
-        const allowed = entries.filter(([id, , , permission]) => id === "themes" || can(permission));
+        const allowed = entries.filter(([id, , , permission]) => id === "themes" || canOpen(permission) || id === "archive-config" && can("templates.read"));
         if (!allowed.length) return null;
         return node("div", { className: "a-nav-group" }, node("p", { className: "a-nav-label" }, group),
           allowed.map(([id, title, glyph]) => node("a", {
-            className: "a-nav-link", href: `#${id}`, "aria-current": route === id ? "page" : null,
+            className: "a-nav-link", href: id === "archive-config" && !can("configs.read") ? "#templates" : `#${id}`, "aria-current": route === id ? "page" : null,
             onclick: () => drawer?.close(),
           }, icon(glyph), title)));
       })),
-      node("div", { className: "a-user" }, node("span", { className: "a-avatar" }, (state.session?.username || "Q").slice(0, 2).toUpperCase()),
-        node("div", {}, node("strong", {}, state.session?.username || "管理员"), node("span", { className: "a-muted" }, state.session?.role === "admin" ? "管理员" : "用户")),
-        button("", () => void logout(), { glyph: "logout", title: "退出登录", className: "a-icon-button" })));
+      node("div", { className: "a-user-footer" }, node("div", { className: "a-user" }, node("span", { className: "a-avatar" }, Array.from(username).slice(0, 2).join("").toUpperCase()),
+        node("div", {}, node("strong", { title: username }, username), node("span", { className: "a-muted" }, role)),
+        button("", () => void logout(), { glyph: "logout", title: "退出登录", className: "a-icon-button" }))));
+  }
+  function syncNavigation() {
+    if (!navigationToggle || !state.session) return;
+    const mobile = narrowNavigation.matches;
+    const expanded = mobile ? Boolean(drawer?.open) : !layout.classList.contains("a-collapsed");
+    const inRail = !mobile && expanded;
+    const host = layout.querySelector(inRail ? ".a-rail-head" : ".a-top-inner");
+    if (host && host !== navigationToggle.parentNode) {
+      const before = inRail ? null : host.firstChild;
+      if (host.moveBefore) host.moveBefore(navigationToggle, before);
+      else host.insertBefore(navigationToggle, before);
+    }
+    const label = expanded ? "收起侧栏" : "展开侧栏";
+    navigationToggle.title = label;
+    navigationToggle.setAttribute("aria-label", label);
+    navigationToggle.setAttribute("aria-expanded", String(expanded));
+    if (mobile && !expanded) navigationToggle.removeAttribute("aria-controls");
+    else navigationToggle.setAttribute("aria-controls", mobile ? "a-drawer-rail" : "a-desktop-rail");
   }
   function shell(title) {
     // Keep navigation and header nodes alive across routes and refreshes.
     // Scroll, keyboard focus and collapse state belong to this session's shell.
     if (!shellTitle) {
       navigationToggle = button("", () => {
-        if (matchMedia("(max-width: 56rem)").matches) {
+        if (narrowNavigation.matches) {
           drawer = node("dialog", { className: "a-dialog a-drawer", "aria-label": "导航" }, rail(true));
           const opened = drawer;
           opened.addEventListener("close", () => {
             notifications.position();
             opened.remove();
-            if (drawer === opened) { drawer = null; navigationToggle?.setAttribute("aria-expanded", "false"); }
+            if (drawer === opened) {
+              drawer = null;
+              syncNavigation();
+              if (document.activeElement === document.body) navigationToggle?.focus({ preventScroll: true });
+            }
           }, { once: true });
           document.body.append(opened);
           navigationToggle.focus({ preventScroll: true });
           openDialog(opened);
           notifications.position();
-          navigationToggle.setAttribute("aria-expanded", "true");
+          syncNavigation();
         } else {
           layout.classList.toggle("a-collapsed");
           navigationTouched = true; accountPreferences().patch("shell", { collapsed: layout.classList.contains("a-collapsed") });
           motion?.navigation(layout);
-          navigationToggle.setAttribute("aria-expanded", String(!layout.classList.contains("a-collapsed")));
+          syncNavigation();
+          navigationToggle.focus({ preventScroll: true });
         }
-      }, { glyph: "menu", title: "切换导航", className: "a-icon-button" });
-      navigationToggle.setAttribute("aria-label", "切换导航");
-      navigationToggle.setAttribute("aria-expanded", String(!matchMedia("(max-width: 56rem)").matches && !layout.classList.contains("a-collapsed")));
+      }, { glyph: "menu", className: "a-icon-button a-nav-toggle" });
       shellTitle = node("h1", { className: "a-top-title" }, title);
+      pageHeadingExtras = node("div", { className: "a-top-title-extras" });
       const top = node("header", { className: "a-top" }, node("div", { className: "a-top-inner" },
-        navigationToggle, shellTitle, actions(pageActions = actions(), refreshButton = button("刷新", () => void refresh(), { glyph: "refresh" }))));
+        navigationToggle, shellTitle, pageHeadingExtras, actions(pageActions = actions(), refreshButton = button("刷新", () => void refresh(), { glyph: "refresh", className: "a-page-refresh", "aria-label": "刷新" }))));
       work.replaceChildren(top, main);
       layout.replaceChildren(node("a", {
         href: "#content", className: "a-button a-skip",
         onclick(event) { event.preventDefault(); main.focus(); main.scrollIntoView(); },
-      }, "跳到内容"), rail(), work);
+      }, "跳转至正文"), rail(), work);
+      syncNavigation();
     }
     shellTitle.textContent = title;
+    pageHeadingExtras.replaceChildren();
     layout.querySelectorAll('.a-nav-link').forEach(link => {
-      if (link.hash === `#${route}`) link.setAttribute("aria-current", "page");
+      if (routeForHash(link.hash) === route) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     });
     pageActions.replaceChildren();
     main.replaceChildren();
   }
   async function leave() {
-    if (pending) { announce("操作正在提交，请等待结果。", "warn"); return false; }
-    if (dirty && !await confirm("存在未保存的更改，确定离开？", "离开页面")) return false;
+    if (pending) { announce("正在提交，请稍候。", "warn"); return false; }
+    if (dirty && !await confirm("当前修改尚未保存，确定离开？", "放弃并离开", { title: "离开页面", cancelLabel: "继续编辑" })) return false;
     dirty = false;
     return true;
   }
@@ -397,11 +522,13 @@ export function startAnalytics({ app, session }) {
     history.replaceState(null, "", loginURL);
     notifications.clear();
     state.session = null;
+    document.body.dataset.page = "login";
     setStorageAccount(null);
     state.data = {};
     shellTitle = navigationToggle = null;
     layout.classList.remove("a-collapsed"); navigationTouched = false;
     applyAppearance();
+    presentation.setEnabled(true);
     dirty = false;
     document.querySelectorAll("dialog.a-dialog").forEach(box => box.close());
     const loginForm = form([
@@ -418,13 +545,18 @@ export function startAnalytics({ app, session }) {
     });
     loginForm.setAttribute("aria-label", "登录控制台");
     app.replaceChildren(node("main", { className: "a-login" },
-      node("div", { className: "a-login-brand" }, bindSiteLogo(node("span", { className: "a-mark" }, icon("brand"))), node("strong", {}, "QControlHub")),
       node("section", { className: "a-login-card", "aria-labelledby": "a-login-heading" },
+        node("div", { className: "a-login-brand" }, bindSiteLogo(node("span", { className: "a-mark" }, icon("brand"))), node("strong", {}, "QControlHub")),
         node("header", { className: "a-login-heading" }, node("h1", { id: "a-login-heading" }, "登录控制台")),
         message && notice(message), loginForm)));
     document.title = "登录 · QControlHub";
     app.querySelector("input")?.focus();
     motion?.page(app);
+  }
+  function focusTargetControl(name) {
+    const select = main.querySelector(`.a-target-form select[name="${CSS.escape(name)}"]`);
+    const choice = select?.closest(".a-field")?.querySelector('.a-resource-trigger,[data-choice][aria-pressed=true]');
+    (choice || select)?.focus({preventScroll:true});
   }
   async function render({ targetControl = "" } = {}) {
     if (!state.session) { login(); return; }
@@ -433,26 +565,35 @@ export function startAnalytics({ app, session }) {
     const signal = routeAbort.signal, epoch = ++routeEpoch;
     pageRefresh = null;
     const previousRoute = route;
-    route = routeForHash(location.hash);
+    const hash = canonicalRouteHash(location.hash);
+    if (hash !== location.hash) {
+      history.replaceState(history.state, '', hash);
+      currentHash = hash;
+    }
+    route = routeForHash(hash);
     if (route === "dashboard" && !can("overview.read")) route = "my-quota";
-    if (["agents", "agent-config", "access-control"].includes(route)) route = "live-config";
+    if (["agents", "agent-config"].includes(route)) route = "live-config";
+    const instanceRoute = route === 'node-settings' && new URLSearchParams(location.hash.split('?')[1]).has('instance');
+    document.body.dataset.page = instanceRoute ? 'shared-instance' : route;
     const entry = destinations.flatMap(([, entries]) => entries).find(([id]) => id === route);
     const title = entry?.[1] || "控制台";
     shell(title);
+    if (instanceRoute) shellTitle.replaceChildren(node('a', {href:'#node-settings'},title), icon('chevron'), '本人共享实例');
     refreshButton.hidden = false; refreshButton.disabled = false;
-    document.title = `${title} · QControlHub`;
+    document.title = `${instanceRoute ? "本人共享实例" : title} · QControlHub`;
     const stage = node("div", { className: "a-stack", "aria-busy": "true" }, empty("正在加载…"));
     main.append(stage);
     let mounted = false;
     const context = {
       pageActions(...items) { if (!signal.aborted && epoch === routeEpoch) pageActions.replaceChildren(...items); },
+      pageHeadingExtras(...items) { if (!signal.aborted && epoch === routeEpoch) pageHeadingExtras.replaceChildren(...items); },
       mount(content) {
         if (!signal.aborted && epoch === routeEpoch) { stage.replaceChildren(content); stage.removeAttribute('aria-busy'); mounted = true; }
         return content;
       },
       restoreTargetFocus() {
         if (!signal.aborted && epoch === routeEpoch && targetControl && [document.body, main].includes(document.activeElement))
-          main.querySelector(`.a-target-form select[name="${targetControl}"]`)?.focus({preventScroll:true});
+          focusTargetControl(targetControl);
       },
       onRefresh(read, { local = false } = {}) { if (!signal.aborted && epoch === routeEpoch) { pageRefresh = read; refreshButton.hidden = local; } },
       preferences: accountPreferences(),
@@ -473,10 +614,14 @@ export function startAnalytics({ app, session }) {
     void context.preferences.refresh().then(() => {
       if (!context.current() || navigationTouched) return;
       const value = context.preferences.get('shell').collapsed;
-      if (typeof value === 'boolean') { layout.classList.toggle('a-collapsed', value); navigationToggle?.setAttribute('aria-expanded', String(!matchMedia('(max-width: 56rem)').matches && !value)); }
+      if (typeof value === 'boolean') {
+        layout.classList.toggle('a-collapsed', value);
+        syncNavigation();
+      }
     });
     try {
-      if (entry && route !== "themes" && !can(entry[3])) { stage.replaceChildren(notice("没有访问此页面的权限。")); return; }
+      const permission = route === "archive-config" && location.hash.split("?")[0] === "#templates" ? "templates.read" : entry?.[3];
+      if (entry && route !== "themes" && !canOpen(permission)) { stage.replaceChildren(notice("没有访问此页面的权限。")); return; }
       const descriptor = pageModules[route];
       if (!descriptor) {
         stage.replaceChildren(notice("页面不存在。"));
@@ -516,15 +661,15 @@ export function startAnalytics({ app, session }) {
     const nextHash = location.hash;
     if (nextHash === currentHash) return;
     const attempt = ++navigation;
-    const targetControl = document.activeElement?.matches('.a-target-form select[name]') ? document.activeElement.name : "";
+    const field = document.activeElement?.closest('.a-target-form .a-field');
+    const targetControl = field?.querySelector('select[name]')?.name;
     const allowed = await leave();
     if (attempt !== navigation) return;
     if (!allowed) { history.replaceState(null, "", currentHash || "#dashboard"); return; }
     currentHash = nextHash;
     document.querySelectorAll("dialog.a-dialog").forEach(box => box.close());
     await render({ targetControl });
-    if (attempt === navigation && targetControl)
-      main.querySelector(`.a-target-form select[name="${targetControl}"]`)?.focus({ preventScroll: true });
+    if (attempt === navigation && targetControl) focusTargetControl(targetControl);
   }, { signal: lifetime.signal });
   window.addEventListener("beforeunload", event => {
     if (!state.session || (!dirty && !pending)) return;

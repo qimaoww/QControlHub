@@ -57,3 +57,13 @@ export function responsiveDialogRuleExists() {
   };
   return [...document.styleSheets].some((sheet) => visit(sheet.cssRules));
 }
+
+// Locate actions through the same row and popover that a keyboard or pointer user opens.
+export function rowAction(row, name) {
+  const anchor = row?.querySelector('[aria-haspopup="menu"]');
+  if (!anchor) return;
+  document.querySelector('.a-action-menu:popover-open')?.hidePopover();
+  anchor.click();
+  const menu = document.querySelector('.a-action-menu:popover-open');
+  return [...(menu?.querySelectorAll('[role=menuitem]') || [])].find(item => item.textContent === name);
+}

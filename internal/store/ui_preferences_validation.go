@@ -117,25 +117,69 @@ func enginePreference() preferenceRule {
 	return preferenceEnum(values...)
 }
 
+func diagnosticPreferenceRules() map[string]preferenceRule {
+	tools := []string{"ping", "traceroute", "mtr", "iperf3"}
+	rules := map[string]preferenceRule{"tool": preferenceEnum(tools...), "advanced": preferenceBool, "mask_export": preferenceBool}
+	rules["target_mode"] = preferenceEnum("", "ip")
+	rules["provider"] = preferenceEnum("NextTrace-API", "IP.SB", "IPInfo", "IPInsight", "IPAPI.com", "IPInfoLocal", "ipdb.one", "chunzhen", "DN42", "disable-geoip")
+	endpoint := preferencePattern(`^(?:agt_[0-9a-f]{16}/(?:shr_[0-9a-f]{16})?|)$`, 41)
+	rules["node1"], rules["node2"] = endpoint, endpoint
+	rules["protocol_traceroute"] = preferenceEnum("icmp", "tcp", "udp")
+	rules["protocol_mtr"] = rules["protocol_traceroute"]
+	rules["protocol_iperf3"] = preferenceEnum("tcp", "udp")
+	id := preferencePattern(`^(?:ndg_[0-9a-f]{16}|)$`, 20)
+	for _, tool := range tools {
+		for _, name := range []string{"record", "reverse", "parameters"} {
+			rules[name+"_"+tool] = id
+		}
+	}
+	return rules
+}
+
 var uiPreferenceRules = map[string]map[string]preferenceRule{
-	"dashboard":     {"traffic_month": preferenceCalendar("2006-01", false)},
-	"node-region":   {"region_search": preferenceText(200)},
-	"notifications": {"template_event": preferenceEnum("task.failed", "agent.offline", "agent.online", "traffic.quota", "traffic.warning", "speed.high", "speed.low", "speed.recovered", "panel.update")},
-	"shell":         {"collapsed": preferenceBool},
-	"nodes":         {"search": preferenceText(200)},
-	"certificates":  {"search": preferenceText(200)},
-	"users":         {"query": preferenceText(200)},
-	"traffic":       {"month": preferenceCalendar("2006-01", false), "search": preferenceText(200), "scope": preferenceEnum("current", "all"), "agent": preferenceAgent, "engine": enginePreference(), "status": preferenceEnum("", "active", "metering", "blocked", "waiting", "stopped", "offline", "error"), "view": preferenceEnum("cards", "list"), "advanced": preferenceBool, "manage": preferenceBool},
-	"tasks":         {"status": preferenceEnum("", "pending", "running", "succeeded", "failed", "canceled"), "agent_id": preferenceAgent, "action": taskActionPreference(), "limit": preferenceCount},
-	"logs":          {"agent_id": preferenceAgent, "instance_id": preferenceInstance, "engine": enginePreference(), "level": preferenceEnum("", "info", "warning", "error"), "q": preferenceText(120), "limit": preferenceEnum("100", "200", "500", "1000", "2000"), "automatic": preferenceBool},
-	"connections":   {"agent_id": preferenceAgent, "date": preferenceCalendar("2006-01-02", false), "time_mode": preferenceEnum("today", "month", "absolute"), "period": preferenceEnum("day", "month"), "client_ip": preferenceIP, "country_code": preferenceCountry, "engine": enginePreference(), "include_non_public": preferenceBool},
-	"client-access": {"search": preferenceText(200), "agent": preferenceAgent, "format": preferenceEnum("url", "mihomo")},
-	"substore":      {"search": preferenceText(200), "agent": preferenceAgent, "target": preferenceTarget},
-	"api":           {"tab": preferenceEnum("keys", "docs"), "api-filter": preferenceText(200), "api-group": preferenceEnum("", "配置", "节点与共享", "任务与部署", "证书", "流量与日志", "客户端与订阅", "设置与用户", "认证与接入")},
-	"ip-quality":    {"agent": preferenceAgent, "date": preferenceDate, "mask_ip": preferenceBool},
-	"tcp":           {"agent": preferenceAgent},
-	// Live configuration deliberately remembers ONLY the node.
-	"live-config": {"agent": preferenceAgent},
+	"dashboard": {
+		"traffic_month":         preferenceCalendar("2006-01", false),
+		"traffic_period":        preferenceEnum("today", "week", "month"),
+		"traffic_rank_period":   preferenceEnum("month", "cycle"),
+		"traffic_rank_limit":    preferenceEnum("5", "10", "all"),
+		"traffic_rank_scope":    preferenceEnum("all", "current"),
+		"topo_history_range":    preferenceEnum("1h", "6h", "24h", "7d"),
+		"topo_group":            preferenceText(40),
+		"topo_view_mode":        preferenceEnum("flow", "map"),
+		"topo_show_history":     preferenceBool,
+		"topo_groups_collapsed": preferenceBool,
+	},
+	"topology": {
+		"history_range":  preferenceEnum("1h", "6h", "24h", "7d"),
+		"view_mode":      preferenceEnum("flow", "map", "focus", "overview"),
+		"domain_group":   preferenceEnum("", "all", "domain:multihop", "domain:apac", "domain:emea", "domain:amer", "domain:cross", "domain:external"),
+		"selected_group": preferenceText(40),
+		"focus_viz":      preferenceEnum("flow", "map"),
+		"status_filter":  preferenceEnum("all", "abnormal", "running", "multihop", "paused"),
+		"sort_by":        preferenceEnum("default", "abnormal", "latency_desc", "loss_desc", "name_asc"),
+		"metric_dir":     preferenceEnum("both", "forward", "reverse"),
+	},
+	"node-region":    {"region_search": preferenceText(200)},
+	"notifications":  {"tab": preferenceEnum("channels", "rules", "templates", "deliveries", "service"), "template_event": preferenceEnum("task.failed", "agent.offline", "agent.online", "traffic.quota", "traffic.warning", "speed.high", "speed.low", "speed.recovered", "panel.update")},
+	"shell":          {"collapsed": preferenceBool},
+	"nodes":          {"search": preferenceText(200)},
+	"certificates":   {"search": preferenceText(200), "tab": preferenceEnum("list", "orders", "accounts", "bindings")},
+	"users":          {"query": preferenceText(200), "role": preferenceEnum("", "admin", "user")},
+	"themes":         {"motion": preferenceBool},
+	"settings":       {"tab": preferenceEnum("basics", "engines", "agents", "tasks", "retention", "cleanup", "certificates", "proxies", "api")},
+	"traffic":        {"month": preferenceCalendar("2006-01", false), "search": preferenceText(200), "scope": preferenceEnum("current", "all"), "agent": preferenceAgent, "engine": enginePreference(), "status": preferenceEnum("", "active", "metering", "blocked", "waiting", "stopped", "offline", "error"), "view": preferenceEnum("cards", "list"), "advanced": preferenceBool, "manage": preferenceBool},
+	"tasks":          {"status": preferenceEnum("", "pending", "running", "succeeded", "failed", "canceled"), "agent_id": preferenceAgent, "action": taskActionPreference(), "limit": preferenceCount},
+	"logs":           {"agent_id": preferenceAgent, "instance_id": preferenceInstance, "engine": enginePreference(), "level": preferenceEnum("", "info", "warning", "error"), "q": preferenceText(120), "limit": preferenceEnum("100", "200", "500", "1000", "2000"), "automatic": preferenceBool},
+	"connections":    {"agent_id": preferenceAgent, "date": preferenceCalendar("2006-01-02", false), "time_mode": preferenceEnum("today", "month", "absolute"), "period": preferenceEnum("day", "month"), "client_ip": preferenceIP, "country_code": preferenceCountry, "engine": enginePreference(), "include_non_public": preferenceBool},
+	"client-access":  {"search": preferenceText(200), "agent": preferenceAgent, "format": preferenceEnum("url", "mihomo", "sing-box", "xray")},
+	"substore":       {"search": preferenceText(200), "agent": preferenceAgent, "target": preferenceTarget},
+	"api":            {"tab": preferenceEnum("keys", "docs"), "status": preferenceEnum("", "active", "revoked"), "api-filter": preferenceText(200), "api-group": preferenceEnum("", "配置", "节点与共享", "任务与部署", "证书", "流量与日志", "客户端与订阅", "设置与用户", "认证与接入")},
+	"access-control": {"agent": preferenceAgent, "search": preferenceText(200), "scope": preferenceEnum("all", "limited", "source")},
+	"ip-quality":     {"family": preferenceEnum("all", "4", "6"), "agent": preferenceAgent, "date": preferenceDate, "mask_ip": preferenceBool},
+	"tcp":            {"agent": preferenceAgent, "expanded": preferenceAgent, "algorithm": preferenceText(64), "status": preferenceEnum("", "bbr", "managed", "attention", "offline"), "search": preferenceText(200)},
+	"archive-config": {"search": preferenceText(200), "agent": preferenceAgent, "engine": enginePreference()},
+	"network-tools":  diagnosticPreferenceRules(),
+	"live-config":    {"agent": preferenceAgent, "engine": enginePreference(), "view": preferenceEnum("objects", "source")},
 }
 
 // UIPreferenceSchema is generated from the same field definitions used for

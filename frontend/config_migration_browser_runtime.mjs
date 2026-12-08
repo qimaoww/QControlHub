@@ -3,8 +3,9 @@ import { assert, pause, waitFor, createConfigFixture } from './browser/config-fi
 import { testNativeConfigReadCacheRuntime } from './browser/config-snapshots.mjs';
 import { testSourceReceipts } from './browser/preset-recovery.mjs';
 import { patch } from './analytics/live-dom.js';
-const sourceForm=()=>document.querySelector('.a-main form:has([name=content])');
-const feedback=()=>[...document.querySelectorAll('.a-main .a-notice,.a-toast')].filter(node=>node.checkVisibility()).map(node=>node.textContent).join(' ');
+import { compactDate } from './analytics/appearance.js';
+const sourceForm=()=>document.querySelector('dialog.a-source-dialog[open] form:has([name=content])') || document.querySelector('.a-main form:has([name=content])');
+const feedback=()=>[...document.querySelectorAll('.a-main .a-notice,dialog.a-source-dialog[open] .a-notice,.a-toast')].filter(node=>node.checkVisibility()).map(node=>node.textContent).join(' ');
 const source='{"inbounds":[{"tag":"first","port":21001},{"tag":"second","port":21002}],"outbounds":[{"tag":"direct"},{"tag":"qch-trf-21001-abcdef012345","custom_integer":9007199254740993}],"large":9007199254740993}';
 export async function testConfigMigrationRuntime(preview=false){
   if(preview){const params=new URLSearchParams(location.search);await createConfigFixture(params.get('engine')||'xray',{readonly:params.has('readonly'),import:params.has('import'),legacy:params.has('legacy')});return}
@@ -31,7 +32,10 @@ export async function testConfigMigrationRuntime(preview=false){
       if(['xray','sing-box'].includes(engine))assert(written.content.includes('9007199254740995')&&written.content.includes('qch-trf-23001'),'source corrupted exact integer or dedicated exit');
       assert(test.sawTaskDetails,'accepted source submission did not open task result');
       assert(test.confirmations.filter(item=>item.title==='部署并重启').length===2,'source submission presented duplicate confirmations');
-      assert(form.textContent.includes('已保存')&&!form.textContent.includes('版本 2'),'save date missing or internal revision exposed');
+      const workspace = document.querySelector('.a-main');
+      const savedTime = document.querySelector('.a-top .a-live-saved .a-save-state[role=status]');
+      assert(savedTime?.textContent === `已保存 · ${compactDate(test.saved().updated_at)}`, 'saved timestamp missing from the configuration header');
+      assert(!workspace.innerText.includes(`版本 ${test.saved().version}`), 'internal revision exposed in the configuration workspace');
     }finally{test.dispose()}
   }
   for(const engine of ['xray','sing-box','mihomo','ss-rust']){
@@ -155,6 +159,9 @@ async function testPendingAndRejectedSource(){
   for(const engine of ['xray','sing-box']){
     const test=await createConfigFixture(engine,{multi:true,content:source});
     try{
+      test.clickButton('源码',test.root);
+      test.clickButton('编辑源码',test.root);
+      await waitFor(()=>sourceForm()?.closest('dialog[open]') && sourceForm().checkVisibility(),'source editor did not open');
       test.confirm=true;const form=sourceForm(),input=form.elements.content;
       input.value=source.replaceAll('9007199254740993','9007199254740995');input.dispatchEvent(new Event('input',{bubbles:true}));const draft=input.value;
       test.sourceFailure={status:422};form.requestSubmit();await waitFor(()=>feedback().includes('测试源码保存失败')&&!form.hasAttribute('aria-busy'),'rejected source lost feedback');
@@ -166,7 +173,9 @@ async function testPendingAndRejectedSource(){
       assert(sourceForm()===form&&input.value===draft&&new URLSearchParams(location.hash.split('?')[1]).get('engine')===engine,'pending source target switch discarded workspace');
       assert(test.calls.filter(call=>call.path.endsWith('/source')).length===2,'pending source submitted twice');
       release();await test.settle(1);assert(test.writes[0].content===draft&&test.saved().version===2&&!form.querySelector('[type=submit]').disabled,'retry did not save exact source once');
-      assert(form.textContent.includes('已保存'),'accepted source lost save date');
+      assert(!document.querySelector('dialog.a-source-dialog[open]'),'source editor did not close after saving');
+      const savedTime = test.root.querySelector('.a-top .a-live-saved .a-save-state[role=status]');
+      assert(savedTime?.textContent === `已保存 · ${compactDate(test.saved().updated_at)}`,'accepted source lost save date');
     }finally{test.dispose()}
   }
   const late=await createConfigFixture('xray',{content:source});let release;late.gate=new Promise(resolve=>{release=resolve});late.confirm=true;sourceForm().requestSubmit();await waitFor(()=>late.calls.some(call=>call.path.endsWith('/source')),'late source submission not started');late.dispose();const next=await createConfigFixture('sing-box');release();await pause();assert(!document.querySelector('dialog[open]')&&next.saved().version===1,'late source response entered new account/workspace');next.dispose();

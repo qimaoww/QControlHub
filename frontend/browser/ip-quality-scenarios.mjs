@@ -37,7 +37,7 @@ export async function testIPQualityScenarios({ fixture, refresh, card }) {
       await refresh();
       const record = scenario.records[0];
       const reports = record?.result?.reports || [];
-      const images = [...card().querySelectorAll("img")];
+      const images = [...card().querySelectorAll("img.a-report-image")];
       assert.equal(images.length, record?.archives?.length || 0, `${scenario.id}: stale/missing archive`);
       await waitFor(() => images.every((image) => image.complete && image.naturalWidth > 0), `${scenario.id}: image failed to load`);
       for (const image of images) {

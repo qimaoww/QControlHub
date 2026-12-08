@@ -54,6 +54,7 @@ export async function submitLiveConfigChange({
     method: intent === "save" ? "PUT" : "POST", body: JSON.stringify({
       engine,name:form.get("name"),description:form.get("description"),content,version:Number(form.get("version")),
       ...(intent === "save" ? {} : {intent,expected_instance_id:agent.shared_allocation?.id || "",
+        ...(source?.taskId ? {snapshot_task_id:source.taskId} : {}),
         ...(intent === "deploy" && !agent.runtime?.[engine]?.installed ? {install_if_missing:true} : {})}),
     }),
   });

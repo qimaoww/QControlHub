@@ -27,6 +27,7 @@ export function patch(current, fresh) {
   }
   for (const attr of fresh.attributes) {
     if (control && ['value', 'checked', 'selected'].includes(attr.name) || current.tagName === 'DETAILS' && attr.name === 'open') continue;
+    if (attr.name === 'aria-expanded' && current.matches('[aria-haspopup=menu][aria-expanded=true]')) continue;
     if (current.getAttribute(attr.name) !== attr.value) current.setAttribute(attr.name, attr.value);
   }
   if (control) return current;

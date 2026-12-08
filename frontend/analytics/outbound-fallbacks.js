@@ -1,17 +1,18 @@
-import { actions, badge, button, dragHandle, field, muted, node, stack } from './ui.js';
+import { resourceField } from './resource-picker.js';
+import { actions, badge, button, dragHandle, muted, node, stack } from './ui.js';
 import { bindNodeOrdering } from './node-ordering.js';
 
 export function outboundFallbackPicker(ctx, entries, initial, primary, multiple) {
   let tags = [...initial];
   const byTag = new Map(entries.map(entry => [entry.tag, entry]));
   const rows = node('div', { className: 'a-fallback-list', role: 'list', 'aria-label': '备用出口顺序' });
-  const chooser = field('选择备用出口', '', '', { options: [['', '请选择出口']] });
+  const chooser = resourceField('选择备用出口', '', '', { searchLabel:'搜索备用出口', options: [['', '请选择出口']] });
   const select = chooser.querySelector('select');
   const add = button('＋ 添加备用出口', () => {
     add.hidden = true;
     chooser.hidden = false;
-    select.focus();
-    try { select.showPicker?.(); } catch { /* The focused select also opens with the keyboard. */ }
+    const trigger = chooser.querySelector('.a-resource-trigger');
+    trigger.focus(); trigger.click();
   });
   const element = stack(node('strong', {className:'a-field-label'}, '备用出口'),
     muted(multiple ? '主出口不可用时，按从上到下的顺序选择首个可用出口。' : 'Xray 支持一个备用出口，需要先配置 observatory 或 burstObservatory。'),

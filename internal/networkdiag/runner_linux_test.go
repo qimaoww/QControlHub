@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -107,6 +108,22 @@ func TestCommandValidation(t *testing.T) {
 	c.Parameters.Size = 63
 	if _, _, err := Args(c); err == nil {
 		t.Fatal("accepted undersized IPv6 TCP packet")
+	}
+}
+
+func TestIperfReverseClientArguments(t *testing.T) {
+	p := core.DiagnosticParameters{Tool: "iperf3", Protocol: "tcp", Provider: "disable-geoip", Count: 1, IntervalMS: 200, TimeoutMS: 200, MaxHops: 3, Port: 5201, Size: 64, Duration: 1, Streams: 1, Reverse: true}
+	c := core.DiagnosticCommand{Role: "client", Source: core.DiagnosticEndpoint{Address: "192.0.2.1"}, Target: core.DiagnosticEndpoint{Address: "192.0.2.2"}, Parameters: p, ByteLimit: 4096}
+	for _, role := range []string{"client", "server"} {
+		c.Role = role
+		_, args, err := Args(c)
+		if err != nil || slices.Contains(args, "--reverse") != (role == "client") || (role == "client" && !slices.Contains(args, "--bytes")) {
+			t.Fatalf("role %s: %v, %v", role, args, err)
+		}
+	}
+	p.Tool = "traceroute"
+	if p.Validate(false) == nil {
+		t.Fatal("accepted reverse on traceroute")
 	}
 }
 

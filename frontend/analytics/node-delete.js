@@ -1,4 +1,5 @@
-import { button, pathID } from './ui.js';
+import { nodeName } from './node-region.js';
+import { button, pathID, stack, node, notice } from './ui.js';
 
 export function nodeDeleteControl(ctx, agent, { available = () => ctx.can('agents.manage', agent), onDeleted, refresh }) {
   let busy = false, deleted = false;
@@ -6,7 +7,9 @@ export function nodeDeleteControl(ctx, agent, { available = () => ctx.can('agent
     if (busy || deleted || !ctx.current() || !available()) return;
     busy = true; control.disabled = true;
     try {
-      if (!await ctx.confirm(`删除“${agent.name}”？关联数据将被清理，节点上的 QAgent 不会被远程卸载。`, '删除节点') || !ctx.current() || !available()) return;
+      const message = stack(node('dl', {className:'a-confirm-facts'},node('div',{},node('dt',{},'目标节点'),node('dd',{},nodeName(ctx,agent)))),
+        notice('删除后将清理节点及关联数据。主机上的 QAgent 会保留。','warn'));
+      if (!await ctx.confirm(message, '删除节点', {surface:'a-node-sheet a-confirm-sheet',glyph:'server',tone:'danger',subject:null}) || !ctx.current() || !available()) return;
       await ctx.mutate(null, async () => {
         control.textContent = '正在删除…'; control.setAttribute('aria-busy', 'true');
         await ctx.api(`/agents/${pathID(agent.id)}`, { method: 'DELETE', signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(45000)]) });

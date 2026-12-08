@@ -81,12 +81,16 @@ export function bindOutboundPresetController({ form, input, engine, agentId, api
       input.rows = Math.min(16, Math.max(6, input.value.split("\n").length + 1));
     }
   };
+  const setPeerStatus = message => {
+    feedback(peerStatus, message);
+    visibility(peerStatus, Boolean(message));
+  };
   const updatePeer = () => {
     const selected = chosenPeer();
-    feedback(peerStatus, selected ? selected.outbound_error ||
+    setPeerStatus(selected ? selected.outbound_error ||
       `${selected.agentName} / ${selected.tag} · ${selected.address || ""}:${selected.port}${selected.agentStatus === "offline" ? " · 节点离线，请确认可达性" : ""}` :
       peers.filter(item => item.agentId === node.value && item.outbound_error).map(item => item.outbound_error).join("；") ||
-      (peers.length ? "请选择出口节点及目标入站。" : "没有可用入站。请先在其他节点部署支持的协议并设置客户端连接地址。"));
+      (peers.length ? "" : "没有可用入站。请先在其他节点部署支持的协议并设置客户端连接地址。"));
     sync();
     onChange();
   };
@@ -103,13 +107,13 @@ export function bindOutboundPresetController({ form, input, engine, agentId, api
     const index = preserved === undefined ? -1 : peers.findIndex(item => peerKey(item) === preserved && item.outbound);
     peer.value = preserved === undefined ? first?.value || "" : index < 0 ? "" : String(index);
     updatePeer();
-    if (preserved && !chosenPeer()) feedback(peerStatus, "原目标入站已变化或不可用，请重新选择；不会自动改用其他入站。");
+    if (preserved && !chosenPeer()) setPeerStatus("原目标入站已变化或不可用，请重新选择；不会自动改用其他入站。");
   };
   const loadPeers = async () => {
     if (!canReadPeers || busy) return;
     const request = ++loadRequest, selectedNode = node.value, selectedPeer = peerKey(chosenPeer());
     loading = true;
-    feedback(peerStatus, "正在读取已部署入站…");
+    setPeerStatus("正在读取已部署入站…");
     sync();
     try {
       const entries = await api(`/client-access?outbound_engine=${encodeURIComponent(engine)}`, {method:"GET", signal:controller.signal});
@@ -125,7 +129,7 @@ export function bindOutboundPresetController({ form, input, engine, agentId, api
       updateNode(selectedPeer);
     } catch (error) {
       if (active() && request === loadRequest) {
-        feedback(peerStatus, "读取可用入站失败，请重试。");
+        setPeerStatus("读取可用入站失败，请重试。");
         peers = []; node.replaceChildren(); peer.replaceChildren(); loaded = false;
       }
     } finally {

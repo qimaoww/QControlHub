@@ -26,10 +26,12 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   };
   const identity = await login(page, "analytics-admin");
   await call("Page.navigate", { url: `${base}/assets/testdata/analytics-runtime.html#dashboard` }, page);
-  await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !document.querySelector('[aria-busy=true]')");
+  await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !!document.querySelector('.a-flux-svg') && !document.querySelector('[aria-busy=true]')");
   assert.equal(await evaluate(page, `document.querySelectorAll('link[href*="app.css"],.workspace-main,.app-dock').length`), 0);
-  assert.equal(await evaluate(page, "document.querySelectorAll('.a-stat').length"), 8);
-  assert.ok(await evaluate(page, "document.querySelector('.a-chart')?.getAttribute('aria-label').includes('流量')"));
+  assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-dash-kpi-head .a-con-label')].map(el=>el.textContent)"), ["在线节点", "运行内核", "节点速率", "任务"]);
+  assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-host-gauge .a-con-label')].map(el=>el.textContent)"), ["CPU", "内存", "磁盘"]);
+  assert.equal(await evaluate(page, "document.querySelectorAll('.a-edge-card .a-edge-jump').length"), 3);
+  assert.ok(await evaluate(page, "document.querySelector('.a-flux-svg')?.getAttribute('aria-label').includes('流量')"));
   await evaluate(page, "document.fonts.ready.then(()=>true)");
   assert.ok(await evaluate(page, `document.fonts.check('500 14px "Analytics Sans"')`));
   await call("DOM.enable", {}, page);
@@ -48,31 +50,31 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     })()`);
     await wait(page, "document.querySelector('.a-top h1')?.textContent==='任务' && !document.querySelector('[aria-busy=true]')");
     assert.ok(await evaluate(page, `window.__stableRail===document.querySelector('.a-rail') && window.__stableTop===document.querySelector('.a-top') && Math.abs(document.querySelector('.a-rail nav').scrollTop-window.__railScroll)<1 && document.activeElement.matches('[href="#tasks"]')`), "route changes preserve rail identity, scroll and keyboard focus");
-    await evaluate(page, "document.querySelector('.a-top [aria-label=切换导航]').click();location.hash='#archive-config'");
+    await evaluate(page, "document.querySelector('.a-nav-toggle').click();location.hash='#archive-config'");
     await wait(page, "document.querySelector('.a-top h1')?.textContent==='配置档案' && !document.querySelector('[aria-busy=true]')");
     assert.ok(await evaluate(page, "document.querySelector('.a-layout').classList.contains('a-collapsed')"));
     await evaluate(page, "[...document.querySelectorAll('.a-top button')].find(item=>item.textContent.includes('刷新')).click()");
     await wait(page, "!document.querySelector('[aria-busy=true]')");
     assert.ok(await evaluate(page, "window.__stableTop===document.querySelector('.a-top') && document.querySelector('.a-layout').classList.contains('a-collapsed')"));
-    await evaluate(page, "document.querySelector('.a-top [aria-label=切换导航]').click();location.hash='#dashboard'");
-    await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !document.querySelector('[aria-busy=true]')");
+    await evaluate(page, "document.querySelector('.a-nav-toggle').click();location.hash='#dashboard'");
+    await wait(page, "document.querySelector('.a-top h1')?.textContent==='仪表盘' && !!document.querySelector('.a-flux-svg') && !document.querySelector('[aria-busy=true]')");
   }
   const widths = mode === "mobile" ? [[390, 844], [844, 390], [768, 1024]] : [[1920, 1080], [3840, 2160], [1280, 900], [960, 800]];
   for (const [width, height] of widths) {
     await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: mode === "mobile" }, page);
     assert.ok(await evaluate(page, "document.documentElement.scrollWidth<=innerWidth+1"), `analytics ${width}x${height}: no page overflow`);
     await evaluate(page, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
-    assert.ok(await evaluate(page, "Math.abs(document.querySelector('.a-chart').viewBox.baseVal.width-document.querySelector('.a-chart-container').getBoundingClientRect().width)<1"), `${width}x${height}: chart measures its container`);
+    assert.ok(await evaluate(page, "Math.abs(document.querySelector('.a-flux-svg').viewBox.baseVal.width-document.querySelector('.a-flux-svg').getBoundingClientRect().width)<1"), `${width}x${height}: chart measures its container`);
 
     assert.ok(await evaluate(page, `(() => {
-      const chart=document.querySelector('.a-chart').getBoundingClientRect();
-      const labels=[...document.querySelectorAll('[data-chart-date]')].map(label=>label.getBoundingClientRect());
+      const chart=document.querySelector('.a-flux-svg').getBoundingClientRect();
+      const labels=[...document.querySelectorAll('.a-flux-tick-label')].map(label=>label.getBoundingClientRect());
       return labels.length>0 && labels.every((box,index)=>box.left>=chart.left && box.right<=chart.right && (!index || box.left>=labels[index-1].right));
     })()`), `${width}x${height}: date labels fit without overlap`);
     if (width === 1920 || width === 3840 || width === 844) await screenshot(page, `analytics-dashboard-${width}x${height}`);
   }
   await call("Emulation.setDeviceMetricsOverride", { width: mode === "mobile" ? 390 : 1440, height: mode === "mobile" ? 844 : 1000, deviceScaleFactor: 1, mobile: mode === "mobile" }, page);
-  for (const [route, title] of [["settings", "面板设置"], ["users", "用户管理"], ["traffic", "流量"], ["ip-quality", "IP 质量"], ["certificates", "证书"], ["node-settings", "节点"], ["live-config", "实时配置"], ["access-control", "实时配置"], ["system-bbr", "TCP 调优"], ["substore-sync", "订阅同步"], ["tasks", "任务"], ["core-logs", "日志"], ["client-connections", "客户端连接"], ["client-access", "客户端接入"], ["my-quota", "共享与额度"], ["themes", "主题"], ["archive-config", "配置档案"]]) {
+  for (const [route, title] of [["topology", "网络拓扑"], ["settings", "面板设置"], ["users", "用户管理"], ["traffic", "流量"], ["ip-quality", "IP 质量"], ["certificates", "证书"], ["node-settings", "节点"], ["live-config", "实时配置"], ["access-control", "实时配置"], ["system-bbr", "TCP 调优"], ["substore-sync", "订阅同步"], ["tasks", "任务"], ["core-logs", "日志"], ["client-connections", "客户端连接"], ["client-access", "客户端接入"], ["my-quota", "共享与额度"], ["themes", "主题"], ["archive-config", "配置档案"]]) {
     await evaluate(page, `location.hash=${JSON.stringify("#" + route)}`);
     await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !document.querySelector('[aria-busy=true]')`);
     assert.deepEqual(await evaluate(page, "[...document.querySelectorAll('.a-main [role=alert]')].map(item=>item.textContent.trim()).filter(Boolean)"), [], `${route}: real API did not fail`);
@@ -80,9 +82,9 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     assert.equal(await evaluate(page, "document.querySelectorAll('.a-main > .a-heading, .a-main h1').length"), 0, `${route}: page title appears only in the top bar`);
     if (route === "core-logs" && mode === "desktop") {
       assert.ok(await evaluate(page, `(() => {
-        const controls=[...document.querySelectorAll('.a-filter-form .a-field input,.a-filter-form .a-field select,.a-filter-form button[type=submit]')].map(el=>el.getBoundingClientRect());
+        const controls=[...document.querySelectorAll('.a-log-toolbar .a-field :is(input,select,.a-resource-trigger):not([hidden])')].map(el=>el.getBoundingClientRect());
         const rows=new Map();controls.forEach(rect=>{const key=Math.round(rect.top/10);const row=rows.get(key)||[];row.push(rect.top);rows.set(key,row);});
-        return controls.length===6 && !document.querySelector('.a-filter-form button[type=submit]') && [...rows.values()].every(row=>Math.max(...row)-Math.min(...row)<2);
+        return controls.length===6 && !document.querySelector('.a-log-toolbar button[type=submit]') && [...rows.values()].every(row=>Math.max(...row)-Math.min(...row)<2);
       })()`), "complete log scope and content filters keep aligned rows without a confirmation button");
     }
     await screenshot(page, `analytics-${route}`);
@@ -149,10 +151,11 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   });
 
   await call("Page.navigate", { url: `${base}/assets/testdata/analytics-runtime.html#dashboard` }, page);
-  await wait(page, "!!document.querySelector('.a-chart [data-series]') && !document.querySelector('[aria-busy=true]')");
-  await evaluate(page, "document.documentElement.style.setProperty('--ink','rgb(12, 34, 56)')");
-  assert.equal(await evaluate(page, "getComputedStyle(document.querySelector('.a-chart [data-series=received_bytes]')).stroke"), "rgb(12, 34, 56)");
-  await evaluate(page, "document.documentElement.style.removeProperty('--ink');document.querySelector('.a-chart-container').scrollIntoView({block:'center'})");
+  const receiveMark = ".a-flux-svg :is(.a-flux-line-rx, .a-flux-solo-rx)";
+  await wait(page, `!!document.querySelector(${JSON.stringify(receiveMark)}) && !document.querySelector('[aria-busy=true]')`);
+  await evaluate(page, "document.body.style.setProperty('--dash-ink','rgb(12, 34, 56)')");
+  assert.equal(await evaluate(page, `getComputedStyle(document.querySelector(${JSON.stringify(receiveMark)})).getPropertyValue(document.querySelector(${JSON.stringify(receiveMark)}).matches("rect") ? "fill" : "stroke")`), "rgb(12, 34, 56)");
+  await evaluate(page, "document.body.style.removeProperty('--dash-ink');document.querySelector('.a-flux-plot').scrollIntoView({block:'center'})");
   await screenshot(page, "analytics-chart");
   await evaluate(page, "window.scrollTo(0,0)");
   record(`${mode}: measured chart widths, semantic theme tokens and nondefault account task pagination/refresh passed`);
@@ -172,7 +175,12 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   assert.equal(saved.version, 1);
   await evaluate(page, "document.querySelector('dialog[open] [aria-label=关闭]').click()");
   await wait(page, "!document.querySelector('dialog[open]')");
-  await evaluate(page, "[...document.querySelectorAll('tbody tr')].find(row=>row.textContent.includes('独立主题验证配置')).querySelectorAll('button')[1].click()");
+  await evaluate(page, `[...document.querySelectorAll('[aria-label="配置档案"] tbody tr')]
+    .find(row => row.querySelector('[data-column="配置档案名称"]')?.textContent === '独立主题验证配置')
+    .querySelector('.a-row-more').click()`);
+  const archiveActions = '.a-action-menu:popover-open [role=menuitem]';
+  await wait(page, `[...document.querySelectorAll(${JSON.stringify(archiveActions)})].some(item => item.textContent === '历史')`);
+  await evaluate(page, `[...document.querySelectorAll(${JSON.stringify(archiveActions)})].find(item => item.textContent === '历史').click()`);
   await wait(page, "[...document.querySelectorAll('dialog[open] button')].some(item=>item.textContent==='预览') && !document.querySelector('dialog[open] [aria-busy=true]')");
   await evaluate(page, "[...document.querySelectorAll('dialog[open] button')].find(item=>item.textContent==='预览').click()");
   await wait(page, "document.querySelector('dialog[open] pre')?.textContent.includes('mixed-port')");
@@ -186,7 +194,7 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   await api(page, identity, "DELETE", `/configs/${saved.id}`, undefined, 204);
   await evaluate(page, "Element.prototype.animate=window.__animationBeforeFailure");
   if (mode === "mobile") {
-    await evaluate(page, "document.querySelector('.a-top [aria-label=切换导航]').click()");
+    await evaluate(page, "document.querySelector('.a-nav-toggle').click()");
     await wait(page, "document.getAnimations().some(a=>a.id==='analytics-menu')");
     await wait(page, "!!document.querySelector('dialog.a-drawer[open]')");
     assert.ok(await evaluate(page, `document.querySelector('dialog.a-drawer a[href="#themes"]').getBoundingClientRect().height>=44`));
@@ -196,7 +204,7 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     await wait(page, "!document.querySelector('dialog.a-drawer[open]')");
   }
   await evaluate(page, "location.hash='#themes'");
-  await wait(page, "!!document.querySelector('[data-theme-i-d=analytics]') || !![...document.querySelectorAll('button')].find(item=>item.dataset.themeID==='analytics')");
+  await wait(page, "!!document.querySelector('.a-appearance-grid .a-preview.analytics') && !!document.querySelector('[name=motion]')");
   assert.equal(await evaluate(page, "document.querySelectorAll('[data-theme-i-d=classic]').length"), 0);
   assert.equal((await api(page, identity, "GET", "/preferences/theme")).theme_id, "analytics");
   await screenshot(page, "analytics-only-theme");

@@ -8,12 +8,12 @@ export function bindNodeOrdering(ctx, root, { enabled, order, save, redraw, save
   let lastPoint, preview = [], draining = false, origin, lifted, vertical;
   const moves = [];
   let writing = Promise.resolve();
-  const scroll = createCardMoveScroll(root, () => { if (lastPoint) point(lastPoint.x, lastPoint.y); });
+  let scroll;
   const handle = event => event.target.closest?.('[data-node-drag]');
   const active = () => Boolean(source || saving || draining);
   const mark = () => root.querySelectorAll('[data-node-drag]').forEach(control => control.setAttribute('aria-pressed', String(!!source && control.dataset.nodeDrag === target)));
   const clear = () => {
-    scroll.stop(); lifted?.close(); lifted = null; origin = null; lastPoint = startPoint = null;
+    scroll?.stop(); scroll = null; lifted?.close(); lifted = null; origin = null; lastPoint = startPoint = null;
     source = target = ''; touch = pointer = null; keyboard = false; preview = [];
     mark();
   };
@@ -25,8 +25,12 @@ export function bindNodeOrdering(ctx, root, { enabled, order, save, redraw, save
       for (const parent of parents) {
         const children = items.filter(item => item.parentElement === parent);
         const keys = new Map(children.map(item => [item.querySelector('[data-node-drag]').dataset.nodeDrag, item]));
-        preview.filter(id => keys.has(id)).forEach((id, index) => {
-          const item = keys.get(id), before = parent.children[index] || null;
+        const ordered = preview.filter(id => keys.has(id)).flatMap(id => {
+          const item = keys.get(id), detail = item.nextElementSibling;
+          return detail?.classList.contains('a-node-detail-row') ? [item, detail] : [item];
+        });
+        ordered.forEach((item, index) => {
+          const before = parent.children[index] || null;
           if (item !== before) {
             if (parent.moveBefore) parent.moveBefore(item, before);
             else parent.insertBefore(item, before);
@@ -90,7 +94,11 @@ export function bindNodeOrdering(ctx, root, { enabled, order, save, redraw, save
       }
     } finally { moves.length = 0; draining = false; if (ctx.current()) { redraw(); focus(focused); } }
   }
-  const begin = grip => { source = target = grip.dataset.nodeDrag; preview = [...order()]; grip.focus({ preventScroll: true }); mark(); };
+  const begin = grip => {
+    source = target = grip.dataset.nodeDrag; preview = [...order()];
+    scroll = createCardMoveScroll(grip, () => { if (lastPoint) point(lastPoint.x, lastPoint.y); });
+    grip.focus({ preventScroll: true }); mark();
+  };
   const on = (name, callback, options = {}) => root.addEventListener(name, callback, { ...options, signal: ctx.signal });
   on('dragstart', event => event.preventDefault());
   on('pointerdown', event => {

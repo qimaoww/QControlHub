@@ -55,7 +55,7 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
     const root=await route(isNode?'#node-settings':'#traffic','.a-main');
     if (isNode) {
       button(type === 'nodes-list' ? '列表' : '卡片', root).click();
-      await waitFor(() => root.querySelector(type === 'nodes-list' ? '.a-probe-list' : '.a-probe-grid'), '节点视图未切换');
+      await waitFor(() => root.querySelector(type === 'nodes-list' ? '.nm-list .nm-row' : '.nm-grid .a-node-card'), '节点视图未切换');
       await settled();
     } else {
       const view = type === 'traffic' ? '列表' : '卡片';
@@ -68,9 +68,23 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
     const row=grip=>grip.closest('article[data-agent-id],article[data-traffic-key],tr');
     const original=ids();assert.ok(original.length>=4,'排序夹具缺少多节点或端口');
     const grip=grips()[0], first=row(grip);
+    const nodeList = type === 'nodes-list';
+    if (nodeList) {
+      first.querySelector('.a-node-expand').click();
+      await waitFor(() => first.nextElementSibling?.querySelector('.nm-overview'), '节点列表展开未连接到概况');
+      if (mobile) {
+        assert.ok(!grip.checkVisibility(), '手机紧凑列表应使用卡片视图调整顺序');
+        assert.ok(!first.nextElementSibling.querySelector('[data-node-drag]'), '展开栏出现第二个排序控制');
+        const cardView = button('卡片', root);
+        cardView.click();
+        await waitFor(() => root.querySelector('.nm-grid [data-node-drag]')?.checkVisibility(), '手机端无法回到可排序的卡片');
+        continue;
+      }
+    }
     assert.ok(grip.querySelector('svg') && !grip.textContent.trim(), '拖拽手柄必须只有图标');
-    assert.ok(grip.parentElement.lastElementChild === grip, '手柄必须放在操作组最后');
-    if(type.endsWith('list') || type === 'traffic') assert.equal(grip.closest('td'), first.lastElementChild, '列表手柄必须放在最后一列');
+    assert.ok(grip.parentElement.lastElementChild === grip, '手柄在同一组中必须可定位');
+    if (nodeList) assert.equal(grip.closest('td'), first.firstElementChild, '桌面节点列表首列应为拖动手柄');
+    if (type === 'traffic') assert.equal(grip.closest('td'), first.lastElementChild, '流量列表手柄必须放在最后一列');
     assert.ok(![...root.querySelectorAll('button')].some(control=>['调整顺序','完成排序','按位置调整','排序','拖动排序'].includes(control.textContent.trim())), '页面仍有排序按钮');
     grip.focus();key(grip,'ArrowDown');key(grip,'ArrowDown');key(grip,'ArrowUp');
     const moved=[original[1],original[0],...original.slice(2)];
@@ -98,18 +112,20 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
       const start={x:source.left+source.width/2,y:source.top+source.height/2};
       const end={x:Math.min(innerWidth-20,Math.max(20,destination.left+destination.width/2)),y:Math.max(destination.top+24,Math.min(destination.bottom-24,start.y))};
       assert.ok(start.y>0&&start.y<innerHeight&&end.y>0&&end.y<innerHeight,`手柄/目标不在视口 ${type} ${JSON.stringify({start,end})}`);
-      return {start,end};
+      const back = nodeList ? { x: end.x, y: first.getBoundingClientRect().top + first.offsetHeight / 2 } : start;
+      return {start,end,back};
     };
     for(const release of coordinates?['drop','escape','drop','escape']:['drop','escape']){
       // Restore the first two slots before each independent native gesture.
       if(ids()[0]!==original[0]){key(grip,'ArrowUp');await waitFor(()=>ids()[0]===original[0],'手势前恢复失败');await delay(25);}
-      const {start,end}=await position(), before=ids(), stored=accountStorage.getItem(storageKey);
+      const {start,end,back}=await position(), before=ids(), stored=accountStorage.getItem(storageKey);
       let polls=0;
       const path=isNode?'/agents':'/traffic-policies';
-      await gesture(start,[{x:start.x+2,y:start.y},end,start,end],release,async(index,point)=>{
+      await gesture(start,[{x:start.x+2,y:start.y},end,back,end],release,async(index,point)=>{
         assert.equal(row(grip),first,'拖动重建正在阅读的记录');
         const previewOrder = index === 1 || index === 3 ? [before[1], before[0], ...before.slice(2)] : before;
         equal(ids(),previewOrder,`拖动没有实时让位或返回原位置 ${JSON.stringify({index,point,start,end,scroll:scrollY,viewport:[innerWidth,innerHeight]})}`);
+        if (nodeList) assert.ok(first.nextElementSibling?.querySelector('.nm-overview'), '排序分离了节点和已展开的概况');
         if (index > 0) {
           const floating = document.querySelector('[data-drag-preview] > *');
           assert.ok(floating, '拖动时没有显示跟随的卡片或列表行');
@@ -181,13 +197,16 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
   // Navigation cancels in-progress native input without persisting it.
   const root=await route('#node-settings','.a-probe-toolbar');
   button('卡片').click();
-  await waitFor(() => document.querySelector('.a-probe-grid'), '退出验证的卡片视图未打开');
+  await waitFor(() => document.querySelector('.nm-grid .a-node-card'), '退出验证的卡片视图未打开');
   await settled();
-  const grip=document.querySelector('.a-probe-grid [data-node-drag]');
+  document.querySelectorAll('.a-toast-close').forEach(control => control.click());
+  await settled();
+  const grip=document.querySelector('.nm-grid [data-node-drag]');
   grip.scrollIntoView({block:'center',behavior:'instant'});await frames();
   const bounds=grip.getBoundingClientRect(),start={x:bounds.left+bounds.width/2,y:bounds.top+bounds.height/2};
   const before=accountStorage.getItem('qcontrolhub:node-card-order');
   const scroller=document.scrollingElement,scrollBefore=scroller.scrollTop;
+  assert.ok(document.elementFromPoint(start.x, start.y)?.closest('[data-node-drag]') === grip, '拖动手柄被遮挡');
   await gesture(start,[{x:start.x,y:innerHeight-12}],'escape',async()=>{
     await waitFor(()=>scroller.scrollTop>scrollBefore+20,'拖动到视口边缘没有自动滚动');
   });

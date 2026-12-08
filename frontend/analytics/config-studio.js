@@ -1,13 +1,16 @@
+import { resourceField } from './resource-picker.js';
 import { managedCoreBlockReason } from "../modules/managed-core-state.js";
 import { outboundFallbackPicker } from './outbound-fallbacks.js';
 import { bindJSONEditor } from './json-editor.js';
 import { readableConfigSource } from '../modules/code-format.js';
-import { preparedDialog, loadingForm } from "./loading.js";
+import { preparedDialog, loadingForm, dialogContext, readRegion } from "./loading.js";
 import { recoverConfigInstance } from "./config-status-recovery.js";
 import { labels, numeric, booleans, multiline } from "./inbound-fields.js";
 import { bindAnalyticsCertificateSelector } from "./certificate-selector.js";
 import { bindInboundTransport } from "./inbound-tls.js";
 import { readServerPlanInput, generatedFieldActions, isXHTTPGroup } from "../modules/inbound-options-model.js";
+import { actionMenu } from './action-menu.js';
+import { inboundPresetPicker, segmentedField } from "./preset-picker.js";
 import { protocolOptions, outboundPresetFields } from "./inbound-options.js";
 import { editInboundAccess } from "./access-control.js";
 import { deploymentStatus } from "./config-deployment.js";
@@ -17,23 +20,25 @@ import { bindOutboundPresetController } from '../modules/outbound-preset-control
 import { commonConfigFields } from '../modules/config-field-model.js';
 import { xrayMutableAPIServices } from '../modules/xray-api.js';
 import { configDeployBlockReason, prepareConfigDeployment } from '../modules/core-install-state.js';
-import { copyText, node, button, actions, stack, grid, section, table, badge, field, code, muted, notice, link, list, pathID } from './ui.js';
+import { copyText, node, button, actions, stack, grid, section, table, badge, statusBadge, field, code, muted, notice, link, list, pathID } from './ui.js';
 import { taskDetail, date } from './operations.js';
 
 const group = (title, content, open = false) => node('details', { className:'a-disclosure', open }, node('summary',{},title), node('div',{className:'a-disclosure-body'},content));
+
+const outboundTitles = { add: '添加出站', modify: '编辑出站', bind: '绑定已有出站', delete: '删除出站' };
 
 const sameInstance = (left, right, engine) => left?.id === right?.id &&
   left?.shared_allocation?.id === right?.shared_allocation?.id &&
   left?.runtime?.[engine]?.instance?.id === right?.runtime?.[engine]?.instance?.id;
 
 // All operations stay bound to one account/agent/engine workspace revision.
-export function configStudio(ctx, { agent, engine, base, workspace, getDraft, accept, beforeDeploy, dirty, sourceTools, readOnly = false, onAgent }) {
+export function configStudio(ctx, { agent, engine, base, workspace, getDraft, accept, beforeDeploy, dirty, serviceState, inboundColumns, outboundColumns, readOnly = false, onAgent }) {
   let current = {...workspace, agent:{...workspace.agent}};
   const surface = node('div', {className:'a-stack'});
   const receipt = notice(''); receipt.hidden = true;
   const trackedForms = new Map();
   const isChangedSnapshot = () => current.snapshot_task_id && current.config?.content !== current.saved_content;
-  const deployment = deploymentStatus(ctx, { base, getConfig: () => current.config, isPreview:isChangedSnapshot, agent, engine,
+  const deployment = deploymentStatus(ctx, { base, getConfig: () => current.config, isPreview:isChangedSnapshot, agent, engine, service:serviceState,
     matchesInstance: other => sameInstance(current.agent, other, engine), onWorkspace(fresh) {
     Object.assign(agent, fresh.agent);
     execute = !configDeployBlockReason(agent, engine, ctx.can);
@@ -41,7 +46,11 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     for (const [form, box] of trackedForms) {
       if (!box.isConnected) { trackedForms.delete(form); continue; }
       const hint = form.querySelector('[data-deploy-block]');
-      if (hint) { hint.textContent = configDeployBlockReason(agent,engine,ctx.can); hint.hidden = !hint.textContent; }
+      const reason = configDeployBlockReason(agent, engine, ctx.can);
+      if (hint) {
+        if (hint.textContent !== reason) hint.textContent = reason;
+        hint.toggleAttribute('hidden', !reason);
+      }
       if (form.getAttribute("aria-busy") !== "true" && !box.conflictPending && !box.submissionPending && form.dataset.configReady !== "false")
         form.querySelector("button[type=submit]")?.toggleAttribute("disabled", !execute);
     }
@@ -207,7 +216,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     }
   }
   function restrictions(target, selection) {
-    return preparedDialog(ctx, '访问限制', ['访问策略', '允许的 IP / CIDR', '允许的域名'], local => restrictionsLoaded(local, target, selection));
+    return preparedDialog(ctx, '访问限制', ['禁止访问大陆目标', '禁止大陆来源连接'], local => restrictionsLoaded(local, target, selection));
   }
   async function restrictionsLoaded(ctx, target, selection) {
     if (current.snapshot_task_id) throw new Error('读取的节点配置尚未保存，请先保存并部署，再设置访问限制。');
@@ -220,13 +229,25 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     if (!entry) throw new Error('入站或配置已变化，请重新读取后再设置访问限制。');
     editInboundAccess(ctx, { agent, engine, entry, siblings: entries, beforeDeploy, onSaved: committed });
   }
-  async function copyInbound(input, selection, peerKey) {
+  function clientPeers(input) {
+    return [[input.wireguard_client_public_key,input.wireguard_client_address],
+      ...list(input.wireguard_additional_clients).map(peer => [peer.public_key,peer.address])];
+  }
+  async function readClientExport(readCtx, input, selection, peerKey, signal) {
     requireSelection(selection);
     const workspace = current, draft = getDraft();
-    const active = () => ctx.current() && current === workspace && draft === getDraft();
-    if (!workspace.client_source) throw new Error('请重新读取配置后复制入站连接');
+    if (!workspace.client_source) throw new Error('请重新读取配置后导出入站连接');
+    const query = new URLSearchParams({source:workspace.client_source,tag:input.tag,port:input.port,protocol:input.protocol});
+    if (peerKey) query.set('wireguard_client',peerKey);
+    if (workspace.snapshot_task_id) query.set('snapshot',workspace.snapshot_task_id);
+    const result = await readCtx.api(`${base}/client-access?${query}`,{signal});
+    if (!readCtx.current() || current !== workspace || draft !== getDraft()) throw new DOMException('配置目标已变化','AbortError');
+    if (!result.content?.trim()) throw new Error('暂无可用客户端配置');
+    return result;
+  }
+  async function copyInbound(input, selection, peerKey) {
     if (input.wireguard_additional_clients?.length && !peerKey) {
-      const peers = [[input.wireguard_client_public_key, input.wireguard_client_address], ...input.wireguard_additional_clients.map(peer => [peer.public_key, peer.address])];
+      const peers = clientPeers(input);
       const form = ctx.form([field('客户端地址', 'peer', peers[0][0], { options: peers })], '复制', async values => {
         await copyInbound(input, selection, values.peer);
         box.close();
@@ -234,17 +255,40 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       const box = ctx.dialog('复制 WireGuard 客户端配置', form);
       return;
     }
-    const query = new URLSearchParams({ source: workspace.client_source, tag: input.tag, port: input.port, protocol: input.protocol });
-    if (peerKey) query.set('wireguard_client', peerKey);
-    if (workspace.snapshot_task_id) query.set('snapshot', workspace.snapshot_task_id);
-    const result = await ctx.api(`${base}/client-access?${query}`);
-    if (!active()) throw new DOMException('配置目标已变化', 'AbortError');
-    if (!result.content?.trim()) throw new Error('暂无可用客户端连接');
+    const workspace = current, draft = getDraft();
+    const active = () => ctx.current() && current === workspace && draft === getDraft();
+    const result = await readClientExport(ctx,input,selection,peerKey);
     await copyText(result.content, active);
     if (active()) ctx.announce(result.source === 'snapshot' ? '已复制读取快照的连接' : '已复制面板保存的配置连接');
   }
+  function wireGuardExport(input, selection) {
+    const peers = clientPeers(input), multiple = peers.length > 1;
+    const picker = multiple && field('客户端地址','peer',peers[0][0],{options:peers});
+    const host = stack(), output = code('');
+    const copy = button('复制 .conf', async event => ctx.mutate(event.currentTarget, async () => {
+      requireSelection(selection);
+      await copyText(output.textContent,local.current);
+      if (local.current()) ctx.announce('已复制 WireGuard 客户端配置');
+    }));
+    const footer = actions(button('关闭', () => box.close()),copy);
+    footer.classList.add('a-dialog-footer');
+    const box = ctx.dialog(`WireGuard 客户端配置 · ${input.tag}`,stack(picker,host,footer),{wide:true});
+    const local = dialogContext(ctx,box);
+    let reader;
+    function load() {
+      reader?.stop();
+      output.textContent = ''; output.hidden = true; copy.disabled = true;
+      const peer = multiple ? picker.querySelector('select').value : undefined;
+      reader = readRegion(local,'WireGuard 客户端配置',signal => readClientExport(local,input,selection,peer,signal), result => {
+        output.textContent = result.content; output.hidden = false; copy.disabled = false;
+      });
+      host.replaceChildren(reader.element,output); void reader.load();
+    }
+    if (multiple) picker.addEventListener('change',load);
+    load();
+  }
   function inboundEdit(row, operation = 'modify', selection) {
-    const title = operation === 'add' ? '添加入站' : row.tag ? `修改入站 · ${row.tag}` : '修改入站';
+    const title = operation === 'add' ? '新增入站' : row.tag ? `修改入站 · ${row.tag}` : '修改入站';
     return preparedDialog(ctx, title, ['协议', '入站标签', '监听地址', '监听端口', '传输与 TLS'], local => inboundEditLoaded(local, row, operation, selection, title));
   }
   async function inboundEditLoaded(ctx, row, operation, selection, title) {
@@ -263,6 +307,16 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const protocols = operation === 'modify' && engine === 'sing-box'
       ? current.protocols.filter(item => Boolean(item.uses_endpoint) === Boolean(originalProtocol?.uses_endpoint)) : current.protocols;
     const protocolSelect = field('协议','protocol',input?.protocol || protocols[0]?.key,{options:protocols.map(protocol=>[protocol.key,protocol.name])});
+    protocolSelect.hidden = true;
+    const picker = inboundPresetPicker(protocolSelect.querySelector('select'), protocols);
+    const docs = node('a', { className:'a-button a-core-docs', target:'_blank', rel:'noopener noreferrer' }, '内核 Wiki ↗');
+    function syncPicker() {
+      picker.sync();
+      const url = protocols.find(item => item.key === protocolSelect.querySelector('select').value)?.docs;
+      docs.hidden = !url || !/^https:\/\//i.test(url);
+      if (!docs.hidden) docs.href = url;
+      else docs.removeAttribute('href');
+    }
     const area = node('fieldset',{className:'a-form-fields a-stack'}), feedback=notice('');
     const protocolHint = muted('保存后将切换协议，客户端需更新接入配置。'); protocolHint.hidden = true;
     let protocol, baseline, request=0, revision=0, box, initialInput=input;
@@ -270,7 +324,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     if (!ctx.current()) return;
     const regenerate=button('重新生成凭据',async event=>{
       const control=event.currentTarget;
-      if(!baseline||!await ctx.confirm('重新生成当前入站的凭据与密钥？保存后旧凭据将失效。','重新生成凭据')||!ctx.current())return;
+      if(!baseline||!await ctx.confirm('重新生成当前入站的凭据与密钥？保存后旧凭据将失效。','重新生成凭据',{tone:'danger',facts:[['入站',form.elements.tag?.value || input?.tag || '—'],['协议',protocol.name]]})||!ctx.current())return;
       await ctx.mutate(control,async()=>{
         const draft=JSON.stringify(read()),selected=protocol, requestedRevision=revision;
         const input=read();for(const key of ['credential','secondary_credential','reality_private_key','reality_public_key','reality_short_id','reality_mldsa65_seed','reality_mldsa65_verify','wireguard_server_private_key','wireguard_server_public_key','wireguard_client_private_key','wireguard_client_public_key','wireguard_preshared_key'])input[key]='';
@@ -285,12 +339,10 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         }
       });
     });
-    const native = input && operation === 'modify' && button('完整入站配置',async event=>{
-      const control = event.currentTarget;
-      if (!ctx.current()) return;
-      await ctx.mutate(control,()=>inboundSource(input,box,chosen,()=>ctx.setDirty(JSON.stringify(read())!==JSON.stringify(baseline))));
+    const native = input && operation === 'modify' && button('原生源码',async event=>{
+      if (ctx.current()) await ctx.mutate(event.currentTarget,()=>inboundSource(input,box,chosen,()=>ctx.setDirty(JSON.stringify(read())!==JSON.stringify(baseline))));
     });
-    const form = ctx.form([protocolSelect,area,actions(regenerate,native),protocolHint,intents(),feedback],'保存并部署',async values=>{
+    const form = ctx.form([protocolSelect,picker.view,area,protocolHint,intents(),feedback],'保存并部署',async values=>{
       if(!protocol || !baseline || protocol.key !== form.elements.protocol.value) throw new Error('请等待方案加载');
       const payload=read();
       if(!await preparing(values.intent))return;
@@ -412,6 +464,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         if (field) (field.querySelector('.a-actions') || field.appendChild(actions())).append(generate);
       }
       bindAnalyticsCertificateSelector(ctx, { form: area, protocol, plan, requireManagedCertificate: operation === 'add', identifyFromPath: false });
+      const tlsMode = form.elements.namedItem('tls_mode');
+      if (tlsMode) segmentedField(tlsMode.closest('.a-field'), 'TLS 终止方式');
       bindInboundTransport(form, protocol, { requireManagedCertificate: operation === 'add' });
       form.elements.namedItem('tls_static_page')?.addEventListener('change', event => {
         const page = (protocol.static_pages || []).find(page => page.key === event.target.value);
@@ -427,6 +481,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     async function choose() {
       const epoch = ++request;
       const selected = protocols.find(item => item.key === form.elements.protocol.value);
+      syncPicker();
       if (!selected) return;
       const previous = baseline || protocolDrafts.get(protocol?.key);
       baseline = null;
@@ -457,7 +512,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         if (epoch !== request || !ctx.current() || !box.isConnected || error.name === 'AbortError') return;
         baseline = previous;
         if (protocol && baseline) {
-          form.elements.protocol.value = protocol.key;
+          form.elements.protocol.value = protocol.key; syncPicker();
           area.disabled = regenerate.disabled = false;
           if (native) native.disabled = false;
           form.dataset.configReady = "true"; submit.disabled = !execute;
@@ -469,10 +524,16 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     form.addEventListener('change', () => { revision++; });
     form.elements.protocol.addEventListener('change', () => {
       try { if (protocol && baseline) protocolDrafts.set(protocol.key, read()); }
-      catch (error) { form.elements.protocol.value = protocol.key; feedback.textContent = error.message; return; }
+      catch (error) { form.elements.protocol.value = protocol.key; syncPicker(); feedback.textContent = error.message; return; }
       void choose();
     });
     box=ctx.dialog(title,form,{wide:true});
+    box.classList.add('a-inbound-dialog');
+    const head = box.querySelector('.a-dialog-head');
+    const version = agent.runtime?.[engine]?.instance?.version || agent.runtime?.[engine]?.version;
+    head?.lastElementChild?.before(badge([engine, version].filter(Boolean).join(' ')), docs);
+    const footer = form.querySelector(':scope > .a-actions');
+    footer?.prepend(...[regenerate, native, button('取消', () => box.querySelector('[aria-label=关闭]')?.click())].filter(Boolean));
     track(form,box); await choose();
   }
   function inboundSource(target,parent,selection,restoreDirty) {
@@ -485,7 +546,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     child?.addEventListener('close',()=>{if(parent?.isConnected&&parent.open)restoreDirty?.();},{once:true});
   }
   function files(selection) {
-    return preparedDialog(ctx, '展开源码', ['完整配置'], local => filesLoaded(local, selection));
+    return preparedDialog(ctx, '编辑配置源码', ['完整配置'], local => filesLoaded(local, selection));
   }
   async function filesLoaded(ctx, selection) {
     if(!await latest(ctx, selection)||!current.config)return;
@@ -497,7 +558,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       const result=await write(`${base}/source`,{name:config.name,description:config.description,version:config.version,snapshot_task_id:chosen.snapshot_task_id,content:form.elements.content.value,intent:'deploy'},box);
       await committed(result,box);
     });
-    const box=ctx.dialog('展开源码',form,{wide:true});
+    const box=ctx.dialog('编辑配置源码',form,{wide:true});
     bindJSONEditor(form.elements.content, engine==='mihomo'?'YAML':'JSON', ctx.signal);
     track(form,box);
     if(!editable)form.querySelector('button[type=submit]').remove();
@@ -516,7 +577,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const form = ctx.form([mutation,selector,fragment,feedback,intents()], '保存并部署', async values => {
       if (!ready || values.key !== selected || values.mutation !== selectedOperation) throw new Error('配置项状态或操作已变化，请重新选择');
       if ([...drafts].some(([key,value])=>key!==selected && value!==baseline.get(key)) && !await ctx.confirm('其他配置项还有未保存草稿，保存当前项后将关闭编辑器，确定继续？','其他草稿尚未保存')) return;
-      if (values.mutation === 'delete' && !await ctx.confirm(`删除配置项“${selected}”？${values.intent==='deploy'?'部署会重启当前实例内核。':''}`,'删除配置项')) return;
+      if (values.mutation === 'delete' && !await ctx.confirm(`删除配置项“${selected}”？${values.intent==='deploy'?'部署会重启当前实例内核。':''}`,'删除配置项',{tone:'danger',facts:[['配置项',selected],['内核',engine]]})) return;
       if (!await preparing(values.intent)) return;
       const result = await write(`${base}/fields/${pathID(selected)}${inbound?`?inbound=${pathID(inbound.tag)}`:''}`, {
         mutation: selectedOperation, fragment: selectedOperation === 'delete' ? '' : values.fragment,
@@ -553,24 +614,25 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     track(form,box,true,()=>{ capture(); return [...drafts].some(([key,value])=>value!==baseline.get(key)); });choose();
   }
   function outbound(inbound, operation, selection) {
-    return preparedDialog(ctx, `${inbound.tag} · 出站`, ['出站类型', '名称', '出站配置', '绑定目标'], async local => {
+    return preparedDialog(ctx, outboundTitles[operation], ['出站类型', '名称', '出站配置', '绑定目标'], async local => {
       if (dirty()) throw new Error('配置源码有未保存修改，请先保存，再操作出站。');
       if (!await latest(local, selection) || !local.current()) return;
       const binding = outboundBinding(inbound);
       const chosen = list(current.managed_objects).find(item => !item.inbound && item.tag === binding);
       if (['modify', 'delete'].includes(operation) && !chosen) throw new Error('当前入站尚未绑定可编辑出站');
       await outboundObjectLoaded(local, ['modify', 'delete'].includes(operation) ? chosen : null, operation, inbound, true);
-    });
+    }, {showSubject: operation !== 'modify'});
   }
   function outboundBinding(inbound) {
     if(current.outbound_bindings)return current.outbound_bindings[inbound.tag]||'';
     return engine==='mihomo'?'':inboundOutbound(current.config.content,engine,inbound);
   }
   function outboundObject(object, operation = 'modify', inbound, loaded = false) {
-    return preparedDialog(ctx, operation === 'add' ? '添加出站' : operation === 'bind' ? '绑定已有出站' : operation === 'delete' ? '删除出站' : `${object.tag} · 出站`, ['出站类型', '名称', '出站配置', '绑定目标'], local => outboundObjectLoaded(local, object, operation, inbound, loaded));
+    return preparedDialog(ctx, outboundTitles[operation], ['出站类型', '名称', '出站配置', '绑定目标'], local => outboundObjectLoaded(local, object, operation, inbound, loaded), {showSubject: operation !== 'modify'});
   }
   async function outboundObjectLoaded(ctx,object,operation='modify',inbound,loaded=false) {
-    const box=ctx.dialog(operation==='add'?'添加出站':operation==='bind'?'绑定已有出站':operation==='delete'?'删除出站':`${object.tag} · 出站`,loadingForm(['出站类型', '名称', '出站配置', '绑定目标']),{wide:true});
+    const box=ctx.dialog(outboundTitles[operation],loadingForm(['出站类型', '名称', '出站配置', '绑定目标']),{wide:true});
+    box.classList.add('a-outbound-dialog');
     let preset;
     box.addEventListener('close',()=>preset?.dispose(),{once:true});
     try {
@@ -596,8 +658,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         ? outboundFallbackPicker(ctx, entries, current.outbound_fallbacks?.[inbound.tag] || [], primary, engine === 'mihomo')
         : null;
       const form=ctx.form([
-        inbound&&muted(`${agent.name} · ${engine} · ${agent.shared_allocation?'当前共享实例':'主实例'} · 入站 ${inbound.tag} · 端口 ${inbound.port}`),
-        selecting?field('主出口','tag',primary,{options:[['','请选择出站'],...entries.map(item=>[item.tag,item.tag === 'DIRECT' && engine === 'mihomo' ? '直连出口 · DIRECT' : item.tag])],required:true}):deleting?stack(muted(`删除 ${object.tag}？`),replacementField(object)):field('配置区域','section',sectionName,{options:sections,disabled:Boolean(object)}),
+        inbound && operation !== 'add' && muted(`${engine} · ${agent.shared_allocation?'当前共享实例':'主实例'} · 入站 ${inbound.tag} · 端口 ${inbound.port}`),
+        selecting?resourceField('主出口','tag',primary,{searchLabel:'搜索出站',options:[['','请选择出站'],...entries.map(item=>[item.tag,item.tag === 'DIRECT' && engine === 'mihomo' ? '直连出口 · DIRECT' : item.tag])],required:true}):deleting?stack(muted(`删除 ${object.tag}？`),replacementField(object)):field('配置区域','section',sectionName,{options:sections,disabled:Boolean(object)}),
         fallbackPicker?.element,
         group('出站配置',field(engine==='mihomo'?'出站 YAML':'出站 JSON','fragment',readableConfigSource(content,engine),{multiline:12,spellcheck:false,readonly:selecting||deleting}), deleting||sectionName==='proxy-groups'),
         object&&operation==='modify'&&muted('保存会更新所有引用此出站的入站。'),intents(),
@@ -666,11 +728,11 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const displayName = fresh.tag || fresh.target_tag;
     const mutable = xrayMutableAPIServices(engine, config.content);
     const form = ctx.form([
-      muted(`删除入站“${displayName}”（端口 ${fresh.port || fresh.port_spec || '无固定端口'}）？不会删除其他入站。`),
+      node('dl',{className:'a-confirm-facts'}, [['入站',displayName],['内核',engine],['端口',fresh.port || fresh.port_spec || '无固定端口']].map(([label,value])=>node('div',{},node('dt',{},label),node('dd',{},value)))),
       mutable.length > 0 && notice(`删除需要关闭 ${mutable.join('、')}，保留日志、统计及其他 API 配置。`),
       intents(),
     ], '保存并部署', async values => {
-      if (mutable.length && !await ctx.confirm(`关闭 ${mutable.join('、')} 并删除此入站？`, '关闭可修改路由的服务')) return;
+      if (mutable.length && !await ctx.confirm(`关闭 ${mutable.join('、')} 并删除此入站？`, '关闭可修改路由的服务',{tone:'danger',facts:[['入站',displayName],['服务',mutable.join('、')]]})) return;
       if (!await preparing(values.intent)) return;
       requireSelection(chosen);
       const result = await write(`${base}/server-inbounds`, {
@@ -680,12 +742,35 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       }, box);
       await committed(result, box);
     });
-    const box = ctx.dialog('删除入站', form); track(form, box);
+    const box = ctx.dialog('删除入站', form, {surface:'a-workspace-confirm a-confirm-sheet a-danger-confirm',glyph:'shield'});
+    form.querySelector('[type=submit]').classList.add('danger');
+    track(form,box);
   }
   function replacementField(object) {
     const choices=list(current.managed_objects).filter(item=>!item.inbound&&item.enabled&&item.tag!==object.tag);
     return field('替代出站','replacement_tag','',{options:[['','保留现有引用；被引用时提示调整'],...choices.map(item=>[item.tag,item.tag])]});
   }
+  // Older workspaces return the managed inventory without the row projection.
+  // Keep custom records visible and only link actions to explicit server targets.
+  function inventoryRows() {
+    if (Array.isArray(current.inbound_rows)) return current.inbound_rows;
+    const targets=list(current.inbound_targets);
+    let source;
+    try { source=JSON.parse(current.source_content ?? current.config?.content ?? "{}"); } catch { /* YAML still has the server's managed inventory. */ }
+    return list(current.managed_objects).filter(object=>object.inbound).map(object=>{
+      const native=list(source?.[object.section]).filter(entry=>entry?.tag===object.tag || entry?.name===object.tag);
+      const record=native.length===1?native[0]:{};
+      const matches=targets.filter(entry=>entry.tag===object.tag);
+      const target=matches.length===1?matches[0]:undefined;
+      return {section:object.section,tag:object.tag,target_tag:target?.tag,port:target?.port || record.listen_port || record.port,
+        listen:record.listen,protocol_label:object.kind || record.type || record.protocol || '自定义',knownEnabled:object.enabled};
+    });
+  }
+  function rowActions(primary, secondary, title) {
+    const options=secondary.filter(Boolean);
+    return actions(primary, options.length > 0 && actionMenu(title, options));
+  }
+  const cellText = (text, className = 'a-ellipsis') => node('span', {className, title:text}, text);
   function draw() {
     deployment.resetPorts(current);
     const selection=current, inbounds=list(current.inbounds), targets=list(current.inbound_targets);
@@ -700,59 +785,117 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       const key=`${item.section}\0${item.tag}`;
       uniqueInbounds.set(key, uniqueInbounds.has(key) ? null : item);
     }
-    const toggle=object=>button(object.enabled?'停用':'启用',()=>preparedDialog(ctx, object.enabled?'停用配置对象':'启用配置对象', ['配置对象', '替代出站'], async local=>{
-      if(!await latest(local,selection))return;
-      const fresh=list(current.managed_objects).find(item=>item.section===object.section&&item.tag===object.tag);
-      if(!fresh||fresh.enabled!==object.enabled)throw new Error('配置状态已变化，请重新选择');
-      const disabled=list(current.management?.disabled).filter(item=>item.section!==object.section||item.tag!==object.tag);
-      const expectedVersion=current.config.version;
-      if(object.enabled)disabled.push({section:object.section,tag:object.tag});
-      const form=ctx.form([muted(`${object.enabled?'停用':'启用'} ${object.tag}`),object.enabled&&!object.inbound&&replacementField(object),intents()], '保存并部署',async values=>{
-        if(!await preparing(values.intent))return;
-        const result=await write(`${base}/management`,{version:expectedVersion,disabled,intent:values.intent,outbound_tag:object.tag,replacement_tag:values.replacement_tag||''},box,'PUT');
-        await committed(result,box);
-      });
-      const box=local.dialog(object.enabled?'停用配置对象':'启用配置对象',form); track(form, box);
-    }));
-    const controls=writable&&button('添加入站',()=>inboundEdit(null,'add'),{tone:'primary'});
+    const disabledTags = new Set(list(current.management?.disabled).map(item => `${item.section}\0${item.tag}`));
+    const previewChanged = isChangedSnapshot();
+    const toggle = object => {
+      const action = object.enabled ? '停用' : '启用';
+      const title = action + (object.inbound ? '入站' : '出站');
+      return button(action, () => preparedDialog(ctx, title, [object.inbound ? '入站标签' : '出站名称', '替代出站'], async local => {
+        if (!await latest(local, selection)) return;
+        const fresh = list(current.managed_objects).find(item => item.section === object.section && item.tag === object.tag);
+        if (!fresh || fresh.enabled !== object.enabled) throw new Error('配置状态已变化，请重新选择');
+        const disabled = list(current.management?.disabled).filter(item => item.section !== object.section || item.tag !== object.tag);
+        const expectedVersion = current.config.version;
+        if (object.enabled) disabled.push({section:object.section, tag:object.tag});
+        const form = ctx.form([muted(`${action} ${object.tag}`), object.enabled && !object.inbound && replacementField(object), intents()],
+          '保存并部署', async values => {
+            if (!await preparing(values.intent)) return;
+            const result = await write(`${base}/management`, {version:expectedVersion, disabled, intent:values.intent,
+              outbound_tag:object.tag, replacement_tag:values.replacement_tag || ''}, box, 'PUT');
+            await committed(result, box);
+          });
+        const box = local.dialog(title, form); track(form, box);
+      }));
+    };
+    const controls=writable&&button('添加入站',()=>inboundEdit(null,'add'),{tone:'primary', glyph:'plus'});
     const status=deployment.element;
-    const rows=list(current.inbound_rows).map(row=>{
+    const inventory = inventoryRows();
+    const outboundObjects=managed.filter(item=>!item.inbound);
+    let enabledInbounds = 0;
+    const rows=inventory.map(row=>{
       const input=inbounds[row.projection_index];
       const target=row.target_tag&&targetsByTagPort.get(`${row.target_tag}\0${row.port}`);
       const object=row.target_tag&&uniqueInbounds.get(`${row.section}\0${row.target_tag}`);
       const protocol=input&&!input.source_only&&current.protocols.find(item=>item.key===input.protocol);
       const saved=!current.snapshot_task_id;
-      return [row.port||row.port_spec||'无固定端口',stack(row.tag||'—',muted([row.listen,row.network].filter(Boolean).join(' · '))),protocol?.name||row.protocol_label||'自定义',
-        deployment.inboundState(row.port || row.port_spec,isChangedSnapshot()?undefined:object?.enabled),actions(
-        saved&&target&&ctx.can('agent-config.read')&&button('访问限制',()=>restrictions(target,selection)),
-        writable&&saved&&target&&object&&toggle(object),
-        writable&&button('修改',()=>row.preset_editable&&protocol?inboundEdit(row,'modify',selection):files(selection)),
-        ctx.can('client-access.read')&&row.client_export&&input&&button('复制入站连接',event=>void ctx.mutate(event.currentTarget,()=>copyInbound(input,selection))),
-        writable&&row.target_tag&&button('删除',()=>removeInbound({tag:row.target_tag,port:row.port},selection),{tone:'danger'}),
-        writable&&target&&['xray','sing-box','mihomo'].includes(engine)&&button('出站',()=>{
+      const enabled = previewChanged ? undefined : object?.enabled ?? row.knownEnabled ?? !disabledTags.has(`${row.section}\0${row.tag}`);
+      if (enabled) enabledInbounds++;
+      const canExport = ctx.can('client-access.read') && row.client_export && input;
+      const port = row.port || cellText(row.port_spec || '无固定端口', 'a-ellipsis a-live-port-spec');
+      return [port, cellText(row.tag || '—'),
+        cellText([row.listen, row.network?.toUpperCase()].filter(Boolean).join(' · ') || '—'),
+        cellText(protocol?.name || row.protocol_label || '自定义'),
+        deployment.inboundState(row.port || row.port_spec, enabled), rowActions([
+        writable && button('修改', () => row.preset_editable && protocol ? inboundEdit(row,'modify',selection) : files(selection)),
+        canExport && button('复制连接', event => void ctx.mutate(event.currentTarget, () => copyInbound(input, selection))),
+        writable && target && ['xray','sing-box','mihomo'].includes(engine) && button('出站',()=>{
           let binding='';try{requireSelection(selection);binding=outboundBinding(target);}catch(error){ctx.announce(error.message,'error');return;}
           const chooser=ctx.dialog(`${target.tag} · 出站操作`,actions(['add','bind','modify','delete'].map((operation,index)=>button(['添加并绑定','绑定已有出站','修改绑定出站','删除绑定出站'][index],()=>{chooser.close();void outbound(target,operation,selection);},{disabled:['modify','delete'].includes(operation)&&!outboundObjects.some(item=>item.tag===binding)}))));
         }),
-        writable&&saved&&target&&engine==='ss-rust'&&button('端口配置项',()=>commonEditor(target,selection)),
-      )];
+        writable && saved && target && object && toggle(object),
+      ], [
+        saved && target && ctx.can('agent-config.read') && button('访问限制', () => restrictions(target,selection)),
+        canExport && input.protocol === 'wireguard' && button('查看 WireGuard 配置', () => wireGuardExport(input,selection)),
+        writable && saved && target && engine === 'ss-rust' && button('端口配置项', () => commonEditor(target,selection)),
+        writable && row.target_tag && button('删除', () => removeInbound({tag:row.target_tag,port:row.port},selection), {tone:'danger'}),
+      ],`入站操作 · ${row.tag||row.port||'无固定端口'}`)];
     });
-    const outboundObjects=managed.filter(item=>!item.inbound);
-    const headers=['端口','监听','协议','状态','操作'];
-    // Port controls are bound to one projection row. Distinct keys keep their
-    // live nodes intact when switching pages, including rows without a tag.
-    const portTable=table(headers, rows, {label:'入站配置', portList:true, rowKey:(_, index) => String(index),
-      columnWidths:['11%','25%','16%','16%','32%']});
-    const inboundSection=section('入站配置',stack(deployment.feedback,portTable),actions(status,controls),current.snapshot_task_id?'读取的节点配置':'面板保存的配置');
-    surface.replaceChildren(...[receipt,inboundSection,
-      ['xray','sing-box','mihomo'].includes(engine)&&section('出站配置',table(['名称','类型','目标状态','操作'],outboundObjects.map(object=>[object.tag,object.kind||object.section,badge(object.enabled?'启用':'停用'),writable&&actions(toggle(object),button('修改',()=>outboundObject(object)),button('删除',()=>outboundObject(object,'delete'),{tone:'danger'}))]),{label:'出站配置'}),writable&&button('添加出站',()=>outboundObject(null,'add'))),
-    ].filter(Boolean));
-    sourceTools?.replaceChildren(...(current.config?[
-      button('展开源码',()=>files()),
-      writable&&button('通用配置项',()=>fieldChooser()),
-    ].filter(Boolean):[]));
+    // Keep each projection's live controls distinct across pages, including rows without a tag.
+    const actionWidth = writable ? '300px' : '165px';
+    const portTable=table(inboundColumns, rows, {label:'入站配置', portList:true, rowKey:(_,index)=>String(index), inlineActions:true,
+      columnWidths:['7%','17%','13%','auto','17%', actionWidth]});
+    const inboundCount = `${rows.length} 条规则${current.snapshot_task_id ? ' · 读取的节点配置' : ` · ${enabledInbounds} 启用`}`;
+    const inboundSection=section('入站配置',portTable,controls,inboundCount);
+    inboundSection.classList.add('a-inbound-inventory');
+    inboundSection.querySelector('.a-card-head > div').append(status);
+    let outboundSection;
+    if (['xray','sing-box','mihomo'].includes(engine)) {
+      const bindings = new Map();
+      for (const inbound of targets) {
+        const tag = current.outbound_bindings?.[inbound.tag];
+        if (!tag) continue;
+        const group = bindings.get(tag) || [];
+        group.push(inbound);
+        bindings.set(tag, group);
+      }
+      const outboundRows = outboundObjects.map(object => {
+        const references = (bindings.get(object.tag) || []).map(inbound => {
+          const fallbacks = list(current.outbound_fallbacks?.[inbound.tag]);
+          return node('span', {className:'a-outbound-binding', title:fallbacks.length ? [object.tag, ...fallbacks].join(' → ') : inbound.tag},
+            node('span',{}, inbound.tag), fallbacks.length > 0 && muted([object.tag, ...fallbacks].join(' → ')),
+            writable && ['mihomo','xray'].includes(engine) && button('回落', () => outbound(inbound,'bind',selection), {'aria-label':inbound.tag + ' · 回落顺序'}));
+        });
+        const bindingsCell = references.length ? node('div', {className:'a-live-bindings'},
+          references.flatMap((reference, index) => index ? [' · ', reference] : [reference])) : muted('未绑定入站');
+        return [node('strong', {className:'a-ellipsis', title:object.tag}, object.tag),
+          node('code', {className:'a-live-type', title:object.kind || object.section}, object.kind || object.section), bindingsCell,
+          statusBadge(object.enabled ? '启用' : '已停用',object.enabled ? 'ok' : ''),
+          writable ? actions(button('修改', () => outboundObject(object)), toggle(object),
+            button('删除', () => outboundObject(object,'delete'), {tone:'danger'})) : '—'];
+      });
+      outboundSection = section('出站配置', table(outboundColumns, outboundRows, {label:'出站配置', inlineActions:true,
+        columnWidths:['16%','12%','auto','17%', actionWidth]}),
+        writable && button('添加出站', () => outboundObject(null,'add'), {glyph:'plus'}), `${outboundRows.length} 个出站目标`);
+      outboundSection.classList.add('a-outbound-inventory');
+    }
+    surface.replaceChildren(...[receipt,deployment.feedback,inboundSection,outboundSection].filter(Boolean));
   }
-  function fieldChooser(inbound) {
-    return commonEditor(inbound);
+  surface.commonFields = writable && button('通用配置项', () => commonEditor());
+  draw();
+  const url = new URL(location.href);
+  const [route, query] = url.hash.split('?');
+  const params = new URLSearchParams(query);
+  if (route === '#live-config' && params.has('inbound') && params.get('agent') === agent.id && params.get('engine') === engine) {
+    const tag = params.get('inbound'), port = params.get('port');
+    const instance = params.get('instance');
+    params.delete('inbound'); params.delete('port'); params.delete('instance');
+    history.replaceState(history.state, '', route + '?' + params);
+    const matches = inventoryRows().filter(row => row.target_tag === tag && String(row.port) === port);
+    if (writable && (!instance || instance === agent.shared_allocation?.id || instance === agent.runtime?.[engine]?.instance?.id) && matches.length === 1) {
+      const row = matches[0];
+      if (row.preset_editable) inboundEdit(row,'modify',current);
+      else inboundSource({tag:row.target_tag,port:row.port},null,current);
+    } else ctx.announce('此入站已变化或当前账号无法编辑。','error');
   }
-  draw();return surface;
+  return surface;
 }

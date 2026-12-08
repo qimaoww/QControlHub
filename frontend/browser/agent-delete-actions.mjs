@@ -1,5 +1,5 @@
 import { assert, waitFor, delay } from './assertions.mjs';
-import { startNativeNodes } from './agent-detail-actions.mjs';
+import { openNodeSettings, startNativeNodes } from './agent-detail-actions.mjs';
 
 export async function testAgentDeleteActions({ testAPI, onlineAgent }) {
   testAPI.agents = [{ ...onlineAgent('alpha'), status: 'offline' }, onlineAgent('bravo')];
@@ -7,15 +7,15 @@ export async function testAgentDeleteActions({ testAPI, onlineAgent }) {
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
   const modal = () => [...document.querySelectorAll('dialog[open]')].at(-1);
   const idle = () => waitFor(() => !document.querySelector('#app[aria-busy=true]'), '删除未结束');
-  const open = async id => { await idle(); button('查看设置', document.querySelector(`.a-probe[data-agent-id="${id}"]`)).click(); return await waitFor(() => modal()?.querySelector('h2')?.textContent.includes('节点设置') && modal(), '删除节点设置未打开'); };
+  const open = async id => { await idle(); openNodeSettings(id); return await waitFor(() => modal()?.matches('.ns-dialog') && modal(), '删除节点设置未打开'); };
   let settings = await open('alpha');
   assert.ok(settings.textContent.includes('离线'), '离线删除测试状态错误');
-  const remove = () => button('删除节点', settings);
+  const remove = () => {settings.querySelector('[data-ns-tab=maintenance]').click();return button('删除节点',settings);};
   const writes = () => testAPI.calls.filter(call => call.method === 'DELETE' && call.path === '/agents/alpha').length;
   const confirm = async () => {
     remove().click();
     await waitFor(() => modal()?.querySelector('h2')?.textContent === '删除节点', '删除缺少确认');
-    assert.ok(modal().textContent.includes('QAgent 不会被远程卸载'), '删除确认误导远程卸载');
+    assert.ok(modal().textContent.includes('主机上的 QAgent 会保留') && modal().querySelector('.a-confirm-facts .a-probe-name'), '删除确认误导远程卸载');
     return modal();
   };
   const before = writes();
@@ -41,7 +41,7 @@ export async function testAgentDeleteActions({ testAPI, onlineAgent }) {
   let releaseRead; testAPI.agentsGate = new Promise(resolve => { releaseRead = resolve; });
   button('删除节点', await confirm()).click();
   await waitFor(() => !settings.isConnected && [...document.querySelectorAll('.a-toast')].some(item => item.textContent.includes('节点已删除')), '刷新阻塞时删除成功没有立即呈现');
-  assert.ok(!document.querySelector('.a-probe[data-agent-id=alpha]'), '成功删除仍显示节点');
+  assert.ok(!document.querySelector('.a-node-card[data-agent-id=alpha]'), '成功删除仍显示节点');
   assert.ok(originalControl.disabled && !originalControl.hasAttribute('aria-busy'), '成功删除仍在提交或恢复按钮');
   releaseRead(); testAPI.agentsGate = null; await idle(); assert.equal(writes(), before + 3);
   settings = await open('bravo');

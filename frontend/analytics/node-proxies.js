@@ -69,7 +69,22 @@ export function nodeProxyManager(ctx, agent, current, close) {
       readError = '';
     } catch (error) {
       if (!current() || generation !== request) return;
-      if ([401, 403, 404].includes(error.status)) { close(); return; }
+      if (error.status === 404) {
+        // Older control planes have no proxy endpoint. Verify the node is
+        // still owned before keeping the rest of its settings on screen.
+        let authorized;
+        try { authorized = await ctx.api('/agents', { signal: requestSignal(), fresh: true }); }
+        catch { if (current()) close(); return; }
+        if (!current() || generation !== request) return;
+        if (!Array.isArray(authorized) || !authorized.some(item => item.id === agent.id && item.can_manage !== false)) close();
+        else {
+          snapshot = undefined;
+          readError = '当前面板未提供代理管理接口';
+          render();
+        }
+        return;
+      }
+      if ([401, 403].includes(error.status)) { close(); return; }
       readError = '节点任务状态暂不可用，将自动重试';
     }
     render();
@@ -120,7 +135,7 @@ export function nodeProxyManager(ctx, agent, current, close) {
       updateLabel && [updateLabel, row.update_error].filter(Boolean).join(' · '),
       checkFailed && ['检查失败', row.check_error].filter(Boolean).join(' · '),
       taskMessage(update, '更新', row?.update_at || row?.checked_at, row?.update_request_at), taskMessage(check, '检查', row?.check_attempt_at || row?.checked_at, row?.check_request_at),
-      errors.get(mode), readError,
+      errors.get(mode),
     ].filter(Boolean);
     const source = nginx ? 'nginx.org 主线' : 'Caddy 官方稳定版';
     const managed = row?.managed ? '已托管' : row?.state && row.state !== 'unknown' ? '未托管' : '';
@@ -129,7 +144,9 @@ export function nodeProxyManager(ctx, agent, current, close) {
     const enabled = online() && !operation && !readError && snapshot;
     return node('article', { className: 'a-proxy-row', 'data-refresh-key': mode, 'aria-label': label },
       node('div', { className: 'a-proxy-identity' },
-        node('div', { className: 'a-proxy-title' }, node('strong', {}, label), badge(status, status === '已最新' ? 'good' : ['待切换', '可更新', '有新版'].includes(status) ? 'warn' : '')),
+        node('div', { className: 'a-proxy-title' }, node('strong', {}, label),
+          row?.state && states[row.state] && states[row.state] !== status && badge(states[row.state]),
+          badge(status, ['待切换', '可更新', '有新版'].includes(status) ? 'warn' : '')),
         muted([source, managed].filter(Boolean).join(' · ')),
         agent.status !== 'online' && muted(`离线 · ${date(row?.observed_at || agent.last_seen)}`)),
       node('dl', { className: 'a-proxy-versions' }, versions.map(([title, value]) =>
@@ -142,11 +159,11 @@ export function nodeProxyManager(ctx, agent, current, close) {
         operation && badge(operation, 'warn'), diagnostics.map(text => node('div', {}, text))));
   }
   function content() {
-    return node('div', { className: 'a-proxy-list' }, component('nginx'), component('caddy'));
+    return node('div', { className: 'a-proxy-list' }, readError && muted(readError), component('nginx'), component('caddy'));
   }
   const body = content();
   function render() { patch(body, content()); }
-  const element = section('Nginx/Caddy 管理器', body);
+  const element = section('代理组件', body);
   element.classList.add('a-node-proxies');
   queueMicrotask(read);
   return { element, render, dispose() { clearTimeout(timer); lifetime.abort(); } };

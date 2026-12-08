@@ -8,7 +8,7 @@ import (
 func TestTrafficUsesOneNodeFilterSurface(t *testing.T) {
 	traffic := frontendSources(t, "analytics/traffic.js")
 	for _, required := range []string{
-		`route.get('agent')`, `const agentFilter = field('节点', 'agent'`,
+		`route.get('agent')`, `const agentFilter = resourceField('节点', 'agent'`,
 		`['', '全部节点']`, `filterbar(node('div'`, `agentFilter, search`,
 		`ctx.state.data.analyticsTrafficFilters = currentFilters()`,
 		`const defaults = { search: '', scope: 'current', agent: '', engine: '', status: '' }`,
@@ -16,13 +16,13 @@ func TestTrafficUsesOneNodeFilterSurface(t *testing.T) {
 		`!item.policy`, `button('设置配额', () => edit(null, value), { disabled: !policiesReady || !agentsReady })`,
 		`value.is_current_user === true`, `value.owner_name || '其他用户'`, `muted('共享实例')`,
 		`trafficPolicyEditable(value, agent, ctx.can)`,
-		`String(value.port)`, "`${value.port}`",
+		`String(value.port)`,
 	} {
 		if !strings.Contains(traffic, required) {
 			t.Errorf("native traffic scope/ownership/configured port flow missing %q", required)
 		}
 	}
-	if strings.Count(traffic, `const agentFilter = field(`) != 1 {
+	if strings.Count(traffic, `const agentFilter = resourceField(`) != 1 {
 		t.Error("traffic must have one page-level node filter")
 	}
 	if strings.Contains(traffic, "`:${value.port}`") {
@@ -56,7 +56,7 @@ func TestTrafficServesScopeChangesFromTheAccountSnapshot(t *testing.T) {
 		`if (!cached) data.analyticsTrafficSnapshot =`, `at: Date.now()`,
 		`agents: structuredClone(agents), policies: structuredClone(policies), endpoints: structuredClone(endpoints)`,
 		`if (!ctx.current() || expected !== readSequence) return false`,
-		`() => reload({ initial: true })`, `ctx.onRefresh(() => reload({ quiet: true }))`,
+		`() => reload({ initial: true })`, `ctx.onRefresh(() => Promise.all([reload({quiet:true}),monthly.load()]))`,
 		`dialog.a-dialog[open]:not([data-traffic-details]):not([data-traffic-sync])`,
 		`if ([401, 403, 404].includes(error.status))`, `agents.length = policies.length = endpoints.length = 0`,
 		`刷新失败，保留上次数据`,

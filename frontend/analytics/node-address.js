@@ -12,7 +12,7 @@ export function nodeAddress(ctx, agent, { available, form }) {
   const fields = [
     field('地址模式', 'node_address_mode', baseline.mode, { options: [['auto', '自动获取'], ['manual', '手动设置']] }),
     field('节点默认连接地址', 'node_address', baseline.address, { maxlength: 253, placeholder: 'IPv4、IPv6 或域名' }),
-    effective,
+    node('div',{className:'ns-observations'},node('strong',{},'实时观测'),effective),
   ];
   async function save() {
     if (!current() || busy) return;
@@ -38,6 +38,7 @@ export function nodeAddress(ctx, agent, { available, form }) {
   function sync() {
     const manual = form.elements.node_address_mode.value === 'manual';
     form.elements.node_address.disabled = !manual;
+    form.elements.node_address.closest('.a-field').hidden = !manual;
     form.elements.node_address.required = manual;
     form.elements.node_address.setCustomValidity(manual && !form.elements.node_address.value.trim() ? '请输入节点默认连接地址' : '');
     const setting = nodeAddressSetting(agent.labels);
@@ -63,5 +64,11 @@ export function nodeAddress(ctx, agent, { available, form }) {
   form.addEventListener('input', sync);
   form.addEventListener('change', sync);
   submit.addEventListener('mutationend', sync);
-  return { view: stack(node('h3', {}, '节点地址'), fields), save, update, dirty: () => !same(values(), baseline) };
+  function reset() {
+    baseline = nodeAddressSetting(agent.labels);
+    form.elements.node_address_mode.value = baseline.mode;
+    form.elements.node_address.value = baseline.address;
+    sync();
+  }
+  return { view: stack(fields), save, update, reset, dirty: () => !same(values(), baseline) };
 }

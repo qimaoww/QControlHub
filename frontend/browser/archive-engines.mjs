@@ -9,9 +9,10 @@ const fill = (form, name, value) => { form.elements[name].value = value; form.el
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
 export async function testArchiveEnginesRuntime(preview = false) {
-  const records = { writes: [], templates: [], restores: [], tasks: [] }, configs = [], templates = [], revisions = new Map();
+  const templatePreview = preview && location.hash === '#archive-config';
+  const records = { writes: [], templates: [], applies: [], restores: [], tasks: [] }, configs = [], templates = [], revisions = new Map();
   let writable = true, executable = false, saveGate, readGate;
-  let agents=[];
+  let agents=[], agentReadGate;
   const nativeFetch = globalThis.fetch;
   let session;
   const api = async (path, options) => {
@@ -21,8 +22,9 @@ export async function testArchiveEnginesRuntime(preview = false) {
     if (method === "GET") {
       if (path === "/configs") { const snapshot = configs.map(item => ({ ...item })); if (readGate) await readGate.promise; return snapshot; }
       if (path === "/templates") return templates;
-      if (path === "/agents") return agents;
+      if (path === "/agents") { if (agentReadGate) await agentReadGate.promise; return agents; }
       if (path === "/preferences/node-order") return {ids:[],revision:1};
+      if (path === "/preferences/ui") return {values:{}, revision:1};
       const match = path.match(/^\/configs\/([^/]+)\/revisions(?:\/(\d+))?/);
       if (match) { const history = revisions.get(match[1]) || []; return match[2] ? history.find(item => item.version === Number(match[2])) : history; }
     }
@@ -32,6 +34,10 @@ export async function testArchiveEnginesRuntime(preview = false) {
     }
     if (path === "/templates" && method === "POST") {
       records.templates.push(payload); templates.push({ ...payload, id: `tpl-${templates.length + 1}`, updated_at: new Date().toISOString() }); return templates.at(-1);
+    }
+    if (/^\/templates\/[^/]+\/apply$/.test(path) && method === "POST") {
+      records.applies.push({ id:path.split("/")[2], agent:payload.agent_id });
+      return {};
     }
     if (path.startsWith("/templates/") && method === "DELETE") { templates.splice(templates.findIndex(item => item.id === path.split("/")[2]), 1); return null; }
     if (path.endsWith("/restore")) {
@@ -56,7 +62,15 @@ export async function testArchiveEnginesRuntime(preview = false) {
   };
   const styles = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/assets/analytics/theme.css" });
   const loaded = new Promise((resolve, reject) => { styles.onload = resolve; styles.onerror = reject; }); document.head.append(styles); await loaded;
-  const button = (label, scope = document) => [...scope.querySelectorAll("button")].find(control => control.textContent === label);
+  const button = (label, scope = document) => {
+    const find = root => [...root.querySelectorAll('button')].find(control => control.textContent === label);
+    const direct = find(scope);
+    if (direct || !scope.matches?.('tr')) return direct;
+    const more = scope.querySelector('.a-row-more');
+    if (!more) return;
+    more.click();
+    return find(document.querySelector('.a-action-menu:popover-open'));
+  };
   const settled = async () => { await waitFor(() => !document.querySelector('#archive-test[aria-busy="true"]'), "archive operation remained pending"); await delay(15); };
   const openDialog = title => [...document.querySelectorAll("dialog[open]")].find(box => box.querySelector("h2")?.textContent === title);
   const formOf = box => box.querySelector("form");
@@ -64,13 +78,40 @@ export async function testArchiveEnginesRuntime(preview = false) {
   const mount = async (account = "alice") => {
     window.dispatchEvent(new Event("pagehide"));
     document.querySelectorAll("dialog").forEach(box => box.close());
-    session = { user_id: account, username: account, role: "user", csrf_token: "archive-fixture", permissions: ["configs.read", "templates.read", "agents.read", ...(executable ? ["tasks.execute"] : []), ...(writable ? ["configs.write", "configs.restore", "configs.delete", "templates.write", "templates.delete"] : [])] };
+    session = { user_id: account, username: account, role: "user", csrf_token: "archive-fixture", permissions: ["configs.read", "templates.read", "agents.read", ...(executable ? ["tasks.execute"] : []), ...(writable ? ["configs.write", "configs.restore", "configs.delete", "templates.write", "templates.delete", "agent-config.write"] : [])] };
     document.body.replaceChildren(Object.assign(document.createElement("div"), { id: "archive-test" })); history.replaceState(null, "", "#archive-config");
     startAnalytics({ app: document.querySelector("#archive-test"), session });
     await waitFor(() => document.querySelector('[aria-label="配置档案"]'), "actual analytics archive did not load"); await settled();
   };
   const create = () => { button("新建配置").click(); return openDialog("新建配置"); };
-  const rowFor = name => [...document.querySelectorAll('[aria-label="配置档案"] tbody tr')].find(row => row.cells[0].textContent === name);
+  const rowFor = name => [...document.querySelectorAll('[aria-label="配置档案"] tbody tr')].find(row => row.querySelector('[data-column="配置档案名称"]')?.textContent === name);
+  const templateTable = () => document.querySelector('.a-template-inventory table');
+  const checkTemplateLayout = (count) => {
+    const table = templateTable(), archive = document.querySelector('.a-archive-table table');
+    const workspace = document.querySelector('.a-main-shell');
+    const workspaceStyle = getComputedStyle(workspace);
+    const isTable = workspace.clientWidth - parseFloat(workspaceStyle.paddingLeft) - parseFloat(workspaceStyle.paddingRight) >= 620;
+    const rect = element => element.getBoundingClientRect();
+    const near = (a,b) => Math.abs(a - b) <= 1;
+    assert.equal(table.tBodies[0].rows.length, count);
+    assert.equal([...table.tHead.rows[0].cells].map(cell => cell.textContent).join(), "模板名称,内核,更新时间,操作");
+    assert.equal(getComputedStyle(table.tBodies[0].rows[0]).display, isTable ? "table-row" : "grid");
+    assert.equal(getComputedStyle(archive.tBodies[0].rows[0]).display, isTable ? "table-row" : "grid");
+    assert.ok(table.parentElement.scrollWidth <= table.parentElement.clientWidth + 1 && near(rect(table).right, rect(archive).right), "template table does not fill the archive width");
+    if (isTable) {
+      for (const column of [1,2,3]) assert.ok(near(rect(table.tHead.rows[0].cells[column]).left,rect(archive.tHead.rows[0].cells[column+1]).left), "template and archive columns misalign");
+    }
+    const row = table.tBodies[0].rows[0], cell = row.cells[3], controls = [...cell.querySelectorAll(".a-actions > button")];
+    assert.ok(!row.cells[2].textContent.includes("更新于"), "template date repeats the header");
+    assert.equal(controls.length, 3);
+    for (const [index, control] of controls.entries()) {
+      const box = rect(control);
+      assert.ok(box.left >= rect(cell).left && box.right <= rect(cell).right && near(box.top, rect(controls[0]).top), "template action wraps or leaves its column");
+      if (index) assert.ok(near(box.left - rect(controls[index-1]).right, 8), "template actions are not evenly spaced");
+      if (!isTable) assert.ok(box.height >= 44 && box.width >= 44, "template action touch target is too small");
+    }
+    assert.ok(near(rect(controls.at(-1)).right, rect(cell).right - parseFloat(getComputedStyle(cell).paddingRight)), "template actions are not right-aligned");
+  };
   const reopen = name => { button("查看与编辑", rowFor(name)).click(); return openDialog(name); };
   const check = (form, engine, content = configDefaults[engine], dirty = false, valid = true) => {
     assert.equal(form.elements.engine.value, engine, "selected engine"); assert.equal(form.elements.content.value, content, `${engine} source`);
@@ -79,6 +120,21 @@ export async function testArchiveEnginesRuntime(preview = false) {
     assert.equal(form.elements.content.validity.valid, valid, "source validation");
     if (writable) { assert.equal(button("重置源码", form).disabled, !dirty, "source reset state"); assert.equal(form.querySelector('[type="submit"]').disabled, !valid, "save validity"); }
   };
+  if (preview && !new URLSearchParams(location.search).has('prepare')) {
+    agents = [
+      {id:'archive-sg-01', name:'新加坡出口', status:'online', capabilities:engines,
+        runtime:Object.fromEntries(engines.map(engine => [engine,{installed:true}]))},
+      {id:'archive-sg-02', name:'新加坡出口', status:'offline'},
+    ];
+    configs.push(...agents.map((agent, index) => ({
+      id:`archive-preview-${index + 1}`, agent_id:agent.id, name:`新加坡接入配置 ${index + 1}`,
+      engine:engines[index], content:configDefaults[engines[index]], version:1, updated_at:'2026-11-28T08:20:00Z',
+    })));
+    if (templatePreview) {
+      templates.push(...engines.map(engine => ({id:`template-${engine}`, name:`示例模板 · ${engine}`,
+        engine, content:configDefaults[engine], updated_at:'2026-11-28T08:20:00Z'})));
+    }
+  }
   await mount();
   if (preview) {
     if(new URLSearchParams(location.search).has("prepare")) {
@@ -87,10 +143,59 @@ export async function testArchiveEnginesRuntime(preview = false) {
       await mount();button("校验与部署",rowFor(configs[0].name)).click();
       const delivery=openDialog(`${configs[0].name} · 校验与部署`),form=formOf(delivery);
       change(form.elements.agent_id,"archive-node");form.requestSubmit();
-    } else create();
+    } else if (!templatePreview) create();
     return;
   }
   try {
+    agentReadGate = deferred();
+    agents = [
+      {id:'archive-hk', name:'接入节点', region_code:'HK'},
+      {id:'archive-jp', name:'接入节点', region_code:'US', labels:{region_code:'JP'}},
+    ];
+    const locatedConfigs = agents.map((agent, index) => ({
+      id:`regional-${index}`, name:`地域档案 ${index}`, agent_id:agent.id, agent_name:'旧名称',
+      engine:'mihomo', version:1, content:configDefaults.mihomo,
+    }));
+    configs.push(...locatedConfigs);
+    await mount();
+    const nodeCell = index => rowFor(locatedConfigs[index].name)?.querySelector('[data-column="所属节点"]');
+    await waitFor(() => nodeCell(0)?.textContent.includes('旧名称'), '档案等待目录时未显示保存的节点名');
+    agentReadGate.resolve(); agentReadGate = null;
+    await waitFor(() => nodeCell(0)?.querySelector('[data-region-code=HK]') &&
+      nodeCell(1)?.querySelector('[data-region-code=JP]'), '延迟到达的节点目录未回填真实旗标');
+    assert.equal(nodeCell(0).querySelector('.a-probe-id').textContent, 'archive-hk', '同名节点未按 ID 匹配');
+    assert.equal(nodeCell(1).querySelector('.a-probe-id').textContent, 'archive-jp', '同名节点旗标混淆');
+    const sampleTemplates = Array.from({length:6}, (_, index) => ({
+      id:`layout-template-${index}`, name:index ? `模板 ${index + 1}` : "长模板名".repeat(28),
+      engine:"mihomo", content:configDefaults.mihomo, updated_at:new Date().toISOString(),
+    }));
+    Object.assign(agents[0], {status:"online",capabilities:["mihomo"],runtime:{mihomo:{installed:true}}});
+    for (const count of [1,4,6]) {
+      templates.splice(0, templates.length, ...sampleTemplates.slice(0,count));
+      await mount();
+      await waitFor(() => templateTable()?.tBodies[0].rows.length === count, "template rows did not load");
+      await document.fonts.ready;
+      checkTemplateLayout(count);
+    }
+    const templateRow = templateTable().tBodies[0].rows[0];
+    button("预览",templateRow).click();
+    const preview = openDialog(sampleTemplates[0].name);
+    assert.equal(preview.querySelector("pre").textContent, configDefaults.mihomo);
+    preview.close();
+    button("应用到节点",templateRow).click();
+    const apply = openDialog("应用模板");
+    const applyForm = formOf(apply), target = applyForm.elements.agent_id;
+    assert.equal([...target.options].map(option => option.value).join(), ",archive-hk");
+    change(target,"archive-hk");
+    applyForm.requestSubmit();
+    await waitFor(() => !apply.open, "template apply dialog did not close");
+    assert.equal(records.applies.at(-1).id, sampleTemplates[0].id);
+    assert.equal(records.applies.at(-1).agent, "archive-hk");
+    templates.length = 0;
+    configs.splice(0, locatedConfigs.length);
+    agents = [];
+    await mount();
+
     let box = create(), form = formOf(box);
     fill(form, "name", "My archive"); fill(form, "description", "Keep these notes");
     for (const engine of [...engines, ...engines.toReversed(), "xray", "ss-rust", "sing-box", "xray"]) {
@@ -137,7 +242,12 @@ export async function testArchiveEnginesRuntime(preview = false) {
     change(form.elements.engine, "ss-rust"); const archiveDraft = configDefaults["ss-rust"] + "\n"; fill(form, "content", archiveDraft);
     button("新建模板").click(); const templateBox = openDialog("新建模板"), templateForm = formOf(templateBox); fill(templateForm, "name", "My template");
     for (const engine of [...engines, "xray", "sing-box", "ss-rust"]) {
-      change(templateForm.elements.engine, engine); check(templateForm, engine); check(form, "ss-rust", archiveDraft, true);
+      const choice = templateForm.querySelector(`[aria-label="模板内核"] [data-choice="${engine}"]`);
+      choice.click();
+      assert.equal(choice.getAttribute("aria-pressed"), "true", "template engine choice did not activate");
+      assert.equal(templateForm.querySelector(".a-source-toolbar .a-badge").textContent, engine === "mihomo" ? "YAML" : "JSON");
+      assert.equal(button("格式化源码", templateForm).hidden, engine === "mihomo", "unsupported formatting action visible");
+      check(templateForm, engine); check(form, "ss-rust", archiveDraft, true);
       fill(templateForm, "content", configDefaults[engine] + "\n"); change(templateForm.elements.engine, engine === "mihomo" ? "xray" : "mihomo"); change(templateForm.elements.engine, engine);
       check(templateForm, engine, configDefaults[engine] + "\n", true); fill(templateForm, "content", configDefaults[engine]);
     }
@@ -146,7 +256,7 @@ export async function testArchiveEnginesRuntime(preview = false) {
     button("新建模板").click(); let pendingTemplate = openDialog("新建模板"), pendingForm = formOf(pendingTemplate);
     fill(pendingForm, "name", "Keep template draft"); change(pendingForm.elements.engine, "xray"); fill(pendingForm, "content", '{"template":"unsaved"}'); retainedClose(pendingTemplate);
     retainedClose(box);
-    const templateRow = document.querySelector('[aria-label="配置模板"] tbody tr'); button("删除", templateRow).click();
+    const createdTemplateRow = templateTable().tBodies[0].rows[0]; button("删除", createdTemplateRow).click();
     const confirmDelete = await waitFor(() => openDialog("删除模板"), "template delete confirmation missing"); button("删除模板", confirmDelete).click(); await waitFor(() => !templates.length, "template delete not applied"); await settled();
     box = create(); form = formOf(box); check(form, "ss-rust", archiveDraft, true); button("新建模板").click(); pendingTemplate = openDialog("新建模板"); pendingForm = formOf(pendingTemplate);
     assert.equal(pendingForm.elements.name.value, "Keep template draft"); check(pendingForm, "xray", '{"template":"unsaved"}', true); retainedClose(pendingTemplate);

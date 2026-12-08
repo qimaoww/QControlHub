@@ -1,12 +1,13 @@
 import { assert, waitFor, delay } from './assertions.mjs';
-import { startNativeNodes } from './agent-detail-actions.mjs';
+import { openNodeSettings, startNativeNodes } from './agent-detail-actions.mjs';
 
 export async function testAgentRenameActions({ testAPI, onlineAgent, populatedAgents }) {
   testAPI.agents = [onlineAgent('alpha'), onlineAgent('bravo')];
   await startNativeNodes();
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
-  button('查看设置', document.querySelector('[data-agent-id=alpha]')).click();
+  openNodeSettings('alpha');
   const box = await waitFor(() => document.querySelector('dialog[open] input[name=name]')?.closest('dialog'), '改名设置未打开');
+  box.querySelector('[data-ns-tab=node]').click();
   const form = box.querySelector('input[name=name]').form, input = form.elements.name;
   const submit = form.querySelector('[type=submit]');
   const writes = () => testAPI.calls.filter(call => call.method === 'PUT' && call.path === '/agents/alpha/name').length;
@@ -17,18 +18,18 @@ export async function testAgentRenameActions({ testAPI, onlineAgent, populatedAg
   await waitFor(() => form.textContent.includes('服务暂不可用') && !submit.disabled, '改名失败未反馈或解锁');
   assert.equal(input.value, '香港 & Tokyo <edge>', '改名失败丢失输入');
   testAPI.renameFailure = false; form.requestSubmit();
-  await waitFor(() => box.querySelector('h2').textContent.includes('香港 & Tokyo <edge>'), '改名后标题未更新');
-  await idle(); assert.equal(box.querySelector('h2 edge'), null, '节点名称未转义');
+  await waitFor(() => box.querySelector('.a-dialog-head .a-probe-name').textContent.includes('香港 & Tokyo <edge>'), '改名后标题未更新');
+  await idle(); assert.equal(box.querySelector('.a-dialog-head edge'), null, '节点名称未转义');
   assert.equal(input.value, '香港 & Tokyo <edge>', '改名后输入错误');
   button('刷新', document.querySelector('.a-top')).click(); await delay(30);
-  assert.ok(box.querySelector('h2').textContent.includes('香港 & Tokyo <edge>'), '刷新覆盖自定义名称');
+  assert.ok(box.querySelector('.a-dialog-head .a-probe-name').textContent.includes('香港 & Tokyo <edge>'), '刷新覆盖自定义名称');
   let release; testAPI.renameGate = new Promise(resolve => { release = resolve; });
   input.value = '正在保存的名称'; const pending = writes(); form.requestSubmit();
   await waitFor(() => writes() === pending + 1, '改名请求未发出');
   input.value = '保存期间继续编辑的名称'; form.requestSubmit();
   assert.equal(writes(), pending + 1, '改名重复提交');
   release(); testAPI.renameGate = null;
-  await waitFor(() => box.querySelector('h2').textContent.includes('正在保存的名称'), '延迟改名未完成'); await idle();
+  await waitFor(() => box.querySelector('.a-dialog-head .a-probe-name').textContent.includes('正在保存的名称'), '延迟改名未完成'); await idle();
   assert.equal(input.value, '保存期间继续编辑的名称', '迟到保存覆盖新输入');
   testAPI.agents = testAPI.agents.filter(agent => agent.id !== 'alpha');
   button('刷新', document.querySelector('.a-top')).click();

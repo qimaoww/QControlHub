@@ -38,7 +38,13 @@ export function clientAccessExport(item, format) {
       return null;
     };
     if (!item.error) {
-      if (format === "mihomo" && yaml) output = { value: yaml, format: "Mihomo YAML", extension: "yaml", mime: "application/yaml" };
+      if (format === "xray" || format === "sing-box") {
+        const type = format === "xray" ? "Xray JSON" : "sing-box JSON";
+        const candidate = native();
+        if (format === "xray" && profile.xray_json) output = { value: profile.xray_json, format: type, extension: "json", mime: "application/json" };
+        else if (candidate?.format === type) output = candidate;
+        else { errors.push([scheme.name, format === "sing-box" && profile.sing_box_error || `此预设未提供 ${type}`].filter(Boolean).join(" · ")); continue; }
+      } else if (format === "mihomo" && yaml) output = { value: yaml, format: "Mihomo YAML", extension: "yaml", mime: "application/yaml" };
       else if (isURL && !profile.uri_error) output = { value: uri, format: "URL", extension: "txt", mime: "text/plain", isURL: true };
       else output = native();
     }
@@ -98,6 +104,12 @@ export function normalizeClientAccessFilters(entries, agents, filters = {}) {
     engine,
     query: String(filters.query || "").trim(),
   };
+}
+
+export function sharedClientAccessEntries(entries, target) {
+  return entries.filter(entry => entry.agent_id === target.agent && entry.instance_id === target.instance && entry.engine === target.engine)
+    .map(entry => ({...entry, profiles:(entry.profiles || []).filter(item => item.tag === target.inbound && String(item.port) === target.port)}))
+    .filter(entry => entry.profiles.length);
 }
 
 export function filterClientAccessEntries(entries, filters = {}) {

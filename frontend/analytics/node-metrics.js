@@ -1,65 +1,85 @@
-import { loadingTable, readRegion, dialogContext } from "./loading.js";
-import { node, button, actions, stack, table, muted, list, pathID } from './ui.js';
-import { bytes, date } from './operations.js';
+import {dialogContext} from './loading.js';
+import {node,button,actions,stack,table,muted,notice,list,pathID} from './ui.js';
+import {date} from './operations.js';
+import {historyPoint,plot,percent,rate} from './node-telemetry.js';
 
-function metricChart(samples, width, name) {
-  const chart=document.createElementNS('http://www.w3.org/2000/svg','svg');
-  const right=width-20;
-  chart.setAttribute('viewBox',`0 0 ${width} 240`);
-  chart.setAttribute('role','img');chart.setAttribute('class','a-chart');
-  chart.setAttribute('aria-label',`${name} 最近 24 小时网络速率`);
-  const add=(tag,attrs,text)=>{
-    const part=document.createElementNS(chart.namespaceURI,tag);
-    for(const [key,value]of Object.entries(attrs))part.setAttribute(key,String(value));
-    if(text)part.textContent=text;chart.append(part);
-  };
-  const start=Date.parse(samples[0].sampled_at),end=Date.parse(samples.at(-1).sampled_at);
-  const max=Math.max(1,...samples.map(sample=>Math.max(sample.rx_rate_bps,sample.tx_rate_bps)));
-  for(let i=0;i<4;i++){
-    const y=16+i*64;
-    add('path',{d:`M76 ${y}H${right}`,stroke:'#e4e4e7','stroke-dasharray':'3 4'});
-    add('text',{x:68,y:y+4,'text-anchor':'end'},`${bytes(max*(1-i/3))}/s`);
+// Keep narrow spikes visible when several samples occupy one screen pixel.
+function displayPoints(points) {
+  if(points.length<=360)return points;
+  const result=[];
+  for(let start=0;start<points.length;start+=Math.ceil(points.length/60)){
+    const bin=points.slice(start,start+Math.ceil(points.length/60));
+    const extrema=new Set([bin[0],bin.at(-1)]);
+    for(const key of ['cpu','mem','rx','tx']) extrema.add(bin.reduce((a,b)=>a[key]>b[key]?a:b));
+    result.push(...[...extrema].sort((a,b)=>a.time-b.time));
   }
-  for(const [key,color,dash]of [['rx_rate_bps','#27272a',''],['tx_rate_bps','#71717a','5 4']]){
-    const d=samples.map((sample,index)=>`${index?'L':'M'}${76+(Date.parse(sample.sampled_at)-start)/Math.max(1,end-start)*(right-76)} ${208-Number(sample[key])/max*192}`).join(' ');
-    add('path',{d,stroke:color,'stroke-width':2,'stroke-dasharray':dash,fill:'none'});
-  }
-  const time=value=>new Date(value).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'});
-  add('text',{x:76,y:234},time(samples[0].sampled_at));
-  add('text',{x:right,y:234,'text-anchor':'end'},time(samples.at(-1).sampled_at));
-  return chart;
+  return result;
 }
-
-export function nodeMetrics(ctx, agent) {
-  const content=node('div',{className:'a-stack'},muted('最近 24 小时 · 接收与发送速率'),loadingTable(['采样时间','CPU','内存','接收速率','发送速率'],'节点历史指标'));
-  let box, sequence=0, observer;
-  const stop=()=>observer?.disconnect();
-  ctx.signal.addEventListener('abort',stop,{once:true});
-  async function read() {
-    const request=++sequence;
-    const samples=list(await local.api(`/metrics/${pathID(agent.id)}`));
-    if(!ctx.current()||request!==sequence||!box.open)return;
-    stop();
-    const summary=muted('最近 24 小时 · 接收与发送速率');
-    if(!samples.length){content.replaceChildren(summary,muted('暂无指标记录'));return;}
-    const graph=node('div',{className:'a-chart-container'});
-    const draw=width=>graph.replaceChildren(metricChart(samples,Math.max(320,width),agent.name));
-    content.replaceChildren(summary,graph,muted('实线：接收 · 虚线：发送'),table(['采样时间','CPU','内存','接收速率','发送速率'],[...samples].reverse().map(sample=>[date(sample.sampled_at),`${sample.cpu_percent.toFixed(1)}%`,`${sample.memory_percent.toFixed(1)}%`,`${bytes(sample.rx_rate_bps)}/s`,`${bytes(sample.tx_rate_bps)}/s`]),{label:'节点历史指标',paginate:24}));
-    draw(graph.getBoundingClientRect().width);
-    observer=new ResizeObserver(entries=>{if(ctx.current()&&box.open)draw(entries[0].contentRect.width);});
-    observer.observe(graph);
-  }
-  box=ctx.dialog(`${agent.name} · 指标历史`,stack(content),{wide:true});
-  box.addEventListener('close',stop,{once:true});
-  const local = dialogContext(ctx, box);
-  const region = readRegion(local, '历史指标', read, () => {});
-  content.before(region.element);
-  const refresh = button('刷新指标', () => void load());
-  async function load() {
-    refresh.disabled = true;
-    try { await region.load(); }
-    finally { if (local.current()) refresh.disabled = false; }
-  }
+export function nodeMetrics(ctx,agent) {
+  const ranges=[[1,'1 小时'],[6,'6 小时'],[24,'24 小时'],[168,'7 天']];
+  const tabs=node('div',{className:'nm-tabs','aria-label':'历史时间范围'});
+  const content=node('div',{className:'nm-history'});
+  const progress=muted('正在读取指标…');
+  progress.setAttribute('role','status');
+  const error=notice('');
+  const box=ctx.dialog(agent.name+' · 指标历史',stack(tabs,progress,error,content),{surface:'a-node-sheet a-history-sheet',glyph:'cpu'});
+  const local=dialogContext(ctx,box);
+  let hours=24,loadedHours,controller;
+  const refresh=button('刷新指标',()=>void read());
   box.querySelector('.a-dialog-body').append(actions(refresh));
-  void load();
+  box.addEventListener('close',()=>controller?.abort(),{once:true});
+  for(const [n,label] of ranges)tabs.append(button(label,()=>{hours=n;void read();},{'data-hours':n}));
+  async function read(){
+    controller?.abort();controller=new AbortController();
+    const signal=AbortSignal.any([ctx.signal,controller.signal]);
+    for(const tab of tabs.children)tab.setAttribute('aria-pressed',String(+tab.dataset.hours===hours));
+    if(loadedHours!==hours)content.replaceChildren();
+    progress.hidden=false;
+    error.textContent='';
+    refresh.disabled=true;
+    try {
+      const end=Date.now(),points=[];
+      let since=end-hours*3600000;
+      while(since<=end){
+        const batch=list(await local.api('/metrics/'+pathID(agent.id)+'?since='+encodeURIComponent(new Date(since).toISOString())+'&limit=5000',{signal}));
+        if(signal.aborted || !local.current())return;
+        points.push(...batch.map(historyPoint).filter(p=>p.time<=end));
+        if(batch.length<5000)break;
+        const next=Date.parse(batch.at(-1).sampled_at)+1;
+        if(!(next>since))break;
+        since=next;
+      }
+      loadedHours=hours;
+      if(!points.length){content.replaceChildren(muted('该时段暂无指标记录'));return;}
+      const graphPoints=displayPoints(points);
+      const graphs=[];
+      const panels=[['load','CPU 与内存',[['cpu','CPU'],['mem','内存']]],['net','网络收发',[['rx','接收'],['tx','发送']]]].map(([mode,title,channels])=>{
+        const graph=plot(agent.id,mode,'history');graphs.push([graph,mode]);
+        const summary=channels.map(([key,label])=>{
+          const values=points.map(p=>p[key]).filter(Number.isFinite);
+          const format=mode==='load'?percent:v=>rate(v)+' MiB/s';
+          return muted(label+' · 均值 '+format(values.reduce((a,b)=>a+b,0)/values.length)+' / 峰值 '+format(values.reduce((a,b)=>Math.max(a,b),0)));
+        });
+        return node('section',{className:'nm-history-panel'},node('h3',{},title),node('div',{className:'nm-history-summary'},summary),graph);
+      });
+      const records=node('details',{className:'a-node-fold'},node('summary',{},'采样明细 · '+points.length+' 条'));
+      records.addEventListener('toggle',()=>{
+        if(!records.open || records.children.length>1)return;
+        records.append(table(['采样时间','CPU','内存','接收 MiB/s','发送 MiB/s'],[...points].reverse().map(p=>()=>[date(new Date(p.time).toISOString()),percent(p.cpu),percent(p.mem),rate(p.rx),rate(p.tx)]),{label:'节点历史指标',paginate:24}));
+      });
+      content.replaceChildren(...panels,records);
+      for(const [el,mode] of graphs)el.configure({points:graphPoints,mode});
+    } catch(e){
+      if(!signal.aborted && local.current()){
+        if([401,403,404].includes(e.status)){content.replaceChildren();loadedHours=undefined;}
+        error.textContent=e.message;
+      }
+    } finally{
+      if(!signal.aborted && local.current()){
+        progress.hidden=true;
+        refresh.disabled=false;
+      }
+    }
+  }
+  void read();
 }

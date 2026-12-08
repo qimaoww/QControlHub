@@ -19,6 +19,7 @@ import { testCardCoordinateRuntime } from "./browser/card-coordinates.mjs";
 import { testCardMoveRuntime } from "./browser/card-movement.mjs";
 import { testMotionRuntime } from "./browser/motion.mjs";
 import { testPopupRuntime } from "./browser/popups.mjs";
+import { assert, waitFor } from "./browser/assertions.mjs";
 import { testAgentTimeZoneLayout } from "./browser/agent-time-zone-layout.mjs";
 
 const mode = new URLSearchParams(location.search).get("mode") || "admin";
@@ -28,6 +29,9 @@ try {
   if (mode.startsWith('session-errors')) {
     const { testSessionErrors } = await import('./browser/session-errors.mjs');
     await testSessionErrors(new URLSearchParams(location.search).get('preview') || '');
+  } else if (mode.startsWith('node-list-layout')) {
+    const { testNodeListLayout } = await import('./browser/node-list-layout.mjs');
+    await testNodeListLayout(scenario);
   } else if (mode.startsWith('node-address')) {
     const { testNodeAddressRuntime } = await import('./browser/node-address.mjs');
     await testNodeAddressRuntime(scenario);
@@ -68,6 +72,9 @@ try {
   } else if (mode.startsWith("dashboard")) {
     const { testDashboardRuntime } = await import("./dashboard_browser_runtime.mjs");
     await testDashboardRuntime(mode, new URLSearchParams(location.search).has("preview"));
+  } else if (mode.startsWith("api-layout")) {
+    const { testSettingsAPIKeysRuntime } = await import("./browser/settings-api-keys.mjs");
+    await testSettingsAPIKeysRuntime({ preview:new URLSearchParams(location.search).has("preview"), dense:true });
   } else if (mode === "sharing" || mode === "sharing-mobile") {
     const { testAgentSharingRuntime } = await import("./sharing_browser_runtime.mjs");
     await testAgentSharingRuntime();
@@ -141,11 +148,23 @@ try {
     await testPopupRuntime(scenario, new URLSearchParams(location.search).has('preview'));
   } else if (mode.startsWith('motion')) {
     await testMotionRuntime(scenario, new URLSearchParams(location.search).has('preview'));
-  } else if (mode === 'navigation-preview') {
+  } else if (mode === 'navigation-preview' || mode === 'navigation-preview-user') {
     const session = await (await fetch('/api/v1/auth/session')).json();
     const { startAnalytics } = await import('./analytics/app.js');
     startAnalytics({ app: document.querySelector('#app'), session });
-    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (!new URLSearchParams(location.search).has("preview")) {
+      const routes = [...document.querySelectorAll('.a-layout > .a-rail a.a-nav-link[href^="#"]')].map(link => link.hash);
+      assert.equal(routes.length, 21, "admin navigation must cover all console pages");
+      const header = document.querySelector(".a-top");
+      for (const route of routes) {
+        location.hash = route;
+        await waitFor(() => document.body.dataset.page === route.slice(1) &&
+          document.querySelector(".a-main > .a-stack:not([aria-busy=true]) > *"), `workspace did not mount for ${route}`);
+        assert.equal(document.querySelector(".a-top"), header, "route replaced the shared header");
+        assert.ok(header.querySelector("h1").textContent.trim(), `missing page title for ${route}`);
+        assert.equal(header.querySelectorAll(".a-page-refresh").length, 1, `missing shared refresh for ${route}`);
+      }
+    }
   } else if (mode === 'tasks-preview') {
     const { testEditedRetryDialog } = await import('./browser/task-retry.mjs');
     await testEditedRetryDialog(true);

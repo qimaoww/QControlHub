@@ -29,8 +29,8 @@ func TestMultiUserBrowserSessions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			// This complete browser journey includes animation and screenshot
 			// checks; the API-only fixture's 45s budget can expire at its final
-			// isolation assertions. Include held-read checks within the browser's bounded 120s limit.
-			db, ctx, admin, alice, bob := newConfigScopeAPIFixtureWithin(t, 150*time.Second)
+			// isolation assertions. Allow the browser's three-minute journey and fixture cleanup.
+			db, ctx, admin, alice, bob := newConfigScopeAPIFixtureWithin(t, 195*time.Second)
 			var analyticsUser core.User
 			admin.call("POST", "/users", core.UserRequest{Username: "analytics-admin", Role: core.RoleAdmin, Password: "config scope password fixture"}, http.StatusCreated, &analyticsUser)
 			analyticsAgent := enrollConfigScopeAPIAgent(t, store.WithConfigScope(ctx, analyticsUser.ID, false), db)
@@ -65,6 +65,24 @@ func TestMultiUserBrowserSessions(t *testing.T) {
 				t.Fatal(err)
 			}
 			completeConfigScopeAPITask(t, analyticsScope, db, analyticsDeploy)
+			// Give the dashboard genuine daily usage from the deployed listener.
+			policies, err := db.AgentPortTrafficPolicies(analyticsScope, analyticsAgent.ID)
+			if err != nil || len(policies) != 1 {
+				t.Fatalf("analytics traffic policy: %d policies, %v", len(policies), err)
+			}
+			policy := policies[0]
+			sampledAt := time.Now().UTC()
+			start, end, err := core.TrafficPeriodAt(policy.CycleAnchor, policy.Cycle, sampledAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.UpdatePortTrafficUsage(analyticsScope, analyticsAgent.ID, []core.PortTrafficUsage{{
+				PolicyID: policy.ID, ResetGeneration: policy.ResetGeneration,
+				ReceivedBytes: 3 << 20, SentBytes: 1 << 20, UsedBytes: 4 << 20,
+				PeriodStart: start, PeriodEnd: end, EnforcementAvailable: true,
+			}}, sampledAt); err != nil {
+				t.Fatal(err)
+			}
 			analyticsXray := enrollAnalyticsXray(t, analyticsScope, db)
 			// These two simulated Agents stay online during the complete browser
 			// journey, including the real 10s notification recovery interval.

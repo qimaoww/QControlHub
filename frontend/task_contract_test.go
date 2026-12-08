@@ -12,10 +12,12 @@ func TestTaskPollingKeepsTheScrollContainerStable(t *testing.T) {
 		`taskTable.updateRows`,
 		`syncAgents()`,
 		`taskTiming(task)`,
-		`patch(context, taskContext(ctx, task, targetAgent))`,
+		`patch(context, taskContext(ctx, task, targetAgent, date(task.created_at, {now:observedAt})))`,
 		`selection.setBaseAndExtent`,
 		`if(follow)output.scrollTop=output.scrollHeight`,
-		`poll(ctx, refresh, pollDelay)`,
+		`poll(ctx, initialRead.load, pollDelay)`,
+		`initialRead.element.classList.add('a-refresh-feedback')`,
+		`node('time', {className:'a-task-time a-record-line'`,
 		`if (Date.now() - agentsLoadedAt < 30000) return;`,
 	} {
 		if !strings.Contains(content, required) {
@@ -24,6 +26,9 @@ func TestTaskPollingKeepsTheScrollContainerStable(t *testing.T) {
 	}
 	if strings.Contains(content, `setTimeout(() => tasks(),`) {
 		t.Error("task polling must not rebuild the complete application shell")
+	}
+	if strings.Contains(content, "正在实时更新") || strings.Contains(content, "实时更新中") {
+		t.Error("task polling must not render a routine refresh message")
 	}
 	// Actual list/detail focus, selection, scrolling, pagination, single-timer,
 	// cache, permission and stale-read behavior runs in both native task modes.

@@ -15,11 +15,22 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   };
   const route = async (page, hash, selector) => {
     await evaluate(page, `location.hash=${JSON.stringify('#'+hash)}`);
-    const titles = { traffic:'流量', tasks:'任务', 'core-logs':'日志', 'client-connections':'客户端连接', 'live-config':'实时配置', api:'API', 'node-settings':'节点', dashboard:'仪表盘', users:'用户管理', certificates:'证书', notifications:'通知', 'client-access':'客户端接入', 'substore-sync':'订阅同步', 'ip-quality':'IP 质量', 'system-bbr':'TCP 调优' };
+    const titles = { 'archive-config':'配置档案', 'network-tools':'工具', traffic:'流量', tasks:'任务', 'core-logs':'日志', 'client-connections':'客户端连接', 'live-config':'实时配置', api:'API', 'node-settings':'节点', dashboard:'仪表盘', users:'用户管理', certificates:'证书', notifications:'通知', 'client-access':'客户端接入', 'substore-sync':'订阅同步', 'ip-quality':'IP 质量', 'system-bbr':'TCP 调优' };
     const title = hash.startsWith('system-bbr-agent-') ? 'TCP 调优' : titles[hash.split('?')[0]];
     await wait(page, `document.title.startsWith(${JSON.stringify(title)}+' ·') && !!document.querySelector(${JSON.stringify(selector)}) && !!document.querySelector('.a-main > .a-stack:not([aria-busy])') && !document.querySelector('#app[aria-busy]')`);
   };
   const choose = (page, selector, value) => evaluate(page, `(() => {const input=document.querySelector(${JSON.stringify(selector)});input.type==='checkbox'?input.checked=${JSON.stringify(value)}:input.value=${JSON.stringify(value)};input.dispatchEvent(new Event(input.tagName==='SELECT'||input.type==='checkbox'?'change':'input',{bubbles:true}));})()`);
+  await route(a, 'archive-config', '.a-panel-stats');
+  await choose(a, '.a-filterbar [name=search]', 'account archive');
+  await evaluate(a, "[...document.querySelectorAll('.a-panel-stats button')].find(el=>el.textContent.includes('xray')).click()");
+  await saved(a,alice,'archive-config',{search:'account archive',engine:'xray'});
+  await route(device,'archive-config','.a-panel-stats');
+  await wait(device,"document.querySelector('[name=search]').value==='account archive' && document.querySelector('.a-panel-stats [aria-pressed=true]')?.textContent.includes('xray')");
+  await route(a,'network-tools','.a-tools-toolbar');
+  await evaluate(a,"document.querySelector('[data-choice=mtr]').click();document.querySelector('[aria-controls=diagnostic-extra]').click()");
+  await saved(a,alice,'network-tools',{tool:'mtr',advanced:true});
+  await route(device,'network-tools','.a-tools-toolbar');
+  await wait(device,"document.querySelector('[data-choice=mtr]').getAttribute('aria-pressed')==='true' && !document.querySelector('#diagnostic-extra').hidden");
   await route(a, 'traffic', '[name=search]');
   await choose(a, '[name=search]', 'independent account');
   await choose(a, '[name=scope]', 'all');
@@ -42,16 +53,17 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await wait(a, "document.querySelector('[name=status]')?.value==='failed' && document.querySelector('[name=action]')?.value==='deploy' && document.querySelector('[name=limit]')?.value==='50'");
   await route(a, 'core-logs', '[data-log-filters]');
   await choose(a, '[name=q]', 'account log filter'); await choose(a, '[name=level]', 'error');
-  await evaluate(a, "[...document.querySelectorAll('.a-main button')].find(x=>x.textContent==='暂停更新').click()");
+  await wait(a, "!!document.querySelector('.a-log-live[role=switch][aria-checked=true]')");
+  await evaluate(a, "document.querySelector('.a-log-live[role=switch][aria-checked=true]').click()");
   await saved(a, alice, 'logs', {q:'account log filter',level:'error',automatic:false});
   await route(device, 'core-logs', '[data-log-filters]');
-  await wait(device, "document.querySelector('[name=q]').value==='account log filter' && document.querySelector('[name=level]').value==='error' && document.querySelector('[data-log-refresh-label]').textContent.includes('暂停')");
+  await wait(device, "document.querySelector('[name=q]').value==='account log filter' && document.querySelector('[name=level]').value==='error' && !!document.querySelector('.a-log-live[role=switch][aria-checked=false]')");
   await route(a, 'client-connections', '[name=client_ip]');
   await choose(a, '[name=client_ip]', '8.8.8.8'); await choose(a, '[name=include_non_public]', true);
   await saved(a, alice, 'connections', {client_ip:'8.8.8.8',include_non_public:true});
   await reload(a);
   await wait(a, "document.querySelector('[name=client_ip]')?.value==='8.8.8.8' && document.querySelector('[name=include_non_public]')?.checked");
-  await evaluate(a, "[...document.querySelectorAll('.a-main button')].find(x=>x.textContent==='清除筛选').click()");
+  await evaluate(a, "[...document.querySelectorAll('.a-main button')].find(x=>x.textContent==='重置').click()");
   await saved(a, alice, 'connections', {client_ip:'',include_non_public:false});
   record(`${mode}: task and log combinations, automatic=false, connection IP and cleared switches restore through real APIs`);
 
@@ -77,24 +89,28 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await saved(a, alice, 'live-config', {agent:fixture.shared});
   await route(device, 'live-config', 'textarea[name=content]');
   await wait(device, `document.querySelector('.a-target-form [name=agent]').value===${JSON.stringify(fixture.shared)}`);
-  assert.deepEqual(Object.keys((await read(a, alice)).values['live-config']), ['agent']);
+  assert.deepEqual((await read(a, alice)).values['live-config'], {agent:fixture.shared,engine:'mihomo'});
+  await evaluate(a, "document.querySelector('[aria-label=配置视图] button:last-child').click()");
+  await saved(a, alice, 'live-config', {view:'source'});
+  await reload(device);
+  await wait(device, "document.querySelector('[aria-label=配置视图] button:last-child')?.getAttribute('aria-pressed')==='true'");
   await choose(a, 'textarea[name=content]', 'unsaved preference regression draft');
   await choose(a, '.a-target-form [name=agent]', fixture.owned);
   await wait(a, "!!document.querySelector('dialog[open]')");
-  await evaluate(a, "[...document.querySelectorAll('dialog[open] button')].find(x=>x.textContent==='取消').click()");
+  await evaluate(a, "[...document.querySelectorAll('dialog[open] button')].find(x=>x.textContent==='继续编辑').click()");
   await wait(a, `!document.querySelector('dialog[open]') && new URLSearchParams(location.hash.split('?')[1]).get('agent')===${JSON.stringify(fixture.shared)}`);
   assert.equal((await read(a, alice)).values['live-config'].agent, fixture.shared);
   assert.equal(await evaluate(a, "document.querySelector('textarea[name=content]').value"), 'unsaved preference regression draft');
   await choose(a, '.a-target-form [name=agent]', fixture.owned);
   await wait(a, "!!document.querySelector('dialog[open]')");
-  await evaluate(a, "[...document.querySelectorAll('dialog[open] button')].find(x=>x.textContent==='离开页面').click()");
+  await evaluate(a, "[...document.querySelectorAll('dialog[open] button')].find(x=>x.textContent==='放弃并离开').click()");
   await saved(a, alice, 'live-config', {agent:fixture.owned});
   await route(a, `live-config?agent=${fixture.shared}&engine=mihomo`, 'textarea[name=content]');
   await wait(a, `document.querySelector('.a-target-form [name=agent]').value===${JSON.stringify(fixture.shared)}`);
   await route(b, `live-config?agent=${fixture.shared}&engine=mihomo`, 'textarea[name=content]');
   assert.notEqual(await evaluate(a, "document.querySelector('textarea[name=content]').value"), await evaluate(b, "document.querySelector('textarea[name=content]').value"));
   assert.equal((await read(b, bob)).values.logs, undefined);
-  record(`${mode}: node-only restoration, explicit links, canceled dirty navigation and different users on one shared node preserve real config ownership`);
+  record(`${mode}: node and engine restoration, explicit links, canceled dirty navigation and different users on one shared node preserve real config ownership`);
 
   const readerPage = await createPage();
   const reader = await login(readerPage, 'workspace-reader');
@@ -105,6 +121,20 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await route(readerPage, 'live-config', 'textarea[name=content]');
   await wait(readerPage, `document.querySelector('.a-target-form [name=agent]').value===${JSON.stringify(fixture.shared)}`);
   record(`${mode}: a workspace-only shared user restores a node while agents.read remains forbidden`);
+  await route(readerPage, 'api', '.a-main');
+  await evaluate(readerPage, `(() => {
+    const fetch = window.fetch.bind(window);
+    window.deniedWorkspaceReads = 0;
+    window.fetch = (url, options) => {
+      if (!String(url).endsWith('/workspace')) return fetch(url, options);
+      window.deniedWorkspaceReads++;
+      return Promise.resolve(new Response(JSON.stringify({error:'workspace denied'}), {status:403,headers:{'Content-Type':'application/json'}}));
+    };
+  })()`);
+  await route(readerPage, 'live-config', '.a-main [role=alert]');
+  assert.equal(await evaluate(readerPage, 'window.deniedWorkspaceReads'), 1);
+  assert.equal((await read(readerPage, reader)).values['live-config'].agent, fixture.shared);
+
 
   for (const item of [
     {route:'dashboard',scope:'dashboard',fields:{traffic_month:'2026-01'}},
@@ -136,10 +166,10 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await saved(a, alice, 'traffic', {search:'recovered'});
   record(`${mode}: failed persistence reports truthfully, retains the current control and recovers on the next operation`);
   if (!mode.endsWith('mobile')) {
-    await evaluate(a, "document.querySelector('[aria-label=切换导航]').click()");
+    await evaluate(a, "document.querySelector('.a-nav-toggle').click()");
     await saved(a, alice, 'shell', {collapsed:true});
     await reload(a); await wait(a, "!!document.querySelector('.a-layout.a-collapsed')");
-    await evaluate(a, "document.querySelector('[aria-label=切换导航]').click()");
+    await evaluate(a, "document.querySelector('.a-nav-toggle').click()");
     await saved(a, alice, 'shell', {collapsed:false});
   }
 
@@ -151,14 +181,9 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   assert.equal(await evaluate(a, "document.querySelector('[name=search]').value"), 'new input before restoration');
   await evaluate(a, 'window.fetch=window.__preferenceFetch');
   await choose(a, '[name=search]', '');
-  await wait(a, "!!document.querySelector('.a-region-trigger')");
-  await evaluate(a, "document.querySelector('.a-region-trigger').click()");
-  await wait(a, "!!document.querySelector('dialog[open] [name=region_search]')");
-  await choose(a, '[name=region_search]', 'United');
-  await saved(a, alice, 'node-region', {region_search:'United'});
-  await evaluate(a, "document.querySelector('dialog[open] [aria-label=关闭]').click();document.querySelector('.a-region-trigger').click()");
-  await wait(a, "document.querySelector('dialog[open] [name=region_search]')?.value==='United'");
-  await evaluate(a, "document.querySelector('dialog[open] [aria-label=关闭]').click()");
+  await saved(a, alice, 'nodes', {search:''});
+  await route(device, 'node-settings', '[name=search]');
+  await wait(device, "document.querySelector('[name=search]')?.value==='' && !!document.querySelector('[data-agent-id], .nm-list .nm-row')");
   await route(a, 'traffic', '[name=search]');
   const invalidPreference = await read(a, alice);
   await api(a, alice, 'PATCH', '/preferences/ui', {revision:invalidPreference.revision,values:{traffic:{agent:'agt_0000000000000000'}}});
@@ -175,7 +200,10 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await route(a, `system-bbr-agent-${fixture.owned}`, '[aria-label="TCP 调优"]');
   await saved(a, alice, 'tcp', {agent:fixture.owned});
   await route(a, 'system-bbr', '[aria-label="TCP 调优"]');
-  await wait(a, `document.querySelectorAll('[aria-label="TCP 调优"] tbody tr').length===1`);
+  await wait(a, `(() => {
+    const nodes = document.querySelectorAll('[aria-label="TCP 调优"] [data-tcp-expand]');
+    return nodes.length === 1 && nodes[0].dataset.tcpExpand === ${JSON.stringify(fixture.owned)};
+  })()`);
   await route(a, 'traffic', '[name=search]');
   const sharing = await api(manager, admin, 'GET', `/agents/${fixture.shared}/sharing`);
   await api(manager, admin, 'PUT', `/agents/${fixture.shared}/sharing`, {revision:sharing.revision,shares:sharing.shares.map(share=>({username:share.username,engines:share.engines,ports:share.ports,limit_bytes:share.limit_bytes,enabled:share.user_id!==alice.user_id}))});

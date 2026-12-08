@@ -1,8 +1,8 @@
 import { agentTimeZoneStatus, agentTimeZoneEffective, agentClockSyncPresentation } from '../modules/agent-time-zone-model.js';
-import { node, section, field, actions, muted, pathID } from './ui.js';
+import { node, section, field, actions, button, muted, pathID } from './ui.js';
 
 // Keep the draft's compare-and-swap revision separate from live acknowledgments.
-export function nodeTimeZone(ctx, agent, canManage, form) {
+export function nodeTimeZone(ctx, agent, canManage, form, canRetry = () => true) {
   let latest = { ...agent.time_zone }, baseline = { ...latest }, busy = false, failure = '', focus;
   const state = muted(''), effective = muted(''), clockStatus = muted(''), clockOffset = muted('');
   state.dataset.timezoneStatus = ''; effective.dataset.timezoneApplied = '';
@@ -10,12 +10,15 @@ export function nodeTimeZone(ctx, agent, canManage, form) {
   const current = () => ctx.current() && form.isConnected;
   const values = () => ({ mode: form.elements.mode.value, time_zone: form.elements.time_zone.value });
   const same = (a, b) => (a.mode || 'auto') === (b.mode || 'auto') && (a.time_zone || '') === (b.time_zone || '');
+  const retry = button('重新检测时区', () => {
+    if (canManage() && !busy && canRetry()) form.requestSubmit();
+  });
   const fields = [
     node('div', { className: 'a-grid' },
       field('模式', 'mode', latest.mode || 'auto', { options: [['auto', '自动检测'], ['custom', '手动设置']] }),
       field('IANA 时区', 'time_zone', latest.time_zone || '', { maxlength: 100, 'aria-label': 'IANA 时区',
         suggestions: ['UTC','Asia/Shanghai','Asia/Hong_Kong','Asia/Tokyo','Asia/Singapore','Europe/London','Europe/Berlin','America/New_York','America/Los_Angeles','Australia/Sydney'] })),
-    actions(state, effective),
+    actions(state, effective, retry),
     actions(muted('系统时钟同步'), clockStatus, clockOffset),
   ];
   async function save() {
@@ -57,6 +60,8 @@ export function nodeTimeZone(ctx, agent, canManage, form) {
     input.placeholder = mode.value === 'auto' ? '等待检测' : 'Asia/Shanghai';
     input.setCustomValidity(mode.value === 'custom' && !input.value.trim() ? '请输入 IANA 时区，例如 Asia/Shanghai' : '');
     submit.disabled = !allowed || pending;
+    retry.hidden = !allowed || mode.value !== 'auto';
+    retry.disabled = pending || !canRetry();
     mode.dataset.timezoneMode = ''; input.dataset.timezoneInput = '';
     form.dataset.timezoneRevision = String(baseline.revision || 0);
     state.textContent = busy ? mode.value === 'auto' ? '检测中' : '保存中' : failure || agentTimeZoneStatus({ ...agent, time_zone: latest });
@@ -85,5 +90,11 @@ export function nodeTimeZone(ctx, agent, canManage, form) {
     sync();
     if (focus?.isConnected && form.contains(focus) && document.activeElement === document.body) focus.focus({ preventScroll: true });
   });
-  return { view, update, save, dirty: () => !same(values(), baseline) || Boolean(failure) };
+  function reset() {
+    baseline = { ...latest }; failure = '';
+    form.elements.mode.value = latest.mode || 'auto';
+    form.elements.time_zone.value = latest.time_zone || '';
+    sync();
+  }
+  return { view, update, save, reset, dirty: () => !same(values(), baseline) || Boolean(failure) };
 }

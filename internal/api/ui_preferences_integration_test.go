@@ -38,7 +38,25 @@ func TestAccountUIPreferences(t *testing.T) {
 	if p := read(alice); p.Revision != 0 || len(p.Values) != 0 {
 		t.Fatalf("default: %+v", p)
 	}
-	p := patch(alice, map[string]any{"logs": map[string]any{"q": "search", "automatic": false}, "traffic": map[string]any{"scope": "all"}, "live-config": map[string]any{"agent": "agt_0123456789abcdef"}, "tasks": map[string]any{"action": "network-diagnostic"}}, 0, 200)
+	initial := map[string]map[string]any{
+		"logs":           {"q": "search", "automatic": false},
+		"tcp":            {"expanded": "agt_0123456789abcdef", "algorithm": "cubic", "status": "attention", "search": "node"},
+		"traffic":        {"scope": "all"},
+		"live-config":    {"agent": "agt_0123456789abcdef", "engine": "mihomo", "view": "source"},
+		"network-tools":  {"tool": "mtr", "protocol_mtr": "udp", "target_mode": "ip", "provider": "NextTrace-API", "node1": "agt_0123456789abcdef/", "node2": "agt_0123456789abcdef/shr_0123456789abcdef", "advanced": true, "mask_export": false, "record_ping": "ndg_0123456789abcdef", "reverse_traceroute": "ndg_1234567890abcdef"},
+		"archive-config": {"agent": "agt_0123456789abcdef", "engine": "xray", "search": "archive"},
+		"tasks":          {"action": "network-diagnostic"},
+		"ip-quality":     {"mask_ip": true, "family": "6"},
+		"access-control": {"agent": "agt_0123456789abcdef", "search": "node", "scope": "source"},
+		"notifications":  {"tab": "templates"},
+		"certificates":   {"tab": "orders"},
+		"api":            {"status": "revoked"},
+		"settings":       {"tab": "engines"},
+		"themes":         {"motion": false},
+		"users":          {"role": "admin"},
+		"client-access":  {"format": "sing-box"},
+	}
+	p := patch(alice, initial, 0, 200)
 	if p.Revision != 1 || string(p.Values["logs"]["automatic"]) != "false" || string(p.Values["tasks"]["action"]) != `"network-diagnostic"` {
 		t.Fatalf("save: %+v", p)
 	}
@@ -46,8 +64,17 @@ func TestAccountUIPreferences(t *testing.T) {
 		t.Fatal("cross-account leak")
 	}
 	device, _ := managementLogin(t, alice.handler, "alice", configScopeFixturePassword, 200)
-	if string(read(device).Values["logs"]["q"]) != `"search"` {
-		t.Fatal("another login did not restore")
+	restored := read(device)
+	for page, fields := range initial {
+		for field, expected := range fields {
+			want, err := json.Marshal(expected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(restored.Values[page][field]); got != string(want) {
+				t.Fatalf("second login restored %s.%s=%s, want %s", page, field, got, want)
+			}
+		}
 	}
 	patch(device, map[string]any{"logs": map[string]any{"level": "error"}}, 1, 200)
 	patch(alice, map[string]any{"logs": map[string]any{"q": ""}}, 1, 409)
@@ -58,8 +85,12 @@ func TestAccountUIPreferences(t *testing.T) {
 	// Preferences cannot grant authority to referenced nodes or other users' configs.
 	alice.call("GET", "/agents/agt_0123456789abcdef/configs/mihomo/workspace", nil, 404, nil)
 	for _, values := range []any{
-		map[string]any{"live-config": map[string]any{"engine": "mihomo"}},
+		map[string]any{"live-config": map[string]any{"engine": "unknown"}},
 		map[string]any{"live-config": map[string]any{"content": "secret"}},
+		map[string]any{"network-tools": map[string]any{"record_ping": "../other"}},
+		map[string]any{"network-tools": map[string]any{"node1": "../other"}},
+		map[string]any{"network-tools": map[string]any{"protocol_iperf3": "icmp"}},
+		map[string]any{"network-tools": map[string]any{"target_ip": "192.0.2.1"}},
 		map[string]any{"logs": map[string]any{"q": nil}},
 		map[string]any{"logs": map[string]any{"q": strings.Repeat("x", 121)}},
 		map[string]any{"logs": map[string]any{"automatic": "false"}},
@@ -69,6 +100,11 @@ func TestAccountUIPreferences(t *testing.T) {
 		map[string]any{"connections": map[string]any{"date": ""}},
 		map[string]any{"connections": map[string]any{"client_ip": "invalid"}},
 		map[string]any{"connections": map[string]any{"country_code": "ZZ"}},
+		map[string]any{"settings": map[string]any{"tab": "unknown"}},
+		map[string]any{"notifications": map[string]any{"tab": "unknown"}},
+		map[string]any{"certificates": map[string]any{"tab": "unknown"}},
+		map[string]any{"ip-quality": map[string]any{"family": "5"}},
+		map[string]any{"access-control": map[string]any{"scope": "unknown"}},
 		map[string]any{"unknown": map[string]any{"search": "test"}},
 		map[string]any{},
 	} {
@@ -115,6 +151,44 @@ func TestAccountUIPreferences(t *testing.T) {
 		if res.Code != http.StatusUnauthorized {
 			t.Fatalf("anonymous: %d", res.Code)
 		}
+	}
+	// Verify all dashboard and topology selectable options persist, isolate per account, restore across sessions, and reject invalid values.
+	dashPref := patch(alice, map[string]any{
+		"dashboard": map[string]any{"topo_group": "亚太核心", "topo_view_mode": "map", "topo_show_history": true, "topo_groups_collapsed": true, "topo_history_range": "24h"},
+		"topology":  map[string]any{"view_mode": "focus", "domain_group": "domain:apac", "selected_group": "核心互联", "focus_viz": "map", "status_filter": "abnormal", "sort_by": "latency_desc", "metric_dir": "forward", "history_range": "7d"},
+	}, 4, 200)
+	if gotDash := dashPref.Values["dashboard"]; string(gotDash["topo_group"]) != `"亚太核心"` || string(gotDash["topo_view_mode"]) != `"map"` || string(gotDash["topo_show_history"]) != "true" || string(gotDash["topo_groups_collapsed"]) != "true" || string(gotDash["topo_history_range"]) != `"24h"` {
+		t.Fatalf("dashboard topology selectable options did not save: %+v", dashPref)
+	}
+	if gotTopo := dashPref.Values["topology"]; string(gotTopo["view_mode"]) != `"focus"` || string(gotTopo["domain_group"]) != `"domain:apac"` || string(gotTopo["selected_group"]) != `"核心互联"` || string(gotTopo["focus_viz"]) != `"map"` || string(gotTopo["status_filter"]) != `"abnormal"` || string(gotTopo["sort_by"]) != `"latency_desc"` || string(gotTopo["metric_dir"]) != `"forward"` || string(gotTopo["history_range"]) != `"7d"` {
+		t.Fatalf("topology selectable options did not save: %+v", dashPref)
+	}
+	if len(read(bob).Values["dashboard"]) != 0 || len(read(bob).Values["topology"]) != 0 {
+		t.Fatal("dashboard/topology options leaked across accounts")
+	}
+	gotDevice := read(device)
+	if gotDash := gotDevice.Values["dashboard"]; string(gotDash["topo_group"]) != `"亚太核心"` || string(gotDash["topo_view_mode"]) != `"map"` || string(gotDash["topo_show_history"]) != "true" || string(gotDash["topo_groups_collapsed"]) != "true" || string(gotDash["topo_history_range"]) != `"24h"` {
+		t.Fatalf("dashboard selectable options did not restore across client session: %+v", gotDash)
+	}
+	if gotTopo := gotDevice.Values["topology"]; string(gotTopo["view_mode"]) != `"focus"` || string(gotTopo["domain_group"]) != `"domain:apac"` || string(gotTopo["selected_group"]) != `"核心互联"` || string(gotTopo["focus_viz"]) != `"map"` || string(gotTopo["status_filter"]) != `"abnormal"` || string(gotTopo["sort_by"]) != `"latency_desc"` || string(gotTopo["metric_dir"]) != `"forward"` || string(gotTopo["history_range"]) != `"7d"` {
+		t.Fatalf("topology selectable options did not restore across client session: %+v", gotTopo)
+	}
+	for _, validMode := range []string{"flow", "map", "overview"} {
+		dashPref = patch(alice, map[string]any{"topology": map[string]any{"view_mode": validMode}}, dashPref.Revision, 200)
+	}
+	for _, badDash := range []any{
+		map[string]any{"dashboard": map[string]any{"topo_group": strings.Repeat("组", 41)}},
+		map[string]any{"dashboard": map[string]any{"topo_view_mode": "matrix"}},
+		map[string]any{"dashboard": map[string]any{"topo_show_history": "yes"}},
+		map[string]any{"topology": map[string]any{"view_mode": "matrix"}},
+		map[string]any{"topology": map[string]any{"domain_group": "domain:invalid"}},
+		map[string]any{"topology": map[string]any{"selected_group": strings.Repeat("a", 41)}},
+		map[string]any{"topology": map[string]any{"focus_viz": "graph"}},
+		map[string]any{"topology": map[string]any{"status_filter": "invalid"}},
+		map[string]any{"topology": map[string]any{"sort_by": "random"}},
+		map[string]any{"topology": map[string]any{"metric_dir": "all"}},
+	} {
+		patch(alice, badDash, dashPref.Revision, 400)
 	}
 }
 

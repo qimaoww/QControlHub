@@ -1,5 +1,5 @@
 import { assert, delay, waitFor } from './assertions.mjs';
-import { startNativeNodes } from './agent-detail-actions.mjs';
+import { openNodeSettings, startNativeNodes } from './agent-detail-actions.mjs';
 import { currentTheme } from '../modules/theme-lifecycle.js';
 import { patch } from '../analytics/live-dom.js';
 import { node, field, stack, button, openDialog } from '../analytics/ui.js';
@@ -25,8 +25,8 @@ export async function testNativeMotion(fixture,preview){
   window.fetch=async(input,options)=>{if(new URL(String(input),location.href).pathname==='/api/v1/traffic-policies'){started=true;oldRouteSignal=options.signal;await new Promise(resolve=>{release=resolve;});}return originalFetch(input,options);};
   try{
     location.hash='#traffic';await waitFor(()=>started,'缓慢路由未开始读取');
-    await route('#node-settings','.a-probe-grid');assert.ok(oldRouteSignal.aborted,'离开页面未取消旧读取');release();await delay(30);
-    assert.ok(document.querySelector('.a-probe-grid')&&!document.querySelector('.a-traffic-page'),'过期路由响应覆盖新页面');
+    await route('#node-settings','article.a-node-card[data-agent-id]');assert.ok(oldRouteSignal.aborted,'离开页面未取消旧读取');release();await delay(30);
+    assert.ok(document.querySelector('article.a-node-card[data-agent-id]')&&!document.querySelector('.a-traffic-page'),'过期路由响应覆盖新页面');
     assert.equal(document.querySelector('.a-main'),main,'路由切换替换主体容器');
     assert.equal(document.querySelector('.a-rail'),rail,'路由切换替换导航');
   }finally{release?.();window.fetch=originalFetch;}
@@ -113,10 +113,49 @@ async function testNativeAccountReplacement(testAPI,originalFetch){
   }finally{armed=false;complete?.(Response.json({}));window.fetch=originalFetch;}
 }
 
+async function testNodeDialogBackdrop(reduced) {
+  openNodeSettings();
+  const settings = document.querySelector('.ns-dialog:modal');
+  const backdrop = dialog => getComputedStyle(dialog, '::backdrop').backgroundColor;
+  await settle();
+  const base = backdrop(settings);
+  const alpha = /^rgba\([^)]*,\s*([\d.]+)\)$/.exec(base);
+  assert.ok(alpha && Number(alpha[1]) > 0 && Number(alpha[1]) <= .2, `节点设置遮罩盖住背景：${base}`);
+
+  settings.querySelector('[data-ns-tab=node]').click();
+  const name = settings.querySelector('input[name=name]');
+  const original = name.value;
+  name.value += ' 草稿'; emit(name);
+  const close = settings.querySelector('[aria-label=关闭]');
+  close.click();
+  const confirm = await waitFor(() => document.querySelector('.a-confirm-sheet:modal'), '关闭草稿未出现二次确认');
+  const clear = 'rgba(0, 0, 0, 0)';
+  assert.equal(backdrop(settings), base, '二次确认改变了页面遮罩');
+  assert.equal(backdrop(confirm), clear, '二次确认叠加了页面遮罩');
+
+  async function closeAndCheckBackdrop(control, expected) {
+    control.click();
+    const tail = document.querySelector('.a-modal-tail');
+    if (reduced) assert.equal(tail, null, '减少动态效果时仍残留遮罩');
+    else {
+      assert.ok(tail, '缺少退出图层');
+      assert.equal(getComputedStyle(tail).backgroundColor, expected, '退出图层改变了遮罩颜色');
+    }
+    await settle();
+  }
+  await closeAndCheckBackdrop(btn('取消', confirm), clear);
+  assert.equal(modal(), settings, '取消确认后未返回设置弹窗');
+  assert.equal(backdrop(settings), base, '取消确认后页面遮罩改变');
+  name.value = original; emit(name);
+  await closeAndCheckBackdrop(close, base);
+  assert.equal(modal(), undefined, '设置弹窗未关闭');
+}
+
 export async function testNativePopups(fixture,preview){
   await startNativeNodes();const reduced=fixture.mode.endsWith('reduced'),scope=currentTheme('analytics');await settle();
   const launcher=btn('添加节点');assert.ok(launcher,'缺少节点接入入口');
   if(preview){launcher.click();await new Promise(()=>{});}
+  await testNodeDialogBackdrop(reduced);
   const background=document.querySelector('.a-main'),previousScroll=scrollY;
   for(let i=0;i<4;i++){
     launcher.focus();launcher.click();const box=await waitFor(()=>modal()?.querySelector('input[name=name]')&&modal(),'接入弹窗未打开');

@@ -21,23 +21,23 @@ func TestSidebarNavigationUsesWorkflowOrderAndResponsiveGrouping(t *testing.T) {
 		}
 		previous = position
 	}
-	for _, route := range []string{"dashboard", "node-settings", "live-config", "archive-config", "client-access", "substore-sync", "certificates", "tasks", "core-logs", "client-connections", "traffic", "system-bbr", "ip-quality", "settings", "users", "my-quota", "themes"} {
+	for _, route := range []string{"dashboard", "topology", "node-settings", "live-config", "archive-config", "client-access", "substore-sync", "certificates", "tasks", "core-logs", "client-connections", "traffic", "notifications", "system-bbr", "ip-quality", "network-tools", "api", "settings", "users", "my-quota", "themes"} {
 		if strings.Count(navigation, `["`+route+`",`) != 1 {
 			t.Errorf("native navigation must expose exactly one %s destination", route)
 		}
 	}
-	for _, forbidden := range []string{`"agents"`, `"access-control"`, `"agent-config"`} {
+	for _, forbidden := range []string{`"agents"`, `"agent-config"`, `"access-control"`} {
 		if strings.Contains(navigation, forbidden) {
 			t.Errorf("duplicate configuration navigation: %s", forbidden)
 		}
 	}
-	for _, required := range []string{`const allowed = entries.filter`, `can(permission)`, `rail(true)`, `"aria-label": "主导航"`, `"aria-current": route === id ? "page" : null`, `matchMedia("(max-width: 56rem)")`, `openDialog(opened)`, `navigationToggle?.setAttribute("aria-expanded", "false")`} {
+	for _, required := range []string{`const allowed = entries.filter`, `can(permission)`, `rail(true)`, `"aria-label": "主导航"`, `"aria-current": route === id ? "page" : null`, `matchMedia("(max-width: 56rem)")`, `openDialog(opened)`, `navigationToggle.setAttribute("aria-expanded", String(expanded))`, `navigationToggle.setAttribute("aria-label", label)`} {
 		if !strings.Contains(content, required) {
 			t.Errorf("native navigation permission/responsive contract missing %q", required)
 		}
 	}
 	styles := string(mustReadFrontendFile(t, "analytics/theme.css"))
-	for _, required := range []string{`.a-rail nav {`, `overflow: auto`, `.a-drawer { width: min(288px, 88vw)`, `.a-layout > .a-rail { display: none; }`, `.a-drawer .a-rail`, `min-height: 44px`} {
+	for _, required := range []string{`.a-rail nav {`, `overflow-y:auto; overscroll-behavior:contain`, `width:min(310px, 82vw)`, `--rail-width: 232px`, `.a-layout > .a-rail { display: none; }`, `.a-drawer .a-rail`, `min-height: 44px`} {
 		if !strings.Contains(styles, required) {
 			t.Errorf("native navigation styles missing %q", required)
 		}
@@ -101,8 +101,8 @@ func TestWorkspaceRouteCrumbsLinkToModuleEntries(t *testing.T) {
 	for _, required := range []string{
 		`className: "a-brand", href: "#dashboard"`,
 		`if (route === "dashboard" && !can("overview.read")) route = "my-quota"`,
-		`["agents", "agent-config", "access-control"].includes(route)`, `route = "live-config"`,
-		`shellTitle.textContent = title`, `aria-current`, `link.hash ===`,
+		`["agents", "agent-config"].includes(route)`, `route = "live-config"`,
+		`shellTitle.textContent = title`, `aria-current`, `routeForHash(link.hash) === route`,
 		`if (hash.startsWith("preset-node-")) return "live-config"`,
 		`["live-config", "实时配置"`, `["archive-config", "配置档案"`,
 	} {

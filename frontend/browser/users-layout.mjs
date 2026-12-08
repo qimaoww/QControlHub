@@ -2,6 +2,7 @@ import { startAnalytics } from '../analytics/app.js';
 import { assert, delay, waitFor } from './assertions.mjs';
 
 export async function testUsersLayoutRuntime({ mode, testAPI }) {
+  const listPreview = location.hash === '#users?preview=list' && new URLSearchParams(location.search).has('preview');
   window.dispatchEvent(new Event('pagehide'));
   document.querySelectorAll('link[rel=stylesheet]').forEach(link => link.remove());
   const stylesheet = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: '/assets/analytics/theme.css' });
@@ -13,13 +14,13 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
   const dialog = () => document.querySelector('dialog[data-user-allocation][open]');
   const form = () => dialog()?.querySelector('form');
-  const row = id => [...dialog().querySelectorAll('tbody tr')].find(item => item.cells[0]?.textContent === testAPI.agents.find(agent => agent.id === id)?.name);
+  const row = id => [...dialog().querySelectorAll('tbody tr')].find(item => item.cells[0]?.querySelector('.a-probe-name strong')?.textContent === testAPI.agents.find(agent => agent.id === id)?.name);
   const status = id => row(id)?.cells[3].textContent;
   const change = (element, value) => { element.value = value; element.dispatchEvent(new Event(element.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); };
   const idle = () => waitFor(() => !document.querySelector('#app[aria-busy=true]'), '共享操作未结束');
   const openUser = async id => {
     await idle();
-    const user = [...document.querySelectorAll('.a-main tbody tr')].find(item => item.cells[0]?.textContent === id);
+    const user = [...document.querySelectorAll('.a-main tbody tr')].find(item => item.cells[0]?.querySelector('strong')?.textContent === id);
     button('共享资源', user).click();
     await waitFor(() => dialog()?.dataset.userAllocation === id, '用户分配未打开');
     await idle();
@@ -46,6 +47,15 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
     await idle(); return testAPI.allocationWrites.at(-1);
   };
   await waitFor(() => document.querySelector('.a-main tbody tr'), '新主题用户页面未载入');
+  const usersTable = document.querySelector('.a-users-page .a-table-scroll');
+  assert.ok(usersTable.scrollWidth <= usersTable.clientWidth + 1, '用户列表需要横向滚动');
+  assert.equal(getComputedStyle(usersTable.querySelector('th[data-column="操作"]')).textAlign, 'right', '用户操作表头未靠右');
+  for (const cell of usersTable.querySelectorAll('td[data-column="状态"]')) {
+    const badge = cell.querySelector('.a-status-badge'), bounds = badge.getBoundingClientRect();
+    assert.ok(bounds.width < cell.clientWidth && badge.scrollWidth <= badge.clientWidth && bounds.right <= cell.getBoundingClientRect().right,
+      '用户状态胶囊被拉伸或裁切');
+  }
+  if (listPreview) return;
   await openUser('cdn');
   assert.equal(form(), null, '已保存分配仍是批量编辑表单');
   assert.equal(dialog().querySelectorAll('tbody tr').length, 2, '已保存分配数量不正确');

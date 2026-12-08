@@ -54,25 +54,30 @@ func TestMotionSystemCoversWorkspaceInteractions(t *testing.T) {
 
 func TestNativeConsoleStylesRemainExact(t *testing.T) {
 	styles := mustReadFrontendFile(t, "analytics/theme.css")
-	// Preserve the reviewed native surface, including the requested compact
-	// card-selection header, node network column, settings section selection
-	// proportional raster logo containment in the existing brand mark, and
-	// unavailable public-IP placeholders aligned with normal address rows, and
-	// readable connection country/node columns within their scroll container,
-	// and a complete source-service selector row on mobile import forms,
-	// and responsive notification records with wrapped dates and reachable actions,
-	// and source indentation, line numbers and JSON syntax highlighting, and
-	// the approved open tools layout, metric strips and readable route columns,
-	// plus wrapped record endpoints with independently centered direction markers,
-	// readable inbound port values at narrow desktop widths, and the responsive node proxy version rows with aligned retry feedback.
-	// The per-inbound fallback list shares the native dialog and sorting controls.
-	const expected = "9865f543fbbad8d261391eafcefd000f27dfe32a7879a2e4dbc561d78e58f1f0"
+	// Pin the generated surface after browser review of the desktop and mobile workspaces.
+	const expected = "07e700a6a3d995e2b5fe9b05a4db53bf4bf56f068a1c6480efb0ba6d4106990b"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(styles)); actual != expected {
 		t.Fatalf("native theme hash = %s, want approved surface %s", actual, expected)
 	}
-	for _, required := range []string{".a-dialog", ".a-dialog::backdrop", ".a-code", ".a-button", ".a-form-grid", "min-height: 44px", "overflow-wrap: anywhere"} {
+	for _, required := range []string{".a-dialog", ".a-dialog::backdrop", ".a-code", ".a-button", ".a-form-grid", ".a-dash-kpis", ".a-dash-ops-row", ".a-flux-split", ".a-lm-stage", ".a-topo-inspector", "min-height: 44px", "overflow-wrap: anywhere"} {
 		if !strings.Contains(string(styles), required) {
 			t.Errorf("native console styles missing %q", required)
 		}
+	}
+}
+
+func TestGlobeStylesMatchReviewedTopology(t *testing.T) {
+	styles := string(mustReadFrontendFile(t, "analytics/theme-source.css"))
+	// The stage title and zoom toolbar sit outside the globe rendering surface.
+	start := strings.Index(styles, ".a-lm {")
+	tools := strings.Index(styles, ".a-lm-overlay-tools {")
+	hint := strings.Index(styles, ".a-lm-drag-hint {\n")
+	end := strings.Index(styles, "/* Right inspection rail (#dashboard & #topology) */")
+	if start < 0 || tools <= start || hint <= tools || end <= hint {
+		t.Fatal("missing the original PR #414 globe styles")
+	}
+	const expected = "a1df0d1e97c24d8c7c5840f2e1489efe5e813fe6bd347f3e24868dee36a3a127"
+	if actual := fmt.Sprintf("%x", sha256.Sum256([]byte(styles[start:tools]+styles[hint:end]))); actual != expected {
+		t.Fatalf("reviewed globe styles changed: got %s", actual)
 	}
 }
