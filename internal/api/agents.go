@@ -17,7 +17,8 @@ import (
 // of starting a per-node lookup when the shared resolution budget expires.
 type agentListItem struct {
 	core.Agent
-	RegionCode string `json:"region_code"`
+	RegionCode    string `json:"region_code"`
+	AgentUpToDate *bool  `json:"agent_up_to_date,omitempty"`
 }
 
 func (s *Server) listAgents(w http.ResponseWriter, request *http.Request) {
@@ -37,8 +38,13 @@ func (s *Server) listAgents(w http.ResponseWriter, request *http.Request) {
 		s.redactAgentMetrics(request, &agents[index])
 	}
 	items := make([]agentListItem, len(agents))
+	packageVersion := s.agentUpgradePackageVersion()
 	for index, agent := range agents {
 		items[index] = agentListItem{Agent: agent, RegionCode: agent.RegionCode}
+		if agent.CanManage && packageVersion != "" && agent.Version != "" && agent.Version != "dev" {
+			current := agent.Version == packageVersion
+			items[index].AgentUpToDate = &current
+		}
 	}
 	writeJSON(w, http.StatusOK, items)
 }

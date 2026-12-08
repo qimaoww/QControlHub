@@ -15,6 +15,70 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
+func TestConditionalAgentUpgradeWithPostgreSQL(t *testing.T) {
+	db, ctx, admin, owner, recipient := newConfigScopeAPIFixture(t)
+	node, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "conditional upgrade")
+	grantConfigScopeAPIAgent(t, ctx, db, node, recipient, 21001)
+	permissions := []core.Permission{core.PermissionAgentsRead, core.PermissionAgentsManage, core.PermissionTasksExecute, core.PermissionTasksRead}
+	ownerKey, _ := testCreateBusinessKey(t, owner, permissions)
+	recipientKey, _ := testCreateBusinessKey(t, recipient, permissions)
+
+	const packageVersion = "v1.2.3"
+	config := configScopeFixtureConfig()
+	config.AgentVersion, config.AgentBinary = packageVersion, []byte("the bundled Agent")
+	handler := New(db, config).Handler()
+	admin.handler, ownerKey.handler, recipientKey.handler = handler, handler, handler
+	heartbeat := func(version string) {
+		t.Helper()
+		if err := db.Heartbeat(ctx, node.ID, core.HeartbeatRequest{
+			Version: version, Features: append(node.Features, core.AgentFeatureSelfUpgrade),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertStatus := func(client configScopeAPIClient, want *bool) {
+		t.Helper()
+		var nodes []agentListItem
+		client.call("GET", "/agents", nil, http.StatusOK, &nodes)
+		if len(nodes) != 1 || nodes[0].ID != node.ID {
+			t.Fatalf("unexpected nodes: %+v", nodes)
+		}
+		got := nodes[0].AgentUpToDate
+		if (got == nil) != (want == nil) || (want != nil && *got != *want) {
+			t.Fatalf("unexpected agent_up_to_date for %q: %+v", nodes[0].Version, nodes[0])
+		}
+	}
+	request := map[string]any{"agent_id": node.ID, "action": core.ActionUpgradeAgent, "skip_if_current": true}
+	heartbeat("")
+	assertStatus(ownerKey, nil)
+	heartbeat("v1.2.2")
+	assertStatus(ownerKey, new(false))
+	heartbeat(packageVersion)
+	assertStatus(ownerKey, new(true))
+	assertStatus(recipientKey, nil)
+	if body := ownerKey.call("POST", "/tasks", request, http.StatusNoContent, nil); len(body) != 0 {
+		t.Fatalf("skip returned a body: %s", body)
+	}
+	var tasks []core.Task
+	admin.call("GET", "/tasks", nil, http.StatusOK, &tasks)
+	if len(tasks) != 0 {
+		t.Fatalf("skip created tasks: %+v", tasks)
+	}
+	recipientKey.call("POST", "/tasks", request, http.StatusForbidden, nil)
+
+	// A different build, including a prerelease, remains eligible.
+	heartbeat("v1.2.3-rc.1")
+	var update core.Task
+	ownerKey.call("POST", "/tasks", request, http.StatusCreated, &update)
+	if update.ID == "" || update.Status != core.TaskPending {
+		t.Fatalf("invalid upgrade task: %+v", update)
+	}
+	ownerKey.call("DELETE", "/tasks/"+update.ID, nil, http.StatusNoContent, nil)
+	heartbeat(packageVersion)
+	delete(request, "skip_if_current")
+	ownerKey.call("POST", "/tasks", request, http.StatusCreated, &update)
+}
+
 func TestTaskAPIWithPostgreSQL(t *testing.T) {
 	databaseURL := os.Getenv("QCH_TEST_DATABASE_URL")
 	if databaseURL == "" {

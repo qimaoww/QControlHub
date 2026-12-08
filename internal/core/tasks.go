@@ -136,6 +136,8 @@ type TaskRequest struct {
 	ExpectedInstanceID *string `json:"expected_instance_id,omitempty"`
 	// Reserved for atomic configuration submissions; never decoded from task JSON.
 	MutationTaskID string `json:"-"`
+	// The server's bundled Agent build, set only for conditional upgrade requests.
+	SkipUpgradeVersion string `json:"-"`
 	// Only controlled configuration submissions and their retries may request installation.
 	InstallIfMissing      bool        `json:"-"`
 	ExpectedConfigVersion int         `json:"expected_config_version,omitempty"`

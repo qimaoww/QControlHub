@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -59,7 +60,8 @@ func (s *Server) authorizeProxyTask(w http.ResponseWriter, r *http.Request, acti
 func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 	var input struct {
 		core.TaskRequest
-		PreferCached bool `json:"prefer_cached,omitempty"`
+		PreferCached  bool `json:"prefer_cached,omitempty"`
+		SkipIfCurrent bool `json:"skip_if_current,omitempty"`
 	}
 	if err := decodeJSON(w, request, &input, 64<<10); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -68,6 +70,13 @@ func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 	if input.PreferCached && input.Action != core.ActionReadConfig && input.Action != core.ActionReadManagedConfig {
 		writeError(w, http.StatusBadRequest, "prefer_cached is only supported for configuration read tasks")
 		return
+	}
+	if input.SkipIfCurrent && input.Action != core.ActionUpgradeAgent {
+		writeError(w, http.StatusBadRequest, "仅更新 Agent 的任务支持跳过最新版。")
+		return
+	}
+	if input.SkipIfCurrent {
+		input.SkipUpgradeVersion = s.agentUpgradePackageVersion()
 	}
 	if !s.authorizeProxyTask(w, request, input.Action) {
 		return
@@ -86,6 +95,10 @@ func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 		task, err = s.store.CreateTask(request.Context(), input.TaskRequest)
 	}
 	if err != nil {
+		if errors.Is(err, store.ErrAgentAlreadyCurrent) {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		writeStoreError(w, err)
 		return
 	}
