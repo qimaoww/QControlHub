@@ -725,6 +725,11 @@ type Manager struct {
 	lock    *os.File
 	wg      sync.WaitGroup
 }
+
+const diagnosticJournalLimit = 128
+
+var errDiagnosticJournalFull = errors.New("诊断执行记录已满，请稍后重试")
+
 type entry struct {
 	BootID       string                 `json:"boot_id,omitempty"`
 	PID          int                    `json:"pid,omitempty"`
@@ -838,6 +843,40 @@ func (m *Manager) save() error {
 	defer dir.Close()
 	return dir.Sync()
 }
+
+// record makes room only under pressure. Keep results that can still be
+// replayed for execution, results that may still be in flight, and records
+// needed to recover resources after a restart.
+func (m *Manager) record(e *entry, now time.Time) error {
+	var evict *entry
+	var evictID string
+	if len(m.entries) >= diagnosticJournalLimit {
+		for id, old := range m.entries {
+			if !old.Result.Terminal() || !old.Result.Cleaned ||
+				!old.Command.Deadline.Add(core.DiagnosticCommandLease).Before(now) ||
+				!old.Result.At.Add(core.DiagnosticCommandLease).Before(now) {
+				continue
+			}
+			if evict == nil || old.Result.At.Before(evict.Result.At) || old.Result.At.Equal(evict.Result.At) && id < evictID {
+				evict, evictID = old, id
+			}
+		}
+		if evict == nil {
+			return errDiagnosticJournalFull
+		}
+		delete(m.entries, evictID)
+	}
+	m.entries[e.Command.ID] = e
+	if err := m.save(); err != nil {
+		delete(m.entries, e.Command.ID)
+		if evict != nil {
+			m.entries[evictID] = evict
+		}
+		return err
+	}
+	return nil
+}
+
 func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResult {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -868,10 +907,8 @@ func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResu
 		}
 		if c.Role == "stop" {
 			r := core.DiagnosticResult{ID: c.ID, State: "canceled", Cleaned: true, At: now}
-			if len(m.entries) < 128 && len(c.ID) <= 100 && strings.HasPrefix(c.ID, "ndg_") {
-				m.entries[c.ID] = &entry{Command: c, Result: r, renewed: now}
-				if err := m.save(); err != nil {
-					delete(m.entries, c.ID)
+			if len(c.ID) <= 100 && strings.HasPrefix(c.ID, "ndg_") {
+				if err := m.record(&entry{Command: c, Result: r, renewed: now}, now); err != nil && !errors.Is(err, errDiagnosticJournalFull) {
 					r.State = "failed"
 					r.Error = "无法保存停止记录"
 				}
@@ -901,11 +938,6 @@ func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResu
 		if !local {
 			invalid("源地址未分配到此节点")
 		}
-		if len(m.entries) >= 128 {
-			invalid("诊断执行记录已满，请稍后重试")
-			results = append(results, r)
-			continue
-		}
 		busy := false
 		for _, other := range m.entries {
 			if !other.Result.Terminal() || !other.Result.Cleaned {
@@ -926,15 +958,15 @@ func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResu
 			}
 		}
 		e = &entry{Command: c, Result: r, renewed: now}
-		m.entries[c.ID] = e
-		if err := m.save(); err != nil {
+		if err := m.record(e, now); err != nil {
 			if reserved {
 				m.life.Unlock()
 			}
-			delete(m.entries, c.ID)
-			r.State = "failed"
-			r.Error = "无法持久保存执行记录"
-			r.Cleaned = true
+			if errors.Is(err, errDiagnosticJournalFull) {
+				invalid(err.Error())
+			} else {
+				invalid("无法持久保存执行记录")
+			}
 			results = append(results, r)
 			continue
 		}

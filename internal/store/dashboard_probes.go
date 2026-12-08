@@ -16,7 +16,11 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
-const dashboardProbeMaxRetainedSamples = 45000
+const (
+	dashboardProbeMaxRetainedSamples = 45000
+	dashboardProbeBusyRetryDelay     = 5 * time.Second
+	dashboardProbeHopReuseWindow     = 2 * dashboardProbeBusyRetryDelay
+)
 
 func dashboardProbeDeadline(now time.Time, params core.DiagnosticParameters, hopCount int) time.Time {
 	count := max(1, params.Count)
@@ -586,7 +590,7 @@ func (s *Store) RunDashboardProbePair(ctx context.Context, id string) (core.Dash
 		Bidirectional: pair.Bidirectional,
 		Parameters:    pair.Parameters,
 	}
-	session, err := createDiagnosticTx(ctx, tx, diagReq, now, dashboardProbeDeadline(now, pair.Parameters, max(1, len(eps)-1)))
+	session, err := createDiagnosticTx(ctx, tx, diagReq, now, dashboardProbeDeadline(now, pair.Parameters, max(1, len(eps)-1)), pair.ID)
 	if err != nil {
 		return core.DashboardProbePair{}, err
 	}
@@ -595,12 +599,7 @@ func (s *Store) RunDashboardProbePair(ctx context.Context, id string) (core.Dash
 		next := now.Add(time.Duration(pair.AutoIntervalSeconds) * time.Second)
 		nextRunAt = &next
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE dashboard_probe_pairs
-		SET last_session_id=$2, last_run_at=$3, next_run_at=COALESCE($4, next_run_at), updated_at=$3
-		WHERE id=$1`,
-		pair.ID, session.ID, now, nextRunAt,
-	); err != nil {
+	if err := attachDashboardProbeSession(ctx, tx, pair.ID, session, nextRunAt); err != nil {
 		return core.DashboardProbePair{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1290,12 +1289,12 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 		Bidirectional: pair.Bidirectional,
 		Parameters:    pair.Parameters,
 	}
-	session, createErr := createDiagnosticTx(scoped, tx, diagReq, now, dashboardProbeDeadline(now, pair.Parameters, max(1, len(eps)-1)))
+	session, createErr := createDiagnosticTx(scoped, tx, diagReq, now, dashboardProbeDeadline(now, pair.Parameters, max(1, len(eps)-1)), pair.ID)
 	if createErr != nil {
 		if errors.Is(createErr, ErrConflict) || errors.Is(createErr, ErrForbidden) || errors.Is(createErr, ErrNotFound) || errors.Is(createErr, ErrInvalid) {
 			backoff := time.Duration(pair.AutoIntervalSeconds) * time.Second
 			if strings.Contains(createErr.Error(), "已有未完成诊断") {
-				backoff = 5 * time.Second
+				backoff = dashboardProbeBusyRetryDelay
 			}
 			if _, err := tx.Exec(ctx, `UPDATE dashboard_probe_pairs SET next_run_at=$2, updated_at=$3 WHERE id=$1`, pair.ID, now.Add(backoff), now); err != nil {
 				return err
@@ -1306,10 +1305,7 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 	}
 
 	next := now.Add(time.Duration(pair.AutoIntervalSeconds) * time.Second)
-	if _, err := tx.Exec(ctx, `
-		UPDATE dashboard_probe_pairs
-		SET last_session_id=$2, last_run_at=$3, next_run_at=$4, updated_at=$3
-		WHERE id=$1`, pair.ID, session.ID, now, next); err != nil {
+	if err := attachDashboardProbeSession(ctx, tx, pair.ID, session, &next); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -1317,6 +1313,18 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 	}
 	s.signalDiagnosticRequestParticipantsAfterCommit(ctx, session.Request)
 	return nil
+}
+
+// A run made entirely from fresh hop results is already terminal. Attach it
+// before syncing so its task and independent route history complete together.
+func attachDashboardProbeSession(ctx context.Context, tx pgx.Tx, pairID string, d core.DiagnosticSession, nextRunAt *time.Time) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE dashboard_probe_pairs
+		SET last_session_id=$2, last_run_at=$3, next_run_at=COALESCE($4, next_run_at), updated_at=$3
+		WHERE id=$1`, pairID, d.ID, d.CreatedAt, nextRunAt); err != nil {
+		return err
+	}
+	return syncDiagnosticTask(ctx, tx, d)
 }
 
 func truncateRunes(value string, maxRunes int) string {

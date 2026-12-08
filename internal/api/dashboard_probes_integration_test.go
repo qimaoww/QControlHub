@@ -496,4 +496,88 @@ func TestDashboardProbeChainABCDExtension(t *testing.T) {
 	if sample.Forward.LossPercent != 10 {
 		t.Fatalf("expected combined forward chain loss 10%%, got %+v", sample.Forward)
 	}
+
+	// A separate route can complete entirely from fresh physical receipts,
+	// with its own task and history even though no agent receives new work.
+	subset := createReq
+	subset.GroupName = "复用同一双向跳段"
+	subset.AutoEnabled = false
+	var reused core.DashboardProbePair
+	alice.call("POST", "/dashboard/probes", subset, 201, &reused)
+	alice.call("POST", "/dashboard/probes/"+reused.ID+"/run", nil, 201, &reused)
+	if reused.Latest == nil || reused.Latest.State != "succeeded" || reused.LastSessionID == listAfter.Pairs[0].LastSessionID ||
+		reused.Latest.Forward == nil || reused.Latest.Forward.AvgMS == nil || *reused.Latest.Forward.AvgMS != *sample.Hops[0].Forward.AvgMS ||
+		reused.Latest.Reverse == nil || reused.Latest.Reverse.AvgMS == nil || *reused.Latest.Reverse.AvgMS != *sample.Hops[0].Reverse.AvgMS {
+		t.Fatalf("fully reused route did not get its own bidirectional sample: %+v", reused.Latest)
+	}
+	var reusedSession core.DiagnosticSession
+	alice.call("GET", "/network-diagnostics/"+reused.LastSessionID, nil, 200, &reusedSession)
+	if len(reusedSession.DispatchedHops) != 0 || len(reusedSession.Results) != 2 {
+		t.Fatalf("fully reused route should not dispatch any work: %+v", reusedSession)
+	}
+
+	// A-B-D reuses A-B in both directions but still physically dispatches B-D.
+	partial := subset
+	partial.GroupName = "只复用第一跳"
+	partial.Nodes = []core.DiagnosticEndpoint{ep[a.ID], ep[b.ID], ep[d.ID]}
+	var mixed core.DashboardProbePair
+	alice.call("POST", "/dashboard/probes", partial, 201, &mixed)
+	alice.call("POST", "/dashboard/probes/"+mixed.ID+"/run", nil, 201, &mixed)
+	var mixedSession core.DiagnosticSession
+	receipt := json.RawMessage(`{"sent":4,"received":4,"loss_percent":0,"avg_ms":21,"reached":true}`)
+	for _, agent := range agents {
+		cmds, err := db.AgentDiagnosticCommands(ctx, agent.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := agent.ID == b.ID || agent.ID == d.ID
+		if (len(cmds) == 1) != want || len(cmds) > 1 {
+			t.Fatalf("expected only B-D to dispatch, got %+v for %s", cmds, agent.ID)
+		}
+		for _, cmd := range cmds {
+			if cmd.SessionID != mixed.LastSessionID || cmd.Target.AgentID == a.ID {
+				t.Fatalf("shared hop incorrectly dispatched: %+v", cmd)
+			}
+			if err := db.CompleteDiagnosticCommand(ctx, agent.ID, core.DiagnosticResult{
+				ID: cmd.ID, State: "succeeded", Cleaned: true, Output: receipt,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	alice.call("GET", "/network-diagnostics/"+mixed.LastSessionID, nil, 200, &mixedSession)
+	if mixedSession.State != "succeeded" || len(mixedSession.DispatchedHops) != 2 || len(mixedSession.Results) != 4 {
+		t.Fatalf("mixed run did not combine its two fresh receipts and two reused receipts: %+v", mixedSession)
+	}
+
+	// Changing parameters or authorization must not pick up a cached result.
+	different := subset
+	different.GroupName = "不同探测参数"
+	different.Parameters.Count++
+	var fresh core.DashboardProbePair
+	alice.call("POST", "/dashboard/probes", different, 201, &fresh)
+	alice.call("POST", "/dashboard/probes/"+fresh.ID+"/run", nil, 201, &fresh)
+	if fresh.ActiveState == "" || fresh.Latest != nil {
+		t.Fatalf("different parameters incorrectly reused results: %+v", fresh)
+	}
+	alice.call("POST", "/dashboard/probes/"+fresh.ID+"/stop", nil, 200, nil)
+	for _, agent := range agents[:2] {
+		cmds, err := db.AgentDiagnosticCommands(ctx, agent.ID)
+		if err != nil || len(cmds) != 1 || cmds[0].Role != "stop" {
+			t.Fatalf("fresh run did not stop cleanly: %+v %v", cmds, err)
+		}
+		if err := db.CompleteDiagnosticCommand(ctx, agent.ID, core.DiagnosticResult{
+			ID: cmds[0].ID, State: "canceled", Cleaned: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, _ := testCreateBusinessKey(t, alice, []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute})
+	subset.GroupName = "独立密钥不复用"
+	fresh = core.DashboardProbePair{}
+	key.call("POST", "/dashboard/probes", subset, 201, &fresh)
+	key.call("POST", "/dashboard/probes/"+fresh.ID+"/run", nil, 201, &fresh)
+	if fresh.ActiveState == "" || fresh.Latest != nil {
+		t.Fatalf("different API authorization incorrectly reused results: %+v", fresh)
+	}
 }

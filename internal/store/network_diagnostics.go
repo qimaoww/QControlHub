@@ -157,7 +157,7 @@ func (s *Store) CreateDiagnostic(ctx context.Context, in core.DiagnosticRequest)
 	}
 	defer tx.Rollback(ctx)
 	now := time.Now().UTC()
-	session, err := createDiagnosticTx(ctx, tx, in, now, now.Add(10*time.Minute))
+	session, err := createDiagnosticTx(ctx, tx, in, now, now.Add(10*time.Minute), "")
 	if err != nil {
 		return core.DiagnosticSession{}, err
 	}
@@ -178,7 +178,7 @@ func sameDiagnosticRequest(a, b core.DiagnosticRequest) bool {
 	})
 }
 
-func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticRequest, now, deadline time.Time) (core.DiagnosticSession, error) {
+func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticRequest, now, deadline time.Time, dashboardPairID string) (core.DiagnosticSession, error) {
 	fail := func(e error) (core.DiagnosticSession, error) { return core.DiagnosticSession{}, e }
 	if err := lockAgentUser(ctx, tx); err != nil {
 		return fail(err)
@@ -384,6 +384,12 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	keyID := ""
 	if key, ok := ctx.Value(apiKeyAuthContextKey{}).(apiKeyAuth); ok {
 		keyID = key.ID
+	}
+	if dashboardPairID != "" {
+		if err := reuseDashboardProbeHops(ctx, tx, &session, dashboardPairID, keyID, ids); err != nil {
+			return fail(err)
+		}
+		diagnosticComplete(&session)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO tasks(id,agent_id,owner_id,api_key_id,action,engine,status,attempt,created_at,started_at,output) VALUES($1,NULL,$2,$3,'network-diagnostic','','running',1,$4,$4,$5)`, id, session.OwnerID, keyID, now, "网络诊断 · "+in.Parameters.Tool); err != nil {
 		return fail(err)
@@ -729,7 +735,7 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 			if c.Role == "client" {
 				d.ClientDispatched = true
 			}
-			if c.Role == "probe" && len(d.Request.Nodes) >= 3 && !slices.Contains(d.DispatchedHops, c.ID) {
+			if c.Role == "probe" && !slices.Contains(d.DispatchedHops, c.ID) {
 				d.DispatchedHops = append(d.DispatchedHops, c.ID)
 			}
 			result = append(result, c)
