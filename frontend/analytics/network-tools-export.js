@@ -1,3 +1,4 @@
+import { formatDate } from "./appearance.js";
 import { measurementNodeName, measurementText } from "./network-tools-privacy.js";
 
 import { redactDiagnostic } from "../modules/errors.js";
@@ -22,7 +23,7 @@ export async function downloadMeasurementImage(session, rendered, maskIPs, canCo
     return {type:"endpoints", items:[["来源", reverse ? second : first], ["目标", reverse ? first : second]]};
   }
   const blocks = [];
-  blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:state(session.state),time:new Date(session.created_at).toLocaleString("zh-CN"),private:maskIPs});
+  blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:state(session.state),time:formatDate(session.created_at, { relative: false }),private:maskIPs});
   const parameters = p.tool === "iperf3"
     ? [["测试时长",`${p.duration} s`],["并发流",String(p.streams)],["目标端口",String(p.port)],[p.protocol==="udp"?"UDP 数据报":"缓冲区",`${p.size} 字节`]]
     : [[p.tool==="mtr"?"轮数":p.tool==="traceroute"?"每跳探测":"探测次数",String(p.count)],["间隔",`${p.interval_ms} ms`],["单次超时",`${p.timeout_ms} ms`],[p.tool==="ping"?"ICMP 负载":"总包长",`${p.size} 字节`],

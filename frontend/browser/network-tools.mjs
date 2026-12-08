@@ -1,3 +1,4 @@
+import { applyAppearance } from '../analytics/appearance.js';
 import { networkToolsPage } from '../analytics/network-tools.js';
 import { downloadMeasurementImage } from '../analytics/network-tools-export.js';
 import { bindResourcePickers } from '../analytics/resource-picker.js';
@@ -24,6 +25,7 @@ async function exportText(record, root, masked) {
 // Exercise the production form in the existing real-browser region matrix.
 export async function testDiagnosticNodeFlags(preview = false) {
   window.dispatchEvent(new Event('pagehide'));
+  applyAppearance({ time_zone: 'Asia/Shanghai' });
   const controller = new AbortController();
   bindResourcePickers(controller.signal);
   let active = true, refresh, releaseRegions, releaseOrder;
@@ -110,6 +112,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     const summary = () => selectedLabel('measurement').querySelector('.a-tools-record-meta');
     const mask = () => control('export-sensitive').click();
     await waitFor(() => resultEndpoint(1), '地区慢请求阻塞诊断回执');
+    assert.equal(summary().querySelector('time').textContent, '20:01:00', 'record time did not use the panel zone');
     assert.ok(!resultEndpoint(0).querySelector('[data-region-code]'), '地区清单到达前回执显示无依据的旗帜');
     releaseRegions();
     await waitFor(()=>code(1)==='HK' && code(2)==='TW','两端已选旗帜未更新');
@@ -265,6 +268,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
         const liveText = host.querySelector('.a-tools-results').textContent;
         assert.equal(preferences.mask_export,true);
         assert.ok(liveText.includes('2001:****::1'), '实时地址未掩码');
+        assert.ok(masked.some(line => line.includes('2026/11/12 20:01:00')), 'PNG did not use the panel zone');
         assert.ok(masked.includes('2001:****::1'), '导出地址未使用相同掩码');
         const from = record.request.node1, to = record.request.node2;
         for (const name of [from.name, to.name]) assert.equal(masked.filter(line => line === name).length, record.request.bidirectional ? 2 : 1);

@@ -1,7 +1,7 @@
 import { bindPreferenceFields } from "./preferences.js";
 import { patch } from "./live-dom.js";
 import { selectMenuOpen } from "./resource-picker.js";
-import { captureReadTimes } from "./appearance.js";
+import { captureReadTimes, panelTimeZone } from "./appearance.js";
 import { nodeName, nodeDialogContext } from "./node-region.js";
 import { createIPQualityController } from "../modules/ip-quality-controller.js";
 import { ipQualityLatest, ipQualityToday, ipQualityReportRecord, ipQualityBlockReason, ipQualityFeature, ipQualityNodeList, ipQualityTiming, ipQualityStatusName } from "../modules/ip-quality-model.js";
@@ -48,7 +48,7 @@ export function ipQualityPage(ctx) {
     navigationEpoch: 0, routeSignal: ctx.signal,
   };
   state.data.ipQualityAgent ||= state.data.ipQualityNode;
-  const controller = createIPQualityController({ state, can: ctx.can, notify: ctx.announce, confirmAction: (message,label,agent) => nodeDialogContext(ctx,agent).confirm(message,label),
+  const controller = createIPQualityController({ state, timezone: panelTimeZone(), can: ctx.can, notify: ctx.announce, confirmAction: (message,label,agent) => nodeDialogContext(ctx,agent).confirm(message,label),
     api: async (path, options = {}) => {
       const read = ctx.api(path, { ...options, body: typeof options.body === "string" ? JSON.parse(options.body) : options.body });
       return read;
@@ -76,7 +76,7 @@ export function ipQualityPage(ctx) {
     select.toggleAttribute("disabled", !history && !dates.length);
     reset.toggleAttribute("disabled", !history && !dates.length);
     filter.toggleAttribute("aria-busy", Boolean(reading));
-    const canOperate = selectedDate === ipQualityLatest || selectedDate === ipQualityToday();
+    const canOperate = selectedDate === ipQualityLatest || selectedDate === ipQualityToday(new Date(), timezone);
     const records = list(history?.records), schedules = new Map(list(history?.schedules).map(schedule => [schedule.agent_id, schedule]));
     const byID = new Map(list(snapshot.agents).map(agent => [agent.id, agent]));
     const nodes = ipQualityNodeList(orderNodesBySavedOrder(list(snapshot.agents), nodeOrder), records, canOperate, state.data.ipQualityAgent,

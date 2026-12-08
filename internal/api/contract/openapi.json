@@ -860,6 +860,60 @@
         },
         "type": "object"
       },
+      "api_sessionInfo": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_type": {
+            "type": "string"
+          },
+          "csrf_token": {
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "浏览器会话到期时间（RFC3339）。",
+            "format": "date-time",
+            "type": "string"
+          },
+          "permissions": {
+            "description": "登录账号当前有效的业务权限。",
+            "items": {
+              "$ref": "#/components/schemas/core_Permission"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "preference_id": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/core_Role",
+            "description": "身份与资源归属由服务端决定；API Key 不得修改账户身份或指定其他所有者。"
+          },
+          "time_display": {
+            "description": "当前登录账号的面板时间显示模式；absolute-relative 同时显示相对时间。",
+            "type": "string"
+          },
+          "time_zone": {
+            "description": "当前登录账号的面板显示时区；browser 表示跟随浏览器。",
+            "type": "string"
+          },
+          "token_admin_available": {
+            "type": "boolean"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "api_subStoreImportTargetRequest": {
         "additionalProperties": false,
         "properties": {
@@ -16482,10 +16536,22 @@
           "200": {
             "content": {
               "application/json": {
-                "example": {},
+                "example": {
+                  "auth_type": "example",
+                  "csrf_token": "example",
+                  "expires_at": "2026-11-10T12:00:00Z",
+                  "permissions": null,
+                  "preference_id": "example",
+                  "role": "admin",
+                  "time_display": "example",
+                  "time_zone": "example",
+                  "token_admin_available": false,
+                  "user_id": "example",
+                  "username": "example",
+                  "workspace_id": "example"
+                },
                 "schema": {
-                  "additionalProperties": {},
-                  "type": "object"
+                  "$ref": "#/components/schemas/api_sessionInfo"
                 }
               }
             },
@@ -16577,10 +16643,22 @@
           "200": {
             "content": {
               "application/json": {
-                "example": {},
+                "example": {
+                  "auth_type": "example",
+                  "csrf_token": "example",
+                  "expires_at": "2026-11-10T12:00:00Z",
+                  "permissions": null,
+                  "preference_id": "example",
+                  "role": "admin",
+                  "time_display": "example",
+                  "time_zone": "example",
+                  "token_admin_available": false,
+                  "user_id": "example",
+                  "username": "example",
+                  "workspace_id": "example"
+                },
                 "schema": {
-                  "additionalProperties": {},
-                  "type": "object"
+                  "$ref": "#/components/schemas/api_sessionInfo"
                 }
               }
             },

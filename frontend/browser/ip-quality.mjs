@@ -10,12 +10,13 @@ export async function testIPQualityRuntime(mode, preview = false) {
     assert.ok(innerWidth <= 480 && matchMedia("(pointer:coarse)").matches,
       "IP quality mobile scenario requires a real narrow touch viewport");
   }
-  const today = ipQualityToday(), yesterday = nextIPQualityDay(today, -1), reportDay = nextIPQualityDay(today, -7);
+  const timeZone = "Asia/Shanghai";
+  const today = ipQualityToday(new Date(), timeZone), yesterday = nextIPQualityDay(today, -1), reportDay = nextIPQualityDay(today, -7);
   const offlineDay = nextIPQualityDay(today, -3), olderDay = nextIPQualityDay(today, -42);
   const violations = [];
   document.addEventListener("securitypolicyviolation", (event) => violations.push(event.effectiveDirective));
   const session = { role: readonly ? "user" : "admin", user_id: readonly ? "quality-reader" : undefined,
-    permissions: ["agents.read", "overview.read"], csrf_token: "quality-test-csrf" };
+    permissions: ["agents.read", "overview.read"], time_zone: timeZone, time_display: "absolute", csrf_token: "quality-test-csrf" };
   const agents = [
     { id: "quality-a", name: "东京 · IPv4 / IPv6", status: "online", features: ["ip-quality-v2"] },
     { id: "quality-b", name: "新加坡 · 等待升级", status: "online", features: [] },
@@ -77,7 +78,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
     if (path === "/preferences/theme") return json({ theme_id: "analytics", revision: 1 });
     if (path === "/agent-access") return json({ isolated: false, shares: [] });
     if (path === "/overview") { await shellReady; return json({ agents: 3, agents_online: 2 }); }
-    if (path === "/settings") { await shellReady; return json({ panel_name: "QControlHub", ui_font_scale: 100, time_display: "absolute" }); }
+    if (path === "/settings") { await shellReady; return json({ panel_name: "QControlHub", ui_font_scale: 100, time_zone: timeZone, time_display: "absolute" }); }
     if (path === "/agents") return json(fixture.agents || agents);
     if (path === "/tasks") return json([]);
     if (path === "/traffic-usage") return json({ month: url.searchParams.get("month"), timezone: "UTC", days: [] });
@@ -161,6 +162,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
   await waitFor(() => card()?.querySelectorAll("img.a-report-image").length === 2 && settled(), "IP quality page did not load");
   if (preview) return;
   assert.ok(fixture.calls.filter(call => call.path === "/ip-quality").every(call => !new URLSearchParams(call.search).has("date")), "latest view requested a single day");
+  assert.ok(fixture.calls.filter(call => call.path === "/ip-quality").every(call => new URLSearchParams(call.search).get("timezone") === timeZone), "history did not use the panel time zone");
   assert.equal(selectedDate().value, "", "latest view was presented as today's results");
   assert.equal(card().querySelector("time").dateTime, `${reportDay}T06:05:00Z`, "latest view lost last week's report");
   assert.ok(document.querySelector('nav a[href="#ip-quality"]'), "IP quality navigation is missing");

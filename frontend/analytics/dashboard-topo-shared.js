@@ -1,4 +1,5 @@
 import { appendChartWash, createSVGEl, monotonePath } from "./dashboard-panel.js";
+import { compactDate } from "./appearance.js";
 import { isProbeRunning as isModelProbeRunning } from "../modules/dashboard-model.js";
 import { listen } from "./live-dom.js";
 import { button, node } from "./ui.js";
@@ -435,9 +436,8 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
   );
 
   const readout = node("span", { className: "a-probe-history-readout" });
-  const details = p => {
-    const stamp = String(p.bucket_start);
-    const time = range === "7d" ? stamp.slice(5, 16).replace("T", " ") : stamp.slice(11, 16);
+  const details = (p, includeDate = range === "7d") => {
+    const time = compactDate(p.bucket_start, { includeDate });
     const metric = dir => valueFor(p[dir]) == null ? "—" : formatMsCompact(p[dir].avg_ms);
     const pair = secondary ? `↓${metric(primary)} ↑${metric(secondary)}` : metric(primary);
     return p.sample_count ? `${time} · ${pair} · ${formatLoss(lossFor(p))}` : `${time} · 无采样`;
@@ -445,7 +445,7 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
   for (let i = 0; i < points.length; i++) {
     svg.append(createSVGEl("rect", { class: "a-probe-history-hit", x: left + i * step, width: step, y: 0, height: lossBase,
       tabindex: (state.rove ?? points.length - 1) === i ? 0 : -1, role: "button", "data-index": i,
-      "aria-label": `${details(points[i])} UTC`, "aria-pressed": state.pin === i ? "true" : "false" }));
+      "aria-label": details(points[i], true), "aria-pressed": state.pin === i ? "true" : "false" }));
   }
   const select = (chart, index) => {
     const p = points[index], x = xFor(index);
@@ -471,7 +471,7 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
     const text = p ? details(p) : data?.summary.sample_count ? `${data.summary.sample_count} 次采样` : "";
     const caption = chart.parentElement?.querySelector(".a-probe-history-readout") || readout;
     caption.textContent = text;
-    caption.title = p ? `${text} UTC` : text;
+    caption.title = p ? details(p, true) : text;
   };
   const hitIndex = event => Number(event.target.closest?.(".a-probe-history-hit")?.dataset.index);
   listen(svg, "mousedown", event => {

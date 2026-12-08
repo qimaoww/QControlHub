@@ -1,15 +1,12 @@
 import { geoRegionDetails } from "./region-model.js";
 
-export function connectionDateInput(value) {
-  const date = new Date(value);
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+import { wallTime, wallTimeInstant } from "./wall-time.js";
+
+export function defaultConnectionFilters(now = Date.now(), timeZone) {
+  return { period: "day", date: wallTime(now, timeZone).slice(0, 10), include_non_public: "" };
 }
 
-export function defaultConnectionFilters(now = Date.now()) {
-  return { period: "day", date: connectionDateInput(now).slice(0, 10), include_non_public: "" };
-}
-
-export function connectionQuery(filters, cursor = "", nodeOrder = []) {
+export function connectionQuery(filters, cursor = "", nodeOrder = [], timeZone) {
   // This page has no timeline chart. Avoid a second distinct aggregate over
   // the same history range while preserving the API default for other callers.
   const params = new URLSearchParams({ group_by: "ip", timeline: "false" });
@@ -18,19 +15,26 @@ export function connectionQuery(filters, cursor = "", nodeOrder = []) {
   }
   let since, until;
   if (filters.date !== undefined) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(filters.date)) throw new Error("请选择有效的查询日期");
-    since = new Date(`${filters.date}T00:00:00`);
-    if (!Number.isFinite(+since) || connectionDateInput(since).slice(0, 10) !== filters.date)
+    const date = new Date(`${filters.date}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(filters.date) ||
+        !Number.isFinite(+date) || date.toISOString().slice(0, 10) !== filters.date)
       throw new Error("请选择有效的查询日期");
-    until = new Date(since);
-    if (filters.period === "month") {
-      since.setDate(1);
-      until = new Date(since);
-      until.setMonth(until.getMonth() + 1);
+    // Step the calendar, not the elapsed time. A browser-local day can
+    // be 23 or 25 hours where daylight saving time changes.
+    const monthly = filters.period === "month";
+    if (monthly) date.setUTCDate(1);
+    const midnight = () => {
+      const local = date.toISOString().slice(0, 16);
+      return timeZone ? wallTimeInstant(local, timeZone) : new Date(local);
+    };
+    since = midnight();
+    if (monthly) {
+      date.setUTCMonth(date.getUTCMonth() + 1);
       params.set("bucket", "day");
     } else {
-      until.setDate(until.getDate() + 1);
+      date.setUTCDate(date.getUTCDate() + 1);
     }
+    until = midnight();
   } else {
     since = new Date(filters.since);
     until = new Date(filters.until);

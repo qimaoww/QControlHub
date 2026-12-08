@@ -12,6 +12,7 @@ import { node, button, actions, stack, copyText, field, badge, muted, notice, fo
 import { summaryStrip } from "./summary-strip.js";
 import { observationTable, observationFilters } from "./observability-table.js";
 import { date } from "./operations.js";
+import { panelTimeZone } from "./appearance.js";
 import { connectionSources } from "./source-status.js";
 import { nodeName, nodeDialogContext, regionFlag } from "./node-region.js";
 
@@ -52,7 +53,13 @@ export async function connectionsPage(ctx) {
   const scopePending = ctx.connectionScope || boundedRead(ctx.api, "/client-connections?scope_only=true", { signal: ctx.signal });
   const scopeRestore = scopePending.then(verified => cache.restore(verified.scope, () => ctx.current() && !scopeReady));
   void scopeRestore.catch(() => {});
-  let filters = data.analyticsConnectionFilters ||= defaultConnectionFilters();
+  const timeZone = panelTimeZone(), timeZoneKey = timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const currentFilters = () => defaultConnectionFilters(Date.now(), timeZone);
+  if (data.analyticsConnectionTimeZone !== timeZoneKey) {
+    data.analyticsConnectionFilters = currentFilters();
+    data.analyticsConnectionTimeZone = timeZoneKey;
+  }
+  let filters = data.analyticsConnectionFilters;
   let initializing = true, queryTouched = false;
   let initialOrder = ctx.connectionNodeOrder, nodeOrderReady = false;
   const initialNodeOrder = initialOrder || boundedRead(ctx.api, "/preferences/node-order", { signal: ctx.signal });
@@ -71,7 +78,7 @@ export async function connectionsPage(ctx) {
   const period = node("input", { type: "hidden", name: "period", value: filters.period });
   const segments = node("div", { className: "a-view-control", role: "group", "aria-label": "查询范围" },
     [["day", "今日"], ["month", "本月"]].map(([value, label]) => button(label, () => {
-      controls.elements.date.value = defaultConnectionFilters().date;
+      controls.elements.date.value = currentFilters().date;
       period.value = value;
       const saved = { date: controls.elements.date.value, period: value, time_mode: value === "day" ? "today" : "month" };
       if (value === "day") { controls.elements.include_non_public.checked = false; saved.include_non_public = false; }
@@ -197,7 +204,7 @@ export async function connectionsPage(ctx) {
     const warnings = collection.update(confirmed ? reportSources : null, sourceAgent, scopeLabel(" · "));
     summary.element.toggleAttribute("data-attention", Boolean(warnings));
     summary.update(confirmed ? {ips:result.ips, flows:result.flows, sources:reportSources.length, warnings} : {});
-    for (const segment of segments.children) segment.setAttribute("aria-pressed", String(segment.dataset.period === period.value && controls.elements.date.value === defaultConnectionFilters().date));
+    for (const segment of segments.children) segment.setAttribute("aria-pressed", String(segment.dataset.period === period.value && controls.elements.date.value === currentFilters().date));
     if (result?.preview) status.textContent = "结果待更新";
     view.root.setAttribute("aria-busy", String(loading));
     if (detailBox?.open && !records.some(record => connectionKey(record) === detailKey)) detailBox.close();
@@ -234,7 +241,7 @@ export async function connectionsPage(ctx) {
         if (!sameConnectionValue(nodeOrder, order.ids)) { target = ""; history = []; changedScope = true; }
         nodeOrder = order.ids; nodeOrderReady = true;
       }
-      const params = connectionQuery(filters, target, nodeOrder), key = params.toString();
+      const params = connectionQuery(filters, target, nodeOrder, timeZone), key = params.toString();
       const observedAt = performance.timeOrigin + performance.now();
       const entry = scopeReady && cache.get(key), cached = Array.isArray(entry?.result?.country_codes) ? entry : null;
       if (changedScope || target !== cursor) { result = cached?.result || (scopeReady ? cache.preview(params) : null); cursor = target; cursors = history; nextCursor = result?.next_cursor || ""; }
@@ -301,7 +308,7 @@ export async function connectionsPage(ctx) {
       cursor = target; cursors = history; nextCursor = result.next_cursor || "";
       if (!filters.agent_id) sources = result.sources || [];
       else sources = sources.length ? sources.map(source => result.sources?.find(value => value.agent_id === source.agent_id) || source) : result.sources || [];
-      cache.select({ filters: { ...filters }, cursor, cursors, nodeOrder, sources: sources.map(source => ({ agent_id: source.agent_id, agent_name: source.agent_name })) }, observedAt);
+      cache.select({ filters: { ...filters }, cursor, cursors, nodeOrder, timeZoneKey, sources: sources.map(source => ({ agent_id: source.agent_id, agent_name: source.agent_name })) }, observedAt);
       if (!unchanged && fresh.cache_scope) {
         updateSources(); paint();
         await settleCache(cache.flush());
@@ -355,7 +362,7 @@ export async function connectionsPage(ctx) {
         const rejected = filters.agent_id;
         paint();
         try {
-          const directory = connectionQuery({...filters,agent_id:""}, "", nodeOrder);
+          const directory = connectionQuery({...filters,agent_id:""}, "", nodeOrder, timeZone);
           directory.set("limit","1");
           directory.set("locations","cached");
           const authorized = await boundedRead(ctx.api, "/client-connections?" + directory, {signal});
@@ -442,7 +449,7 @@ export async function connectionsPage(ctx) {
     const position = scopeReady ? cache.selection : null;
     // The server owns filters. A verified same-scope cache may retain only a
     // reading position whose query still matches those restored controls.
-    if (!queryTouched && position && sameConnectionValue(position.nodeOrder, nodeOrder) && ['date', 'period', 'agent_id', 'engine', 'client_ip', 'country_code', 'include_non_public'].every(name => (position.filters[name] || '') === (filters[name] || ''))) {
+    if (!queryTouched && position?.timeZoneKey === timeZoneKey && sameConnectionValue(position.nodeOrder, nodeOrder) && ['date', 'period', 'agent_id', 'engine', 'client_ip', 'country_code', 'include_non_public'].every(name => (position.filters[name] || '') === (filters[name] || ''))) {
       cursor = position.cursor; cursors = position.cursors; sources = position.sources;
     }
     void load({ target: cursor, history: cursors, changedScope: true, verifiedRestore: scopeReady });
@@ -454,7 +461,7 @@ export async function connectionsPage(ctx) {
       if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(value)) return value.split('.').every(part => Number(part) <= 255 && String(Number(part)) === part);
       try { return !value.includes('%') && new URL(`http://[${value}]/`).hostname.startsWith('['); } catch { return false; }
     },
-    normalize: saved => ({ ...saved, ...(saved.time_mode && saved.time_mode !== 'absolute' ? { date: defaultConnectionFilters().date, period: saved.time_mode === 'month' ? 'month' : 'day' } : {}) }),
+    normalize: saved => ({ ...saved, ...(saved.time_mode && saved.time_mode !== 'absolute' ? { date: currentFilters().date, period: saved.time_mode === 'month' ? 'month' : 'day' } : {}) }),
     restore: () => { if (!initializing) changed(); },
   });
   controls.elements.date.addEventListener('change', () => preferenceFields.save({ time_mode: 'absolute' }));

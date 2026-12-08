@@ -1,3 +1,4 @@
+import { applyAppearance } from '../analytics/appearance.js';
 import { bindResourcePickers, resourceField } from '../analytics/resource-picker.js';
 import { bindAnalyticsCertificateSelector } from '../analytics/certificate-selector.js';
 import { patch } from '../analytics/live-dom.js';
@@ -125,11 +126,12 @@ async function testResourceField() {
 }
 
 async function testCertificateSelectorStates() {
+  applyAppearance({ time_zone: 'Asia/Shanghai' });
   const controller=new AbortController();
   const form=node('form',{className:'a-stack'},field('证书','certificate_path','/etc/test.crt'),field('私钥','private_key_path','/etc/test.key'),field('SNI','tls_server_name',''));
   document.querySelector('main').append(form);
   let fail=false;
-  const base={id:'crt_0000000000000001',name:'one.example.test',domains:['one.example.test'],source:'import',owned:true,version:1,not_before:new Date(Date.now()-86400000).toISOString(),not_after:new Date(Date.now()+86400000*90).toISOString(),status:'issued'};
+  const base={id:'crt_0000000000000001',name:'one.example.test',domains:['one.example.test'],source:'import',owned:true,version:1,not_before:new Date(Date.now()-86400000).toISOString(),not_after:'2099-01-01T18:00:00Z',status:'issued'};
   let items=[base,{...base,id:'crt_0000000000000002',name:'未签发',version:0,not_after:null},{...base,id:'crt_0000000000000003',name:'将生效',not_before:new Date(Date.now()+86400000).toISOString()},{...base,id:'crt_0000000000000004',name:'已过期',not_after:new Date(Date.now()-86400000).toISOString()},{...base,id:'crt_0000000000000005',owned:false,name:'多域名',domains:['*.example.test','two.example.test']}];
   const selector=bindAnalyticsCertificateSelector({api:async()=>{if(fail)throw Error('offline');return {items}},signal:controller.signal,current:()=>!controller.signal.aborted},{form,protocol:{supports_tls:true},plan:{}});
   const select=form.elements.panel_certificate_id,summary=form.querySelector('.a-notice'),retry=[...form.querySelectorAll('button')].find(button=>button.textContent==='重试');
@@ -137,6 +139,7 @@ async function testCertificateSelectorStates() {
   const refresh=async()=>{await selector.refresh();await paint()};
   assert.equal([...select.options].filter(option=>option.disabled).length,3,'pending/future/expired must be unavailable');
   assert.ok(!select.options[1].title.includes(base.domains[0]),'duplicate domain was not removed');
+  assert.ok(select.options[1].title.includes('2099/1/2 到期'), 'certificate expiry did not use the panel zone');
   assert.equal(select.options[5].parentElement.label,'授权给我的证书','shared certificate ownership lost');
   select.value=base.id;select.dispatchEvent(new Event('change',{bubbles:true}));
   assert.equal(form.elements.tls_server_name.value,base.domains[0],'single domain autofill');
