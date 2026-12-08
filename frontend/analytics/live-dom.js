@@ -12,6 +12,19 @@ export function listen(element, type, handler) {
   element.addEventListener(type, event => binding.handler(event));
 }
 const key = element => element?.nodeType === 1 ? element.getAttribute('data-refresh-key') || (element.tagName === 'IMG' ? element.getAttribute('src') : '') || element.getAttribute('data-agent-id') || element.id || '' : '';
+function syncSelectOptions(current, fresh) {
+  const selection = current.value, fallback = fresh.value;
+  const existing = new Map(Array.from(current.options, option => [option.value, option]));
+  Array.from(fresh.options).forEach((incoming, index) => {
+    const option = existing.get(incoming.value) || incoming;
+    existing.delete(incoming.value);
+    if (option.textContent !== incoming.textContent) option.textContent = incoming.textContent;
+    if (current.options[index] !== option) current.insertBefore(option, current.options[index] || null);
+  });
+  for (const obsolete of existing.values()) obsolete.remove();
+  const next = Array.from(current.options).some(option => option.value === selection) ? selection : fallback;
+  if (current.value !== next) current.value = next;
+}
 export function patch(current, fresh) {
   if (current.nodeType !== fresh.nodeType || current.nodeName !== fresh.nodeName) { current.replaceWith(fresh); return fresh; }
   if (current.nodeType === 3) { if (current.data !== fresh.data) current.data = fresh.data; return current; }
@@ -30,6 +43,7 @@ export function patch(current, fresh) {
     if (attr.name === 'aria-expanded' && current.matches('[aria-haspopup=menu][aria-expanded=true]')) continue;
     if (current.getAttribute(attr.name) !== attr.value) current.setAttribute(attr.name, attr.value);
   }
+  if (current.matches("select[data-refresh-options]")) syncSelectOptions(current, fresh);
   if (control) return current;
   const previous = [...current.childNodes], used = new Set();
   const keyed = new Map(previous.filter(child => key(child)).map(child => [key(child), child]));

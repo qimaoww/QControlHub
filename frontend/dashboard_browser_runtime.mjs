@@ -1379,11 +1379,21 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(displayedReading().includes(previousLatency.toFixed(previousLatency >= 100 ? 0 : 1)) &&
     !find(".is-broken,.a-lm-wave-fault", globe()) && !samplesPane().textContent.includes("不可达"),
     "the missing return hid a valid forward reading or fabricated a network outage");
-  created.latest = { ...created.latest, forward: lost, hops: created.latest.hops.map(hop => ({ ...hop, forward: lost })) };
+  created.latest = {
+    ...previousSample,
+    forward: lost,
+    hops: previousSample.hops.map(hop => ({ ...hop, forward: lost })),
+  };
   created.history = [created.latest];
   await refresh("/dashboard/probes");
   await waitFor(() => displayedReading()?.includes("不可达 · 100% 丢包") && samplesPane()?.textContent.includes("不可达"),
     "confirmed packet loss was not distinguishable from an incomplete measurement");
+  const bothDirections = find('[data-topo-dir-btn="both"]', topology());
+  if (bothDirections?.getAttribute("aria-pressed") !== "true") bothDirections?.click();
+  const groupText = () => find(`.a-con-link-item[data-group-name="${group}"] .a-con-link-item-metric`, topology())?.textContent
+    || all('select[name="topo_group_picker"] option', topology()).find(option => option.value === group)?.textContent;
+  await waitFor(() => groupText()?.includes("不可达"),
+    `a healthy return path hid confirmed forward loss from the group list: ${groupText()}`);
   operation("delete").click();
   await waitFor(() => find('button[type="submit"]', dialog()) || all("button", dialog()).some(btn => btn.textContent === "删除监测分组"), "confirmation for deleting a group missing");
   all("button", dialog()).find(btn => btn.textContent === "删除监测分组").click();

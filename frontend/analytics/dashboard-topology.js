@@ -198,11 +198,12 @@ function railTrace(group, metricDir) {
     trace.svg);
 }
 
-function makeNativeSelect({ name, ariaLabel, options, value, onChange, refreshKey, className = "" }) {
+function makeNativeSelect({ name, ariaLabel, options, value, onChange, refreshKey, refreshOptions = false, className = "" }) {
   const select = node("select", {
     name,
     "aria-label": ariaLabel,
     "data-refresh-key": refreshKey,
+    "data-refresh-options": refreshOptions ? "" : undefined,
     onchange: (event) => onChange(event.currentTarget.value),
   },
     node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")),
@@ -218,7 +219,7 @@ function groupMetricText(group, metricDir = "both") {
   if (metricDir === "reverse") {
     return group.bidirectional ? formatDirBadgeMetric(reverse, flags) : "单向";
   }
-  if (metricDir === "both" && group.bidirectional) {
+  if (metricDir === "both" && group.bidirectional && forward.outcome !== "unreachable") {
     if (reverse?.outcome === "unreachable" || (!forward.reached && reverse?.reached)) {
       return formatDirBadgeMetric(reverse, flags);
     }
@@ -1343,6 +1344,7 @@ export function createDashboardTopologySection(ctx, {
         options,
         value: currentVal,
         refreshKey: `${keyPrefix}-picker-select`,
+        refreshOptions: true,
         className: "a-con-link-select-field",
         onChange: (val) => {
           if (val === "__fleet__") onSelectFleet?.();
