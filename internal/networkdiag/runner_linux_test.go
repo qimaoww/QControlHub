@@ -316,3 +316,111 @@ func TestAutomaticPreparationCanStopAndDoesNotReplay(t *testing.T) {
 	}
 	t.Fatal("stop blocked behind installation lifecycle lock")
 }
+
+func TestTopologyPingRequiresASecondCompleteLossRound(t *testing.T) {
+	for _, tc := range []struct {
+		name, state, message string
+		topology             bool
+		replies              int
+		confirmed            bool
+	}{
+		{name: "verified zero replies", state: "succeeded", topology: true, confirmed: true},
+		{name: "reply during confirmation", state: "succeeded", topology: true, replies: 1},
+		{name: "failed confirmation", state: "failed", topology: true, message: "socket error"},
+		{name: "ordinary manual ping", state: "succeeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rounds := 0
+			c := core.DiagnosticCommand{TopologyPing: tc.topology, Parameters: core.DiagnosticParameters{Count: 5}}
+			got := measurePing(context.Background(), c, func(_ context.Context, _ core.DiagnosticCommand, count int) (core.DiagnosticResult, pingReport) {
+				rounds++
+				switch rounds {
+				case 1:
+					if count != 5 {
+						t.Fatalf("initial probe count = %d", count)
+					}
+					return core.DiagnosticResult{State: "succeeded"}, pingReport{Sent: count}
+				case 2:
+					if count != 3 {
+						t.Fatalf("confirmation count = %d", count)
+					}
+					return core.DiagnosticResult{State: tc.state, Error: tc.message}, pingReport{Sent: count, Received: tc.replies, Reached: tc.replies > 0}
+				default:
+					t.Fatal("unexpected additional probe round")
+					return core.DiagnosticResult{}, pingReport{}
+				}
+			})
+			var report pingReport
+			if err := json.Unmarshal(got.Output, &report); err != nil || report.VerifiedLoss != tc.confirmed ||
+				got.State != tc.state || report.Reached != (tc.replies > 0) ||
+				(tc.topology && (rounds != 2 || report.Sent != 8)) || (!tc.topology && rounds != 1) {
+				t.Fatalf("run = %+v, report = %+v, error = %v", got, report, err)
+			}
+		})
+	}
+}
+
+func TestTopologyReceiptSurvivesRestartUntilMatchingAck(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "journal.json")
+	m, err := New(ctx, path, &sync.Mutex{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "ndg_receipt-forward"
+	now := time.Now()
+	command := core.DiagnosticCommand{ID: id, TopologyPing: true, Deadline: now.Add(time.Minute)}
+	result := core.DiagnosticResult{ID: id, State: "succeeded", Sequence: 2, Cleaned: true, At: now}
+	m.mu.Lock()
+	err = m.record(&entry{Command: command, Result: result}, now)
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rejectedID = "ndg_rejected-forward"
+	rejected := m.Apply([]core.DiagnosticCommand{{
+		ID: rejectedID, SessionID: "ndg_rejected", Role: "probe", TopologyPing: true,
+		Deadline: now.Add(time.Minute), Parameters: core.DiagnosticParameters{Tool: "ping"},
+	}})
+	if len(rejected) != 1 || rejected[0].State != "failed" || !rejected[0].Cleaned || rejected[0].Sequence != 1 {
+		t.Fatalf("rejected probe did not produce a sequenced receipt: %+v", rejected)
+	}
+	select {
+	case <-m.TopologyReceiptsReady():
+	default:
+		t.Fatal("rejected probe did not notify the delivery loop")
+	}
+	cancel()
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	for until := time.Now().Add(2 * time.Second); ; {
+		m, err = New(ctx2, path, &sync.Mutex{})
+		if err == nil {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if pending := m.PendingTopologyReceipts(); len(pending) != 2 || pending[0].ID != id || pending[0].Sequence != 2 ||
+		pending[1].ID != rejectedID || pending[1].Sequence != 1 {
+		t.Fatalf("unacknowledged receipt lost on restart: %+v", pending)
+	}
+	if err := m.AcknowledgeTopologyReceipt(core.TopologyProbeAck{ID: rejectedID, Sequence: 1}); err != nil {
+		t.Fatalf("acknowledge rejected probe: %v", err)
+	}
+	if err := m.AcknowledgeTopologyReceipt(core.TopologyProbeAck{ID: id, Sequence: 1}); err != nil || len(m.PendingTopologyReceipts()) != 1 {
+		t.Fatalf("stale acknowledgment retired a newer receipt: %v", err)
+	}
+	if err := m.AcknowledgeTopologyReceipt(core.TopologyProbeAck{ID: id, Sequence: 2}); err != nil || len(m.PendingTopologyReceipts()) != 0 {
+		t.Fatalf("matching acknowledgment did not retire receipt: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	var entries map[string]entry
+	if err != nil || json.Unmarshal(raw, &entries) != nil || !entries[id].TopologyAcknowledged || !entries[rejectedID].TopologyAcknowledged {
+		t.Fatalf("acknowledgment was not durable: %v", err)
+	}
+}

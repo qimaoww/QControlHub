@@ -621,6 +621,22 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	managedScan := make(chan struct{}, 1)
 	var activeTask string
 	var sentLogBatch string
+	var topologyReady <-chan struct{}
+	var topologyRetry <-chan time.Time
+	flushTopologyReceipts := func() error {
+		pending := c.diagnostics.PendingTopologyReceipts()
+		topologyRetry = nil
+		if len(pending) > 0 {
+			topologyRetry = time.After(core.DiagnosticCommandLease / 3)
+		}
+		for i := range pending {
+			message := core.WireMessage{Type: core.WireTopologyProbeReceipt, DiagnosticResult: &pending[i]}
+			if err := outbox.EnqueueHigh(sessionContext, message); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	flushLogs := func() {
 		if sentLogBatch != "" || c.logs == nil {
 			return
@@ -648,6 +664,14 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 			triggerHeartbeat(false)
 		case <-metricsTicker.C:
 			triggerMetrics()
+		case <-topologyReady:
+			if err := flushTopologyReceipts(); err != nil {
+				return err
+			}
+		case <-topologyRetry:
+			if err := flushTopologyReceipts(); err != nil {
+				return err
+			}
 		case <-logReady:
 			flushLogs()
 		case <-logFallbackTicker.C:
@@ -668,6 +692,12 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 				_ = challenges.Replace(sessionContext, message.CertificateChallenges)
 				continue
 			case core.WireHello:
+				if message.TopologyProbeReceipts && c.diagnostics != nil && topologyReady == nil {
+					topologyReady = c.diagnostics.TopologyReceiptsReady()
+					if err := flushTopologyReceipts(); err != nil {
+						return err
+					}
+				}
 				if message.CompactTelemetry {
 					compactEnabled.Store(true)
 				}
@@ -761,6 +791,13 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 					return err
 				}
 				continue
+			case core.WireTopologyProbeAck:
+				if topologyReady != nil && message.TopologyProbeAck != nil {
+					if err := c.diagnostics.AcknowledgeTopologyReceipt(*message.TopologyProbeAck); err != nil {
+						slog.Warn("save topology probe acknowledgment", "error", err)
+					}
+				}
+				continue
 			case core.WireDiagnostics:
 				for _, command := range message.Diagnostics {
 					if command.Source.AgentID != c.creds.AgentID {
@@ -772,7 +809,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 					results = c.diagnostics.Apply(message.Diagnostics)
 				} else {
 					for _, command := range message.Diagnostics {
-						results = append(results, core.DiagnosticResult{ID: command.ID, State: "failed", Cleaned: false, Error: "诊断状态不可用，资源回收未确认", At: time.Now().UTC()})
+						results = append(results, core.DiagnosticResult{ID: command.ID, State: "failed", Cleaned: command.TopologyPing, Error: "诊断执行状态不可用", At: time.Now().UTC()})
 					}
 				}
 				for _, result := range results {

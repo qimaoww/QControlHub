@@ -87,6 +87,10 @@ func (g *generator) annotateModel(name string, schema object) {
 		fields["use_node_ip"].(object)["description"] = "仅托管节点拓扑链路支持。为 true 时 address 只确定 IPv4/IPv6，执行时使用节点设置解析出的当前公网 IP。省略或 false 固定该地址。"
 	case "core.Agent", "core.DiagnosticNode":
 		fields["node_ips"].(object)["description"] = "节点设置解析出的当前公网 IP，每个地址族最多一个；未获得对应地址时不返回该地址族。"
+	case "core.DashboardProbeDirectionMetrics":
+		fields["loss_percent"].(object)["description"] = "有效测量的丢包百分比。outcome 为 inconclusive 时未测得丢包率，请勿使用该值。"
+	case "core.DashboardProbeHistoryDirectionStats":
+		fields["sample_count"].(object)["description"] = "该方向有有效测量的次数。不计入取消、未下发或未取得有效测量的探测。"
 	case "api.apiKeyAuthorization":
 		fields["mode"] = g.named("core.APIKeyMode")
 		fields["expires_at"].(object)["description"] = "凭据的到期时间，null 表示无到期时间。"

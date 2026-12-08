@@ -25,13 +25,13 @@ const (
 
 func dashboardProbeDeadline(now time.Time, params core.DiagnosticParameters, hopCount int) time.Time {
 	count := max(1, params.Count)
-	perProbeMS := max(100, params.IntervalMS) + max(100, params.TimeoutMS)
-	rounds := max(1, min(hopCount, 4))
-	span := time.Duration(count*perProbeMS*rounds)*time.Millisecond + 30*time.Second
-	if span < 60*time.Second {
-		span = 60 * time.Second
-	}
-	return now.Add(span)
+	perProbeMS := max(params.IntervalMS, params.TimeoutMS)
+	// A middle node can emit two sequential directions. Allow each
+	// direction enough time for the bounded confirmation pass.
+	rounds := min(max(1, hopCount), 2)
+	probes := count + core.TopologyPingConfirmationCount(count)
+	span := time.Duration(probes*perProbeMS*rounds)*time.Millisecond + 30*time.Second
+	return now.Add(max(span, 60*time.Second))
 }
 
 func pairEndpoints(pair core.DashboardProbePair) []core.DiagnosticEndpoint {
@@ -777,6 +777,7 @@ func (s *Store) listDashboardProbePairs(ctx context.Context, filterID string) ([
 				sample.Hops = hops
 			}
 		}
+		sample.NormalizeOutcomes()
 		samplesByPair[pairID] = append(samplesByPair[pairID], sample)
 	}
 	if err := sampleRows.Err(); err != nil {
@@ -829,60 +830,51 @@ func (s *Store) listDashboardProbePairs(ctx context.Context, filterID string) ([
 	return pairs, nil
 }
 
-func extractPingDirectionMetrics(res core.DiagnosticResult, ok bool, sessionState string) *core.DashboardProbeDirectionMetrics {
-	if !ok {
-		if sessionState == "" || sessionState == "preparing" || sessionState == "running" {
-			return nil
-		}
-		return &core.DashboardProbeDirectionMetrics{
-			State:       sessionState,
-			LossPercent: 100,
-			Reached:     false,
-		}
-	}
+func extractPingDirectionMetrics(res core.DiagnosticResult, ok bool, sessionState string, count int) *core.DashboardProbeDirectionMetrics {
 	out := &core.DashboardProbeDirectionMetrics{
 		State:   res.State,
+		Outcome: core.DashboardProbeInconclusive,
 		Error:   core.RedactDiagnostic(strings.TrimSpace(res.Error)),
-		Reached: false,
 	}
 	if out.State == "" {
 		out.State = sessionState
 	}
-	var parsed struct {
-		Sent        int      `json:"sent"`
-		Received    int      `json:"received"`
-		LossPercent *float64 `json:"loss_percent"`
-		MinMS       *float64 `json:"min_ms"`
-		AvgMS       *float64 `json:"avg_ms"`
-		MaxMS       *float64 `json:"max_ms"`
-		StdevMS     *float64 `json:"stdev_ms"`
-		Reached     *bool    `json:"reached"`
-	}
-	if len(res.Output) > 0 && json.Unmarshal(res.Output, &parsed) == nil {
-		out.Sent = parsed.Sent
-		out.Received = parsed.Received
-		if parsed.LossPercent != nil {
-			out.LossPercent = *parsed.LossPercent
-		} else if parsed.Sent > 0 {
-			out.LossPercent = float64(parsed.Sent-parsed.Received) * 100 / float64(parsed.Sent)
-		} else {
-			out.LossPercent = 100
-		}
-		if parsed.Reached != nil {
-			out.Reached = *parsed.Reached
-		} else {
-			out.Reached = parsed.Received > 0
-		}
-		if parsed.Received > 0 {
-			out.MinMS = parsed.MinMS
-			out.AvgMS = parsed.AvgMS
-			out.MaxMS = parsed.MaxMS
-			out.StdevMS = parsed.StdevMS
-		}
+	if !ok || len(res.Output) == 0 {
 		return out
 	}
-	if out.State != "succeeded" {
-		out.LossPercent = 100
+	var parsed struct {
+		Sent         int      `json:"sent"`
+		Received     int      `json:"received"`
+		Unreachable  int      `json:"unreachable"`
+		VerifiedLoss bool     `json:"verified_loss"`
+		LossPercent  *float64 `json:"loss_percent"`
+		MinMS        *float64 `json:"min_ms"`
+		AvgMS        *float64 `json:"avg_ms"`
+		MaxMS        *float64 `json:"max_ms"`
+		StdevMS      *float64 `json:"stdev_ms"`
+	}
+	if json.Unmarshal(res.Output, &parsed) != nil || parsed.Sent <= 0 ||
+		parsed.Received < 0 || parsed.Received > parsed.Sent {
+		return out
+	}
+	out.Sent, out.Received = parsed.Sent, parsed.Received
+	complete := res.State == "succeeded" && out.Error == ""
+	icmpUnreachable := res.State == "failed" && res.Error == core.DiagnosticPingUnreachableError &&
+		parsed.Unreachable > 0 && parsed.Unreachable <= parsed.Sent
+	if parsed.Received == 0 && parsed.VerifiedLoss && parsed.Sent == count+core.TopologyPingConfirmationCount(count) &&
+		(complete || icmpUnreachable) {
+		out.Outcome, out.LossPercent = core.DashboardProbeUnreachable, 100
+	} else if parsed.Received == 0 && parsed.Sent > 0 && (complete || icmpUnreachable) {
+		out.Error = "探测未收响应，尚未完成复核"
+	} else if parsed.Received > 0 && res.State == "succeeded" {
+		// Successful older Agents can attach advisory text. A recorded echo
+		// reply is positive evidence; proving loss still requires a clean run.
+		out.Outcome, out.Reached = core.DashboardProbeReachable, true
+		out.LossPercent = float64(parsed.Sent-parsed.Received) * 100 / float64(parsed.Sent)
+		if parsed.LossPercent != nil && *parsed.LossPercent >= 0 && *parsed.LossPercent < 100 {
+			out.LossPercent = *parsed.LossPercent
+		}
+		out.MinMS, out.AvgMS, out.MaxMS, out.StdevMS = parsed.MinMS, parsed.AvgMS, parsed.MaxMS, parsed.StdevMS
 	}
 	return out
 }
@@ -891,7 +883,7 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 	if len(dirs) == 0 {
 		return nil
 	}
-	allReached := true
+	outcome := core.DashboardProbeReachable
 	allHaveAvg := true
 	allHaveMinMax := true
 	var minSum, avgSum, maxSum, stdevSqSum float64
@@ -924,12 +916,7 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 			}
 		}
 		if d == nil {
-			allReached = false
-			allHaveAvg = false
-			allHaveMinMax = false
-			survival = 0
-			state = "failed"
-			continue
+			d = &core.DashboardProbeDirectionMetrics{State: sessionState}
 		}
 		totalSent += d.Sent
 		totalRecv += d.Received
@@ -940,10 +927,15 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 		} else if d.State != "succeeded" && state == "succeeded" {
 			state = d.State
 		}
-		if !d.Reached {
-			allReached = false
+		switch d.MeasurementOutcome() {
+		case core.DashboardProbeUnreachable:
+			outcome = core.DashboardProbeUnreachable
 			survival = 0
-		} else {
+		case core.DashboardProbeInconclusive:
+			if outcome != core.DashboardProbeUnreachable {
+				outcome = core.DashboardProbeInconclusive
+			}
+		case core.DashboardProbeReachable:
 			loss := math.Max(0, math.Min(100, d.LossPercent))
 			survival *= (1.0 - loss/100.0)
 		}
@@ -969,9 +961,14 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 	if state == "" {
 		state = sessionState
 	}
-	combinedLoss := math.Round((1.0-math.Max(0, math.Min(1, survival)))*10000) / 100
+	var combinedLoss float64
+	if outcome != core.DashboardProbeInconclusive {
+		combinedLoss = math.Round((1-survival)*10000) / 100
+	}
+	allReached := outcome == core.DashboardProbeReachable
 	out := &core.DashboardProbeDirectionMetrics{
 		State:       state,
+		Outcome:     outcome,
 		Sent:        totalSent,
 		Received:    totalRecv,
 		LossPercent: combinedLoss,
@@ -1025,11 +1022,11 @@ func syncDashboardProbeSampleTx(ctx context.Context, tx pgx.Tx, d core.Diagnosti
 		revDirs := make([]*core.DashboardProbeDirectionMetrics, 0, hopCount)
 		for i := 0; i < hopCount; i++ {
 			fRes, fOK := d.Results[fmt.Sprintf("%s-f%d", d.ID, i)]
-			fwd := extractPingDirectionMetrics(fRes, fOK, d.State)
+			fwd := extractPingDirectionMetrics(fRes, fOK, d.State, d.Request.Parameters.Count)
 			var rev *core.DashboardProbeDirectionMetrics
 			if d.Request.Bidirectional && path[i+1].AgentID != "" {
 				rRes, rOK := d.Results[fmt.Sprintf("%s-r%d", d.ID, i)]
-				rev = extractPingDirectionMetrics(rRes, rOK, d.State)
+				rev = extractPingDirectionMetrics(rRes, rOK, d.State, d.Request.Parameters.Count)
 				revDirs = append(revDirs, rev)
 			}
 			fwdDirs = append(fwdDirs, fwd)
@@ -1054,10 +1051,10 @@ func syncDashboardProbeSampleTx(ctx context.Context, tx pgx.Tx, d core.Diagnosti
 		if !fwdOK {
 			fwdRes, fwdOK = d.Results[d.ID]
 		}
-		forward = extractPingDirectionMetrics(fwdRes, fwdOK, d.State)
+		forward = extractPingDirectionMetrics(fwdRes, fwdOK, d.State, d.Request.Parameters.Count)
 		if d.Request.Bidirectional {
 			revRes, revOK := d.Results[d.ID+"-reverse"]
-			reverse = extractPingDirectionMetrics(revRes, revOK, d.State)
+			reverse = extractPingDirectionMetrics(revRes, revOK, d.State, d.Request.Parameters.Count)
 		}
 		toID := path[len(path)-1].AgentID
 		if toID == "" {
@@ -1161,8 +1158,12 @@ func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.
 		WHERE ds.state IN ('preparing','running','stopping','cleanup_pending')
 		  AND ds.deadline <= $1 AND ds.document->'request'->'parameters'->>'tool' = 'ping'
 		  AND `+diagnosticIsTopologyProbe+`
+		  AND (ds.deadline <= $2 OR NOT (
+			ds.document->'dispatched_hops'->>0 IS NOT NULL
+			AND EXISTS (SELECT 1 FROM dashboard_probe_pairs p WHERE p.last_session_id=ds.id)
+		  ))
 		ORDER BY ds.deadline, ds.id
-		LIMIT 32`, now)
+		LIMIT 32`, now, now.Add(-core.TopologyProbeReceiptGrace))
 	if err != nil {
 		return err
 	}

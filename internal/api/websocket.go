@@ -370,6 +370,24 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					slog.Warn("store diagnostic result", "error", err)
 					return
 				}
+			case core.WireTopologyProbeReceipt:
+				// The Agent can reconnect with a durable result queued before
+				// its first heartbeat. It will resend until acknowledged.
+				if !heartbeatReceived || !networkDiagnostics || message.DiagnosticResult == nil {
+					continue
+				}
+				result := *message.DiagnosticResult
+				err := s.store.CompleteTopologyProbeReceipt(ctx, id, result)
+				if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrForbidden) {
+					slog.Warn("store topology probe receipt; Agent will retry", "agent_id", id, "error", err)
+					continue
+				}
+				// ACK committed results, including duplicates, or retire
+				// permanently inaccessible receipts without breaking WSS.
+				ack := &core.TopologyProbeAck{ID: result.ID, Sequence: result.Sequence}
+				if err := writeWire(ctx, connection, core.WireMessage{Type: core.WireTopologyProbeAck, TopologyProbeAck: ack}); err != nil {
+					return
+				}
 			case core.WireHeartbeat:
 				if message.Heartbeat == nil {
 					_ = connection.Close(websocket.StatusPolicyViolation, "invalid heartbeat")

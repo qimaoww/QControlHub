@@ -2,6 +2,8 @@ package api
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
@@ -700,5 +704,121 @@ func TestDashboardProbeFollowsConfiguredNodeIPBehindNAT(t *testing.T) {
 	owner.call("GET", "/dashboard/probes", nil, 200, &list)
 	if !list.Pairs[0].Availability.Ready || list.Pairs[0].Chain[0].Address != public[0] {
 		t.Fatalf("automatic mode did not restore the probe address: %+v", list.Pairs[0])
+	}
+}
+
+func TestTopologyProbeReceiptReplayAcrossWSSReconnect(t *testing.T) {
+	db, ctx, admin, _, _ := newConfigScopeAPIFixture(t)
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	httpServer := httptest.NewServer(admin.handler)
+	defer httpServer.Close()
+	var points []core.DiagnosticEndpoint
+	var middleKey ed25519.PrivateKey
+	var middleCaps *core.DiagnosticCapabilities
+	features := []string{core.AgentFeatureNetworkDiagnostics, core.AgentFeatureIndependentTopologyPing}
+	for i, name := range []string{"receipt-a", "receipt-b", "receipt-c"} {
+		agent, key := enrollWSSAgentForUser(t, ctx, admin, db, name, features)
+		address := []string{"192.0.2.10", "192.0.2.20", "192.0.2.30"}[i]
+		if i == 1 {
+			middleKey = key
+		}
+		caps := &core.DiagnosticCapabilities{
+			Addresses: []string{address},
+			Tools:     map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}},
+		}
+		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{Features: features}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpdateDiagnosticCapabilities(ctx, agent.ID, caps); err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			middleCaps = caps
+		}
+		points = append(points, core.DiagnosticEndpoint{AgentID: agent.ID, Address: address})
+	}
+	var pair core.DashboardProbePair
+	admin.call("POST", "/dashboard/probes", core.DashboardProbePairRequest{
+		GroupName: "Receipt replay", Nodes: points, Bidirectional: true,
+	}, 201, &pair)
+	path := "/dashboard/probes/" + pair.ID
+	admin.call("POST", path+"/run", nil, 201, &pair)
+	middle := points[1].AgentID
+
+	connect := func() (*websocket.Conn, <-chan wssWireFrame) {
+		conn := dialPolicySocket(t, ctx, httpServer.URL, middle, middleKey)
+		t.Cleanup(func() { _ = conn.CloseNow() })
+		frames := startWSSFrameReader(ctx, conn)
+		if hello := readWSSFrameType(t, frames, core.WireHello, 5*time.Second); !hello.TopologyProbeReceipts {
+			t.Fatal("controller did not negotiate durable topology receipts")
+		}
+		hb := core.WireMessage{Type: core.WireHeartbeat, Heartbeat: &core.HeartbeatRequest{Features: features, Diagnostics: middleCaps}}
+		if err := wsjson.Write(ctx, conn, hb); err != nil {
+			t.Fatal(err)
+		}
+		return conn, frames
+	}
+	write := func(conn *websocket.Conn, typ string, result core.DiagnosticResult) {
+		t.Helper()
+		if err := wsjson.Write(ctx, conn, core.WireMessage{Type: typ, DiagnosticResult: &result}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertAck := func(frames <-chan wssWireFrame, result core.DiagnosticResult) {
+		t.Helper()
+		ack := readWSSFrameType(t, frames, core.WireTopologyProbeAck, 5*time.Second).TopologyProbeAck
+		if ack == nil || ack.ID != result.ID || ack.Sequence != result.Sequence {
+			t.Fatalf("acknowledgment = %+v, want %s sequence %d", ack, result.ID, result.Sequence)
+		}
+	}
+	resultOf := func(cmd core.DiagnosticCommand) core.DiagnosticResult {
+		return core.DiagnosticResult{ID: cmd.ID, State: "succeeded", Cleaned: true, Sequence: 2,
+			Output: json.RawMessage(`{"sent":5,"received":5,"avg_ms":12,"loss_percent":0}`)}
+	}
+	conn, frames := connect()
+	msg := readWSSFrameType(t, frames, core.WireDiagnostics, 5*time.Second)
+	if len(msg.Diagnostics) != 1 || !msg.Diagnostics[0].TopologyPing {
+		t.Fatalf("initial middle-node dispatch: %+v", msg.Diagnostics)
+	}
+	first := resultOf(msg.Diagnostics[0])
+	write(conn, core.WireTopologyProbeReceipt, first)
+	assertAck(frames, first)
+	// The Agent has not marked the receipt acknowledged in its journal.
+	// On reconnect it must safely replay it, even after this hop left
+	// the runnable set and a later hop from the same node was issued.
+	_ = conn.CloseNow()
+	conn, frames = connect()
+	msg = readWSSFrameType(t, frames, core.WireDiagnostics, 5*time.Second)
+	if len(msg.Diagnostics) != 1 || msg.Diagnostics[0].ID == first.ID {
+		t.Fatalf("next middle-node dispatch: %+v", msg.Diagnostics)
+	}
+	second := resultOf(msg.Diagnostics[0])
+	write(conn, core.WireDiagnosticResult, first) // Mixed-version/legacy replay.
+	write(conn, core.WireTopologyProbeReceipt, first)
+	assertAck(frames, first)
+	write(conn, core.WireTopologyProbeReceipt, second)
+	assertAck(frames, second)
+
+	for i, p := range points {
+		if i == 1 {
+			continue
+		}
+		commands, err := db.AgentDiagnosticCommands(ctx, p.AgentID)
+		if err != nil || len(commands) != 1 {
+			t.Fatalf("endpoint commands: %+v, %v", commands, err)
+		}
+		if err = db.CompleteTopologyProbeReceipt(ctx, p.AgentID, resultOf(commands[0])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(conn, core.WireTopologyProbeReceipt, second)
+	assertAck(frames, second)
+	var probes core.DashboardProbeListResponse
+	admin.call("GET", "/dashboard/probes", nil, 200, &probes)
+	if len(probes.Pairs) != 1 || probes.Pairs[0].Latest == nil || len(probes.Pairs[0].History) != 1 ||
+		probes.Pairs[0].Latest.Forward.Outcome != core.DashboardProbeReachable ||
+		probes.Pairs[0].Latest.Reverse.Outcome != core.DashboardProbeReachable {
+		t.Fatalf("replay did not converge to a single reachable sample: %+v", probes.Pairs)
 	}
 }

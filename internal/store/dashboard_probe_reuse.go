@@ -76,6 +76,9 @@ func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticS
 				!result.At.After(d.Results[id].At) {
 				continue
 			}
+			if extractPingDirectionMetrics(result, true, previous.State, cmd.Parameters.Count).Outcome == core.DashboardProbeInconclusive {
+				continue
+			}
 			// Preserve the original measurement timestamp. Reused IDs are not
 			// dispatched or eligible as sources for another reuse.
 			result.ID = id

@@ -14,10 +14,21 @@ const AgentFeatureIndependentTopologyPing = "independent-topology-ping-v1"
 const MaxConcurrentTopologyPings = 4
 const WireDiagnostics = "diagnostics"
 const WireDiagnosticResult = "diagnostic_result"
+const WireTopologyProbeReceipt = "topology_probe_receipt"
+const WireTopologyProbeAck = "topology_probe_ack"
 
 // DiagnosticCommandLease bounds how long an Agent can run without the
 // control plane rechecking access and renewing its command.
 const DiagnosticCommandLease = 10 * time.Second
+const TopologyProbeReceiptGrace = 2 * DiagnosticCommandLease
+
+// TopologyPingConfirmationCount bounds the extra traffic of a loss check.
+func TopologyPingConfirmationCount(count int) int { return min(count, 3) }
+
+type TopologyProbeAck struct {
+	ID       string `json:"id"`
+	Sequence uint64 `json:"sequence"`
+}
 
 const MaxDiagnosticStderrBytes = 8 << 10
 
@@ -178,6 +189,7 @@ func DiagnosticAddress(s string) (netip.Addr, error) {
 }
 
 type DiagnosticCommand struct {
+	TopologyPing            bool                 `json:"topology_ping,omitempty"`
 	IndependentTopologyPing bool                 `json:"independent_topology_ping,omitempty"`
 	ByteLimit               int64                `json:"byte_limit,omitempty"`
 	ID                      string               `json:"id"`

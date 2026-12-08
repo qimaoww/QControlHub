@@ -3,6 +3,7 @@ import {
   buildProbeTopologyModel,
   domainGroupForProbeGroup,
   filterAndSortProbeGroups,
+  probeDirectionOutcome,
   resolveSelectedProbeGroup,
   shortProbeNodeName,
   summarizeProbeGroups,
@@ -100,9 +101,9 @@ function directionReading(dir, ready) {
   if (!dir || !dir.available) {
     return { parts: BLANK_FIGURE, note: ready ? "待采样" : "暂不可用" };
   }
-  if (dir.state === "running" || dir.state === "preparing") return { parts: BLANK_FIGURE, note: "待采样" };
-  if (dir.state === "failed" || dir.error) return { parts: BLANK_FIGURE, note: dir.error || "探测失败" };
-  if (!dir.reached || (dir.lossPercent ?? 0) >= 100) return { parts: BLANK_FIGURE, note: "不可达 · 100% 丢包" };
+  if (!dir.outcome) return { parts: BLANK_FIGURE, note: "待采样" };
+  if (dir.outcome === "inconclusive") return { parts: BLANK_FIGURE, note: dir.error || "探测未完成" };
+  if (dir.outcome === "unreachable") return { parts: BLANK_FIGURE, note: "不可达 · 100% 丢包" };
   return { parts: latencyParts(dir.avgMS) };
 }
 
@@ -197,11 +198,12 @@ function railTrace(group, metricDir) {
     trace.svg);
 }
 
-function makeNativeSelect({ name, ariaLabel, options, value, onChange, refreshKey, className = "" }) {
+function makeNativeSelect({ name, ariaLabel, options, value, onChange, refreshKey, refreshOptions = false, className = "" }) {
   const select = node("select", {
     name,
     "aria-label": ariaLabel,
     "data-refresh-key": refreshKey,
+    "data-refresh-options": refreshOptions ? "" : undefined,
     onchange: (event) => onChange(event.currentTarget.value),
   },
     node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")),
@@ -217,8 +219,13 @@ function groupMetricText(group, metricDir = "both") {
   if (metricDir === "reverse") {
     return group.bidirectional ? formatDirBadgeMetric(reverse, flags) : "单向";
   }
-  if (metricDir === "both" && group.bidirectional && reverse?.lossPercent > (forward.lossPercent ?? 0)) {
-    return formatDirBadgeMetric({ ...forward, lossPercent: reverse.lossPercent }, flags);
+  if (metricDir === "both" && group.bidirectional && forward.outcome !== "unreachable") {
+    if (reverse?.outcome === "unreachable" || (!forward.reached && reverse?.reached)) {
+      return formatDirBadgeMetric(reverse, flags);
+    }
+    if (forward.reached && reverse?.lossPercent > (forward.lossPercent ?? 0)) {
+      return formatDirBadgeMetric({ ...forward, lossPercent: reverse.lossPercent }, flags);
+    }
   }
   return formatDirBadgeMetric(forward, flags);
 }
@@ -1337,6 +1344,7 @@ export function createDashboardTopologySection(ctx, {
         options,
         value: currentVal,
         refreshKey: `${keyPrefix}-picker-select`,
+        refreshOptions: true,
         className: "a-con-link-select-field",
         onChange: (val) => {
           if (val === "__fleet__") onSelectFleet?.();
@@ -1618,17 +1626,24 @@ export function createDashboardTopologySection(ctx, {
     const sampleCols = ["采样时间", "状态", ...(group.bidirectional ? ["去程", "回程"] : ["去程延迟", "丢包率"])];
     if (showSummary) sampleCols.push("摘要");
     const latency = (dir, includeLoss) => {
-      const value = dir?.reached ? formatMs(dir.avg_ms) : dir ? "不可达" : "—";
-      return node("span", { className: "a-topo-metric-cell" },
-        includeLoss && dir?.reached ? `${value} (${formatLoss(dir.loss_percent)})` : value);
+      const outcome = probeDirectionOutcome(dir);
+      let value = outcome === "unreachable" ? "不可达" : "—";
+      if (outcome === "reachable") {
+        value = formatMs(dir.avg_ms);
+        if (includeLoss) value += ` (${formatLoss(dir.loss_percent)})`;
+      }
+      return node("span", { className: "a-topo-metric-cell" }, value);
     };
     const sampleRows = historyEntries.map(sample => {
-      const success = sample.state === "succeeded" && sample.forward?.reached && (!group.bidirectional || sample.reverse?.reached);
-      const state = sample.state === "succeeded" ? "完成" : sample.state === "canceled" ? "已取消" : "失败";
-      const loss = sample.forward?.loss_percent;
+      const forward = probeDirectionOutcome(sample.forward);
+      const outcomes = group.bidirectional ? [forward, probeDirectionOutcome(sample.reverse)] : [forward];
+      const unreachable = outcomes.includes("unreachable");
+      const complete = outcomes.every(outcome => outcome === "reachable");
+      const state = unreachable ? "不可达" : complete ? "完成" : sample.state === "canceled" ? "已取消" : "探测未完成";
+      const loss = forward === "reachable" || forward === "unreachable" ? sample.forward.loss_percent : null;
       return [
         node("span", { className: "a-topo-time-cell" }, date(sample.sampled_at)),
-        statusBadge(state, success ? "ok" : "bad"),
+        statusBadge(state, unreachable ? "bad" : complete ? "ok" : "warn"),
         latency(sample.forward, group.bidirectional),
         group.bidirectional ? latency(sample.reverse, true)
           : node("span", { className: `a-topo-metric-cell ${lossTone(loss)}` }, formatLoss(loss)),

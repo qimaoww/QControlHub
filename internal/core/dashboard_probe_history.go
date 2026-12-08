@@ -58,11 +58,12 @@ type dashboardProbeDirectionTally struct {
 }
 
 func (t *dashboardProbeDirectionTally) add(d *DashboardProbeDirectionMetrics) {
-	if d == nil {
+	outcome := d.MeasurementOutcome()
+	if outcome == DashboardProbeInconclusive {
 		return
 	}
 	t.stats.SampleCount++
-	if !d.Reached {
+	if outcome == DashboardProbeUnreachable {
 		t.lossSum += 100
 		return
 	}

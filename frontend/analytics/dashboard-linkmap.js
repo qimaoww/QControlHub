@@ -84,9 +84,10 @@ function shortNodeName(name) {
 const LINE_SEVERITY = { broken: 4, degraded: 3, warn: 2, ok: 1, unavailable: 0, idle: 0 };
 
 function dirState(dir) {
-  if (!dir?.available || dir.state === "running" || dir.state === "preparing") return "idle";
+  if (!dir?.outcome) return "idle";
+  if (dir.outcome === "inconclusive") return "unknown";
+  if (dir.outcome === "unreachable") return "broken";
   const loss = dir.lossPercent ?? 0;
-  if (dir.state === "failed" || dir.error || !dir.reached || loss >= 100) return "broken";
   if (loss >= 20) return "degraded";
   if (loss > 0 || dir.jitterHigh || dir.latencyHigh || (isNumber(dir.avgMS) && dir.avgMS >= 220)) return "warn";
   return "ok";
@@ -95,13 +96,13 @@ function dirState(dir) {
 function resolveHopLineState({ group, hop, showFwd, showRev, isL1, pinnedSlot }) {
   const dirs = [showFwd && hop.forward, showRev && hop.reverse];
   const states = dirs.map(dirState);
-  const reachable = states.map(state => state !== "broken" && state !== "idle");
+  const reachable = dirs.map(dir => dir?.outcome === "reachable");
   let kind = "idle";
   const hasSample = states.some(state => state !== "idle");
   if (hop.ready === false && !(group?.running && hasSample)) kind = "unavailable";
   else if (states.includes("broken")) kind = reachable.some(Boolean) ? "degraded" : "broken";
   else if (states.includes("degraded")) kind = "degraded";
-  else if (states.includes("warn")) kind = "warn";
+  else if (states.includes("warn") || states.includes("unknown")) kind = "warn";
   else if (reachable.some(Boolean)) kind = "ok";
   const paused = group?.autoEnabled === false && kind !== "unavailable" && kind !== "idle";
   const tone = kind === "ok"
@@ -119,12 +120,12 @@ function resolveHopLineState({ group, hop, showFwd, showRev, isL1, pinnedSlot })
 function corridorGeometryRank(hop, metricDir) {
   const previouslyMarked = dir => {
     if (!dir?.available) return 0;
-    if (dir.state === "failed" || dir.error || !dir.reached || (dir.lossPercent ?? 0) >= 100) return 3;
+    if (dir.outcome === "unreachable" || dir.outcome === "inconclusive") return 3;
     return (dir.lossPercent ?? 0) > 0 || (isNumber(dir.avgMS) && dir.avgMS >= 220) ? 2 : 0;
   };
   const rank = Math.max(metricDir !== "reverse" ? previouslyMarked(hop.forward) : 0,
     hop.bidirectional && metricDir !== "forward" ? previouslyMarked(hop.reverse) : 0);
-  const sampled = dir => dir?.available && dir.reached && isNumber(dir.avgMS) && (dir.lossPercent ?? 0) < 100;
+  const sampled = dir => dir?.outcome === "reachable" && isNumber(dir.avgMS);
   return rank || Number(Boolean(sampled(hop.forward) || (hop.bidirectional && sampled(hop.reverse))));
 }
 

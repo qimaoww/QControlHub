@@ -68,6 +68,8 @@ type TaskResultEnvelope struct {
 }
 
 type WireMessage struct {
+	TopologyProbeReceipts     bool                       `json:"topology_probe_receipts,omitempty"`
+	TopologyProbeAck          *TopologyProbeAck          `json:"topology_probe_ack,omitempty"`
 	TrafficOffset             int                        `json:"traffic_offset,omitempty"`
 	TrafficTotal              int                        `json:"traffic_total,omitempty"`
 	TLSRecovery               *TLSMigrationResult        `json:"tls_recovery,omitempty"`
