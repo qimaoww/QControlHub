@@ -866,7 +866,9 @@ func extractPingDirectionMetrics(res core.DiagnosticResult, ok bool, sessionStat
 		out.Outcome, out.LossPercent = core.DashboardProbeUnreachable, 100
 	} else if parsed.Received == 0 && parsed.Sent > 0 && (complete || icmpUnreachable) {
 		out.Error = "探测未收响应，尚未完成复核"
-	} else if parsed.Received > 0 && complete {
+	} else if parsed.Received > 0 && res.State == "succeeded" {
+		// Successful older Agents can attach advisory text. A recorded echo
+		// reply is positive evidence; proving loss still requires a clean run.
 		out.Outcome, out.Reached = core.DashboardProbeReachable, true
 		out.LossPercent = float64(parsed.Sent-parsed.Received) * 100 / float64(parsed.Sent)
 		if parsed.LossPercent != nil && *parsed.LossPercent >= 0 && *parsed.LossPercent < 100 {

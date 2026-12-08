@@ -63,8 +63,10 @@ func TestDashboardProbeResultsSeparateExecutionAndReachability(t *testing.T) {
 		{"read failure", "failed", "read: socket closed", `{"sent":3,"received":0}`, core.DashboardProbeInconclusive},
 		{"unverified timeout", "succeeded", "", `{"sent":3,"received":0}`, core.DashboardProbeInconclusive},
 		{"complete timeout", "succeeded", "", `{"sent":6,"received":0,"verified_loss":true}`, core.DashboardProbeUnreachable},
+		{"timeout with execution error", "succeeded", "socket error", `{"sent":6,"received":0,"verified_loss":true}`, core.DashboardProbeInconclusive},
 		{"ICMP destination unreachable", "failed", core.DiagnosticPingUnreachableError, `{"sent":6,"received":0,"unreachable":6,"verified_loss":true}`, core.DashboardProbeUnreachable},
 		{"reply", "succeeded", "", `{"sent":3,"received":2,"avg_ms":18.5}`, core.DashboardProbeReachable},
+		{"successful legacy reply with advisory text", "succeeded", "diagnostic note", `{"sent":3,"received":2,"avg_ms":18.5}`, core.DashboardProbeReachable},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

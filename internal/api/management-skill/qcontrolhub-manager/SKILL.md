@@ -41,6 +41,8 @@ Use only the two variables supplied to the current process. If either is missing
 
 Use `GET /dashboard/probes` to resolve an owned probe pair by its `dpb_…` ID and read its current revision. Query `GET /dashboard/probes/{id}/history?range=24h` for time buckets, optionally adding a zero-based `hop`. Allowed ranges are `1h`, `6h`, `24h`, and `7d`; empty buckets are missing data, not zero latency. A read-only Key needs both `agents.read` and `tasks.read`.
 
+Use each direction's `outcome` when present. `inconclusive` means the probe did not establish reachability or loss; do not infer an outage from `reached: false` alone. `unreachable` means confirmed ICMP non-response, not proof that an application is down.
+
 - Create with `POST /dashboard/probes`: supply 2–10 ordered managed `nodes`, or use `target_mode: "ip"` for a single, one-way hop from a managed source to a custom IP. A duplicate `group_name` for the same owner returns 409.
 - Update with `PUT /dashboard/probes/{id}`: submit the intended configuration and the current `revision`, including the desired `auto_enabled` and `auto_interval_seconds` when changing automatic runs. A stale revision returns 409; reread the pair before deciding whether to retry.
 - Start a manual probe with `POST /dashboard/probes/{id}/run` and stop an in-flight run with `POST /dashboard/probes/{id}/stop`. Stopping a run does not disable the automatic schedule. Read the list and history to verify the resulting state or samples.

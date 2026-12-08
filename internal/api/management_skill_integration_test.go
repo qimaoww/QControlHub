@@ -233,14 +233,18 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	if running.ID != pair.ID || !strings.HasPrefix(running.LastSessionID, "ndg_") || running.ActiveState != "preparing" {
 		t.Fatal("manual probe did not return the active diagnostic session")
 	}
-	for _, endpoint := range endpoints {
+	for i, endpoint := range endpoints {
 		commands, err := db.AgentDiagnosticCommands(ctx, endpoint.AgentID)
 		if err != nil || len(commands) != 1 {
 			t.Fatal("expected one command per probe endpoint", err)
 		}
 		result := json.RawMessage(`{"sent": 3, "received": 3, "reached": true, "avg_ms": 14.2, "stdev_ms": 1.4, "loss_percent": 0}`)
+		state := "succeeded"
+		if i == 1 {
+			state, result = "failed", nil
+		}
 		if err := db.CompleteDiagnosticCommand(ctx, endpoint.AgentID, core.DiagnosticResult{
-			ID: commands[0].ID, State: "succeeded", Cleaned: true, Output: result, Error: injection,
+			ID: commands[0].ID, State: state, Cleaned: true, Output: result, Error: injection,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -251,9 +255,17 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	}
 	completed := verifyPair(rows[0])
 	if completed.Latest == nil || completed.Latest.SampledAt.IsZero() || completed.Latest.Forward == nil ||
-		!completed.Latest.Forward.Reached || completed.Latest.Forward.StdevMS == nil ||
+		completed.Latest.Forward.Outcome != core.DashboardProbeReachable || !completed.Latest.Forward.Reached ||
+		completed.Latest.Forward.StdevMS == nil ||
 		*completed.Latest.Forward.StdevMS != 1.4 || len(completed.Latest.Hops) != 1 {
 		t.Fatal("latest probe statistics or hops missing")
+	}
+	var projected struct {
+		Latest struct{ Reverse map[string]json.RawMessage }
+	}
+	if err := json.Unmarshal(rows[0], &projected); err != nil || completed.Latest.Reverse == nil ||
+		completed.Latest.Reverse.Outcome != core.DashboardProbeInconclusive || projected.Latest.Reverse["loss_percent"] != nil {
+		t.Fatal("inconclusive reverse measurement must not project loss")
 	}
 	const historyQuery = "/history?range=24h&hop=0"
 	requireStatus(runWithKey(outsider.Secret, base, "GET", path+historyQuery, nil, false), http.StatusNotFound)

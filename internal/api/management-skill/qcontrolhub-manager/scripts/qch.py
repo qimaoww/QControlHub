@@ -31,6 +31,7 @@ RFC3339 = re.compile(
     r"(?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
 )
 DIAGNOSTIC_STATES = {"preparing", "running", "stopping", "cleanup_pending", "failed", "canceled", "succeeded"}
+PROBE_OUTCOMES = {"reachable", "unreachable", "inconclusive"}
 # Only these audited pattern shapes are safe to echo. A schema pattern alone
 # does not make a string safe (it could still permit arbitrary prose).
 SAFE_PREFERENCE_PATTERNS = {
@@ -307,8 +308,12 @@ def probe_directions(item, result, *, history=False):
         if history:
             result[field] = telemetry(direction, integers=("sample_count", "reached_count"), numbers=latency)
         else:
-            result[field] = telemetry(direction, booleans=("reached",), integers=("sent", "received"),
-                                      numbers=latency + ("stdev_ms",))
+            outcome = direction.get("outcome")
+            metrics = () if outcome == "inconclusive" else latency + ("stdev_ms",)
+            projected = telemetry(direction, booleans=("reached",), integers=("sent", "received"), numbers=metrics)
+            if allowed(outcome, PROBE_OUTCOMES):
+                projected["outcome"] = outcome
+            result[field] = projected
     return result
 
 
