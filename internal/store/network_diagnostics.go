@@ -315,6 +315,9 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 				return fail(fmt.Errorf("%s：%w", ep.Name, e))
 			}
 			ep.Address = currentProbeAddress(*ep, nodeIPs)
+			if idx > 0 && probeHopSharesAddress(*endpoints[idx-1], *ep, endpoints[idx-1].Address, ep.Address) {
+				return fail(fmt.Errorf("%w: %s", ErrInvalid, sharedProbeAddressReason))
+			}
 			if bind != "" && bind != ep.Address {
 				bindAddresses[ep.AgentID] = bind
 			}

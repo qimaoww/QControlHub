@@ -8,6 +8,26 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
+const sharedProbeAddressReason = "相邻节点使用同一探测 IP，无法区分两端；请选择不同地址"
+
+func probeHopSharesAddress(a, b core.DiagnosticEndpoint, left, right string) bool {
+	return (a.UseNodeIP || b.UseNodeIP) && left != "" && left == right
+}
+
+func sameProbeEndpointSetting(a, b core.DiagnosticEndpoint) bool {
+	if a.AgentID != b.AgentID || a.InstanceID != b.InstanceID || a.UseNodeIP != b.UseNodeIP {
+		return false
+	}
+	if !a.UseNodeIP {
+		return a.Address == b.Address
+	}
+	// Following endpoints store an IP as a family selector. Refreshing the
+	// literal in an edit does not change which node or family is monitored.
+	left, leftErr := core.DiagnosticAddress(a.Address)
+	right, rightErr := core.DiagnosticAddress(b.Address)
+	return leftErr == nil && rightErr == nil && left.Is4() == right.Is4()
+}
+
 func probeNodeAddressData(labelsRaw, metricsRaw []byte, observed string) (map[string]string, core.HostMetrics, error) {
 	var labels map[string]string
 	var metrics core.HostMetrics

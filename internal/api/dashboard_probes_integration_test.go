@@ -637,9 +637,17 @@ func TestDashboardProbeFollowsConfiguredNodeIPBehindNAT(t *testing.T) {
 	}
 	var pair core.DashboardProbePair
 	owner.call("POST", "/dashboard/probes", input, 201, &pair)
+	pairPath := "/dashboard/probes/" + pair.ID
+	report(1, public[0])
+	var list core.DashboardProbeListResponse
+	owner.call("GET", "/dashboard/probes", nil, 200, &list)
+	if len(list.Pairs) != 1 || list.Pairs[0].Availability.Ready {
+		t.Fatalf("a shared public IP must not be measured as a node-to-node hop: %+v", list)
+	}
+	owner.call("POST", pairPath+"/run", nil, 400, nil)
 	revisedIP := "1.1.1.1"
 	report(1, revisedIP)
-	owner.call("POST", "/dashboard/probes/"+pair.ID+"/run", nil, 201, &pair)
+	owner.call("POST", pairPath+"/run", nil, 201, &pair)
 	if !pair.Availability.Ready || pair.Chain[1].Address != revisedIP {
 		t.Fatalf("saved route did not follow the new node address: %+v", pair)
 	}
@@ -658,11 +666,17 @@ func TestDashboardProbeFollowsConfiguredNodeIPBehindNAT(t *testing.T) {
 	if len(session.BindAddresses) != 0 || session.Request.Nodes[1].Address != revisedIP {
 		t.Fatalf("public diagnostic response has wrong addresses: %+v", session)
 	}
+	input.Name = "Updated note"
+	input.Revision = pair.Revision
+	input.Nodes[1].Address = revisedIP
+	owner.call("PUT", pairPath, input, 200, &pair)
+	if pair.LastSessionID != session.ID || !pair.Availability.Running {
+		t.Fatalf("editing a following hop in the same address family interrupted its current run: %+v", pair)
+	}
 
 	// Explicit interface mode on a private-only NIC does not silently use
 	// the probe IP, and switching back to auto restores the current address.
 	admin.call("PUT", sourcePath, map[string]string{"ip_source": "interface", "ip_interface": "eth0"}, 200, nil)
-	var list core.DashboardProbeListResponse
 	owner.call("GET", "/dashboard/probes", nil, 200, &list)
 	if len(list.Pairs) != 1 || list.Pairs[0].Availability.Ready || list.Pairs[0].Chain[0].Address != "" {
 		t.Fatalf("explicit interface mode unexpectedly fell back: %+v", list)

@@ -48,7 +48,7 @@ func endpointsEqual(a, b []core.DiagnosticEndpoint) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].AgentID != b[i].AgentID || a[i].InstanceID != b[i].InstanceID || a[i].Address != b[i].Address || a[i].UseNodeIP != b[i].UseNodeIP {
+		if !sameProbeEndpointSetting(a[i], b[i]) {
 			return false
 		}
 	}
@@ -207,6 +207,8 @@ func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []p
 				}
 			} else if err := validateTopologyAddress(*ep, m.addresses, m.nodeIPs, m.metrics, pair.Bidirectional || i < len(eps)-1); err != nil {
 				reason = hopLabel + "：" + strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")
+			} else if i > 0 && probeHopSharesAddress(eps[i-1], *ep, chain[i-1].Address, address) {
+				reason = hopLabel + "：" + sharedProbeAddressReason
 			}
 		}
 	}
@@ -415,7 +417,7 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 			continue
 		}
 		prev, existed := curByKey[ep.AgentID+"\x00"+ep.InstanceID]
-		epChanged := !existed || prev.Address != ep.Address || prev.UseNodeIP != ep.UseNodeIP
+		epChanged := !existed || !sameProbeEndpointSetting(prev, ep)
 		if req.AutoEnabled || epChanged {
 			if err := validateDashboardProbeEndpointWritableTx(ctx, tx, ep, epChanged || req.AutoEnabled, req.TargetMode != "ip", req.Bidirectional || i < len(req.Nodes)-1); err != nil {
 				return core.DashboardProbePair{}, err
