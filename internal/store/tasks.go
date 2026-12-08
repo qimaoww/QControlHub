@@ -15,6 +15,14 @@ func (s *Store) ListTasks(ctx context.Context, agentID string, limit int) ([]cor
 }
 
 func (s *Store) ListTasksFiltered(ctx context.Context, agentID string, status core.TaskStatus, action core.Action, limit int) ([]core.Task, error) {
+	return s.listTasksFiltered(ctx, agentID, status, action, limit, false)
+}
+
+func (s *Store) ListForegroundTasks(ctx context.Context, agentID string, status core.TaskStatus, action core.Action, limit int) ([]core.Task, error) {
+	return s.listTasksFiltered(ctx, agentID, status, action, limit, true)
+}
+
+func (s *Store) listTasksFiltered(ctx context.Context, agentID string, status core.TaskStatus, action core.Action, limit int, excludeTopologyProbes bool) ([]core.Task, error) {
 	if limit < 1 {
 		limit = core.DefaultPanelSettings().TaskPageSize
 	}
@@ -35,6 +43,9 @@ func (s *Store) ListTasksFiltered(ctx context.Context, agentID string, status co
 	}
 	where += ownerClause(ctx, "owner_id", &args)
 	where += taskAccessClause(ctx, &args)
+	if excludeTopologyProbes && (action == "" || action == core.ActionNetworkDiagnostic) {
+		where += excludeTopologyProbeTasks
+	}
 	args = append(args, limit)
 	rows, err := s.pool.Query(ctx, `
 		SELECT id,COALESCE(agent_id,''),action,engine,COALESCE(config_id,''),COALESCE(config_version,0),COALESCE(core_version,''),COALESCE(core_source,''),status,attempt,

@@ -3413,12 +3413,23 @@
           "id": {
             "type": "string"
           },
+          "independent_topology_ping": {
+            "description": "此轮拓扑 Ping 使用独立于工具测量和部署任务的执行队列；只有实际执行节点均支持时启用。",
+            "type": "boolean"
+          },
           "owner_id": {
             "description": "身份与资源归属由服务端决定；API Key 不得修改账户身份或指定其他所有者。",
             "type": "string"
           },
           "request": {
             "$ref": "#/components/schemas/core_DiagnosticRequest"
+          },
+          "reserved_agents": {
+            "description": "拓扑测量实际需要执行未复用跳段的节点标识。",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "results": {
             "additionalProperties": {
@@ -3434,6 +3445,17 @@
           },
           "state": {
             "type": "string"
+          },
+          "topology_probe": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "是否来自网络拓扑监测组；手动工具测量为 false。"
           }
         },
         "type": "object"
@@ -23819,6 +23841,7 @@
     },
     "/api/v1/network-diagnostics": {
       "get": {
+        "description": "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。",
         "operationId": "listDiagnostics_api_v1_network-diagnostics",
         "parameters": [
           {
@@ -23828,6 +23851,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。",
+            "in": "query",
+            "name": "exclude_topology_probes",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
             }
           }
         ],
@@ -23845,6 +23878,7 @@
                       "example"
                     ],
                     "id": "resource_example",
+                    "independent_topology_ping": false,
                     "owner_id": "example",
                     "request": {
                       "bidirectional": false,
@@ -23883,11 +23917,15 @@
                       "request_id": "example",
                       "target_mode": "example"
                     },
+                    "reserved_agents": [
+                      "example"
+                    ],
                     "results": {},
                     "revoked_agents": [
                       "example"
                     ],
-                    "state": "example"
+                    "state": "example",
+                    "topology_probe": false
                   }
                 ],
                 "schema": {
@@ -24051,6 +24089,7 @@
                     "example"
                   ],
                   "id": "resource_example",
+                  "independent_topology_ping": false,
                   "owner_id": "example",
                   "request": {
                     "bidirectional": false,
@@ -24095,11 +24134,15 @@
                     "request_id": "example",
                     "target_mode": "example"
                   },
+                  "reserved_agents": [
+                    "example"
+                  ],
                   "results": {},
                   "revoked_agents": [
                     "example"
                   ],
-                  "state": "example"
+                  "state": "example",
+                  "topology_probe": false
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_DiagnosticSession"
@@ -24291,6 +24334,7 @@
                     "example"
                   ],
                   "id": "resource_example",
+                  "independent_topology_ping": false,
                   "owner_id": "example",
                   "request": {
                     "bidirectional": false,
@@ -24335,11 +24379,15 @@
                     "request_id": "example",
                     "target_mode": "example"
                   },
+                  "reserved_agents": [
+                    "example"
+                  ],
                   "results": {},
                   "revoked_agents": [
                     "example"
                   ],
-                  "state": "example"
+                  "state": "example",
+                  "topology_probe": false
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_DiagnosticSession"
@@ -24553,6 +24601,18 @@
     "/api/v1/overview": {
       "get": {
         "operationId": "overview_api_v1_overview",
+        "parameters": [
+          {
+            "description": "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。",
+            "in": "query",
+            "name": "exclude_topology_probes",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -30386,6 +30446,7 @@
     },
     "/api/v1/tasks": {
       "get": {
+        "description": "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。",
         "operationId": "listTasks_api_v1_tasks",
         "parameters": [
           {
@@ -30432,6 +30493,16 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "description": "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。",
+            "in": "query",
+            "name": "exclude_topology_probes",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
             }
           }
         ],

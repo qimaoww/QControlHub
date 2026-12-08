@@ -743,7 +743,7 @@ export function networkToolsPage(ctx) {
     reading = true;
     const requestedTool = value("tool");
     try {
-      const data = await ctx.api(`/network-diagnostics?tool=${encodeURIComponent(requestedTool)}`);
+      const data = await ctx.api(`/network-diagnostics?tool=${encodeURIComponent(requestedTool)}&exclude_topology_probes=true`);
       if (!ctx.current() || epoch !== accessEpoch || requestedTool !== value("tool")) return;
       history = data;
       historyTool = requestedTool;
@@ -834,6 +834,10 @@ export function networkToolsPage(ctx) {
         `/network-diagnostics/${encodeURIComponent(requestedID)}`,
       );
       if (ctx.current() && epoch === accessEpoch) {
+        if (data.topology_probe) {
+          location.replace("#topology");
+          return;
+        }
         pinned = data;
         if (!pinnedOpened) {
           pinnedOpened = true;

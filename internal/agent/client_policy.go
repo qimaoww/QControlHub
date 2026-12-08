@@ -113,6 +113,7 @@ func (c *Client) prepareTelemetry(message *core.WireMessage, host *core.HostMetr
 func (c *Client) advertisedFeatures() []string {
 	features := []string{
 		core.AgentFeatureNetworkDiagnostics,
+		core.AgentFeatureIndependentTopologyPing,
 		core.AgentFeatureSelfUpgrade,
 		core.AgentFeatureManagedTLS,
 		core.AgentFeatureSharedProxyIngress,

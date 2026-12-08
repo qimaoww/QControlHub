@@ -69,7 +69,11 @@ export async function testDiagnosticNodeFlags(preview = false) {
     if (path==='/network-diagnostics/nodes') return structuredClone(nodes);
     if (path.startsWith('/network-diagnostics?') && historyStatus !== 200) throw Object.assign(new Error('读取失败'),{status:historyStatus});
     if (path.endsWith('/sharing') && grantReadFailed) throw Object.assign(new Error('读取授权失败'),{status:502});
-    if (path.startsWith('/network-diagnostics?')) return structuredClone(records.filter(r=>r.request.parameters.tool===new URLSearchParams(path.split('?')[1]).get('tool')));
+    if (path.startsWith('/network-diagnostics?')) {
+      const filters = new URLSearchParams(path.split('?')[1]);
+      assert.equal(filters.get('exclude_topology_probes'), 'true', '工具历史未排除拓扑探测');
+      return structuredClone(records.filter(record => record.request.parameters.tool === filters.get('tool')));
+    }
     if (path.endsWith('/sharing')) return {shares:[{id:'one',display_name:'mira'}]};
     if (path.endsWith('/diagnostic-grants')) return structuredClone(grants);
     if (path.endsWith('/diagnostic-grants/one') && init.method==='PUT') {

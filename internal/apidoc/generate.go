@@ -469,6 +469,8 @@ func querySchema(path, key string) object {
 	}
 	s := object{"type": "string"}
 	switch key {
+	case "exclude_topology_probes":
+		return object{"type": "boolean", "default": false}
 	case "view":
 		if strings.HasSuffix(path, "/workspace") {
 			s["enum"] = []string{"deployment"}
@@ -544,6 +546,9 @@ func queryDescription(path, key string) string {
 		if key == "hop" {
 			return "从 0 开始的跳点索引，须小于当前链路跳数；省略时查询全链。"
 		}
+	}
+	if key == "exclude_topology_probes" {
+		return "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。"
 	}
 	if key == "mask_ip" {
 		return "传 true 时，报告中的 IPv4 仅保留前两段，IPv6 仅保留前三段（/48）。预览和下载均生效。省略或 false 返回完整地址。无法生成脱敏图时返回 409。"

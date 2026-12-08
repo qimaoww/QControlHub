@@ -74,6 +74,9 @@ func (g *generator) annotateModel(name string, schema object) {
 	switch name {
 	case "core.DiagnosticSession":
 		delete(fields, "bind_addresses")
+		fields["topology_probe"].(object)["description"] = "是否来自网络拓扑监测组；手动工具测量为 false。"
+		fields["independent_topology_ping"].(object)["description"] = "此轮拓扑 Ping 使用独立于工具测量和部署任务的执行队列；只有实际执行节点均支持时启用。"
+		fields["reserved_agents"].(object)["description"] = "拓扑测量实际需要执行未复用跳段的节点标识。"
 	case "core.DiagnosticEndpoint":
 		fields["use_node_ip"].(object)["description"] = "仅托管节点拓扑链路支持。为 true 时 address 只确定 IPv4/IPv6，执行时使用节点设置解析出的当前公网 IP。省略或 false 固定该地址。"
 	case "core.Agent", "core.DiagnosticNode":
@@ -307,6 +310,8 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "保存当前授权工作区配置，必要时同时受理异步任务；按返回配置和任务 ID 查询结果。snapshot 引用还要求 tasks.read，不能引用他人配置/证书。"
 	case "putAgentClientAddress":
 		op["description"] = "保存节点级地址来源，或更新独立端口的显示参数。指定网卡/公网探测不回退到其他来源。通过 GET /agents 查询对应节点的 labels 和 node_ips；读取 node_ips 需要指标读取权限。"
+	case "listTasks", "listDiagnostics":
+		op["description"] = "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。"
 	case "diagnosticNodes":
 		op["description"] = "node_ips 与节点页一致，用作托管拓扑链路的公网地址；capabilities.addresses 是 Agent 本地可绑定地址。"
 	case "dashboardProbeHistory":

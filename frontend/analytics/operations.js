@@ -106,6 +106,15 @@ function createTelemetryStore(ctx, { getMonth = utcMonth, onSuccess, onSettled }
     return work;
   }
 
+  function applyProbeReceipt(pair) {
+    const probes = readings.get("probes");
+    if (!ctx.current() || !probes?.pairs?.some((current) => current.id === pair?.id)) return;
+    const value = { ...probes, pairs: probes.pairs.map((current) => current.id === pair.id ? pair : current) };
+    readings.set("probes", value);
+    signatures.set("probes", JSON.stringify(value));
+    onSettled?.("probes");
+  }
+
   const probePollInterval = () => {
     const pairs = readings.get("probes")?.pairs;
     return Array.isArray(pairs) && pairs.some((p) => isProbeRunning(p)) ? 2000 : 5000;
@@ -120,6 +129,7 @@ function createTelemetryStore(ctx, { getMonth = utcMonth, onSuccess, onSettled }
     forget(key) { readings.delete(key); signatures.delete(key); states.delete(key); },
     shouldPoll: (key, manual) => manual || states.get(key) !== "denied",
     probePollInterval,
+    applyProbeReceipt,
   };
 }
 
@@ -220,6 +230,7 @@ export async function dashboardPage(ctx) {
     getAgents: () => list(readings.get("agents")),
     getOrderIDs: () => readings.get("order")?.ids || [],
     getProbes: () => readings.get("probes"),
+    applyProbeReceipt: store.applyProbeReceipt,
     reloadProbes: () => read("probes", "/dashboard/probes", true),
     onSaved: (saved, meta) => topologySection?.onProbeSaved?.(saved, meta),
     onDeleted: (pair) => topologySection?.onProbeDeleted?.(pair),
@@ -348,7 +359,7 @@ export async function dashboardPage(ctx) {
     // Persisted traffic history moves slowly, so it is read on a slower beat
     // than the live node and host samples.
     const historyDue = manual || !historyLastFetch || now - historyLastFetch >= 30000;
-    const sources = [["overview", "/overview"]];
+    const sources = [["overview", "/overview?exclude_topology_probes=true"]];
     if (can("agents.read")) sources.push(["agents", "/agents"], ["order", "/preferences/node-order"]);
     if (can("panel-metrics.read") && shouldPoll("metrics", manual)) sources.push(["metrics", "/panel-metrics"]);
     if (can("traffic.read")) {
@@ -416,6 +427,7 @@ export async function topologyPage(ctx) {
     getAgents: () => list(readings.get("agents")),
     getOrderIDs: () => readings.get("order")?.ids || [],
     getProbes: () => readings.get("probes"),
+    applyProbeReceipt: store.applyProbeReceipt,
     reloadProbes: () => read("probes", "/dashboard/probes", true),
     onSaved: (saved, meta) => topologySection?.onProbeSaved?.(saved, meta),
     onDeleted: (pair) => topologySection?.onProbeDeleted?.(pair),
@@ -667,6 +679,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
 }
 
 export async function tasksPage(ctx) {
+  const taskListPath = (values) => query("/tasks", { ...values, exclude_topology_probes: "true" });
   const defaultPageSize = () => {
     const value = ctx.state.data.settings?.task_page_size;
     return panelSettingOptions.task_page_size.includes(value) ? value : panelDefaults.task_page_size;
@@ -714,7 +727,7 @@ export async function tasksPage(ctx) {
   ], async (values, _, request) => {
     const sequence = ++readSequence; filtering = true;
     try {
-      const tasks = await request.api(query("/tasks", values));
+      const tasks = await request.api(taskListPath(values));
       if (!request.current() || sequence !== readSequence) return;
       ctx.state.data.taskFilters = values; draw(tasks);
     } finally { if (sequence === readSequence) filtering = false; }
@@ -818,7 +831,7 @@ export async function tasksPage(ctx) {
             await ctx.mutate(control, async () => {
               await ctx.api(`/tasks/${pathID(task.id)}`, { method: "DELETE" });
               ctx.announce("已提交取消请求");
-              draw(await ctx.api(query("/tasks", currentFilters())));
+              draw(await ctx.api(taskListPath(currentFilters())));
             });
           }, { tone: "danger" })])),
       ];
@@ -864,7 +877,7 @@ export async function tasksPage(ctx) {
       };
       void updateAgents().catch(() => {});
       void updateSettings().catch(() => {});
-      const tasks = await ctx.api(query('/tasks', currentFilters()), {signal});
+      const tasks = await ctx.api(taskListPath(currentFilters()), {signal});
       if (!ctx.current() || sequence !== readSequence) return;
       draw(tasks);
     } catch (error) {

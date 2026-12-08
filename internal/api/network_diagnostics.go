@@ -31,7 +31,8 @@ func (s *Server) listDiagnostics(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "不支持的诊断工具")
 		return
 	}
-	items, e := s.store.ListDiagnosticsForTool(r.Context(), tool)
+	excludeTopologyProbes := r.URL.Query().Get("exclude_topology_probes") == "true"
+	items, e := s.store.ListDiagnosticsForTool(r.Context(), tool, excludeTopologyProbes)
 	if e != nil {
 		writeStoreError(w, e)
 		return

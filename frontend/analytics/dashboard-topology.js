@@ -96,12 +96,11 @@ function latencyParts(ms) {
   return [ms.toFixed(ms >= 100 ? 0 : 1), `${NBSP}ms`];
 }
 
-function directionReading(dir, running, ready) {
+function directionReading(dir, ready) {
   if (!dir || !dir.available) {
-    if (running) return { parts: BLANK_FIGURE, note: "探测中" };
     return { parts: BLANK_FIGURE, note: ready ? "待采样" : "暂不可用" };
   }
-  if (dir.state === "running" || dir.state === "preparing") return { parts: BLANK_FIGURE, note: "探测中" };
+  if (dir.state === "running" || dir.state === "preparing") return { parts: BLANK_FIGURE, note: "待采样" };
   if (dir.state === "failed" || dir.error) return { parts: BLANK_FIGURE, note: dir.error || "探测失败" };
   if (!dir.reached || (dir.lossPercent ?? 0) >= 100) return { parts: BLANK_FIGURE, note: "不可达 · 100% 丢包" };
   return { parts: latencyParts(dir.avgMS) };
@@ -213,7 +212,7 @@ function makeNativeSelect({ name, ariaLabel, options, value, onChange, refreshKe
 }
 
 function groupMetricText(group, metricDir = "both") {
-  const flags = { running: group.running, ready: group.availability.ready };
+  const flags = { ready: group.availability.ready };
   const { forward, reverse } = group.overall;
   if (metricDir === "reverse") {
     return group.bidirectional ? formatDirBadgeMetric(reverse, flags) : "单向";
@@ -1143,10 +1142,15 @@ export function createDashboardTopologySection(ctx, {
 
   // ==================== Shared Group Action & Rail Renderers ====================
 
+  const settlingProbeLabel = (group) => ({ stopping: "停止中", cleanup_pending: "等待清理" }[group.activeState]);
+
   const railProbeButton = (group) => {
     if (!canExecuteProbes()) return null;
     const act = (kind) => (event) => void probeController.mutatePair(group.raw, event.currentTarget, kind);
-    if (group.running) return button("停止", act("stop"), { className: "a-topo-mini-btn", "data-refresh-key": `stop-${group.id}` });
+    if (group.running) {
+      const pending = settlingProbeLabel(group);
+      return button(pending || "停止", act("stop"), { className: "a-topo-mini-btn", disabled: Boolean(pending), "data-refresh-key": `${pending ? "settling" : "stop"}-${group.id}` });
+    }
     return button("立即探测", act("run"), { className: "a-topo-mini-btn", disabled: !group.availability.ready, title: group.availability.reason, "data-refresh-key": `run-${group.id}` });
   };
 
@@ -1179,7 +1183,7 @@ export function createDashboardTopologySection(ctx, {
     const hopFocus = focusType === "hop" ? group.hops[index] : null;
     const target = hopFocus || group.overall;
     const ready = hopFocus?.ready ?? group.availability.ready;
-    const status = group.running ? { label: "探测中", tone: "warn" }
+    const status = group.running ? { label: settlingProbeLabel(group) || "探测中", tone: "warn" }
       : nodeFocus?.issue ? { label: nodeFocus.issue, tone: "bad" }
       : hopFocus ? { label: hopFocus.statusLabel || "待采样", tone: hopFocus.tone }
       : group.overall.statusBadge;
@@ -1191,7 +1195,7 @@ export function createDashboardTopologySection(ctx, {
       (hopFocus?.bidirectional ?? group.bidirectional) && ["回程延迟", target.reverse, ready],
     ].filter(Boolean);
     const readings = directions.map(([label, dir, available]) => {
-      const reading = directionReading(dir, group.running, available);
+      const reading = directionReading(dir, available);
       return node("div", { className: "a-dash-inspector-reading", "data-refresh-key": label },
         node("span", { className: "a-con-label" }, label), figure(reading.parts),
         reading.parts === BLANK_FIGURE && reading.note ? node("span", { className: "a-con-note" }, reading.note) : null);
@@ -1255,6 +1259,7 @@ export function createDashboardTopologySection(ctx, {
       const rowBtn = node("button", {
         type: "button",
         className: `a-con-link-item${active ? " is-active" : ""}${fleetHoverGroup === group.groupName ? " is-peer-hover" : ""}`,
+        title: group.running ? (settlingProbeLabel(group) || "探测中") : undefined,
         role: "tab",
         "aria-selected": String(active),
         "data-group-name": group.groupName,
@@ -1441,7 +1446,9 @@ export function createDashboardTopologySection(ctx, {
     const hop = type === "hop" ? group.hops[index] : null;
     const target = hop || group.overall;
     const ready = hop?.ready ?? group.availability.ready;
-    const status = group.overall.statusBadge;
+    const status = group.running
+      ? { label: settlingProbeLabel(group) || "探测中", tone: "warn" }
+      : group.overall.statusBadge;
     const pill = endpoint
       ? keyedStatus(endpoint.role, endpoint.issue || !endpoint.online ? "bad" : "ok", "role")
       : hop ? keyedStatus(`第 ${index + 1}/${group.hopCount} 跳`, hop.tone, "hop")
@@ -1454,7 +1461,7 @@ export function createDashboardTopologySection(ctx, {
       group.remark || group.nodes.map(({ name }) => node("span", { className: "a-topo-route-stop" }, name)));
     const reason = endpoint ? endpoint.issue : hop ? hop.unavailableReason
       : group.overall.error || (!ready && group.availability.reason);
-    const reading = (short, dir, available, label = `${short}延迟`) => ({ short, label, dir, ...directionReading(dir, group.running, available) });
+    const reading = (short, dir, available, label = `${short}延迟`) => ({ short, label, dir, ...directionReading(dir, available) });
     const adjacent = (neighbor, short, direction, name) => neighbor && reading(short, neighbor[direction], neighbor.ready, `${short}延迟 · ${name}`);
     const inbound = group.hops[index - 1], outbound = group.hops[index];
     const showForward = topoMetricDir !== "reverse" || !group.bidirectional;
@@ -1573,7 +1580,7 @@ export function createDashboardTopologySection(ctx, {
   const renderStandaloneLowerDeck = (group) => {
     const hopMetric = (dir, ready) => node("span", {
       className: `a-topo-metric-cell ${dir?.status?.tone ? `is-${dir.status.tone}` : ""}`,
-    }, formatDirBadgeMetric(dir, { running: group.running, ready }));
+    }, formatDirBadgeMetric(dir, { ready }));
     const hopRows = group.hops.map((hop, idx) => {
       const key = `hop:${idx}`;
       const selected = focusedItemKey === key;
@@ -1863,6 +1870,8 @@ export function createDashboardTopologySection(ctx, {
         groupName: g.groupName,
         remark: g.remark,
         running: g.running,
+        activeState: g.activeState,
+        revision: g.revision,
         autoEnabled: g.autoEnabled,
         autoIntervalSeconds: g.autoIntervalSeconds,
         availability: g.availability,

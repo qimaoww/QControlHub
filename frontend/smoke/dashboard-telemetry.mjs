@@ -179,7 +179,7 @@ export async function run() {
   }).items, [], "current account must not fall back to another user's total when it owns no policy");
 
   assert.equal(probeDirectionStatus(null, { ready: false, reason: "缺少共享诊断授权" }, "").tone, "warn");
-  assert.equal(probeDirectionStatus(null, { ready: true, running: true }, "running").label, "探测中");
+  assert.equal(probeDirectionStatus(null, { ready: true, running: true }, "running").label, "待采样");
   assert.equal(probeDirectionStatus({ reached: false, loss_percent: 100 }, { ready: true }, "").label, "不可达");
   assert.equal(probeDirectionStatus({ reached: true, loss_percent: 25 }, { ready: true }, "").tone, "bad");
   assert.equal(probeDirectionStatus({ reached: true, loss_percent: 4.5 }, { ready: true }, "").tone, "warn");

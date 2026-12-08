@@ -20,7 +20,7 @@ import (
 const (
 	dashboardProbeMaxRetainedSamples = 45000
 	dashboardProbeBusyRetryDelay     = 5 * time.Second
-	dashboardProbeHopReuseWindow     = 2 * dashboardProbeBusyRetryDelay
+	dashboardProbeHopReuseWindow     = 30 * time.Second
 )
 
 func dashboardProbeDeadline(now time.Time, params core.DiagnosticParameters, hopCount int) time.Time {
@@ -582,7 +582,7 @@ func (s *Store) RunDashboardProbePair(ctx context.Context, id string) (core.Dash
 			return core.DashboardProbePair{}, fmt.Errorf("%w: 该探测对已有正在进行的测量", ErrConflict)
 		}
 	}
-	requestID, err := core.NewID("dpr")
+	requestID, err := core.NewID(topologyProbeRequestPrefix)
 	if err != nil {
 		return core.DashboardProbePair{}, err
 	}
@@ -807,6 +807,10 @@ func (s *Store) listDashboardProbePairs(ctx context.Context, filterID string) ([
 			p.History = list
 			latest := list[len(list)-1]
 			p.Latest = &latest
+			// A terminal receipt can commit between the pair and sample reads.
+			if latest.SessionID == p.LastSessionID {
+				p.ActiveState = latest.State
+			}
 		}
 		eps := pairEndpoints(*p)
 		metas := make([]probeEndpointMeta, len(eps))
@@ -1149,12 +1153,15 @@ func (s *Store) RunDueDashboardProbes(ctx context.Context, now time.Time) error 
 }
 
 func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.Time) error {
+	// Ping commands are bounded by their deadline and the Agent lease and
+	// leave no listener. Reap expired topology runs even if editing or
+	// deleting their group detached the session before the Agent replied.
 	rows, err := s.pool.Query(ctx, `
-		SELECT DISTINCT ds.id
-		FROM dashboard_probe_pairs p
-		JOIN network_diagnostic_sessions ds ON ds.id = p.last_session_id
+		SELECT ds.id FROM network_diagnostic_sessions ds
 		WHERE ds.state IN ('preparing','running','stopping','cleanup_pending')
-		  AND ds.deadline <= $1
+		  AND ds.deadline <= $1 AND ds.document->'request'->'parameters'->>'tool' = 'ping'
+		  AND `+diagnosticIsTopologyProbe+`
+		ORDER BY ds.deadline, ds.id
 		LIMIT 32`, now)
 	if err != nil {
 		return err
@@ -1187,11 +1194,10 @@ func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.
 		for _, cmd := range plannedDiagnosticCommands(d) {
 			if r, ok := d.Results[cmd.ID]; !ok || !r.Terminal() {
 				d.Results[cmd.ID] = core.DiagnosticResult{
-					ID:      cmd.ID,
-					State:   "failed",
-					Cleaned: true,
-					Error:   "探测超时或节点离线",
-					At:      now,
+					ID:    cmd.ID,
+					State: "failed",
+					Error: "探测超时或节点离线",
+					At:    now,
 				}
 			}
 		}
@@ -1282,7 +1288,7 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 		}
 	}
 
-	requestID, err := core.NewID("dpr")
+	requestID, err := core.NewID(topologyProbeRequestPrefix)
 	if err != nil {
 		return err
 	}
@@ -1300,7 +1306,7 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 	if createErr != nil {
 		if errors.Is(createErr, ErrConflict) || errors.Is(createErr, ErrForbidden) || errors.Is(createErr, ErrNotFound) || errors.Is(createErr, ErrInvalid) {
 			backoff := time.Duration(pair.AutoIntervalSeconds) * time.Second
-			if strings.Contains(createErr.Error(), "已有未完成诊断") {
+			if strings.Contains(createErr.Error(), "已有未完成诊断") || strings.Contains(createErr.Error(), "拓扑探测并发已满") {
 				backoff = dashboardProbeBusyRetryDelay
 			}
 			if _, err := tx.Exec(ctx, `UPDATE dashboard_probe_pairs SET next_run_at=$2, updated_at=$3 WHERE id=$1`, pair.ID, now.Add(backoff), now); err != nil {

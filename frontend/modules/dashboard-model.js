@@ -481,19 +481,17 @@ export function isHighLatency(dir) {
 }
 
 export function probeDirectionStatus(dir, availability, activeState = "") {
-  if (availability && availability.ready === false) {
+  const showingPrevious = dir && (availability?.running || ACTIVE_PROBE_STATES.has(activeState));
+  if (availability?.ready === false && !showingPrevious) {
     if (dir && (dir.state === "failed" || dir.error || !dir.reached || Number(dir.loss_percent) >= 100)) {
       return { label: availability.reason || "不可达", tone: "bad", available: false };
     }
     return { label: availability.reason || "暂不可用", tone: "warn", available: false };
   }
-  if (availability?.running || ["preparing", "running", "stopping", "cleanup_pending"].includes(activeState)) {
-    if (!dir) return { label: "探测中", tone: "warn", available: true };
-  }
   if (!dir) {
     return { label: "待采样", tone: "", available: true };
   }
-  if (dir.state === "running" || dir.state === "preparing") return { label: "探测中", tone: "warn", available: true };
+  if (dir.state === "running" || dir.state === "preparing") return { label: "待采样", tone: "", available: true };
   if (dir.state === "failed" || dir.error) return { label: dir.error || "探测失败", tone: "bad", available: true };
   if (!dir.reached || dir.loss_percent >= 100) return { label: "不可达", tone: "bad", available: true };
   if (dir.loss_percent >= 20) return { label: `高丢包 ${Number(dir.loss_percent).toFixed(0)}%`, tone: "bad", available: true };
@@ -765,9 +763,8 @@ function nodeIssueLabel(meta, ep, isExternal) {
   return "";
 }
 
-function buildGroupStatusBadge({ running, availability, forward, reverse, hops, bidirectional }) {
-  if (running) return { label: "探测中", tone: "warn" };
-  if (availability && availability.ready === false) {
+function buildGroupStatusBadge({ availability, forward, reverse, hops, bidirectional }) {
+  if (availability?.ready === false && !(availability.running && (forward.available || reverse?.available))) {
     if (forward.status.tone === "bad" || (bidirectional && reverse?.status.tone === "bad")) {
       return { label: "不可达", tone: "bad" };
     }
@@ -919,7 +916,6 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       availability.ready ? "" : "warn",
     ]);
     const statusBadge = buildGroupStatusBadge({
-      running,
       availability,
       forward: fwdSummary,
       reverse: revSummary,
@@ -1155,8 +1151,7 @@ export function domainGroupForProbeGroup(group) {
   return DOMAIN_GROUP_META["domain:cross"];
 }
 
-function formatTopologyLinkMetric({ running, ready, reason, dirMode, bidirectional, fwd, rev }) {
-  if (running) return "探测中";
+function formatTopologyLinkMetric({ ready, reason, dirMode, bidirectional, fwd, rev }) {
   if (dirMode === "reverse" && !bidirectional) return "单向无回程";
   const pickDir = dirMode === "reverse" ? rev : fwd;
   const activeStatus = pickDir?.status;
@@ -1192,8 +1187,8 @@ function directionalSlice(group, hopOrOverall, metricDir) {
   const ready = hopOrOverall.ready !== undefined ? Boolean(hopOrOverall.ready) : Boolean(group.availability?.ready);
   const reason = hopOrOverall.unavailableReason || group.availability?.reason || "";
 
-  const fwdTone = fwd?.status?.tone || (running ? "warn" : (!ready ? "warn" : ""));
-  const revTone = bidirectional ? (rev?.status?.tone || (running ? "warn" : (!ready ? "warn" : ""))) : "";
+  const fwdTone = fwd?.status?.tone || (!ready ? "warn" : "");
+  const revTone = bidirectional ? (rev?.status?.tone || (!ready ? "warn" : "")) : "";
   const fwdJitterHigh = Boolean(fwd?.jitterHigh);
   const revJitterHigh = Boolean(rev?.jitterHigh);
   const jitterHigh = metricDir === "reverse"
@@ -1233,12 +1228,12 @@ function directionalSlice(group, hopOrOverall, metricDir) {
       };
     }
     return {
-      tone: running ? "warn" : (rev?.status?.tone || (!ready ? "warn" : "")),
+      tone: revTone,
       running,
       fwdTone,
       revTone,
       statusLabel: running ? "探测中" : (rev?.status?.label || (!ready ? (reason || "暂不可用") : "待采样")),
-      metricLabel: formatTopologyLinkMetric({ running, ready, reason, dirMode: "reverse", bidirectional, fwd, rev }),
+      metricLabel: formatTopologyLinkMetric({ ready, reason, dirMode: "reverse", bidirectional, fwd, rev }),
       latencyMS: rev?.avgMS ?? null,
       revLatencyMS: null,
       fwdLossPercent: null,
@@ -1256,12 +1251,12 @@ function directionalSlice(group, hopOrOverall, metricDir) {
 
   if (metricDir === "forward" || !bidirectional) {
     return {
-      tone: running ? "warn" : (fwd?.status?.tone || (!ready ? "warn" : "")),
+      tone: fwdTone,
       running,
       fwdTone,
       revTone,
       statusLabel: running ? "探测中" : (fwd?.status?.label || (!ready ? (reason || "暂不可用") : "待采样")),
-      metricLabel: formatTopologyLinkMetric({ running, ready, reason, dirMode: "forward", bidirectional, fwd, rev }),
+      metricLabel: formatTopologyLinkMetric({ ready, reason, dirMode: "forward", bidirectional, fwd, rev }),
       latencyMS: fwd?.avgMS ?? null,
       revLatencyMS: null,
       fwdLossPercent: fwd?.lossPercent ?? null,
@@ -1279,9 +1274,7 @@ function directionalSlice(group, hopOrOverall, metricDir) {
 
   const lossList = [fwd?.lossPercent, rev?.lossPercent].filter((v) => v != null);
   const worstLoss = lossList.length ? Math.max(...lossList) : null;
-  const tone = running
-    ? "warn"
-    : pickSeverityTone([fwd?.status?.tone, rev?.status?.tone, ready ? "" : "warn"]);
+  const tone = pickSeverityTone([fwdTone, revTone]);
   return {
     tone,
     running,
@@ -1294,7 +1287,7 @@ function directionalSlice(group, hopOrOverall, metricDir) {
         : tone === "warn"
           ? (fwd?.status?.tone === "warn" ? fwd.status.label : (rev?.status?.label || "告警"))
           : (fwd?.status?.label || "正常"),
-    metricLabel: formatTopologyLinkMetric({ running, ready, reason, dirMode: "both", bidirectional, fwd, rev }),
+    metricLabel: formatTopologyLinkMetric({ ready, reason, dirMode: "both", bidirectional, fwd, rev }),
     latencyMS: fwd?.avgMS ?? null,
     revLatencyMS: rev?.avgMS ?? null,
     fwdLossPercent: fwd?.lossPercent ?? null,
