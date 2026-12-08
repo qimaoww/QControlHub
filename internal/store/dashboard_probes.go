@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/netpolicy"
 )
 
 const (
@@ -99,7 +100,7 @@ func loadProbeEndpointMeta(ctx context.Context, ex storeExecutor, agentID, insta
 		return meta, err
 	}
 	meta.metrics = metrics
-	meta.nodeIPs = core.ResolveNodeIPs(metrics, labels)
+	meta.nodeIPs = netpolicy.ResolveNodeIPs(metrics, labels)
 	meta.region = strings.ToUpper(strings.TrimSpace(labels["region_code"]))
 	var features []string
 	if len(featuresJSON) > 0 {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/netpolicy"
 )
 
 func (s *Store) UpdateDiagnosticCapabilities(ctx context.Context, id string, c *core.DiagnosticCapabilities) error {
@@ -308,7 +309,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 			if e != nil {
 				return fail(e)
 			}
-			nodeIPs := core.ResolveNodeIPs(metrics, labels)
+			nodeIPs := netpolicy.ResolveNodeIPs(metrics, labels)
 			bind, e := topologyEndpointBinding(*ep, c.Addresses, nodeIPs, metrics, in.Bidirectional || idx < len(endpoints)-1)
 			if e != nil {
 				return fail(fmt.Errorf("%s：%w", ep.Name, e))

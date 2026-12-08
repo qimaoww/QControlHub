@@ -208,7 +208,7 @@ func clientAddressFamily(address string) string {
 
 func clientAddressCandidates(agent core.Agent) []clientAddressCandidate {
 	if mode := agent.Labels[core.NodeIPModeLabel]; mode == core.NodeIPModeProbe || mode == core.NodeIPModeInterface {
-		ips := core.ResolveNodeIPs(agent.Metrics, agent.Labels)
+		ips := netpolicy.ResolveNodeIPs(agent.Metrics, agent.Labels)
 		result := make([]clientAddressCandidate, 0, len(ips))
 		for _, ip := range ips {
 			source := "Agent 公网探测"
