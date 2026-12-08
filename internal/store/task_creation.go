@@ -129,9 +129,10 @@ func (s *Store) createTaskTx(ctx context.Context, tx pgx.Tx, request core.TaskRe
 		request.CoreVersion = ""
 	}
 	var capabilitiesJSON, supportedJSON, featuresJSON, runtimeJSON []byte
-	if err := tx.QueryRow(ctx, `SELECT capabilities,COALESCE(supported_capabilities,capabilities),features,runtime
+	var agentVersion string
+	if err := tx.QueryRow(ctx, `SELECT capabilities,COALESCE(supported_capabilities,capabilities),features,runtime,version
 		FROM agents WHERE id=$1 AND revoked_at IS NULL FOR UPDATE`, request.AgentID).
-		Scan(&capabilitiesJSON, &supportedJSON, &featuresJSON, &runtimeJSON); err != nil {
+		Scan(&capabilitiesJSON, &supportedJSON, &featuresJSON, &runtimeJSON, &agentVersion); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return core.Task{}, fmt.Errorf("agent: %w", ErrNotFound)
 		}
@@ -174,8 +175,13 @@ func (s *Store) createTaskTx(ctx context.Context, tx pgx.Tx, request core.TaskRe
 			return core.Task{}, err
 		}
 	}
-	if request.Action == core.ActionUpgradeAgent && !containsFeature(features, core.AgentFeatureSelfUpgrade) {
-		return core.Task{}, fmt.Errorf("%w: this Agent does not support remote upgrades; run the current one-click installation once", ErrConflict)
+	if request.Action == core.ActionUpgradeAgent {
+		if !containsFeature(features, core.AgentFeatureSelfUpgrade) {
+			return core.Task{}, fmt.Errorf("%w: this Agent does not support remote upgrades; run the current one-click installation once", ErrConflict)
+		}
+		if request.SkipUpgradeVersion != "" && agentVersion == request.SkipUpgradeVersion {
+			return core.Task{}, ErrAgentAlreadyCurrent
+		}
 	}
 	if request.Action.ProxyComponent() != "" && !containsFeature(features, core.AgentFeatureManagedProxies) {
 		return core.Task{}, fmt.Errorf("%w: 需升级 QAgent", ErrConflict)

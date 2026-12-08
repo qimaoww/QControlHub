@@ -9,13 +9,14 @@ import (
 )
 
 var (
-	ErrNotFound          = errors.New("not found")
-	ErrForbidden         = errors.New("forbidden")
-	ErrConflict          = errors.New("conflict")
-	ErrReplay            = errors.New("replayed request")
-	ErrInvalid           = errors.New("invalid input")
-	ErrSecretUnavailable = errors.New("protected enrollment credential unavailable")
-	ErrAuditUnavailable  = errors.New("audit unavailable")
+	ErrNotFound            = errors.New("not found")
+	ErrForbidden           = errors.New("forbidden")
+	ErrConflict            = errors.New("conflict")
+	ErrAgentAlreadyCurrent = errors.New("Agent already runs the upgrade package version")
+	ErrReplay              = errors.New("replayed request")
+	ErrInvalid             = errors.New("invalid input")
+	ErrSecretUnavailable   = errors.New("protected enrollment credential unavailable")
+	ErrAuditUnavailable    = errors.New("audit unavailable")
 )
 
 func mapError(err error) error {

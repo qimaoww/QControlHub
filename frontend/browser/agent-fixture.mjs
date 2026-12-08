@@ -782,6 +782,7 @@ window.fetch = async (input, options = {}) => {
           resolve(json(value));
         },
         fail: (message) => resolve(json({ error: message }, 503)),
+        skip: () => resolve(json(null, 204)),
       });
     });
   }

@@ -8,6 +8,8 @@ import { poll } from './live-dom.js';
 import { node, button, actions, stack, table, field, muted, notice, list, pathID } from './ui.js';
 import { actionName, taskDetail } from './operations.js';
 
+const alreadyCurrent = '已是最新版';
+
 export function openNodeBatch(ctx, getAgents) {
   const scope = (agent, engine) => JSON.stringify([agent.can_manage !== false,
     agent.shared_allocation?.owner_id || '', agent.runtime?.[engine]?.instance?.id || '']);
@@ -50,7 +52,10 @@ export function openNodeBatch(ctx, getAgents) {
       if (options.core_source === 'mirror' && !(agent.features || []).includes('mihomo-development-source-v1')) return 'Agent 不支持此开发版来源';
       return coreInstallBlockReason(agent, options.engine, ctx.can);
     }
-    if (options.action === 'upgrade-agent') return ctx.can('agents.manage', agent) && ctx.can('host.manage', agent) ? '' : '需要此节点的管理授权';
+    if (options.action === 'upgrade-agent') {
+      if (!ctx.can('agents.manage', agent) || !ctx.can('host.manage', agent)) return '需要此节点的管理授权';
+      return agent.agent_up_to_date === true ? alreadyCurrent : '';
+    }
     const runtime = agent.runtime?.[options.engine] || {};
     return guard(options.action, true, runtime.installed, runtime.service_status, agent, options.engine) ? '内核状态或权限不支持此操作' : '';
   }
@@ -112,7 +117,8 @@ export function openNodeBatch(ctx, getAgents) {
     const values = [...rows.values()].map(row => row.result).filter(Boolean);
     const submitted = values.filter(value => value.task).length;
     const failed = values.filter(value => value.error).length;
-    const text = values.length ? `已提交 ${submitted}，提交失败 ${failed}${busy ? ' · 提交中' : ''}` : '';
+    const skipped = values.filter(value => value.skipped).length;
+    const text = values.length ? `已提交 ${submitted}，提交失败 ${failed}${skipped ? `，已跳过 ${skipped}` : ''}${busy ? ' · 提交中' : ''}` : '';
     if (summary.textContent !== text) summary.textContent = text;
     summary.classList.toggle('error', failed > 0);
     summary.classList.toggle('ok', failed === 0);
@@ -149,12 +155,15 @@ export function openNodeBatch(ctx, getAgents) {
     const row = rows.get(id);
     if (!active()) return;
     const reason = eligibility(agents.find(agent => agent.id === id), options);
-    row.result = { options: { ...options }, error: reason || '' };
+    row.result = { options: { ...options } };
+    if (reason === alreadyCurrent) row.result.skipped = true;
+    else if (reason) row.result.error = reason;
     if (!reason) {
       try {
         const task = await ctx.api('/tasks', { method: 'POST', body: { agent_id: id, ...options } });
         if (!active()) return;
-        row.result.task = task;
+        if (task === null && options.skip_if_current) row.result.skipped = true;
+        else row.result.task = task;
       } catch (error) {
         if (error.name === 'AbortError') throw error;
         if (!active()) return;
@@ -169,11 +178,13 @@ export function openNodeBatch(ctx, getAgents) {
   ], '核对操作', async values => {
     if (busy || showingResults) return;
     const options = readOptions(values);
-    const targets = [...rows.values()].filter(row => row.selected).map(row => row.id);
+    const selected = [...rows.values()].filter(row => row.selected);
     busy = true; controls();
     try {
       if (!await refresh()) return;
-      if (!targets.length || targets.some(id => eligibility(agents.find(agent => agent.id === id), options))) throw new Error('所选节点状态已变化，请检查选择后重试');
+      if (selected.some(row => row.reason && row.reason !== alreadyCurrent)) throw new Error('所选节点状态已变化，请检查选择后重试');
+      const targets = selected.filter(row => !row.reason).map(row => row.id);
+      if (!targets.length) return;
       const hint = ({install:'更新后对应内核服务会重启。', 'upgrade-agent':'更新期间 Agent 短暂离线。', stop:'现有连接会立即中断。',restart:'连接会短暂中断。'})[options.action] || '';
       const context = [options.engine, options.core_version && batchCoreVersionLabel(options.core_version), options.core_source && ({official:'MetaCubeX 官方',mirror:'vernesong 镜像'}[options.core_source])].filter(Boolean).join(' · ');
       const facts = node('dl', {className:'a-confirm-facts'},
@@ -199,14 +210,16 @@ export function openNodeBatch(ctx, getAgents) {
   function renderRow(row) {
     return Object.assign(() => {
       const result = row.result;
-      const text = result?.task ? ({pending:'等待执行',running:'执行中',succeeded:'执行成功',failed:'执行失败',canceled:'已取消'}[result.task.status] || '已提交') : result?.error || (result ? '正在提交' : '');
+      const text = result?.skipped ? '已跳过'
+        : result?.task ? ({pending:'等待执行',running:'执行中',succeeded:'执行成功',failed:'执行失败',canceled:'已取消'}[result.task.status] || '已提交') : result?.error || (result ? '正在提交' : '');
       const agent = agents.find(item => item.id === row.id);
       const error = result?.error || result?.task?.error;
       const receipt = error
         ? node('details',{className:'a-batch-receipt'},node('summary',{},result?.error ? '提交失败 · 查看原因' : text + ' · 查看原因'),node('p',{},error))
         : node('span',{className:'a-batch-receipt'},text);
+      const reason = showingResults && result?.skipped ? alreadyCurrent : row.reason;
       return [field(nodeName(ctx, agent || {id:row.id, name:row.name, region_code:''}), `batch:${row.id}`, row.selected, { type: 'checkbox', disabled: busy || showingResults || Boolean(row.reason), 'aria-label': `批量操作：${row.name}`,
-        onchange(event) { row.selected = event.target.checked; controls(); } }), node('span', {className:row.reason?'a-muted':'a-batch-eligible'},row.reason || '可执行'), stack(receipt,actions(
+        onchange(event) { row.selected = event.target.checked; controls(); } }), node('span', {className:reason?'a-muted':'a-batch-eligible'},reason || '可执行'), stack(receipt,actions(
         button('重试此项', () => void ctx.mutate(null, async () => {
           if (busy || !row.result?.error) return;
           const options = { ...row.result.options };
