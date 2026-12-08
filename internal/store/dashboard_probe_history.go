@@ -58,11 +58,14 @@ func (s *Store) DashboardProbeHistory(ctx context.Context, id, period string, ho
 				}
 			}
 		}
-		if hop != nil && len(hops) > 0 && string(hops) != "null" {
+		legacyChain := len(pair.Nodes) > 2 && ((sample.Forward != nil && sample.Forward.Outcome == "") ||
+			(sample.Reverse != nil && sample.Reverse.Outcome == ""))
+		if (hop != nil || legacyChain) && len(hops) > 0 && string(hops) != "null" {
 			if err := json.Unmarshal(hops, &sample.Hops); err != nil {
 				return empty, err
 			}
 		}
+		sample.NormalizeOutcomes()
 		samples = append(samples, sample)
 	}
 	if err := rows.Err(); err != nil {

@@ -49,3 +49,36 @@ func TestDashboardProbeHistorySingleDirectionNullableSamples(t *testing.T) {
 		})
 	}
 }
+
+func TestDashboardProbeResultsSeparateExecutionAndReachability(t *testing.T) {
+	cases := []struct {
+		name, state, err, payload string
+		expected                  core.DashboardProbeOutcome
+	}{
+		{"missing callback", "", "", "", core.DashboardProbeInconclusive},
+		{"node busy", "failed", "节点正在执行部署或升级", "", core.DashboardProbeInconclusive},
+		{"empty report", "succeeded", "", `{"sent":0,"received":0}`, core.DashboardProbeInconclusive},
+		{"incomplete report", "succeeded", "", `{"sent":1,"received":0,"loss_percent":100}`, core.DashboardProbeInconclusive},
+		{"canceled", "canceled", "测量已停止", `{"sent":2,"received":0}`, core.DashboardProbeInconclusive},
+		{"read failure", "failed", "read: socket closed", `{"sent":3,"received":0}`, core.DashboardProbeInconclusive},
+		{"unverified timeout", "succeeded", "", `{"sent":3,"received":0}`, core.DashboardProbeInconclusive},
+		{"complete timeout", "succeeded", "", `{"sent":6,"received":0,"verified_loss":true}`, core.DashboardProbeUnreachable},
+		{"ICMP destination unreachable", "failed", core.DiagnosticPingUnreachableError, `{"sent":6,"received":0,"unreachable":6,"verified_loss":true}`, core.DashboardProbeUnreachable},
+		{"reply", "succeeded", "", `{"sent":3,"received":2,"avg_ms":18.5}`, core.DashboardProbeReachable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := extractPingDirectionMetrics(core.DiagnosticResult{State: tc.state, Error: tc.err, Output: []byte(tc.payload)}, tc.state != "", "failed", 3)
+			if d.Outcome != tc.expected || (tc.expected == core.DashboardProbeUnreachable) != (d.LossPercent == 100) ||
+				(tc.expected == core.DashboardProbeReachable) != (d.Reached && d.AvgMS != nil) {
+				t.Fatalf("unexpected outcome: %+v", d)
+			}
+			path := make([]core.DiagnosticEndpoint, 3)
+			good := &core.DashboardProbeDirectionMetrics{State: "succeeded", Outcome: core.DashboardProbeReachable, Reached: true}
+			group := aggregateChainDirectionMetrics([]*core.DashboardProbeDirectionMetrics{good, d}, path, false, "failed")
+			if group.Outcome != tc.expected || (group.LossPercent == 100) != (tc.expected == core.DashboardProbeUnreachable) {
+				t.Fatalf("unexpected group outcome: %+v", group)
+			}
+		})
+	}
+}

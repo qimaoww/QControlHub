@@ -584,7 +584,8 @@ func plannedDiagnosticCommands(d core.DiagnosticSession) []core.DiagnosticComman
 	p := d.Request.Parameters
 	path := d.Request.PathEndpoints()
 	makeCommand := func(suffix, role string, source, target core.DiagnosticEndpoint) core.DiagnosticCommand {
-		return core.DiagnosticCommand{IndependentTopologyPing: d.IndependentTopologyPing, ID: d.ID + suffix, SessionID: d.ID, Role: role, Source: source, Target: target, Parameters: p, Deadline: d.Deadline, ByteLimit: d.ByteLimit}
+		topologyPing := d.TopologyProbe != nil && *d.TopologyProbe && p.Tool == "ping"
+		return core.DiagnosticCommand{TopologyPing: topologyPing, IndependentTopologyPing: d.IndependentTopologyPing, ID: d.ID + suffix, SessionID: d.ID, Role: role, Source: source, Target: target, Parameters: p, Deadline: d.Deadline, ByteLimit: d.ByteLimit}
 	}
 	if p.Tool != "iperf3" {
 		if len(path) >= 3 && d.Request.TargetMode != "ip" {
@@ -853,6 +854,17 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 	return result, nil
 }
 func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r core.DiagnosticResult) error {
+	return s.completeDiagnosticCommand(ctx, agentID, r, false)
+}
+
+func (s *Store) CompleteTopologyProbeReceipt(ctx context.Context, agentID string, r core.DiagnosticResult) error {
+	if !r.Terminal() || !r.Cleaned || r.Sequence == 0 {
+		return ErrInvalid
+	}
+	return s.completeDiagnosticCommand(ctx, agentID, r, true)
+}
+
+func (s *Store) completeDiagnosticCommand(ctx context.Context, agentID string, r core.DiagnosticResult, topologyReceipt bool) error {
 	if (r.Stage != "" && r.Stage != "installing") || len(r.ID) > 100 || len(r.Output) > 512<<10 || len(r.Stderr) > core.MaxDiagnosticStderrBytes || len(r.Error) > 8192 || !slices.Contains([]string{"ready", "running", "succeeded", "failed", "canceled"}, r.State) {
 		return ErrInvalid
 	}
@@ -877,20 +889,23 @@ func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r
 	if slices.Contains(d.RevokedAgents, agentID) {
 		return ErrForbidden
 	}
+	old, exists := d.Results[r.ID]
 	commands := diagnosticCommands(d)
-	valid := false
-	for _, c := range commands {
-		if c.ID == r.ID && c.Source.AgentID == agentID {
-			valid = true
-		}
+	// A multi-hop dispatch list excludes completed directions. Validate
+	// retransmissions against the issued command, not today's runnable subset.
+	dispatched := slices.Contains(d.DispatchedHops, r.ID)
+	if dispatched {
+		commands = plannedDiagnosticCommands(d)
 	}
+	valid := slices.ContainsFunc(commands, func(c core.DiagnosticCommand) bool {
+		return c.ID == r.ID && c.Source.AgentID == agentID && (!topologyReceipt || c.TopologyPing && dispatched)
+	})
 	if !valid {
 		return ErrForbidden
 	}
 	if slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State) {
 		return nil
 	}
-	old, exists := d.Results[r.ID]
 	if exists {
 		if old.Sequence > r.Sequence {
 			// An Agent with a lost journal can acknowledge a stop without

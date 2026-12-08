@@ -2631,6 +2631,7 @@
             "type": "string"
           },
           "loss_percent": {
+            "description": "有效测量的丢包百分比。outcome 为 inconclusive 时未测得丢包率，请勿使用该值。",
             "type": "number"
           },
           "max_ms": {
@@ -2652,6 +2653,9 @@
                 "type": "null"
               }
             ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/core_DashboardProbeOutcome"
           },
           "reached": {
             "type": "boolean"
@@ -2718,6 +2722,7 @@
             "type": "integer"
           },
           "sample_count": {
+            "description": "该方向有有效测量的次数。不计入取消、未下发或未取得有效测量的探测。",
             "type": "integer"
           }
         },
@@ -2910,6 +2915,15 @@
           }
         },
         "type": "object"
+      },
+      "core_DashboardProbeOutcome": {
+        "description": "inconclusive 表示未取得有效测量，不代表不可达或丢包。",
+        "enum": [
+          "reachable",
+          "unreachable",
+          "inconclusive"
+        ],
+        "type": "string"
       },
       "core_DashboardProbePair": {
         "additionalProperties": false,

@@ -55,6 +55,7 @@ func trafficPolicyHello(policies []core.PortTrafficPolicy, verified bool) core.W
 		TrafficPolicies:        trafficPoliciesForSession(policies, verified),
 		TrafficPoliciesPending: !verified && hasSharedTrafficPolicies(policies),
 		CompactTelemetry:       true,
+		TopologyProbeReceipts:  true,
 	}
 }
 

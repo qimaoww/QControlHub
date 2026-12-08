@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
 type object = map[string]any
@@ -676,6 +678,10 @@ func (g *generator) named(name string) object {
 			}
 		}
 		sort.Strings(enums)
+		if name == "core.DashboardProbeOutcome" {
+			enums = []string{string(core.DashboardProbeReachable), string(core.DashboardProbeUnreachable), string(core.DashboardProbeInconclusive)}
+			s["description"] = "inconclusive 表示未取得有效测量，不代表不可达或丢包。"
+		}
 		if name == "core.Engine" {
 			enums = []string{"mihomo", "xray", "sing-box", "ss-rust"}
 		}

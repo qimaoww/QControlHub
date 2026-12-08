@@ -141,9 +141,9 @@ export function formatLoss(loss) {
 export function formatDirBadgeMetric(dir, { prefix = "", ready = true } = {}) {
   if (!ready && (!dir || !dir.available)) return `${prefix}暂不可用`;
   if (!dir || !dir.available) return `${prefix}待采样`;
-  if (dir.state === "running" || dir.state === "preparing") return `${prefix}待采样`;
-  if (dir.state === "failed" || dir.error) return `${prefix}失败`;
-  if (!dir.reached || (dir.lossPercent ?? 0) >= 100) return `${prefix}不可达`;
+  if (!dir.outcome) return `${prefix}待采样`;
+  if (dir.outcome === "inconclusive") return `${prefix}未完成`;
+  if (dir.outcome === "unreachable") return `${prefix}不可达`;
   const rtt = formatMsCompact(dir.avgMS);
   const loss = dir.lossPercent > 0 ? ` · ${formatLoss(dir.lossPercent)}` : "";
   return `${prefix}${rtt}${loss}`;
@@ -166,11 +166,10 @@ export function summarizeGroupMetricLine(group, metricDir = "both") {
 }
 
 export function isProbeUnreachable(probe) {
-  if (!probe) return true;
-  if (probe.unavailableReverse) return false;
-  if (probe.tone === "bad" && probe.latencyMS == null && (!probe.bidirectional || probe.revLatencyMS == null)) return true;
-  if (probe.lossPercent != null && probe.lossPercent >= 100 && probe.latencyMS == null && probe.revLatencyMS == null) return true;
-  return false;
+  if (!probe || probe.unavailableReverse) return false;
+  const mode = probe.metricDir || "both";
+  const directions = [mode !== "reverse" && probe.forward, mode !== "forward" && probe.bidirectional && probe.reverse];
+  return directions.some(dir => dir?.outcome === "unreachable") && !directions.some(dir => dir?.outcome === "reachable");
 }
 
 export function buildProbePillLabel(probe, compact = false, dense = false, metricDir = null) {
@@ -195,8 +194,8 @@ export function buildProbePillLabel(probe, compact = false, dense = false, metri
   if (dirMode === "both" && probe.bidirectional && (hasPrimary || hasRev)) {
     const fLoss = probe.fwdLossPercent != null && Number.isFinite(Number(probe.fwdLossPercent)) ? Number(probe.fwdLossPercent) : null;
     const rLoss = probe.revLossPercent != null && Number.isFinite(Number(probe.revLossPercent)) ? Number(probe.revLossPercent) : null;
-    const fUnreach = !hasPrimary && fLoss != null;
-    const rUnreach = !hasRev && rLoss != null;
+    const fUnreach = probe.forward?.outcome === "unreachable";
+    const rUnreach = probe.reverse?.outcome === "unreachable";
     const isAsymLoss = (fLoss != null && rLoss != null && Math.round(fLoss * 10) !== Math.round(rLoss * 10) && (fLoss > 0 || rLoss > 0))
       || (hasPrimary !== hasRev);
     if (isAsymLoss && !dense) {
@@ -234,8 +233,8 @@ export function buildProbePillLabel(probe, compact = false, dense = false, metri
     if (probe.metricDir !== "forward" && probe.fwdLossPercent != null) dirLoss = probe.fwdLossPercent;
     if (probe.metricDir !== "forward" && probe.fwdJitterHigh !== undefined) dirJitterHigh = Boolean(probe.fwdJitterHigh);
   } else if (probe.bidirectional && (hasPrimary || hasRev)) {
-    const fKnown = hasPrimary || probe.fwdLossPercent != null;
-    const rKnown = hasRev || probe.revLossPercent != null;
+    const fKnown = probe.forward?.outcome === "unreachable";
+    const rKnown = probe.reverse?.outcome === "unreachable";
     const f = hasPrimary ? formatMsCompact(Number(probe.latencyMS)) : (fKnown ? "×" : "—");
     const r = hasRev ? formatMsCompact(Number(probe.revLatencyMS)) : (rKnown ? "×" : "");
     rtt = dense || !r ? f : `${f}${slash}${r}`;
@@ -319,23 +318,20 @@ export function buildBidirectionalPillLines(hop, metricDir = "both") {
     : (hop?.fwdLossPercent != null ? Number(hop.fwdLossPercent) : (hop?.revLossPercent != null ? Number(hop.revLossPercent) : null));
 
   if (!hasFwd && !hasRev && !singleReverseVal) {
-    const rawLabel = String(hop?.statusLabel || "");
-    if (rawLabel && rawLabel !== "不可达" && rawLabel !== "异常" && lossVal == null) {
-      const line1 = `${prefix}${rawLabel}`;
-      const line2 = hop?.unavailableReason || (showRev && showFwd ? "去/回待测" : "待采样");
-      return { line1, line2, fullLabel: `${line1} · ${line2}` };
-    }
-    const line1 = `${prefix}${showFwd && showRev ? "去/回 不可达" : "不可达"}`;
-    const line2 = lossVal != null ? `丢包 ${fmtPct(lossVal)}%` : (hop?.unavailableReason || "100% 丢包");
-    return { line1, line2, fullLabel: `${line1} · ${line2}` };
+    const fwdLost = showFwd && hop?.forward?.outcome === "unreachable";
+    const revLost = showRev && hop?.reverse?.outcome === "unreachable";
+    const direction = fwdLost && revLost ? "去/回 " : showFwd && showRev && fwdLost ? "去 " : showFwd && revLost ? "回 " : "";
+    const line1 = fwdLost || revLost ? `${direction}不可达` : hop?.statusLabel || "待采样";
+    const line2 = fwdLost || revLost ? "100% 丢包" : hop?.unavailableReason || "";
+    return { line1, line2, fullLabel: [line1, line2].filter(Boolean).join(" · ") };
   }
 
   let line1 = "";
   if (metricDir === "reverse") {
     line1 = `${prefix}回 ${formatMsCompact(hop.latencyMS)}`;
   } else if (showFwd && showRev) {
-    const fwdText = hasFwd ? `去 ${formatMsCompact(hop.latencyMS)}` : "去 ×";
-    const revText = hasRev ? `回 ${formatMsCompact(hop.revLatencyMS)}` : "回 ×";
+    const fwdText = hasFwd ? `去 ${formatMsCompact(hop.latencyMS)}` : (hop.forward?.outcome === "unreachable" ? "去 ×" : "去 —");
+    const revText = hasRev ? `回 ${formatMsCompact(hop.revLatencyMS)}` : (hop.reverse?.outcome === "unreachable" ? "回 ×" : "回 —");
     line1 = `${prefix}${fwdText} · ${revText}`;
   } else {
     line1 = `${prefix}去 ${formatMsCompact(hop.latencyMS)}`;
@@ -380,7 +376,10 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
   const primary = metricDir === "reverse" && showReverse ? "reverse" : "forward";
   const secondary = primary === "forward" && showReverse ? "reverse" : null;
   const xFor = i => left + (right - left) * (i + 0.5) / Math.max(1, points.length);
-  const lossFor = p => Math.max(p[primary]?.loss_percent ?? 0, (secondary ? p[secondary]?.loss_percent : 0) ?? 0);
+  const lossFor = p => {
+    const a = p[primary]?.loss_percent, b = secondary ? p[secondary]?.loss_percent : undefined;
+    return a == null ? b : b == null ? a : Math.max(a, b);
+  };
   const valueFor = d => d?.reached_count > 0 && Number.isFinite(d.avg_ms) ? d.avg_ms : null;
   const values = points.flatMap(p => [valueFor(p[primary]), secondary ? valueFor(p[secondary]) : null]).filter(Number.isFinite);
   const min = values.length ? Math.min(...values) : 0, max = values.length ? Math.max(...values) : 0;

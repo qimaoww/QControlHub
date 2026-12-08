@@ -480,20 +480,23 @@ export function isHighLatency(dir) {
   return Number.isFinite(avg) && avg >= 600;
 }
 
+export function probeDirectionOutcome(dir) {
+  if (dir?.outcome) return dir.outcome;
+  if (!dir || ACTIVE_PROBE_STATES.has(dir.state)) return "";
+  if (dir.state === "failed" || dir.state === "canceled" || dir.error) return "inconclusive";
+  if (dir.reached) return "reachable";
+  return "inconclusive";
+}
+
 export function probeDirectionStatus(dir, availability, activeState = "") {
   const showingPrevious = dir && (availability?.running || ACTIVE_PROBE_STATES.has(activeState));
   if (availability?.ready === false && !showingPrevious) {
-    if (dir && (dir.state === "failed" || dir.error || !dir.reached || Number(dir.loss_percent) >= 100)) {
-      return { label: availability.reason || "不可达", tone: "bad", available: false };
-    }
     return { label: availability.reason || "暂不可用", tone: "warn", available: false };
   }
-  if (!dir) {
-    return { label: "待采样", tone: "", available: true };
-  }
-  if (dir.state === "running" || dir.state === "preparing") return { label: "待采样", tone: "", available: true };
-  if (dir.state === "failed" || dir.error) return { label: dir.error || "探测失败", tone: "bad", available: true };
-  if (!dir.reached || dir.loss_percent >= 100) return { label: "不可达", tone: "bad", available: true };
+  const outcome = probeDirectionOutcome(dir);
+  if (!outcome) return { label: "待采样", tone: "", available: true };
+  if (outcome === "inconclusive") return { label: "探测未完成", tone: "warn", available: true };
+  if (outcome === "unreachable") return { label: "不可达", tone: "bad", available: true };
   if (dir.loss_percent >= 20) return { label: `高丢包 ${Number(dir.loss_percent).toFixed(0)}%`, tone: "bad", available: true };
   if (dir.loss_percent > 0) return { label: `丢包 ${Number(dir.loss_percent).toFixed(1)}%`, tone: "warn", available: true };
   if (isHighJitter(dir)) return { label: "高抖动", tone: "warn", available: true };
@@ -525,11 +528,12 @@ export function probeHistorySeries(history = [], direction = "forward") {
   return items
     .map((sample) => {
       const dir = sample?.[direction];
-      if (!dir) return null;
+      const outcome = probeDirectionOutcome(dir);
+      if (!outcome || outcome === "inconclusive") return null;
       return {
         sampledAt: sample.sampled_at,
         avgMS: typeof dir.avg_ms === "number" && Number.isFinite(dir.avg_ms) ? dir.avg_ms : null,
-        lossPercent: typeof dir.loss_percent === "number" && Number.isFinite(dir.loss_percent) ? dir.loss_percent : 100,
+        lossPercent: typeof dir.loss_percent === "number" && Number.isFinite(dir.loss_percent) ? dir.loss_percent : null,
         reached: Boolean(dir.reached),
       };
     })
@@ -709,20 +713,24 @@ export function isProbeRunning(pair) {
 function normalizeDirectionMetrics(dir, availability, activeState = "") {
   const status = probeDirectionStatus(dir, availability, activeState);
   const hasDir = Boolean(dir);
-  const avgMS = dir?.reached && dir.avg_ms != null && dir.avg_ms !== "" && finiteNonNegative(Number(dir.avg_ms)) ? Number(dir.avg_ms) : null;
-  const minMS = dir?.reached && dir.min_ms != null && dir.min_ms !== "" && finiteNonNegative(Number(dir.min_ms)) ? Number(dir.min_ms) : null;
-  const maxMS = dir?.reached && dir.max_ms != null && dir.max_ms !== "" && finiteNonNegative(Number(dir.max_ms)) ? Number(dir.max_ms) : null;
-  const stdevMS = dir?.reached && dir.stdev_ms != null && dir.stdev_ms !== "" && finiteNonNegative(Number(dir.stdev_ms)) ? Number(dir.stdev_ms) : null;
-  const lossPercent = hasDir && dir.loss_percent != null && dir.loss_percent !== "" && finiteNonNegative(Number(dir.loss_percent)) ? Number(dir.loss_percent) : null;
+  const outcome = probeDirectionOutcome(dir);
+  const reached = outcome === "reachable";
+  const measured = reached || outcome === "unreachable";
+  const avgMS = reached && dir.avg_ms != null && dir.avg_ms !== "" && finiteNonNegative(Number(dir.avg_ms)) ? Number(dir.avg_ms) : null;
+  const minMS = reached && dir.min_ms != null && dir.min_ms !== "" && finiteNonNegative(Number(dir.min_ms)) ? Number(dir.min_ms) : null;
+  const maxMS = reached && dir.max_ms != null && dir.max_ms !== "" && finiteNonNegative(Number(dir.max_ms)) ? Number(dir.max_ms) : null;
+  const stdevMS = reached && dir.stdev_ms != null && dir.stdev_ms !== "" && finiteNonNegative(Number(dir.stdev_ms)) ? Number(dir.stdev_ms) : null;
+  const lossPercent = measured && dir.loss_percent != null && dir.loss_percent !== "" && finiteNonNegative(Number(dir.loss_percent)) ? Number(dir.loss_percent) : null;
   const sent = hasDir && dir.sent != null && dir.sent !== "" && finiteNonNegative(Number(dir.sent)) ? Number(dir.sent) : null;
   const received = hasDir && dir.received != null && dir.received !== "" && finiteNonNegative(Number(dir.received)) ? Number(dir.received) : null;
-  const jitterHigh = Boolean(isHighJitter(dir));
-  const latencyHigh = Boolean(isHighLatency(dir));
+  const jitterHigh = reached && isHighJitter(dir);
+  const latencyHigh = reached && isHighLatency(dir);
   const jitterRatio = (avgMS > 0 && stdevMS != null) ? stdevMS / avgMS : null;
   return {
     available: hasDir,
     state: dir?.state || "",
-    reached: Boolean(dir?.reached),
+    outcome,
+    reached,
     avgMS,
     minMS,
     maxMS,
@@ -765,19 +773,16 @@ function nodeIssueLabel(meta, ep, isExternal) {
 
 function buildGroupStatusBadge({ availability, forward, reverse, hops, bidirectional }) {
   if (availability?.ready === false && !(availability.running && (forward.available || reverse?.available))) {
-    if (forward.status.tone === "bad" || (bidirectional && reverse?.status.tone === "bad")) {
-      return { label: "不可达", tone: "bad" };
-    }
     return { label: "节点不可用", tone: "warn" };
   }
-  const dirTones = [forward.status.tone, ...(bidirectional && reverse ? [reverse.status.tone] : [])];
-  const hopTones = hops.map((h) => h.tone);
-  const worstTone = pickSeverityTone([...dirTones, ...hopTones]);
-  if (worstTone === "bad") {
-    const isUnreach = (!forward.available || !forward.reached || (forward.lossPercent ?? 0) >= 100)
-      || (bidirectional && reverse && (!reverse.reached || (reverse.lossPercent ?? 0) >= 100));
-    if (isUnreach) return { label: "不可达", tone: "bad" };
-    return { label: "链路异常", tone: "bad" };
+  const directions = [forward, reverse, ...hops.flatMap(hop => [hop.forward, hop.reverse])].filter(Boolean);
+  if (directions.some(dir => dir.outcome === "unreachable")) {
+    return { label: "不可达", tone: "bad" };
+  }
+  const worstTone = pickSeverityTone(directions.map(dir => dir.status.tone));
+  if (worstTone === "bad") return { label: "链路异常", tone: "bad" };
+  if (directions.some(dir => dir.outcome === "inconclusive")) {
+    return { label: "探测未完成", tone: "warn" };
   }
   if (worstTone === "warn") {
     const hasLoss = (forward.lossPercent ?? 0) > 0
@@ -875,8 +880,10 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       const hopBidir = bidirectional && to.kind !== "ext";
       const hopSample = rawHops.find((h) => h?.hop_index === i) || rawHops[i] || null;
       const hopAvail = {
-        ready: availability.ready && (from.kind === "ext" || (from.online && from.granted && from.ping)) && (to.kind === "ext" || (to.online && to.granted && to.ping)),
-        reason: from.issue || to.issue || availability.reason,
+        ready: (nodes.length > 2 || availability.ready)
+          && from.online && from.granted && from.ping
+          && (to.kind === "ext" || (to.online && to.granted && to.ping)),
+        reason: from.issue || to.issue || (nodes.length === 2 ? availability.reason : ""),
         running,
       };
       const fwd = normalizeDirectionMetrics(hopSample?.forward || null, hopAvail, pair?.active_state);
@@ -1154,16 +1161,16 @@ export function domainGroupForProbeGroup(group) {
 function formatTopologyLinkMetric({ ready, reason, dirMode, bidirectional, fwd, rev }) {
   if (dirMode === "reverse" && !bidirectional) return "单向无回程";
   const pickDir = dirMode === "reverse" ? rev : fwd;
-  const activeStatus = pickDir?.status;
   if (!ready && !pickDir?.available) return reason || "暂不可用";
-  if (!pickDir?.available) return "待采样";
-  if (activeStatus?.tone === "bad" && (!pickDir.reached || (pickDir.lossPercent ?? 0) >= 100)) {
-    return pickDir.error || "不可达";
+  if (dirMode !== "both" || !bidirectional) {
+    if (!pickDir?.outcome) return "待采样";
+    if (!pickDir.reached) return pickDir.status.label;
   }
   const fmtRtt = (ms) => (typeof ms === "number" && Number.isFinite(ms) ? `${ms.toFixed(ms >= 100 ? 0 : 1)}ms` : "—");
   if (dirMode === "both" && bidirectional) {
-    const fStr = fwd?.reached && fwd.avgMS != null ? fmtRtt(fwd.avgMS) : (fwd?.available ? "×" : "—");
-    const rStr = rev?.reached && rev.avgMS != null ? fmtRtt(rev.avgMS) : (rev?.available ? "×" : "—");
+    const reading = dir => dir?.outcome === "unreachable" ? "×" : fmtRtt(dir?.avgMS);
+    const fStr = reading(fwd);
+    const rStr = reading(rev);
     const lossList = [fwd?.lossPercent, rev?.lossPercent].filter((v) => v != null);
     const worstLoss = lossList.length ? Math.max(...lossList) : null;
     return `${fStr}/${rStr}${worstLoss > 0 ? ` · ${worstLoss.toFixed(worstLoss % 1 ? 1 : 0)}%` : ""}`;

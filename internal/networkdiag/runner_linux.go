@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -582,18 +583,47 @@ func ownsListener(pid, port int) bool {
 }
 
 type pingReport struct {
-	Sent        int     `json:"sent"`
-	Received    int     `json:"received"`
-	Loss        float64 `json:"loss_percent"`
-	Min         float64 `json:"min_ms"`
-	Avg         float64 `json:"avg_ms"`
-	Max         float64 `json:"max_ms"`
-	Stddev      float64 `json:"stdev_ms"`
-	Reached     bool    `json:"reached"`
-	Unreachable int     `json:"unreachable"`
+	Sent         int     `json:"sent"`
+	Received     int     `json:"received"`
+	Loss         float64 `json:"loss_percent"`
+	Min          float64 `json:"min_ms"`
+	Avg          float64 `json:"avg_ms"`
+	Max          float64 `json:"max_ms"`
+	Stddev       float64 `json:"stdev_ms"`
+	Reached      bool    `json:"reached"`
+	Unreachable  int     `json:"unreachable"`
+	VerifiedLoss bool    `json:"verified_loss,omitempty"`
 }
 
 func ping(ctx context.Context, c core.DiagnosticCommand) core.DiagnosticResult {
+	return measurePing(ctx, c, pingRound)
+}
+
+func measurePing(ctx context.Context, c core.DiagnosticCommand, round func(context.Context, core.DiagnosticCommand, int) (core.DiagnosticResult, pingReport)) core.DiagnosticResult {
+	r, report := round(ctx, c, c.Parameters.Count)
+	if c.TopologyPing && completePingLoss(r, report, c.Parameters.Count) && ctx.Err() == nil {
+		count := core.TopologyPingConfirmationCount(c.Parameters.Count)
+		confirmed, check := round(ctx, c, count)
+		check.VerifiedLoss = completePingLoss(confirmed, check, count) && ctx.Err() == nil
+		check.Sent += report.Sent
+		check.Unreachable += report.Unreachable
+		r, report = confirmed, check
+	}
+	if report.Sent > 0 {
+		report.Loss = 100 * float64(report.Sent-report.Received) / float64(report.Sent)
+	}
+	if report.Sent > 0 || r.State == "succeeded" {
+		r.Output, _ = json.Marshal(report)
+	}
+	return r
+}
+
+func completePingLoss(r core.DiagnosticResult, report pingReport, count int) bool {
+	return report.Sent == count && report.Received == 0 &&
+		(r.State == "succeeded" || r.State == "failed" && r.Error == core.DiagnosticPingUnreachableError)
+}
+
+func pingRound(ctx context.Context, c core.DiagnosticCommand, count int) (core.DiagnosticResult, pingReport) {
 	r := core.DiagnosticResult{ID: c.ID, State: "failed", Cleaned: true, ExitCode: -1}
 	p := c.Parameters
 	protocol, network, requestType, replyType := 1, "ip4:icmp", icmp.Type(ipv4.ICMPTypeEcho), icmp.Type(ipv4.ICMPTypeEchoReply)
@@ -607,16 +637,17 @@ func ping(ctx context.Context, c core.DiagnosticCommand) core.DiagnosticResult {
 	conn, err := icmp.ListenPacket(network, c.Source.Address)
 	if err != nil {
 		r.Error = "ICMP 套接字创建失败：" + err.Error()
-		return r
+		return r, pingReport{}
 	}
 	defer conn.Close()
-	go func() { <-ctx.Done(); conn.Close() }()
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
 	report := pingReport{}
 	var sum, sum2 float64
 	var randomID [2]byte
 	if _, err := rand.Read(randomID[:]); err != nil {
 		r.Error = "无法分配 ICMP 标识"
-		return r
+		return r, pingReport{}
 	}
 	id := int(binary.BigEndian.Uint16(randomID[:]))
 	// Payload includes a per-session marker so unrelated echo replies cannot
@@ -625,7 +656,8 @@ func ping(ctx context.Context, c core.DiagnosticCommand) core.DiagnosticResult {
 	payload := make([]byte, p.Size)
 	copy(payload, marker)
 	buf := make([]byte, 65536)
-	for seq := 1; seq <= p.Count && ctx.Err() == nil; seq++ {
+	targetIP := net.IP(target.AsSlice())
+	for seq := 1; seq <= count && ctx.Err() == nil && err == nil; seq++ {
 		start := time.Now()
 		m := icmp.Message{Type: requestType, Body: &icmp.Echo{ID: id, Seq: seq, Data: payload}}
 		b, e := m.Marshal(nil)
@@ -633,26 +665,31 @@ func ping(ctx context.Context, c core.DiagnosticCommand) core.DiagnosticResult {
 			err = e
 			break
 		}
-		if _, e = conn.WriteTo(b, &net.IPAddr{IP: net.ParseIP(c.Target.Address)}); e != nil {
+		if _, e = conn.WriteTo(b, &net.IPAddr{IP: targetIP}); e != nil {
 			err = e
 			break
 		}
 		report.Sent++
-		_ = conn.SetReadDeadline(start.Add(time.Duration(p.TimeoutMS) * time.Millisecond))
+		if err = conn.SetReadDeadline(start.Add(time.Duration(p.TimeoutMS) * time.Millisecond)); err != nil {
+			break
+		}
 		for {
 			n, peer, e := conn.ReadFrom(buf)
 			if e != nil {
+				if !errors.Is(e, os.ErrDeadlineExceeded) {
+					err = e
+				}
 				break
 			}
 			reply, e := icmp.ParseMessage(protocol, buf[:n])
 			if e != nil {
 				continue
 			}
-			if unreachableReply(reply, protocol, id, seq, net.ParseIP(c.Target.Address)) {
+			if unreachableReply(reply, protocol, id, seq, targetIP) {
 				report.Unreachable++
 				break
 			}
-			if peer.String() != c.Target.Address || reply.Type != replyType {
+			if ip, ok := peer.(*net.IPAddr); !ok || !ip.IP.Equal(targetIP) || reply.Type != replyType {
 				continue
 			}
 			echo, ok := reply.Body.(*icmp.Echo)
@@ -671,6 +708,9 @@ func ping(ctx context.Context, c core.DiagnosticCommand) core.DiagnosticResult {
 			}
 			break
 		}
+		if seq == count || err != nil {
+			break
+		}
 		wait := time.Until(start.Add(time.Duration(p.IntervalMS) * time.Millisecond))
 		if wait > 0 {
 			timer := time.NewTimer(wait)
@@ -681,18 +721,14 @@ func ping(ctx context.Context, c core.DiagnosticCommand) core.DiagnosticResult {
 			}
 		}
 	}
-	if report.Sent > 0 {
-		report.Loss = 100 * float64(report.Sent-report.Received) / float64(report.Sent)
-	}
 	if report.Received > 0 {
 		report.Reached = true
 		report.Avg = sum / float64(report.Received)
 		report.Stddev = math.Sqrt(math.Max(0, sum2/float64(report.Received)-report.Avg*report.Avg))
 	}
-	if report.Unreachable > 0 && report.Received == 0 {
-		err = errors.New("目标返回 ICMP 不可达")
+	if err == nil && report.Unreachable > 0 && report.Received == 0 {
+		err = errors.New(core.DiagnosticPingUnreachableError)
 	}
-	r.Output, _ = json.Marshal(report)
 	r.State = "succeeded"
 	r.ExitCode = 0
 	if err != nil {
@@ -709,21 +745,22 @@ func ping(ctx context.Context, c core.DiagnosticCommand) core.DiagnosticResult {
 		}
 	}
 	r.At = time.Now().UTC()
-	return r
+	return r, report
 }
 
 // Manager persists admission before execution and terminal results before
 // delivery. Replayed commands, including across an Agent restart, never run
 // twice. An incomplete journal entry after restart is a failed measurement.
 type Manager struct {
-	Prepare func(context.Context, string) error
-	mu      sync.Mutex
-	path    string
-	entries map[string]*entry
-	life    *sync.Mutex
-	ctx     context.Context
-	lock    *os.File
-	wg      sync.WaitGroup
+	topologyReady chan struct{}
+	Prepare       func(context.Context, string) error
+	mu            sync.Mutex
+	path          string
+	entries       map[string]*entry
+	life          *sync.Mutex
+	ctx           context.Context
+	lock          *os.File
+	wg            sync.WaitGroup
 }
 
 const diagnosticJournalLimit = 128
@@ -731,17 +768,18 @@ const diagnosticJournalLimit = 128
 var errDiagnosticJournalFull = errors.New("诊断执行记录已满，请稍后重试")
 
 type entry struct {
-	BootID       string                 `json:"boot_id,omitempty"`
-	PID          int                    `json:"pid,omitempty"`
-	ProcessStart string                 `json:"process_start,omitempty"`
-	Command      core.DiagnosticCommand `json:"command"`
-	Result       core.DiagnosticResult  `json:"result"`
-	cancel       context.CancelFunc
-	renewed      time.Time
+	TopologyAcknowledged bool                   `json:"topology_acknowledged,omitempty"`
+	BootID               string                 `json:"boot_id,omitempty"`
+	PID                  int                    `json:"pid,omitempty"`
+	ProcessStart         string                 `json:"process_start,omitempty"`
+	Command              core.DiagnosticCommand `json:"command"`
+	Result               core.DiagnosticResult  `json:"result"`
+	cancel               context.CancelFunc
+	renewed              time.Time
 }
 
 func New(ctx context.Context, path string, life *sync.Mutex) (*Manager, error) {
-	m := &Manager{path: path, entries: map[string]*entry{}, life: life, ctx: ctx}
+	m := &Manager{path: path, entries: map[string]*entry{}, life: life, ctx: ctx, topologyReady: make(chan struct{}, 1)}
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
@@ -798,6 +836,9 @@ func New(ctx context.Context, path string, life *sync.Mutex) (*Manager, error) {
 	for _, e := range m.entries {
 		if !e.Result.Terminal() || !e.Result.Cleaned {
 			e.Result.State = "failed"
+			if e.Command.TopologyPing {
+				e.Result.Sequence++
+			}
 			e.Result.Error = "Agent 重启中断测量"
 			e.Result.Cleaned = reclaim(e)
 			e.Result.At = time.Now().UTC()
@@ -854,7 +895,8 @@ func (m *Manager) record(e *entry, now time.Time) error {
 		for id, old := range m.entries {
 			if !old.Result.Terminal() || !old.Result.Cleaned ||
 				!old.Command.Deadline.Add(core.DiagnosticCommandLease).Before(now) ||
-				!old.Result.At.Add(core.DiagnosticCommandLease).Before(now) {
+				!old.Result.At.Add(core.DiagnosticCommandLease).Before(now) ||
+				old.pendingTopologyReceipt(now) {
 				continue
 			}
 			if evict == nil || old.Result.At.Before(evict.Result.At) || old.Result.At.Equal(evict.Result.At) && id < evictID {
@@ -890,6 +932,7 @@ func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResu
 			received.Role = expected.Role
 			// Scheduling metadata may be absent after a panel rollback.
 			received.IndependentTopologyPing = expected.IndependentTopologyPing
+			received.TopologyPing = expected.TopologyPing
 			eb, _ := json.Marshal(expected)
 			rb, _ := json.Marshal(received)
 			if !bytes.Equal(eb, rb) {
@@ -920,7 +963,11 @@ func (m *Manager) Apply(commands []core.DiagnosticCommand) []core.DiagnosticResu
 		}
 		r := core.DiagnosticResult{ID: c.ID, State: "running", At: now}
 		invalid := func(message string) { r.State = "failed"; r.Error = message; r.Cleaned = true }
-		if len(c.ID) > 100 || !strings.HasPrefix(c.ID, "ndg_") || c.SessionID == "" || c.Deadline.Before(now) || c.Deadline.After(now.Add(12*time.Minute)) {
+		maxWindow := 12 * time.Minute
+		if c.TopologyPing && c.Parameters.Tool == "ping" {
+			maxWindow = 20 * time.Minute
+		}
+		if len(c.ID) > 100 || !strings.HasPrefix(c.ID, "ndg_") || c.SessionID == "" || c.Deadline.Before(now) || c.Deadline.After(now.Add(maxWindow)) {
 			invalid("诊断标识或期限无效")
 		}
 		if _, _, err := Args(c); err != nil {
@@ -1095,7 +1142,51 @@ func (m *Manager) run(ctx context.Context, c core.DiagnosticCommand, locked bool
 		e.Result.State = "failed"
 		e.Result.Error = "结果持久化失败"
 	}
+	if e.pendingTopologyReceipt(time.Now()) {
+		select {
+		case m.topologyReady <- struct{}{}:
+		default:
+		}
+	}
 }
+
+func (e *entry) pendingTopologyReceipt(now time.Time) bool {
+	return e.Command.TopologyPing && !e.TopologyAcknowledged &&
+		e.Result.Terminal() && e.Result.Cleaned && e.Result.Sequence > 0 &&
+		now.Before(e.Command.Deadline.Add(core.TopologyProbeReceiptGrace))
+}
+
+func (m *Manager) TopologyReceiptsReady() <-chan struct{} { return m.topologyReady }
+
+func (m *Manager) PendingTopologyReceipts() []core.DiagnosticResult {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	var pending []core.DiagnosticResult
+	for _, e := range m.entries {
+		if e.pendingTopologyReceipt(now) {
+			pending = append(pending, e.Result)
+		}
+	}
+	slices.SortFunc(pending, func(a, b core.DiagnosticResult) int { return a.At.Compare(b.At) })
+	return pending[:min(len(pending), 2*core.MaxConcurrentTopologyPings)]
+}
+
+func (m *Manager) AcknowledgeTopologyReceipt(ack core.TopologyProbeAck) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.entries[ack.ID]
+	if e == nil || !e.pendingTopologyReceipt(time.Now()) || e.Result.Sequence != ack.Sequence {
+		return nil
+	}
+	e.TopologyAcknowledged = true
+	if err := m.save(); err != nil {
+		e.TopologyAcknowledged = false
+		return err
+	}
+	return nil
+}
+
 func (m *Manager) watch() {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()

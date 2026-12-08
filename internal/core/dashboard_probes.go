@@ -20,19 +20,45 @@ const (
 	DashboardProbeDefaultSize      = 56
 )
 
+type DashboardProbeOutcome string
+
+const (
+	DashboardProbeReachable        DashboardProbeOutcome = "reachable"
+	DashboardProbeUnreachable      DashboardProbeOutcome = "unreachable"
+	DashboardProbeInconclusive     DashboardProbeOutcome = "inconclusive"
+	DiagnosticPingUnreachableError                       = "目标返回 ICMP 不可达"
+)
+
 // DashboardProbeDirectionMetrics holds parsed latency and packet-loss counters
 // for one probe direction (A -> B or B -> A).
 type DashboardProbeDirectionMetrics struct {
-	State       string   `json:"state"`
-	Sent        int      `json:"sent,omitempty"`
-	Received    int      `json:"received,omitempty"`
-	LossPercent float64  `json:"loss_percent"`
-	MinMS       *float64 `json:"min_ms,omitempty"`
-	AvgMS       *float64 `json:"avg_ms,omitempty"`
-	MaxMS       *float64 `json:"max_ms,omitempty"`
-	StdevMS     *float64 `json:"stdev_ms,omitempty"`
-	Reached     bool     `json:"reached"`
-	Error       string   `json:"error,omitempty"`
+	State       string                `json:"state"`
+	Outcome     DashboardProbeOutcome `json:"outcome,omitempty"`
+	Sent        int                   `json:"sent,omitempty"`
+	Received    int                   `json:"received,omitempty"`
+	LossPercent float64               `json:"loss_percent"`
+	MinMS       *float64              `json:"min_ms,omitempty"`
+	AvgMS       *float64              `json:"avg_ms,omitempty"`
+	MaxMS       *float64              `json:"max_ms,omitempty"`
+	StdevMS     *float64              `json:"stdev_ms,omitempty"`
+	Reached     bool                  `json:"reached"`
+	Error       string                `json:"error,omitempty"`
+}
+
+// MeasurementOutcome supports historical rows that predate the outcome field.
+func (d *DashboardProbeDirectionMetrics) MeasurementOutcome() DashboardProbeOutcome {
+	if d == nil {
+		return DashboardProbeInconclusive
+	}
+	if d.Outcome != "" {
+		return d.Outcome
+	}
+	if d.State == "succeeded" || d.State == "" {
+		if d.Reached {
+			return DashboardProbeReachable
+		}
+	}
+	return DashboardProbeInconclusive
 }
 
 // DashboardProbeHopMetrics holds per-segment forward and reverse latency/loss
@@ -68,6 +94,47 @@ type DashboardProbeSample struct {
 	Hops      []DashboardProbeHopMetrics      `json:"hops,omitempty"`
 	Error     string                          `json:"error,omitempty"`
 	SampledAt time.Time                       `json:"sampled_at"`
+}
+
+// NormalizeOutcomes repairs historical interpretations without changing the
+// recorded execution state. A sum of packets across hops is not proof that
+// every hop was measured, or that any specific hop lost all its packets.
+func (s *DashboardProbeSample) NormalizeOutcomes() {
+	normalize := func(dir *DashboardProbeDirectionMetrics, hops []*DashboardProbeDirectionMetrics) {
+		if dir == nil {
+			return
+		}
+		if dir.Outcome == "" && len(hops) > 1 {
+			dir.Outcome = DashboardProbeReachable
+			for _, hop := range hops {
+				outcome := hop.MeasurementOutcome()
+				if outcome == DashboardProbeUnreachable {
+					dir.Outcome = outcome
+					break
+				}
+				if outcome == DashboardProbeInconclusive {
+					dir.Outcome = outcome
+				}
+			}
+		} else {
+			dir.Outcome = dir.MeasurementOutcome()
+		}
+		if dir.Outcome == DashboardProbeInconclusive {
+			dir.Reached, dir.LossPercent = false, 0
+			dir.MinMS, dir.AvgMS, dir.MaxMS, dir.StdevMS = nil, nil, nil, nil
+		}
+	}
+	var forward, reverse []*DashboardProbeDirectionMetrics
+	for i := range s.Hops {
+		hop := &s.Hops[i]
+		normalize(hop.Forward, nil)
+		normalize(hop.Reverse, nil)
+		if len(s.Hops) > 1 {
+			forward, reverse = append(forward, hop.Forward), append(reverse, hop.Reverse)
+		}
+	}
+	normalize(s.Forward, forward)
+	normalize(s.Reverse, reverse)
 }
 
 // DashboardProbeAvailability describes live execution readiness for a saved

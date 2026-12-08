@@ -248,6 +248,8 @@ export async function testDashboardRuntime(mode, preview = false) {
     const active = fixture.probes.find(pair => pair.id === "prb_long");
     active.active_state = "running";
     active.availability.running = true;
+    active.latest.reverse = { state: "failed", outcome: "inconclusive", error: "探测超时或节点离线", reached: false, loss_percent: 0 };
+    active.latest.hops.at(-1).reverse = active.latest.reverse;
   }
   window.__dashboardBrowserTestAPI = fixture;
   const json = (value, status = 200) => new Response(JSON.stringify(value), {
@@ -863,8 +865,9 @@ export async function testDashboardRuntime(mode, preview = false) {
     }
   }
 
-  const healthy = { available: true, reached: true, avgMS: 16.5, lossPercent: 0 };
-  const fault = { available: true, reached: false, lossPercent: 100 };
+  const healthy = { available: true, outcome: "reachable", reached: true, avgMS: 16.5, lossPercent: 0 };
+  const fault = { available: true, outcome: "unreachable", reached: false, lossPercent: 100 };
+  const inconclusive = { available: true, outcome: "inconclusive", reached: false, lossPercent: null };
   const makeLine = (id, { forward = healthy, reverse = null, ready = true, ...groupFlags } = {}) => ({
     ...nearby, ...groupFlags, id, groupName: id,
     hops: [{ ...nearby.hops[0], ready, forward, reverse, bidirectional: Boolean(reverse) }],
@@ -877,6 +880,8 @@ export async function testDashboardRuntime(mode, preview = false) {
     ["degraded", "degraded", { forward: { ...healthy, lossPercent: 25 } }, "degraded", true, ".a-lm-wave-band"],
     ["asymmetric", "degraded", { forward: fault, reverse: healthy }, "degraded", true, ".a-lm-wave-band"],
     ["broken", "bad", { forward: fault }, "broken", false, ".a-lm-wave-fault"],
+    ["missing-result", "warn", { forward: inconclusive }, "warn", true, ""],
+    ["missing-return", "warn", { reverse: inconclusive }, "warn", true, ".a-lm-wave-band"],
     ["active-with-sample", "accent", { running: true }, "", true, ".a-lm-wave-band"],
     ["active-with-sample-while-unready", "accent", { ready: false, running: true }, "", true, ".a-lm-wave-band"],
     ["active-with-fault", "bad", { running: true, forward: fault }, "broken", false, ".a-lm-wave-fault"],
@@ -1359,6 +1364,26 @@ export async function testDashboardRuntime(mode, preview = false) {
   release();
   await refresh("/dashboard/probes");
   await waitFor(() => operation("run"), "terminal probe status did not restore the run action");
+  const missed = { state: "failed", loss_percent: 100, reached: false, error: "探测超时或节点离线" };
+  const lost = { state: "succeeded", outcome: "unreachable", sent: 5, loss_percent: 100, reached: false };
+  created.latest = {
+    ...previousSample,
+    state: "failed",
+    reverse: missed,
+    hops: previousSample.hops.map(hop => ({ ...hop, reverse: missed })),
+  };
+  created.history = [created.latest];
+  await refresh("/dashboard/probes");
+  await waitFor(() => displayedReading()?.includes(missed.error) && samplesPane()?.textContent.includes("探测未完成"),
+    "missing return callback was not shown as an incomplete measurement");
+  assert(displayedReading().includes(previousLatency.toFixed(previousLatency >= 100 ? 0 : 1)) &&
+    !find(".is-broken,.a-lm-wave-fault", globe()) && !samplesPane().textContent.includes("不可达"),
+    "the missing return hid a valid forward reading or fabricated a network outage");
+  created.latest = { ...created.latest, forward: lost, hops: created.latest.hops.map(hop => ({ ...hop, forward: lost })) };
+  created.history = [created.latest];
+  await refresh("/dashboard/probes");
+  await waitFor(() => displayedReading()?.includes("不可达 · 100% 丢包") && samplesPane()?.textContent.includes("不可达"),
+    "confirmed packet loss was not distinguishable from an incomplete measurement");
   operation("delete").click();
   await waitFor(() => find('button[type="submit"]', dialog()) || all("button", dialog()).some(btn => btn.textContent === "删除监测分组"), "confirmation for deleting a group missing");
   all("button", dialog()).find(btn => btn.textContent === "删除监测分组").click();

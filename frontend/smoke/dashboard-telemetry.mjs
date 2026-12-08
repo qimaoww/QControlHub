@@ -180,14 +180,16 @@ export async function run() {
 
   assert.equal(probeDirectionStatus(null, { ready: false, reason: "缺少共享诊断授权" }, "").tone, "warn");
   assert.equal(probeDirectionStatus(null, { ready: true, running: true }, "running").label, "待采样");
-  assert.equal(probeDirectionStatus({ reached: false, loss_percent: 100 }, { ready: true }, "").label, "不可达");
+  assert.equal(probeDirectionStatus({ state: "succeeded", outcome: "unreachable", sent: 8, reached: false, loss_percent: 100 }, { ready: true }, "").label, "不可达");
+  assert.equal(probeDirectionStatus({ state: "succeeded", sent: 5, reached: false, loss_percent: 100 }, { ready: true }, "").label, "探测未完成");
+  assert.equal(probeDirectionStatus({ state: "failed", reached: false, loss_percent: 100 }, { ready: true }, "").label, "探测未完成");
   assert.equal(probeDirectionStatus({ reached: true, loss_percent: 25 }, { ready: true }, "").tone, "bad");
   assert.equal(probeDirectionStatus({ reached: true, loss_percent: 4.5 }, { ready: true }, "").tone, "warn");
   assert.equal(probeDirectionStatus({ reached: true, loss_percent: 0 }, { ready: true }, "").tone, "ok");
 
   assert.deepEqual(summarizeDashboardProbes([
     { auto_enabled: true, bidirectional: true, availability: { ready: true }, latest: { forward: { reached: true, loss_percent: 0 }, reverse: { reached: true, loss_percent: 5 } } },
-    { auto_enabled: false, bidirectional: false, availability: { ready: true, running: true }, active_state: "running", latest: { forward: { reached: false, loss_percent: 100 } } },
+    { auto_enabled: false, bidirectional: false, availability: { ready: true, running: true }, active_state: "running", latest: { forward: { state: "succeeded", outcome: "unreachable", sent: 8, reached: false, loss_percent: 100 } } },
     { auto_enabled: true, bidirectional: false, availability: { ready: true }, latest: { forward: { reached: true, loss_percent: 0 } } },
   ]), { total: 3, enabled: 2, running: 1, healthy: 1, warn: 1, bad: 1 });
 
@@ -383,7 +385,7 @@ export async function run() {
         availability: { ready: true, running: false },
         latest: {
           sampled_at: "2026-08-03T11:58:00Z",
-          forward: { state: "succeeded", loss_percent: 100, reached: false },
+          forward: { state: "succeeded", outcome: "unreachable", sent: 8, loss_percent: 100, reached: false },
         },
       },
       {
