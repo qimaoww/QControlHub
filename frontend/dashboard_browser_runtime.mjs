@@ -835,6 +835,11 @@ export async function testDashboardRuntime(mode, preview = false) {
     agents: [{ id: "ny", name: "美东节点", region_code: "US", time_zone: { applied_time_zone: "America/New_York" } }],
   })[0].nodes[0];
   assert(normalized.timeZone === "America/New_York" && resolveNodeGeoPoint(normalized).lon === -74.01, "agent time zone was not forwarded to the globe");
+  const withoutSelectedIP = buildProbeGroupModels({
+    pairs: [{ id: "no-node-ip", nodes: [{ agent_id: "ny", address: "192.0.2.1", use_node_ip: true }, { agent_id: "de" }], chain: [{ address: "" }, {}] }],
+    agents: [{ id: "ny", node_ips: [], metrics: { public_ipv4: "192.0.2.2" } }],
+  })[0].nodes[0];
+  assert(!withoutSelectedIP.address && !withoutSelectedIP.publicIP, "topology used raw telemetry when the selected node IP was unavailable");
   const radians = Math.PI / 180;
   const vector = (lat, lon) => [Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat)];
   for (const [hint, lat, lon, source] of geoCases) {

@@ -851,7 +851,7 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
         agentID,
         instanceID,
         shared: Boolean(!ext && instanceID && instanceID !== "main"),
-        publicIP: ext ? address : String(liveAgent?.node_ips?.[0]?.address || liveAgent?.public_ipv4 || liveAgent?.metrics?.public_ipv4 || liveAgent?.public_ipv6 || liveAgent?.metrics?.public_ipv6 || address || "").trim(),
+        publicIP: ext || ep?.use_node_ip ? address : liveAgent?.node_ips?.[0]?.address || address,
         name,
         region,
         timeZone,
