@@ -672,11 +672,13 @@ window.fetch = async (input, options = {}) => {
       if (payload.name !== undefined) testAPI.profileNames[payload.profile.port] = payload.name;
       if (payload.address_mode !== undefined) testAPI.profileModes[payload.profile.port] = payload.address_mode;
       if (payload.address !== undefined) testAPI.profileAddresses[payload.profile.port] = payload.address;
-    } else if (payload.address !== undefined) {
+    } else if (payload.address !== undefined || payload.ip_source) {
       const agent = testAPI.agents.find(agent => agent.id === 'alpha');
       agent.labels = { ...agent.labels };
-      for (const key of ['client_address', 'public_host', 'public_ip']) delete agent.labels[key];
+      for (const key of ['client_address', 'public_host', 'public_ip', 'node_ip_mode', 'node_ip_interface']) delete agent.labels[key];
       if (payload.address) agent.labels.client_address = payload.address;
+      if (payload.ip_source) agent.labels.node_ip_mode = payload.ip_source;
+      if (payload.ip_interface) agent.labels.node_ip_interface = payload.ip_interface;
     }
     return json(payload);
   }

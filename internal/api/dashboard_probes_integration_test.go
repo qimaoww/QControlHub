@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -495,5 +496,194 @@ func TestDashboardProbeChainABCDExtension(t *testing.T) {
 	}
 	if sample.Forward.LossPercent != 10 {
 		t.Fatalf("expected combined forward chain loss 10%%, got %+v", sample.Forward)
+	}
+
+	// A separate route can complete entirely from fresh physical receipts,
+	// with its own task and history even though no agent receives new work.
+	subset := createReq
+	subset.GroupName = "复用同一双向跳段"
+	subset.AutoEnabled = false
+	var reused core.DashboardProbePair
+	alice.call("POST", "/dashboard/probes", subset, 201, &reused)
+	alice.call("POST", "/dashboard/probes/"+reused.ID+"/run", nil, 201, &reused)
+	if reused.Latest == nil || reused.Latest.State != "succeeded" || reused.LastSessionID == listAfter.Pairs[0].LastSessionID ||
+		reused.Latest.Forward == nil || reused.Latest.Forward.AvgMS == nil || *reused.Latest.Forward.AvgMS != *sample.Hops[0].Forward.AvgMS ||
+		reused.Latest.Reverse == nil || reused.Latest.Reverse.AvgMS == nil || *reused.Latest.Reverse.AvgMS != *sample.Hops[0].Reverse.AvgMS {
+		t.Fatalf("fully reused route did not get its own bidirectional sample: %+v", reused.Latest)
+	}
+	var reusedSession core.DiagnosticSession
+	alice.call("GET", "/network-diagnostics/"+reused.LastSessionID, nil, 200, &reusedSession)
+	if len(reusedSession.DispatchedHops) != 0 || len(reusedSession.Results) != 2 {
+		t.Fatalf("fully reused route should not dispatch any work: %+v", reusedSession)
+	}
+
+	// A-B-D reuses A-B in both directions but still physically dispatches B-D.
+	partial := subset
+	partial.GroupName = "只复用第一跳"
+	partial.Nodes = []core.DiagnosticEndpoint{ep[a.ID], ep[b.ID], ep[d.ID]}
+	var mixed core.DashboardProbePair
+	alice.call("POST", "/dashboard/probes", partial, 201, &mixed)
+	alice.call("POST", "/dashboard/probes/"+mixed.ID+"/run", nil, 201, &mixed)
+	var mixedSession core.DiagnosticSession
+	receipt := json.RawMessage(`{"sent":4,"received":4,"loss_percent":0,"avg_ms":21,"reached":true}`)
+	for _, agent := range agents {
+		cmds, err := db.AgentDiagnosticCommands(ctx, agent.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := agent.ID == b.ID || agent.ID == d.ID
+		if (len(cmds) == 1) != want || len(cmds) > 1 {
+			t.Fatalf("expected only B-D to dispatch, got %+v for %s", cmds, agent.ID)
+		}
+		for _, cmd := range cmds {
+			if cmd.SessionID != mixed.LastSessionID || cmd.Target.AgentID == a.ID {
+				t.Fatalf("shared hop incorrectly dispatched: %+v", cmd)
+			}
+			if err := db.CompleteDiagnosticCommand(ctx, agent.ID, core.DiagnosticResult{
+				ID: cmd.ID, State: "succeeded", Cleaned: true, Output: receipt,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	alice.call("GET", "/network-diagnostics/"+mixed.LastSessionID, nil, 200, &mixedSession)
+	if mixedSession.State != "succeeded" || len(mixedSession.DispatchedHops) != 2 || len(mixedSession.Results) != 4 {
+		t.Fatalf("mixed run did not combine its two fresh receipts and two reused receipts: %+v", mixedSession)
+	}
+
+	// Changing parameters or authorization must not pick up a cached result.
+	different := subset
+	different.GroupName = "不同探测参数"
+	different.Parameters.Count++
+	var fresh core.DashboardProbePair
+	alice.call("POST", "/dashboard/probes", different, 201, &fresh)
+	alice.call("POST", "/dashboard/probes/"+fresh.ID+"/run", nil, 201, &fresh)
+	if fresh.ActiveState == "" || fresh.Latest != nil {
+		t.Fatalf("different parameters incorrectly reused results: %+v", fresh)
+	}
+	alice.call("POST", "/dashboard/probes/"+fresh.ID+"/stop", nil, 200, nil)
+	for _, agent := range agents[:2] {
+		cmds, err := db.AgentDiagnosticCommands(ctx, agent.ID)
+		if err != nil || len(cmds) != 1 || cmds[0].Role != "stop" {
+			t.Fatalf("fresh run did not stop cleanly: %+v %v", cmds, err)
+		}
+		if err := db.CompleteDiagnosticCommand(ctx, agent.ID, core.DiagnosticResult{
+			ID: cmds[0].ID, State: "canceled", Cleaned: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key, _ := testCreateBusinessKey(t, alice, []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute})
+	subset.GroupName = "独立密钥不复用"
+	fresh = core.DashboardProbePair{}
+	key.call("POST", "/dashboard/probes", subset, 201, &fresh)
+	key.call("POST", "/dashboard/probes/"+fresh.ID+"/run", nil, 201, &fresh)
+	if fresh.ActiveState == "" || fresh.Latest != nil {
+		t.Fatalf("different API authorization incorrectly reused results: %+v", fresh)
+	}
+}
+
+func TestDashboardProbeFollowsConfiguredNodeIPBehindNAT(t *testing.T) {
+	db, ctx, admin, owner, other := newConfigScopeAPIFixture(t)
+	source, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "private-source")
+	target, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "private-target")
+	locals := []string{"172.24.107.4", "172.26.76.13"}
+	public := []string{"93.184.216.34", "198.35.26.96"}
+	agents := []core.Agent{source, target}
+	report := func(i int, address string) {
+		t.Helper()
+		agent := agents[i]
+		metrics := core.HostMetrics{
+			PublicIPv4:        address,
+			NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{locals[i]}}},
+		}
+		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{
+			Features: []string{core.AgentFeatureNetworkDiagnostics}, Metrics: &metrics,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		caps := core.DiagnosticCapabilities{
+			Tools: map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}}, Addresses: []string{locals[i]},
+		}
+		if err := db.UpdateDiagnosticCapabilities(ctx, agent.ID, &caps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range agents {
+		report(i, public[i])
+	}
+	sourcePath := "/agents/" + source.ID + "/client-address"
+	other.call("PUT", sourcePath, map[string]string{"ip_source": "probe"}, 404, nil)
+	owner.call("PUT", sourcePath, map[string]string{"ip_source": "interface"}, 400, nil)
+	owner.call("PUT", sourcePath, map[string]string{"ip_source": "probe"}, 200, nil)
+
+	var nodes []core.DiagnosticNode
+	owner.call("GET", "/network-diagnostics/nodes", nil, 200, &nodes)
+	for _, n := range nodes {
+		i := slices.IndexFunc(agents, func(a core.Agent) bool { return a.ID == n.AgentID })
+		if i < 0 {
+			continue
+		}
+		if len(n.NodeIPs) != 1 || n.NodeIPs[0].Address != public[i] || len(n.Capabilities.Addresses) != 1 || n.Capabilities.Addresses[0] != locals[i] {
+			t.Fatalf("node public IP and bind address were not distinct: %+v", n)
+		}
+	}
+	input := core.DashboardProbePairRequest{
+		GroupName: "NAT topology", Bidirectional: true,
+		Nodes: []core.DiagnosticEndpoint{
+			{AgentID: source.ID, Address: public[0], UseNodeIP: true},
+			{AgentID: target.ID, Address: public[1], UseNodeIP: true},
+		},
+	}
+	var pair core.DashboardProbePair
+	owner.call("POST", "/dashboard/probes", input, 201, &pair)
+	pairPath := "/dashboard/probes/" + pair.ID
+	report(1, public[0])
+	var list core.DashboardProbeListResponse
+	owner.call("GET", "/dashboard/probes", nil, 200, &list)
+	if len(list.Pairs) != 1 || list.Pairs[0].Availability.Ready {
+		t.Fatalf("a shared public IP must not be measured as a node-to-node hop: %+v", list)
+	}
+	owner.call("POST", pairPath+"/run", nil, 400, nil)
+	revisedIP := "1.1.1.1"
+	report(1, revisedIP)
+	owner.call("POST", pairPath+"/run", nil, 201, &pair)
+	if !pair.Availability.Ready || pair.Chain[1].Address != revisedIP {
+		t.Fatalf("saved route did not follow the new node address: %+v", pair)
+	}
+	for i, agent := range agents {
+		cmds, err := db.AgentDiagnosticCommands(ctx, agent.ID)
+		targetIP := revisedIP
+		if i == 1 {
+			targetIP = public[0]
+		}
+		if err != nil || len(cmds) != 1 || cmds[0].Source.Address != locals[i] || cmds[0].Target.Address != targetIP {
+			t.Fatalf("unexpected probe command on agent %d: %+v %v", i, cmds, err)
+		}
+	}
+	var session core.DiagnosticSession
+	owner.call("GET", "/network-diagnostics/"+pair.LastSessionID, nil, 200, &session)
+	if len(session.BindAddresses) != 0 || session.Request.Nodes[1].Address != revisedIP {
+		t.Fatalf("public diagnostic response has wrong addresses: %+v", session)
+	}
+	input.Name = "Updated note"
+	input.Revision = pair.Revision
+	input.Nodes[1].Address = revisedIP
+	owner.call("PUT", pairPath, input, 200, &pair)
+	if pair.LastSessionID != session.ID || !pair.Availability.Running {
+		t.Fatalf("editing a following hop in the same address family interrupted its current run: %+v", pair)
+	}
+
+	// Explicit interface mode on a private-only NIC does not silently use
+	// the probe IP, and switching back to auto restores the current address.
+	admin.call("PUT", sourcePath, map[string]string{"ip_source": "interface", "ip_interface": "eth0"}, 200, nil)
+	owner.call("GET", "/dashboard/probes", nil, 200, &list)
+	if len(list.Pairs) != 1 || list.Pairs[0].Availability.Ready || list.Pairs[0].Chain[0].Address != "" {
+		t.Fatalf("explicit interface mode unexpectedly fell back: %+v", list)
+	}
+	owner.call("PUT", sourcePath, map[string]string{"ip_source": "auto"}, 200, nil)
+	owner.call("GET", "/dashboard/probes", nil, 200, &list)
+	if !list.Pairs[0].Availability.Ready || list.Pairs[0].Chain[0].Address != public[0] {
+		t.Fatalf("automatic mode did not restore the probe address: %+v", list.Pairs[0])
 	}
 }

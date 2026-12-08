@@ -66,6 +66,12 @@ func (g *generator) annotateModel(name string, schema object) {
 	}
 	states := []string{"succeeded", "failed", "rolled_back", "recovery_incomplete"}
 	switch name {
+	case "core.DiagnosticSession":
+		delete(fields, "bind_addresses")
+	case "core.DiagnosticEndpoint":
+		fields["use_node_ip"].(object)["description"] = "仅托管节点拓扑链路支持。为 true 时 address 只确定 IPv4/IPv6，执行时使用节点设置解析出的当前公网 IP。省略或 false 固定该地址。"
+	case "core.Agent", "core.DiagnosticNode":
+		fields["node_ips"].(object)["description"] = "节点设置解析出的当前公网 IP，每个地址族最多一个；未获得对应地址时不返回该地址族。"
 	case "api.apiKeyAuthorization":
 		fields["mode"] = g.named("core.APIKeyMode")
 		fields["expires_at"].(object)["description"] = "凭据的到期时间，null 表示无到期时间。"
@@ -233,6 +239,11 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			required = []string{"event", "template"}
 		case "importAgentConfig":
 			required = []string{"snapshot_task_id", "name"}
+		case "putAgentClientAddress":
+			fields := copySchema["properties"].(object)
+			fields["ip_source"] = object{"enum": []any{"auto", "interface", "probe", nil}, "description": "节点级取址方式，不能与 profile 或非空 address 同传。null 或省略不单独更改来源；显式 address 保留原手动/自动行为。"}
+			fields["ip_interface"] = object{"type": "string", "maxLength": 64, "description": "仅 ip_source=interface 时必填；使用 Agent 上报的网卡名称。"}
+			media["example"] = object{"ip_source": "interface", "ip_interface": "eth0"}
 		case "createDashboardProbePair":
 			required = []string{"group_name"}
 		case "updateDashboardProbePair":
@@ -283,6 +294,10 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "add 创建入站，modify 编辑现有入站，delete 删除入站。validate 和 deploy 均保存配置并受理异步任务。按 task.id 查询 /tasks/{id}，终态与已部署版本需分别核对。"
 	case "saveManagedOutbound", "saveConfigField", "savePresetSource":
 		op["description"] = "保存当前授权工作区配置，必要时同时受理异步任务；按返回配置和任务 ID 查询结果。snapshot 引用还要求 tasks.read，不能引用他人配置/证书。"
+	case "putAgentClientAddress":
+		op["description"] = "保存节点级地址来源，或更新独立端口的显示参数。指定网卡/公网探测不回退到其他来源。通过 GET /agents 查询对应节点的 labels 和 node_ips；读取 node_ips 需要指标读取权限。"
+	case "diagnosticNodes":
+		op["description"] = "node_ips 与节点页一致，用作托管拓扑链路的公网地址；capabilities.addresses 是 Agent 本地可绑定地址。"
 	case "dashboardProbeHistory":
 		op["summary"] = "查询链路延迟与丢包历史"
 		op["x-resource-scope"] = "仅可读取当前认证所有者的监测链路；其他所有者的链路返回 404。"
@@ -302,6 +317,11 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}}}
 	}
 	switch handler {
+	case "putAgentClientAddress":
+		response["200"] = object{"description": "已保存；只返回本次修改字段。", "content": object{"application/json": object{
+			"schema":  object{"type": "object", "additionalProperties": object{"type": "string"}},
+			"example": object{"address": "", "ip_source": "interface", "ip_interface": "eth0"},
+		}}}
 	case "getPanelMetrics":
 		now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 		rateAvailable := true

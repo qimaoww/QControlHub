@@ -1,16 +1,26 @@
-import { openNodeSettings } from './agent-detail-actions.mjs';
 import { testProxyReports, testReopenedProxyTasks } from './node-proxies.mjs';
 import { assert, delay, waitFor } from './assertions.mjs';
 
 export async function testNodeAddressRuntime({ testAPI, mode }) {
   let agent = testAPI.agents.find(agent => agent.id === 'alpha');
   agent.labels = { client_address: 'old.example', public_host: 'legacy.example', public_ip: '9.9.9.9', client_name: '保留名称', client_address_mode: 'ipv6' };
-  agent.metrics = { public_ipv4: '93.184.216.34', public_ipv6: '2606:4700:4700::1111' };
+  agent.metrics = { public_ipv4: '93.184.216.34', public_ipv6: '2606:4700:4700::1111', network_interfaces: [{ name: 'eth0', addresses: ['198.35.26.96'] }] };
+  const preview = new URLSearchParams(location.search).has('preview');
+  if (preview) {
+    agent.labels = { node_ip_mode: 'interface', node_ip_interface: 'eth0' };
+    agent.node_ips = [{ address: '198.35.26.96', source: 'interface', interface: 'eth0' }];
+  }
   location.hash = '#settings-node-alpha';
   const session = await (await fetch('/api/v1/auth/session')).json();
   (await import('../analytics/app.js')).startAnalytics({ app: document.querySelector('#app'), session });
   const form = await waitFor(() => document.querySelector('[data-node-address=alpha]'), '节点地址未加载');
   const dialog = form.closest('dialog'), input = form.elements.node_address, picker = form.elements.node_address_mode;
+  if (preview) {
+    dialog.querySelector('[data-ns-tab=node]').click();
+    await waitFor(() => form.elements.node_ip_interface.value === 'eth0', '网卡设置预览未加载');
+    form.elements.node_ip_interface.scrollIntoView({ block: 'center' });
+    return;
+  }
   const change = (control, value) => { control.value = value; control.dispatchEvent(new Event('input', { bubbles: true })); control.dispatchEvent(new Event('change', { bubbles: true })); };
   const settle = async () => { await waitFor(() => !document.querySelector('#app[aria-busy=true]'), '地址保存未结束'); await delay(30); };
   const refresh = async () => { document.dispatchEvent(new Event('visibilitychange')); await delay(160); };
@@ -43,6 +53,17 @@ export async function testNodeAddressRuntime({ testAPI, mode }) {
   change(picker, 'auto'); assert.ok(input.disabled);
   await save(); assert.equal(agent.labels.client_address, undefined); assert.equal(picker.value, 'auto');
   assert.match(form.textContent, /93\.184\.216\.34/); assert.match(form.textContent, /自动获取/);
+  change(picker, 'interface');
+  const iface = form.elements.node_ip_interface;
+  assert.ok(iface.required && !iface.disabled);
+  change(iface, 'eth0');
+  await save();
+  assert.equal(agent.labels.node_ip_mode, 'interface');
+  assert.equal(agent.labels.node_ip_interface, 'eth0');
+  await refresh(); assert.equal(iface.value, 'eth0');
+  change(picker, 'probe'); await save();
+  assert.equal(agent.labels.node_ip_mode, 'probe');
+  assert.equal(agent.labels.node_ip_interface, undefined);
   change(picker, 'manual'); change(input, '');
   const before = testAPI.profileSaves.length;
   form.requestSubmit(); await delay(30); assert.equal(testAPI.profileSaves.length, before);
@@ -80,8 +101,5 @@ export async function testNodeAddressRuntime({ testAPI, mode }) {
   // Revoked node authority closes the draft, so no stale target can submit.
   agent.can_manage = false; await refresh(); await waitFor(() => !dialog.open, '权限失效后仍保留地址表单');
   await testReopenedProxyTasks(agent, refresh);
-  if (new URLSearchParams(location.search).has('preview')) {
-    agent.can_manage = true; await refresh();
-    openNodeSettings('alpha'); await waitFor(() => document.querySelector('[data-node-address=alpha]'), '预览设置未打开');
-  }
+
 }

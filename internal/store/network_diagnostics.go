@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/netpolicy"
 )
 
 func (s *Store) UpdateDiagnosticCapabilities(ctx context.Context, id string, c *core.DiagnosticCapabilities) error {
@@ -63,7 +64,7 @@ func (s *Store) DiagnosticNodes(ctx context.Context) ([]core.DiagnosticNode, err
 	}
 	result := []core.DiagnosticNode{}
 	for _, a := range agents {
-		n := core.DiagnosticNode{AgentID: a.ID, Name: a.Name, Online: a.Status == "online", Context: "节点网络"}
+		n := core.DiagnosticNode{AgentID: a.ID, Name: a.Name, NodeIPs: a.NodeIPs, Online: a.Status == "online", Context: "节点网络"}
 		var sh string
 		if err := s.pool.QueryRow(ctx, `SELECT id FROM agent_shares WHERE agent_id=$1 AND user_id=$2 AND enabled AND status='accepted'`, a.ID, scopeForConfig(ctx).OwnerID).Scan(&sh); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -157,7 +158,7 @@ func (s *Store) CreateDiagnostic(ctx context.Context, in core.DiagnosticRequest)
 	}
 	defer tx.Rollback(ctx)
 	now := time.Now().UTC()
-	session, err := createDiagnosticTx(ctx, tx, in, now, now.Add(10*time.Minute))
+	session, err := createDiagnosticTx(ctx, tx, in, now, now.Add(10*time.Minute), "")
 	if err != nil {
 		return core.DiagnosticSession{}, err
 	}
@@ -178,7 +179,7 @@ func sameDiagnosticRequest(a, b core.DiagnosticRequest) bool {
 	})
 }
 
-func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticRequest, now, deadline time.Time) (core.DiagnosticSession, error) {
+func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticRequest, now, deadline time.Time, dashboardPairID string) (core.DiagnosticSession, error) {
 	fail := func(e error) (core.DiagnosticSession, error) { return core.DiagnosticSession{}, e }
 	if err := lockAgentUser(ctx, tx); err != nil {
 		return fail(err)
@@ -283,12 +284,14 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return fail(err)
 	}
+	bindAddresses := map[string]string{}
 	var firstIs6 bool
 	for idx, ep := range endpoints {
-		var caps []byte
+		var caps, labelsRaw, metricsRaw []byte
+		var observed string
 		var fresh bool
 		var features []byte
-		if err = tx.QueryRow(ctx, `SELECT a.name,a.last_seen>now()-(`+strings.ReplaceAll(agentOfflineThresholdSQL, "agents.", "a.")+`)*interval '1 second',c.capabilities,a.features FROM agents a JOIN network_diagnostic_capabilities c ON c.agent_id=a.id WHERE a.id=$1`, ep.AgentID).Scan(&ep.Name, &fresh, &caps, &features); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT a.name,a.last_seen>now()-(`+strings.ReplaceAll(agentOfflineThresholdSQL, "agents.", "a.")+`)*interval '1 second',c.capabilities,a.features,a.labels,COALESCE(ls.metrics,'{}'::jsonb),a.observed_public_ip FROM agents a JOIN network_diagnostic_capabilities c ON c.agent_id=a.id LEFT JOIN agent_live_state ls ON ls.agent_id=a.id WHERE a.id=$1`, ep.AgentID).Scan(&ep.Name, &fresh, &caps, &features, &labelsRaw, &metricsRaw, &observed); err != nil {
 			return fail(fmt.Errorf("%w: 节点需要支持网络诊断的 Agent", ErrConflict))
 		}
 		if !strings.Contains(string(features), core.AgentFeatureNetworkDiagnostics) {
@@ -301,7 +304,24 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		if err = json.Unmarshal(caps, &c); err != nil {
 			return fail(err)
 		}
-		if !slices.Contains(c.Addresses, ep.Address) {
+		if dashboardPairID != "" && in.TargetMode != "ip" {
+			labels, metrics, e := probeNodeAddressData(labelsRaw, metricsRaw, observed)
+			if e != nil {
+				return fail(e)
+			}
+			nodeIPs := netpolicy.ResolveNodeIPs(metrics, labels)
+			bind, e := topologyEndpointBinding(*ep, c.Addresses, nodeIPs, metrics, in.Bidirectional || idx < len(endpoints)-1)
+			if e != nil {
+				return fail(fmt.Errorf("%s：%w", ep.Name, e))
+			}
+			ep.Address = currentProbeAddress(*ep, nodeIPs)
+			if idx > 0 && probeHopSharesAddress(*endpoints[idx-1], *ep, endpoints[idx-1].Address, ep.Address) {
+				return fail(fmt.Errorf("%w: %s", ErrInvalid, sharedProbeAddressReason))
+			}
+			if bind != "" && bind != ep.Address {
+				bindAddresses[ep.AgentID] = bind
+			}
+		} else if ep.UseNodeIP || !slices.Contains(c.Addresses, ep.Address) {
 			return fail(fmt.Errorf("%w: 地址未分配到所选节点；NAT 或代理入口不能直接作为节点地址", ErrInvalid))
 		}
 		ip, e := core.DiagnosticAddress(ep.Address)
@@ -372,7 +392,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	}
 	now = now.UTC()
 	deadline = deadline.UTC()
-	session := core.DiagnosticSession{ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline}
+	session := core.DiagnosticSession{ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline, BindAddresses: bindAddresses}
 	if in.Parameters.Tool == "iperf3" && in.Parameters.Protocol == "tcp" && in.Parameters.Bandwidth == 0 {
 		for _, ep := range endpoints {
 			if ep.InstanceID != "" {
@@ -384,6 +404,12 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	keyID := ""
 	if key, ok := ctx.Value(apiKeyAuthContextKey{}).(apiKeyAuth); ok {
 		keyID = key.ID
+	}
+	if dashboardPairID != "" {
+		if err := reuseDashboardProbeHops(ctx, tx, &session, dashboardPairID, keyID, ids); err != nil {
+			return fail(err)
+		}
+		diagnosticComplete(&session)
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO tasks(id,agent_id,owner_id,api_key_id,action,engine,status,attempt,created_at,started_at,output) VALUES($1,NULL,$2,$3,'network-diagnostic','','running',1,$4,$4,$5)`, id, session.OwnerID, keyID, now, "网络诊断 · "+in.Parameters.Tool); err != nil {
 		return fail(err)
@@ -431,6 +457,7 @@ func (s *Store) GetDiagnostic(ctx context.Context, id string) (core.DiagnosticSe
 			return core.DiagnosticSession{}, err
 		}
 	}
+	d.BindAddresses = nil
 	return d, nil
 }
 
@@ -729,8 +756,12 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 			if c.Role == "client" {
 				d.ClientDispatched = true
 			}
-			if c.Role == "probe" && len(d.Request.Nodes) >= 3 && !slices.Contains(d.DispatchedHops, c.ID) {
+			if c.Role == "probe" && !slices.Contains(d.DispatchedHops, c.ID) {
 				d.DispatchedHops = append(d.DispatchedHops, c.ID)
+			}
+			c.Source.UseNodeIP, c.Target.UseNodeIP = false, false
+			if bind := d.BindAddresses[c.Source.AgentID]; bind != "" {
+				c.Source.Address = bind
 			}
 			result = append(result, c)
 		}

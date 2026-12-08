@@ -1180,6 +1180,13 @@
           "name": {
             "type": "string"
           },
+          "node_ips": {
+            "description": "节点设置解析出的当前公网 IP，每个地址族最多一个；未获得对应地址时不返回该地址族。",
+            "items": {
+              "$ref": "#/components/schemas/core_NodeIP"
+            },
+            "type": "array"
+          },
           "observed_public_ip_at": {
             "anyOf": [
               {
@@ -3064,6 +3071,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "use_node_ip": {
+            "description": "仅托管节点拓扑链路支持。为 true 时 address 只确定 IPv4/IPv6，执行时使用节点设置解析出的当前公网 IP。省略或 false 固定该地址。",
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -3099,6 +3110,13 @@
           },
           "name": {
             "type": "string"
+          },
+          "node_ips": {
+            "description": "节点设置解析出的当前公网 IP，每个地址族最多一个；未获得对应地址时不返回该地址族。",
+            "items": {
+              "$ref": "#/components/schemas/core_NodeIP"
+            },
+            "type": "array"
           },
           "online": {
             "type": "boolean"
@@ -3911,6 +3929,21 @@
           },
           "tx_rate_bps": {
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "core_NodeIP": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "interface": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -8952,6 +8985,7 @@
     },
     "/api/v1/agents/{id}/client-address": {
       "put": {
+        "description": "保存节点级地址来源，或更新独立端口的显示参数。指定网卡/公网探测不回退到其他来源。通过 GET /agents 查询对应节点的 labels 和 node_ips；读取 node_ips 需要指标读取权限。",
         "operationId": "putAgentClientAddress_api_v1_agents_{id}_client-address",
         "parameters": [
           {
@@ -8969,16 +9003,8 @@
           "content": {
             "application/json": {
               "example": {
-                "address": "example",
-                "address_mode": "example",
-                "name": "example",
-                "profile": {
-                  "config_id": "example",
-                  "config_version": 1,
-                  "engine": "mihomo",
-                  "port": 1,
-                  "tag": "example"
-                }
+                "ip_interface": "eth0",
+                "ip_source": "interface"
               },
               "schema": {
                 "additionalProperties": false,
@@ -9001,6 +9027,20 @@
                       {
                         "type": "null"
                       }
+                    ]
+                  },
+                  "ip_interface": {
+                    "description": "仅 ip_source=interface 时必填；使用 Agent 上报的网卡名称。",
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  "ip_source": {
+                    "description": "节点级取址方式，不能与 profile 或非空 address 同传。null 或省略不单独更改来源；显式 address 保留原手动/自动行为。",
+                    "enum": [
+                      "auto",
+                      "interface",
+                      "probe",
+                      null
                     ]
                   },
                   "name": {
@@ -9034,11 +9074,20 @@
           "200": {
             "content": {
               "application/json": {
-                "example": null,
-                "schema": {}
+                "example": {
+                  "address": "",
+                  "ip_interface": "eth0",
+                  "ip_source": "interface"
+                },
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "已保存；只返回本次修改字段。"
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -12912,6 +12961,13 @@
                     "public_ipv6_source": "example"
                   },
                   "name": "example",
+                  "node_ips": [
+                    {
+                      "address": "example",
+                      "interface": "example",
+                      "source": "example"
+                    }
+                  ],
                   "observed_public_ip_at": "2026-11-10T12:00:00Z",
                   "observed_public_ip_changed_at": "2026-11-10T12:00:00Z",
                   "os": "example",
@@ -13123,6 +13179,9 @@
                       "public_ipv6_source": null
                     },
                     "name": "example",
+                    "node_ips": [
+                      null
+                    ],
                     "observed_public_ip_at": "2026-11-10T12:00:00Z",
                     "observed_public_ip_changed_at": "2026-11-10T12:00:00Z",
                     "os": "example",
@@ -13538,6 +13597,13 @@
                       "public_ipv6_source": "example"
                     },
                     "name": "example",
+                    "node_ips": [
+                      {
+                        "address": null,
+                        "interface": null,
+                        "source": null
+                      }
+                    ],
                     "observed_public_ip_at": "2026-11-10T12:00:00Z",
                     "observed_public_ip_changed_at": "2026-11-10T12:00:00Z",
                     "os": "example",
@@ -21102,7 +21168,8 @@
                         "address": null,
                         "agent_id": null,
                         "instance_id": null,
-                        "name": "example"
+                        "name": "example",
+                        "use_node_ip": null
                       },
                       "node1_name": "example",
                       "node1_region": "example",
@@ -21110,7 +21177,8 @@
                         "address": null,
                         "agent_id": null,
                         "instance_id": null,
-                        "name": "example"
+                        "name": "example",
+                        "use_node_ip": null
                       },
                       "node2_name": "example",
                       "node2_region": "example",
@@ -21212,20 +21280,23 @@
                   "address": "example",
                   "agent_id": "example",
                   "instance_id": "example",
-                  "name": "example"
+                  "name": "example",
+                  "use_node_ip": false
                 },
                 "node2": {
                   "address": "example",
                   "agent_id": "example",
                   "instance_id": "example",
-                  "name": "example"
+                  "name": "example",
+                  "use_node_ip": false
                 },
                 "nodes": [
                   {
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   }
                 ],
                 "parameters": {
@@ -21366,7 +21437,8 @@
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   },
                   "node1_name": "example",
                   "node1_region": "example",
@@ -21374,7 +21446,8 @@
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   },
                   "node2_name": "example",
                   "node2_region": "example",
@@ -21383,7 +21456,8 @@
                       "address": "example",
                       "agent_id": "example",
                       "instance_id": "example",
-                      "name": "example"
+                      "name": "example",
+                      "use_node_ip": false
                     }
                   ],
                   "parameters": {
@@ -21564,20 +21638,23 @@
                   "address": "example",
                   "agent_id": "example",
                   "instance_id": "example",
-                  "name": "example"
+                  "name": "example",
+                  "use_node_ip": false
                 },
                 "node2": {
                   "address": "example",
                   "agent_id": "example",
                   "instance_id": "example",
-                  "name": "example"
+                  "name": "example",
+                  "use_node_ip": false
                 },
                 "nodes": [
                   {
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   }
                 ],
                 "parameters": {
@@ -21719,7 +21796,8 @@
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   },
                   "node1_name": "example",
                   "node1_region": "example",
@@ -21727,7 +21805,8 @@
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   },
                   "node2_name": "example",
                   "node2_region": "example",
@@ -21736,7 +21815,8 @@
                       "address": "example",
                       "agent_id": "example",
                       "instance_id": "example",
-                      "name": "example"
+                      "name": "example",
+                      "use_node_ip": false
                     }
                   ],
                   "parameters": {
@@ -22187,7 +22267,8 @@
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   },
                   "node1_name": "example",
                   "node1_region": "example",
@@ -22195,7 +22276,8 @@
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   },
                   "node2_name": "example",
                   "node2_region": "example",
@@ -22204,7 +22286,8 @@
                       "address": "example",
                       "agent_id": "example",
                       "instance_id": "example",
-                      "name": "example"
+                      "name": "example",
+                      "use_node_ip": false
                     }
                   ],
                   "parameters": {
@@ -22370,7 +22453,8 @@
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   },
                   "node1_name": "example",
                   "node1_region": "example",
@@ -22378,7 +22462,8 @@
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   },
                   "node2_name": "example",
                   "node2_region": "example",
@@ -22387,7 +22472,8 @@
                       "address": "example",
                       "agent_id": "example",
                       "instance_id": "example",
-                      "name": "example"
+                      "name": "example",
+                      "use_node_ip": false
                     }
                   ],
                   "parameters": {
@@ -23496,13 +23582,15 @@
                         "address": null,
                         "agent_id": null,
                         "instance_id": null,
-                        "name": "example"
+                        "name": "example",
+                        "use_node_ip": null
                       },
                       "node2": {
                         "address": null,
                         "agent_id": null,
                         "instance_id": null,
-                        "name": "example"
+                        "name": "example",
+                        "use_node_ip": null
                       },
                       "nodes": [
                         null
@@ -23609,20 +23697,23 @@
                   "address": "example",
                   "agent_id": "example",
                   "instance_id": "example",
-                  "name": "example"
+                  "name": "example",
+                  "use_node_ip": false
                 },
                 "node2": {
                   "address": "example",
                   "agent_id": "example",
                   "instance_id": "example",
-                  "name": "example"
+                  "name": "example",
+                  "use_node_ip": false
                 },
                 "nodes": [
                   {
                     "address": "example",
                     "agent_id": "example",
                     "instance_id": "example",
-                    "name": "example"
+                    "name": "example",
+                    "use_node_ip": false
                   }
                 ],
                 "parameters": {
@@ -23697,20 +23788,23 @@
                       "address": "example",
                       "agent_id": "example",
                       "instance_id": "example",
-                      "name": "example"
+                      "name": "example",
+                      "use_node_ip": false
                     },
                     "node2": {
                       "address": "example",
                       "agent_id": "example",
                       "instance_id": "example",
-                      "name": "example"
+                      "name": "example",
+                      "use_node_ip": false
                     },
                     "nodes": [
                       {
                         "address": null,
                         "agent_id": null,
                         "instance_id": null,
-                        "name": "example"
+                        "name": "example",
+                        "use_node_ip": null
                       }
                     ],
                     "parameters": {
@@ -23803,6 +23897,7 @@
     },
     "/api/v1/network-diagnostics/nodes": {
       "get": {
+        "description": "node_ips 与节点页一致，用作托管拓扑链路的公网地址；capabilities.addresses 是 Agent 本地可绑定地址。",
         "operationId": "diagnosticNodes_api_v1_network-diagnostics_nodes",
         "responses": {
           "200": {
@@ -23821,6 +23916,13 @@
                     "context": "example",
                     "instance_id": "example",
                     "name": "example",
+                    "node_ips": [
+                      {
+                        "address": "example",
+                        "interface": "example",
+                        "source": "example"
+                      }
+                    ],
                     "online": false
                   }
                 ],
@@ -23926,20 +24028,23 @@
                       "address": "example",
                       "agent_id": "example",
                       "instance_id": "example",
-                      "name": "example"
+                      "name": "example",
+                      "use_node_ip": false
                     },
                     "node2": {
                       "address": "example",
                       "agent_id": "example",
                       "instance_id": "example",
-                      "name": "example"
+                      "name": "example",
+                      "use_node_ip": false
                     },
                     "nodes": [
                       {
                         "address": null,
                         "agent_id": null,
                         "instance_id": null,
-                        "name": "example"
+                        "name": "example",
+                        "use_node_ip": null
                       }
                     ],
                     "parameters": {

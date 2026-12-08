@@ -33,10 +33,8 @@ func (s *Server) listAgents(w http.ResponseWriter, request *http.Request) {
 	// Resolve derived display data before the metrics redaction below: region
 	// detection reads the public address out of those metrics.
 	s.resolveAgentRegions(request, agents)
-	if !s.sessionAllows(request, core.PermissionMetricsRead) {
-		for index := range agents {
-			agents[index].Metrics = core.HostMetrics{}
-		}
+	for index := range agents {
+		s.redactAgentMetrics(request, &agents[index])
 	}
 	items := make([]agentListItem, len(agents))
 	for index, agent := range agents {
@@ -48,6 +46,7 @@ func (s *Server) listAgents(w http.ResponseWriter, request *http.Request) {
 func (s *Server) redactAgentMetrics(request *http.Request, agent *core.Agent) {
 	if !s.sessionAllows(request, core.PermissionMetricsRead) {
 		agent.Metrics = core.HostMetrics{}
+		agent.NodeIPs = nil
 	}
 }
 
@@ -112,6 +111,8 @@ func (s *Server) putAgentClientAddress(w http.ResponseWriter, request *http.Requ
 		Address     *string                `json:"address"`
 		Name        *string                `json:"name"`
 		AddressMode *string                `json:"address_mode"`
+		IPSource    *string                `json:"ip_source"`
+		IPInterface string                 `json:"ip_interface"`
 		Profile     *clientProfileSelector `json:"profile"`
 	}
 	if err := decodeJSON(w, request, &input, 8<<10); err != nil {
@@ -150,7 +151,23 @@ func (s *Server) putAgentClientAddress(w http.ResponseWriter, request *http.Requ
 		}
 		addressMode = &value
 	}
-	if address == nil && name == nil && addressMode == nil {
+	if input.IPSource != nil {
+		source := *input.IPSource
+		valid := source == core.NodeIPModeAuto || source == core.NodeIPModeProbe || source == core.NodeIPModeInterface
+		if !valid || input.Profile != nil || address != nil && *address != "" ||
+			(source == core.NodeIPModeInterface) != (input.IPInterface != "") ||
+			len(input.IPInterface) > 64 || strings.ContainsAny(input.IPInterface, "/\\\x00\n\r") {
+			writeError(w, http.StatusBadRequest, "节点地址来源或网卡无效")
+			return
+		}
+		// Non-manual modes replace the prior manual connection setting.
+		empty := ""
+		address = &empty
+	} else if input.IPInterface != "" {
+		writeError(w, http.StatusBadRequest, "指定网卡需要选择网卡取址")
+		return
+	}
+	if address == nil && name == nil && addressMode == nil && input.IPSource == nil {
 		writeError(w, http.StatusBadRequest, "至少需要提供一个客户端显示参数")
 		return
 	}
@@ -163,7 +180,7 @@ func (s *Server) putAgentClientAddress(w http.ResponseWriter, request *http.Requ
 		}
 		saveErr = s.store.SetConfigClientPreferences(request.Context(), request.PathValue("id"), label, address, name, addressMode)
 	} else {
-		saveErr = s.store.SetAgentClientPreferences(request.Context(), request.PathValue("id"), address, name, addressMode)
+		saveErr = s.store.SetAgentAddressPreferences(request.Context(), request.PathValue("id"), address, name, addressMode, input.IPSource, input.IPInterface)
 	}
 	if err := saveErr; err != nil {
 		writeStoreError(w, err)
@@ -179,6 +196,12 @@ func (s *Server) putAgentClientAddress(w http.ResponseWriter, request *http.Requ
 	}
 	if addressMode != nil {
 		result["address_mode"] = *addressMode
+	}
+	if input.IPSource != nil {
+		result["ip_source"] = *input.IPSource
+		if input.IPInterface != "" {
+			result["ip_interface"] = input.IPInterface
+		}
 	}
 	writeJSON(w, http.StatusOK, result)
 }

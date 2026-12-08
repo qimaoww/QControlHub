@@ -161,6 +161,9 @@ func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
 		return errors.New("目标模式无效")
 	}
 
+	if r.TargetMode == "ip" && (r.Node1.UseNodeIP || r.Node2.UseNodeIP) {
+		return errors.New("自定义 IP 探测须选择本地源地址")
+	}
 	var firstIs6 bool
 	if len(r.Nodes) > 0 {
 		if len(r.Nodes) < 2 {
@@ -175,6 +178,9 @@ func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
 		seenAgents := map[string]bool{}
 		for i := range r.Nodes {
 			ep := &r.Nodes[i]
+			if r.TargetMode == "ip" && ep.UseNodeIP {
+				return errors.New("自定义 IP 探测须选择本地源地址")
+			}
 			ep.AgentID = strings.TrimSpace(ep.AgentID)
 			ep.InstanceID = strings.TrimSpace(ep.InstanceID)
 			ep.Address = strings.TrimSpace(ep.Address)
