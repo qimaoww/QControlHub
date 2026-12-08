@@ -9,18 +9,25 @@ export function applyAppearance(settings = {}) {
   const scale = panelSettingOptions.ui_font_scale.includes(Number(settings.ui_font_scale)) ? Number(settings.ui_font_scale) : panelDefaults.ui_font_scale;
   document.documentElement.style.fontSize = `${scale}%`;
 }
-let compactFormatter, compactZone;
-export function compactDate(value) {
+const compactFormatters = new Map();
+let compactZone;
+export function compactDate(value, { includeDate = true } = {}) {
   const timestamp = Date.parse(value);
   if (!Number.isFinite(timestamp)) return '时间未知';
   const zone = preferences.time_zone && preferences.time_zone !== 'browser' ? preferences.time_zone : undefined;
-  if (!compactFormatter || compactZone !== zone) {
-    const fields = { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false };
-    try { compactFormatter = new Intl.DateTimeFormat('zh-CN', {...fields, timeZone:zone}); }
-    catch { compactFormatter = new Intl.DateTimeFormat('zh-CN', fields); }
+  if (compactZone !== zone) {
     compactZone = zone;
+    compactFormatters.clear();
   }
-  return compactFormatter.format(timestamp);
+  let formatter = compactFormatters.get(includeDate);
+  if (!formatter) {
+    const fields = { hour:'2-digit', minute:'2-digit', hour12:false };
+    if (includeDate) Object.assign(fields, { month:'2-digit', day:'2-digit' });
+    try { formatter = new Intl.DateTimeFormat('zh-CN', {...fields, timeZone:zone}); }
+    catch { formatter = new Intl.DateTimeFormat('zh-CN', fields); }
+    compactFormatters.set(includeDate, formatter);
+  }
+  return formatter.format(timestamp);
 }
 
 export function savedAt(value) {
