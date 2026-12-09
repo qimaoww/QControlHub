@@ -40,6 +40,10 @@ const AgentFeatureManagedPublicIPProbe = "managed-public-ip-probe-v1"
 // local core-log retention policy updates without a reinstall or restart.
 const AgentFeatureManagedPolicy = "managed-agent-policy-v1"
 
+// AgentFeatureShortMetricsIntervals identifies Agents that accept 2s and 3s
+// in the managed reporting policy.
+const AgentFeatureShortMetricsIntervals = "short-metrics-intervals-v1"
+
 // AgentFeatureCompactTelemetry identifies Agents that understand compact
 // WireMetrics deltas and control-plane WireTelemetryResync recovery requests.
 const AgentFeatureCompactTelemetry = "compact-telemetry-v1"

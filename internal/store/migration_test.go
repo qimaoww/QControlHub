@@ -15,6 +15,51 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/testdb"
 )
 
+func TestOpenMigratesV111MetricsIntervals(t *testing.T) {
+	database := os.Getenv("QCH_TEST_DATABASE_URL")
+	if database == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := t.Context()
+	isolated, err := testdb.IsolatePostgres(ctx, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer isolated.Close(ctx)
+
+	setup, err := pgx.Connect(ctx, isolated.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer setup.Close(ctx)
+	v111 := strings.Replace(schemaSQL, "agent_metrics_interval_seconds IN (1,2,3,5,15,30)",
+		"agent_metrics_interval_seconds IN (1,5,15,30)", 1)
+	if _, err := setup.Exec(ctx, v111); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.Exec(ctx, `
+		CREATE TABLE qcontrolhub_schema_migrations (
+			version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()
+		);
+		INSERT INTO qcontrolhub_schema_migrations (version) VALUES (111);
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.Exec(ctx, `UPDATE panel_settings SET agent_metrics_interval_seconds=2 WHERE id=1`); err == nil {
+		t.Fatal("v111 fixture did not reject 2s before migration")
+	}
+	db, err := Open(ctx, isolated.URL, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var version int
+	if err := db.pool.QueryRow(ctx, `SELECT max(version) FROM qcontrolhub_schema_migrations`).Scan(&version); err != nil || version != 112 {
+		t.Fatalf("migrated schema version = %d, want 112 (%v)", version, err)
+	}
+	assertMetricsIntervalSettings(t, ctx, db)
+}
+
 func TestOpenMigratesAppliedV19TaskActionConstraint(t *testing.T) {
 	databaseURL := os.Getenv("QCH_TEST_DATABASE_URL")
 	if databaseURL == "" {

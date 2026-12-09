@@ -4514,6 +4514,15 @@
             "type": "integer"
           },
           "agent_metrics_interval_seconds": {
+            "description": "节点指标上报间隔（秒）；只影响当前账号所属的节点。不支持 2 或 3 秒的旧版 Agent 使用 5 秒，不改变保存值。",
+            "enum": [
+              1,
+              2,
+              3,
+              5,
+              15,
+              30
+            ],
             "type": "integer"
           },
           "agent_offline_threshold_seconds": {
@@ -27356,6 +27365,15 @@
                     "type": "integer"
                   },
                   "agent_metrics_interval_seconds": {
+                    "description": "节点指标上报间隔（秒）；只影响当前账号所属的节点。不支持 2 或 3 秒的旧版 Agent 使用 5 秒，不改变保存值。",
+                    "enum": [
+                      1,
+                      2,
+                      3,
+                      5,
+                      15,
+                      30
+                    ],
                     "type": "integer"
                   },
                   "agent_offline_threshold_seconds": {

@@ -2,6 +2,25 @@ import { assert, waitFor } from "./assertions.mjs";
 import { testAgentOverview } from './agent-overview.mjs';
 import { testAgentRenameActions } from './agent-rename-actions.mjs';
 import { testAgentDeleteActions } from './agent-delete-actions.mjs';
+
+const discoveryReason = 'sing-box.service：服务正在运行，受进程隔离限制无法核验运行上下文；如需导入请先停止该外部服务后重试';
+const runtimeVersions = {
+  mihomo: ['Mihomo Meta v1.19.34 linux amd64 with go1.26.11 Wed Nov 11 06:48:49 UTC 2026', 'v1.19.34'],
+  'sing-box': ['sing-box version 1.14.4', 'v1.14.4'],
+  xray: ['Xray 26.2.6 (Xray, Penetrates Everything.) 5a229d1 (go1.26.1 linux/amd64)', 'v26.2.6'],
+  'ss-rust': ['shadowsocks 1.25.0', 'v1.25.0'],
+};
+
+function versionTestAgent(onlineAgent) {
+  const agent = onlineAgent('runtime-parity');
+  agent.features.push('import-isolation-v1');
+  agent.capabilities = Object.keys(runtimeVersions);
+  agent.runtime = Object.fromEntries(Object.entries(runtimeVersions).map(([engine, [version]]) =>
+    [engine, {installed: true, service_status: 'running', version}]));
+  agent.runtime['sing-box'].existing_config_unsupported_reason = discoveryReason;
+  return agent;
+}
+
 export async function testAgentDetailActions(fixture) {
   const { testAPI, populatedAgents } = fixture;
   testAPI.agents = populatedAgents.map(agent => structuredClone(agent));
@@ -126,8 +145,21 @@ export async function testWriteOnlyCoreUninstall({ testAPI }) {
 }
 
 export async function testNativeNodeTaskLifecycle(fixture) {
-  const preview = new URLSearchParams(location.hash.split('?')[1]).get('capability-preview');
-  if (new URLSearchParams(location.search).has('preview') && ['pending', 'running', 'failed', 'succeeded'].includes(preview)) {
+  const params = new URLSearchParams(location.hash.split('?')[1]);
+  const runtimePreview = params.get('runtime-preview'), preview = params.get('capability-preview');
+  const isPreview = new URLSearchParams(location.search).has('preview');
+  if (isPreview && runtimePreview) {
+    const { testAPI, onlineAgent } = fixture;
+    const agent = versionTestAgent(onlineAgent);
+    if (runtimePreview === 'long') agent.runtime.mihomo.version = `Mihomo Meta alpha-${'3d12ab'.repeat(35)} linux amd64`;
+    if (runtimePreview === 'uninstalled') agent.runtime['sing-box'].installed = false;
+    testAPI.agents = [agent];
+    await startNativeNodes();
+    if (runtimePreview === 'import') location.hash = '#live-config?agent=runtime-parity&engine=sing-box&source=import';
+    else { openNodeSettings(agent.id); openCoreSettings(document.querySelector('dialog.ns-dialog[open]')); }
+    return;
+  }
+  if (isPreview && ['pending', 'running', 'failed', 'succeeded'].includes(preview)) {
     const { testAPI, onlineAgent } = fixture;
     const agent = onlineAgent('native-guard');
     agent.runtime.xray = { installed: false };
@@ -149,6 +181,7 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   if (fixture.mode.startsWith('node-task-lifecycle')) {
     await testNativeInstallSource(fixture);
     await testNativeRuntimeRefresh(fixture);
+    await testManagedVersionPresentation(fixture);
   }
   const { testAPI, onlineAgent } = fixture;
   testAPI.agents = [onlineAgent('native-guard')];
@@ -317,6 +350,55 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   }
   await testAgentRenameActions(fixture);
   await testAgentDeleteActions(fixture);
+}
+
+async function testManagedVersionPresentation({ testAPI, onlineAgent }) {
+  const agent = versionTestAgent(onlineAgent);
+  agent.runtime['sing-box'].imported_resource_update_error = '导入资源更新失败：测试规则不可读';
+  testAPI.agents = [agent];
+  await startNativeNodes();
+  openNodeSettings(agent.id);
+  const box = await waitFor(() => document.querySelector('dialog.ns-dialog[open]'), '版本场景未打开节点设置');
+  openCoreSettings(box);
+  const card = engine => box.querySelector(`[data-refresh-key="${engine}"]`);
+  const version = engine => card(engine).querySelector('.ns-engine-top .a-muted');
+  for (const [engine, [raw, label]] of Object.entries(runtimeVersions)) {
+    assert.equal(version(engine).textContent, label, '旧 Agent 构建串未格式化');
+    assert.equal(version(engine).title, raw, '原始构建串不可悬停查看');
+  }
+  const singBox = card('sing-box');
+  assert.ok(!singBox.textContent.includes(discoveryReason), '运行中的托管内核仍显示外部发现错误');
+  assert.ok(singBox.textContent.includes(agent.runtime['sing-box'].imported_resource_update_error), '宿主丢失导入资源更新错误');
+  agent.features = agent.features.filter(feature => feature !== 'import-isolation-v1');
+  await waitFor(() => singBox.textContent.includes(discoveryReason), '旧版 Agent 丢失外部发现限制');
+  agent.features.push('import-isolation-v1');
+  agent.runtime.xray.version = ' UNKNOWN ';
+  agent.runtime.mihomo.version = `Clash.Meta V1.19.34-rc.2+${'3d12ab'.repeat(35)} linux amd64`;
+  await waitFor(() => version('mihomo').textContent.startsWith('v1.19.34-rc.2+') && !singBox.textContent.includes(discoveryReason),
+    '旧诊断或内核版本没有随刷新更新');
+  assert.equal(version('mihomo').textContent, `v1.19.34-rc.2+${'3d12ab'.repeat(35)}`, '开发版后缀被删改');
+  assert.equal(version('xray').textContent, '版本未上报');
+  assert.equal(version('xray').title, '', 'unknown 仍在悬停中展示');
+  const label = version('mihomo'), rect = label.getBoundingClientRect();
+  const head = label.closest('.ns-engine-top');
+  const state = head.querySelector('.a-badge').getBoundingClientRect();
+  const toggle = card('mihomo').querySelector('.ns-switch').getBoundingClientRect();
+  assert.ok(label.scrollWidth > label.clientWidth && getComputedStyle(label).whiteSpace === 'nowrap', '长版本未单行收口');
+  assert.ok(rect.left >= state.right && rect.right <= toggle.left && rect.height <= state.height, '版本挤压状态徽章或启用开关');
+  box.querySelector('[aria-label=关闭]').click();
+  location.hash = '#live-config?agent=runtime-parity&engine=sing-box&source=import';
+  await waitFor(() => [...document.querySelectorAll('.a-live-page [role=alert]')]
+    .some(element => element.textContent === discoveryReason && element.checkVisibility()), '导入页未显示当前完整的外部发现错误');
+  assert.equal(document.querySelector('.a-live-page select[name=source]').value, 'import', '导入错误未留在正确来源');
+  const sourceForm = document.querySelector('.a-live-page form:has([name=content])');
+  const read = [...sourceForm.parentElement.querySelectorAll('button')].find(button => button.textContent === '读取系统配置');
+  assert.ok(read.disabled, '未核验导入来源仍可读取');
+  agent.runtime['sing-box'].existing_config_unsupported_reason = '';
+  agent.runtime['sing-box'].existing_config_available = true;
+  agent.runtime['sing-box'].existing_sources = [{id:'ready-source', service:'sing-box.service', status:'inactive', config_path:'/etc/sing-box/config.json'}];
+  await waitFor(() => !read.disabled && document.querySelector('.a-live-page select[name=source_id]')?.value === 'ready-source' &&
+    ![...document.querySelectorAll('.a-live-page [role=alert]')].some(element => element.textContent === discoveryReason && element.checkVisibility()),
+  '已核验来源未即时清除导入错误并恢复读取');
 }
 
 async function testNativeInstallSource({ testAPI, onlineAgent }) {

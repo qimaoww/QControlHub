@@ -255,6 +255,7 @@ func (e *Executor) importExistingConfig(ctx context.Context, engine core.Engine,
 	}
 	delete(e.ExistingSpecs, engine)
 	delete(e.ExistingSources, engine)
+	delete(e.ExistingDiscoveryIssues, engine)
 	e.specsMu.Unlock()
 	result := fmt.Sprintf("imported %s configuration; stopped and disabled %s; started and enabled %s", engine, existing.Service, managed.Service)
 	if resourcePlan.active() {

@@ -6,9 +6,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -17,6 +19,81 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/authn"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
+
+func TestWebSocketAppliesShortManagedMetricsIntervals(t *testing.T) {
+	requireAgentRoot(t)
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 16*time.Second)
+	defer cancel()
+
+	readCadence := func(conn *websocket.Conn) error {
+		if err := wsjson.Write(ctx, conn, core.WireMessage{Type: core.WireHello}); err != nil {
+			return err
+		}
+		var heartbeat core.WireMessage
+		if err := wsjson.Read(ctx, conn, &heartbeat); err != nil {
+			return err
+		}
+		if heartbeat.Heartbeat == nil || !slices.Contains(heartbeat.Heartbeat.Features, core.AgentFeatureShortMetricsIntervals) {
+			return fmt.Errorf("Agent did not advertise the short interval policy")
+		}
+		for _, seconds := range []uint32{2, 3} {
+			policy := core.DefaultPanelSettings().AgentPolicy()
+			policy.MetricsIntervalSeconds = seconds
+			started := time.Now()
+			if err := wsjson.Write(ctx, conn, core.WireMessage{Type: core.WireAgentPolicy, AgentPolicy: &policy}); err != nil {
+				return err
+			}
+			for {
+				var message core.WireMessage
+				if err := wsjson.Read(ctx, conn, &message); err != nil {
+					return err
+				}
+				if message.Type == core.WireMetrics {
+					want, elapsed := time.Duration(seconds)*time.Second, time.Since(started)
+					if elapsed < want-400*time.Millisecond || elapsed > want+1500*time.Millisecond {
+						return fmt.Errorf("policy %ds: first metrics frame arrived after %s", seconds, elapsed)
+					}
+					break
+				}
+			}
+		}
+		return nil
+	}
+	result := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"qcontrolhub.agent.v1"}})
+		if err != nil {
+			result <- err
+			return
+		}
+		defer conn.CloseNow()
+		result <- readCadence(conn)
+	}))
+	defer server.Close()
+	client, err := NewClient(ClientConfig{ServerURL: server.URL, StatePath: filepath.Join(t.TempDir(), "state.json"),
+		HeartbeatEvery: 30 * time.Second, MetricsEvery: 30 * time.Second}, testClientExecutor(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.traffic.backend = &fakeTrafficBackend{counters: map[string]uint64{}}
+	client.creds = credentials{AgentID: "agt_0123456789abcdef", PrivateKey: authn.EncodePrivateKey(key)}
+	done := make(chan error, 1)
+	go func() { done <- client.runWebSocket(ctx) }()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-ctx.Done():
+		t.Error(ctx.Err())
+	}
+	cancel()
+	<-done
+}
 
 func TestRunWebSocketAppliesCapabilityGatedPublicIPProbeMessage(t *testing.T) {
 	requireAgentRoot(t)

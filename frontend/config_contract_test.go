@@ -110,9 +110,9 @@ func TestManualConfigRequiresExplicitImportOfNodeSnapshot(t *testing.T) {
 		`readonly: importSource || !editable`, `系统配置快照`,
 		`read-managed-config`, `prefer_cached: true`, `snapshot = async (preferCached = false)`,
 		`const result = await snapshot()`, `requestConfigSnapshot`, `liveConfigSnapshotReusable`,
-		`beforeDeploy`, `submitLiveConfigChange`, `if (!source?.content)`,
+		`beforeDeploy`, `submitLiveConfigChange`, `!source?.content || source.existingSourceID !== selectedSourceID`,
 		`source, existingAvailable: importSource`, `beforeDeploy,`,
-		`const errorText = runtime.existing_config_unsupported_reason`, `importSource && !canImport`, `notice(errorText ||`,
+		`errorText = runtime.existing_config_unsupported_reason`, `importSource && !canImport`, `scopeBar.after(importNotice)`, `syncImportAvailability(fresh)`,
 		`canDeploy = !configDeployBlockReason(agent, engine, ctx.can)`,
 		`setOptions(engineField, engines.map(id => [id, id]), engine)`,
 		`const engines = target.capabilities`, `if (values.agent !== selectedAgentID)`,
@@ -135,8 +135,11 @@ func TestManualConfigRequiresExplicitImportOfNodeSnapshot(t *testing.T) {
 	}
 	nodes := string(mustReadFrontendFile(t, "analytics/nodes.js"))
 	for _, required := range []string{
-		`runtime.existing_config_unsupported_reason && notice(runtime.existing_config_unsupported_reason)`,
-		`runtime.existing_config_available && ctx.can('host.manage', agent)`,
+		`agent.can_manage !== false && ctx.can('host.manage', agent)`,
+		`managesHost && (compact || !agent.features?.includes('import-isolation-v1')) && runtime.existing_config_unsupported_reason`,
+		`discoveryIssue && notice(discoveryIssue)`,
+		`managesHost && runtime.imported_resource_update_error && notice(runtime.imported_resource_update_error)`,
+		`runtime.existing_config_available && managesHost`,
 		`link('导入系统配置',`, `&source=import`,
 	} {
 		if !strings.Contains(nodes, required) {

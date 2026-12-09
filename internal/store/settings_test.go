@@ -76,6 +76,7 @@ func TestPanelSettingsPersistAndValidate(t *testing.T) {
 	if err != nil || legacyV36Saved.UIFontScale != 110 {
 		t.Fatalf("v36 settings update changed UI font scale: %+v, %v", legacyV36Saved, err)
 	}
+	assertMetricsIntervalSettings(t, ctx, dataStore)
 
 	invalid := want
 	invalid.TaskPageSize = 75
@@ -95,6 +96,36 @@ func TestPanelSettingsPersistAndValidate(t *testing.T) {
 	invalid.UIFontScale = 125
 	if _, err := dataStore.SavePanelSettings(ctx, invalid); err == nil {
 		t.Fatal("unsupported UI font scale was saved")
+	}
+}
+
+func assertMetricsIntervalSettings(t *testing.T, ctx context.Context, db *Store) {
+	t.Helper()
+	for _, seconds := range []int{2, 3} {
+		settings, err := db.PanelSettings(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		settings.AgentMetricsIntervalSeconds = seconds
+		saved, err := db.SavePanelSettings(ctx, settings)
+		if err != nil || saved.AgentMetricsIntervalSeconds != seconds {
+			t.Fatalf("save %ds metrics interval = %ds, %v", seconds, saved.AgentMetricsIntervalSeconds, err)
+		}
+		loaded, err := db.PanelSettings(ctx)
+		if err != nil || loaded.AgentMetricsIntervalSeconds != seconds {
+			t.Fatalf("reload %ds metrics interval = %ds, %v", seconds, loaded.AgentMetricsIntervalSeconds, err)
+		}
+	}
+	settings, err := db.PanelSettings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.AgentMetricsIntervalSeconds = 4
+	if _, err := db.SavePanelSettings(ctx, settings); err == nil {
+		t.Fatal("unsupported 4s metrics interval was saved")
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE panel_settings SET agent_metrics_interval_seconds=4`); err == nil {
+		t.Fatal("database allowed unsupported 4s metrics interval")
 	}
 }
 

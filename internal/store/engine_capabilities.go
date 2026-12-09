@@ -23,8 +23,15 @@ type EngineCapabilityChange struct {
 
 const capabilityTransitionsSQL = `(SELECT COALESCE(jsonb_object_agg(engine,
 	jsonb_build_object('task_id',id,'status',status,'enabled',action='start')), '{}'::jsonb)
-	FROM (SELECT DISTINCT ON (engine) id,engine,status,action FROM tasks
-	WHERE agent_id=agents.id AND capability_transition ORDER BY engine,created_at DESC,id DESC) transitions)`
+	FROM (SELECT DISTINCT ON (engine) id,engine,status,action,created_at FROM tasks
+	WHERE agent_id=agents.id AND capability_transition ORDER BY engine,created_at DESC,id DESC) t
+	WHERE t.status NOT IN ('failed','canceled') OR (
+		jsonb_exists(agents.capabilities,t.engine) <> (t.action='start')
+		AND NOT EXISTS (SELECT 1 FROM tasks later
+			WHERE later.agent_id=agents.id AND later.engine=t.engine
+			AND NOT later.shared_instance AND later.status='succeeded'
+			AND later.action IN ('start','stop','restart','deploy','uninstall','import-existing')
+			AND (later.created_at,later.id) > (t.created_at,t.id))))`
 
 // ChangeAgentEngineCapability starts/stops installed cores using a durable Agent
 // task. The effective capability changes only after a successful acknowledgement.

@@ -175,7 +175,8 @@ if (mode === "shared-node" || mode === "shared-node-mobile") {
     { ...populatedAgents[0], can_manage: false, capabilities: ["mihomo"], supported_capabilities: ["mihomo"], shared_engines: ["mihomo"], labels: {}, enrollment_command_available: false,
       features:[...(populatedAgents[0].features || []), "shared-core-lifecycle-v1"],
       shared_allocation:{enabled:true, status:"accepted", ports:[21001,21002], used_bytes:0, limit_bytes:0},
-      runtime:{mihomo:{installed:true, service_status:"active", instance:{id:"instance-alpha-recipient", created:true,
+      runtime:{mihomo:{installed:true, service_status:"active", existing_config_unsupported_reason:"host-only discovery",
+        imported_resource_update_error:"host-only resource", instance:{id:"instance-alpha-recipient", created:true,
         saved_config_id:"cfg-recipient", saved_version:2, deployed_config_id:"cfg-recipient", deployed_version:1}}} },
     populatedAgents[1],
   ];
@@ -458,6 +459,9 @@ window.fetch = async (input, options = {}) => {
       });
       return json({ changed_agents: [...new Set(body.selections.map(item => item.agent_id))] });
     }
+  }
+  if (method === "GET" && mode.startsWith("node-task-lifecycle") && path === "/agents/runtime-parity/configs/sing-box/workspace") {
+    return json({ agent: testAPI.agents.find(agent => agent.id === "runtime-parity") });
   }
   if (mode.startsWith("config-layout")) {
     if (!["GET", "HEAD", "OPTIONS"].includes(method)) assert.equal(new Headers(options.headers).get("X-QControlHub-CSRF"), "browser-test-csrf");

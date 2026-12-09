@@ -316,7 +316,13 @@ func (e *Executor) RefreshImportedResources(ctx context.Context) error {
 			failures = append(failures, err)
 			continue
 		}
-		if record.State != coreMigrationComplete {
+		// Uninstall retains the migration record and configuration for later
+		// reinstall, but an absent core should not keep producing update errors.
+		_, binaryErr := os.Stat(spec.Binary)
+		if record.State != coreMigrationComplete || errors.Is(binaryErr, os.ErrNotExist) {
+			e.specsMu.Lock()
+			delete(e.importedResourceIssues, engine)
+			e.specsMu.Unlock()
 			continue
 		}
 

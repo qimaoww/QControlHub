@@ -76,9 +76,17 @@ func TestPanelSettingsValidation(t *testing.T) {
 func TestAgentPolicyValidation(t *testing.T) {
 	t.Parallel()
 	policy := AgentPolicy{HeartbeatIntervalSeconds: 15, MetricsIntervalSeconds: 1, CoreLogMaxMiB: 1, CoreLogRotateCount: 0}
-	if err := policy.Validate(); err != nil {
-		t.Fatalf("valid minimum policy rejected: %v", err)
+	for _, seconds := range []uint32{1, 2, 3} {
+		policy.MetricsIntervalSeconds = seconds
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("valid %ds metrics interval rejected: %v", seconds, err)
+		}
 	}
+	policy.MetricsIntervalSeconds = 4
+	if err := policy.Validate(); err == nil {
+		t.Fatal("unsupported metrics interval was accepted")
+	}
+	policy.MetricsIntervalSeconds = 1
 	policy.CoreLogMaxMiB = 3
 	if err := policy.Validate(); err == nil {
 		t.Fatal("unsupported local log capacity was accepted")

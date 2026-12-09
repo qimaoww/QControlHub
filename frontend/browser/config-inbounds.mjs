@@ -8,6 +8,24 @@ import { testPresetFieldLayoutRuntime } from './preset-layout.mjs';
 const editor = () => [...document.querySelectorAll('dialog[open] form')].at(-1);
 const ready = () => waitFor(() => editor()?.elements.tag && !document.querySelector('[aria-busy=true]'), 'actual analytics inbound editor did not load');
 const close = test => test.topDialog()?.querySelector('[aria-label="关闭"]').click();
+const versions = {
+  mihomo: ['Mihomo Meta v1.19.34 linux amd64', 'v1.19.34'],
+  'sing-box': ['sing-box version 1.14.4', 'v1.14.4'],
+  xray: ['Xray 26.2.6 (Xray, Penetrates Everything.) 5a229d1', 'v26.2.6'],
+  'ss-rust': ['shadowsocks 1.25.0', 'v1.25.0'],
+};
+
+export async function testConfigInboundVersions(previewEngine) {
+  for (const [engine, [runtimeVersion, expectedVersion]] of Object.entries(versions)) {
+    if (previewEngine && engine !== previewEngine) continue;
+    const test = await fixture(engine, {runtimeVersion});
+    test.click('modify');
+    await ready();
+    assert(document.querySelector('.a-inbound-dialog > .a-dialog-head > .a-badge')?.textContent === `${engine} ${expectedVersion}`,
+      '入站配置弹窗仍然显示原始构建串');
+    if (!previewEngine) test.dispose();
+  }
+}
 
 // This journey uses the production UI and authorized PostgreSQL-backed API.
 export async function testNativeInboundWorkspaceBrowser({page, mode, agent, identity, evaluate, wait, api, call, screenshot, record}) {

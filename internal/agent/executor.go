@@ -217,6 +217,11 @@ func (e *Executor) Execute(parent context.Context, task core.Task) (output strin
 	if !task.SharedInstance {
 		e.mainOperationMu.Lock()
 		defer e.mainOperationMu.Unlock()
+		switch task.Action {
+		case core.ActionInstall, core.ActionUninstall, core.ActionDeploy, core.ActionStart,
+			core.ActionStop, core.ActionRestart, core.ActionStatus, core.ActionImportExisting:
+			defer e.refreshExistingDiscoveryIssues(parent, task.Engine)
+		}
 	}
 
 	if task.SharedInstance && task.Action.ChangesInstance() && task.Engine.Valid() && core.ValidAgentShareID(task.SharedTrafficID) {

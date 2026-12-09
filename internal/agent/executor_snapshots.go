@@ -150,9 +150,16 @@ func (e *Executor) runtimeManagedTargetBlockedReason(ctx context.Context, engine
 }
 
 func (e *Executor) Runtime(ctx context.Context) map[core.Engine]core.RuntimeState {
+	type runtimeProbeInput struct {
+		engine          core.Engine
+		spec            EngineSpec
+		existingSources []EngineSpec
+	}
 	e.specsMu.RLock()
-	specs := make(map[core.Engine]EngineSpec, len(e.Specs))
-	existingSpecs := make(map[core.Engine]EngineSpec, len(e.ExistingSpecs))
+	probes := make([]runtimeProbeInput, 0, len(e.Specs))
+	for engine, spec := range e.Specs {
+		probes = append(probes, runtimeProbeInput{engine: engine, spec: spec, existingSources: e.existingSourcesLocked(engine)})
+	}
 	managedIssues := make(map[core.Engine]string, len(e.ManagedSafetyIssues))
 	resourceIssues := make(map[core.Engine]string, len(e.importedResourceIssues))
 	for engine, issue := range e.importedResourceIssues {
@@ -162,33 +169,14 @@ func (e *Executor) Runtime(ctx context.Context) map[core.Engine]core.RuntimeStat
 		managedIssues[engine] = issue
 	}
 	discoveryIssues := make(map[core.Engine]string, len(e.ExistingDiscoveryIssues))
-	for engine, spec := range e.Specs {
-		specs[engine] = spec
-	}
-	for engine, spec := range e.ExistingSpecs {
-		existingSpecs[engine] = spec
-	}
 	for engine, issue := range e.ExistingDiscoveryIssues {
 		discoveryIssues[engine] = issue
 	}
 	e.specsMu.RUnlock()
 
-	type runtimeProbeInput struct {
-		engine          core.Engine
-		spec            EngineSpec
-		existingSources []EngineSpec
-	}
 	type runtimeProbeOutput struct {
 		engine core.Engine
 		state  core.RuntimeState
-	}
-	probes := make([]runtimeProbeInput, 0, len(specs))
-	for engine, spec := range specs {
-		probes = append(probes, runtimeProbeInput{
-			engine:          engine,
-			spec:            spec,
-			existingSources: e.existingSources(engine),
-		})
 	}
 	outputs := make([]runtimeProbeOutput, len(probes))
 	manager := e.serviceManager()
@@ -224,9 +212,6 @@ func (e *Executor) Runtime(ctx context.Context) map[core.Engine]core.RuntimeStat
 			}
 			if issue := discoveryIssues[engine]; issue != "" {
 				state.ExistingConfigUnsupportedReason = issue
-			}
-			if existing, ok := existingSpecs[engine]; ok && !isManagedCoreSource(existing) && state.ManagedOperationBlockedReason == "" && state.ManagedHostBlockedReason == "" {
-				state.ExistingConfigAvailable = true
 			}
 			if path, err := exec.LookPath(spec.Binary); err == nil {
 				state.Installed = true

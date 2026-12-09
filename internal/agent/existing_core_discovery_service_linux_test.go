@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,90 @@ import (
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
+
+func TestExistingCoreProcessPermissionFailureDoesNotAdvertiseSource(t *testing.T) {
+	for _, err := range []error{
+		&os.PathError{Op: "open", Path: "/proc/1790/status", Err: os.ErrPermission},
+		&os.LinkError{Op: "readlink", Old: "/proc/1790/cwd", Err: os.ErrPermission},
+		&os.LinkError{Op: "readlink", Old: "/proc/1790/exe", Err: os.ErrPermission},
+		&os.PathError{Op: "open", Path: "/proc/1790/cmdline", Err: os.ErrPermission},
+	} {
+		got := existingProcessReadError(fmt.Errorf("inspect service: %w", err))
+		if !errors.Is(got, errExistingProcessIsolated) || strings.Contains(got.Error(), "1790") ||
+			!strings.Contains(got.Error(), "停止该外部服务后重试") {
+			t.Errorf("permission error was not normalized: %v", got)
+		}
+	}
+	fixture := newExistingCoreDiscoveryFixture(t)
+	specs, _, err := RefreshExistingCoreDiscovery(t.Context(), fixture.discoveryStatePath, fixture.markerPrefix, fixture.managedSpecs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := core.EngineSingBox
+	reason := "sing-box.service：" + errExistingProcessIsolated.Error()
+	e := &Executor{
+		Specs: fixture.managedSpecs, ExistingSpecs: specs,
+		ExistingDiscoveryIssues: map[core.Engine]string{engine: reason},
+	}
+	state := e.Runtime(t.Context())[engine]
+	if state.ExistingConfigAvailable || len(state.ExistingSources) != 0 || state.ExistingConfigUnsupportedReason != reason {
+		t.Fatalf("unverified source was advertised: %+v", state)
+	}
+	if _, err := e.Execute(t.Context(), core.Task{Engine: engine, Action: core.ActionReadConfig,
+		ExistingSourceID: existingSourceID(specs[engine])}); err == nil {
+		t.Fatal("task read a blocked source by its old discovery ID")
+	}
+}
+
+func TestExistingCoreDiscoveryIssuesRefreshAfterStatusAndDuringMaintenance(t *testing.T) {
+	fixture := newExistingCoreDiscoveryFixture(t)
+	engine := core.EngineSingBox
+	e := &Executor{
+		Specs: fixture.managedSpecs, ExistingDiscoveryStatePath: fixture.discoveryStatePath, MigrationMarkerPrefix: fixture.markerPrefix,
+		ExistingDiscoveryIssues: map[core.Engine]string{engine: "stale discovery failure"},
+		importedResourceIssues:  map[core.Engine]string{engine: "stale resource failure"},
+	}
+	refreshes := 0
+	e.RefreshExistingSources = func(ctx context.Context) error {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("discovery refresh has no deadline")
+		}
+		refreshes++
+		if refreshes == 1 {
+			return errors.New("temporary scan failure")
+		}
+		return e.RefreshDiscoveredSources(ctx, fixture.managedSpecs, nil)
+	}
+	for range 2 {
+		if _, err := e.Execute(t.Context(), core.Task{Engine: engine, Action: core.ActionStatus}); err != nil {
+			t.Fatalf("status must succeed independently of discovery refresh: %v", err)
+		}
+	}
+	if e.HasExistingDiscoveryIssues() || refreshes != 2 {
+		t.Fatalf("status did not refresh once per stale state: calls=%d, issues=%v", refreshes, e.ExistingDiscoveryIssues)
+	}
+	e.ExistingDiscoveryIssues[engine] = "stale discovery failure"
+	c := &Client{executor: e, runtimeRefresh: make(chan struct{}, 1)}
+	e.mainOperationMu.Lock()
+	c.maintainExistingDiscovery(t.Context())
+	e.mainOperationMu.Unlock()
+	if refreshes != 2 {
+		t.Fatal("maintenance scanned while a main instance operation was active")
+	}
+	c.maintainExistingDiscovery(t.Context())
+	c.maintainExistingDiscovery(t.Context())
+	if e.HasExistingDiscoveryIssues() || refreshes != 3 || len(c.runtimeRefresh) != 1 {
+		t.Fatalf("maintenance did not converge and request a heartbeat: calls=%d, issues=%v, heartbeats=%d",
+			refreshes, e.ExistingDiscoveryIssues, len(c.runtimeRefresh))
+	}
+	if err := e.RefreshImportedResources(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state := e.Runtime(t.Context())[engine]
+	if !state.ExistingConfigAvailable || state.ExistingConfigUnsupportedReason != "" || state.ImportedResourceUpdateError != "" {
+		t.Fatalf("runtime did not converge: %+v", state)
+	}
+}
 
 func TestExistingCoreDiscoveryFindsAndRefreshesAfterAgentRestart(t *testing.T) {
 	fixture := newExistingCoreDiscoveryFixture(t)

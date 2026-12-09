@@ -7,6 +7,7 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   const session = await (await fetch('/api/v1/auth/session')).json();
   (await import('../analytics/app.js')).startAnalytics({ app: document.querySelector('#app'), session });
   const form = await waitFor(() => document.querySelector('#panel-settings-form'), '面板设置未加载');
+  if (new URLSearchParams(location.search).has('preview')) return;
   if (!mode.endsWith("-readonly")) await testSiteBranding(testAPI);
   const inputs = [...form.querySelectorAll('[name^="engine:"]')];
   const save = document.querySelector('.a-top [form="panel-settings-form"]');
@@ -14,7 +15,7 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   const changed = (name, value) => {
     const input = form.elements.namedItem(name);
     if (input.closest('[hidden]')) {
-      const group = ['agent_heartbeat_interval_seconds','agent_offline_threshold_seconds'].includes(name) ? 'agents'
+      const group = ['agent_heartbeat_interval_seconds','agent_metrics_interval_seconds','agent_offline_threshold_seconds'].includes(name) ? 'agents'
         : name === 'client_connection_retention_days' ? 'retention' : name === 'acme_email' || name.startsWith('cnip_') ? 'certificates' : 'basics';
       document.querySelector(`[data-panel-tab="${group}"]`).click();
     }
@@ -99,6 +100,17 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   form.requestSubmit(); await settled(); assert.ok(status().includes('保存失败'), '草稿刷新偷偷采用新修订编号');
   changed('panel_description', '后续输入'); await refresh();
   assert.equal(description.value, '其他会话的设置', '无草稿刷新未同步当前设置'); assert.ok(save.disabled);
+  const interval = form.elements.agent_metrics_interval_seconds;
+  assert.equal([...interval.options].map(option => option.value).join(','), '1,2,3,5,15,30', '指标上报间隔选项不匹配');
+  for (const seconds of [2, 3]) {
+    changed(interval.name, String(seconds));
+    form.requestSubmit();
+    await waitFor(() => testAPI.settings.agent_metrics_interval_seconds === seconds, '指标间隔未按数值保存');
+    await settled();
+    await refresh();
+    assert.equal(interval.value, String(seconds), '重新读取设置没有恢复保存的指标间隔');
+    assert.ok(save.disabled, '恢复的指标间隔仍被标记为草稿');
+  }
   document.querySelector('[data-panel-tab="proxies"]').click();
   const proxy = await waitFor(() => [...document.querySelectorAll('[aria-label="代理入口"] button')].find(button => button.textContent === '管理组件'), '代理组件入口未加载');
   proxy.click();

@@ -43,7 +43,7 @@ func TestExecutorRuntimeCachesAndInvalidation(t *testing.T) {
 
 	verCallsPath := filepath.Join(tmp, "ver.calls")
 	fakeBin := filepath.Join(binDir, "sing-box")
-	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\necho call >> "+verCallsPath+"\necho 1.11.0\n"), 0o755); err != nil {
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\necho call >> "+verCallsPath+"\necho 'sing-box version 1.11.0'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -66,11 +66,11 @@ func TestExecutorRuntimeCachesAndInvalidation(t *testing.T) {
 		t.Fatalf("expected second Runtime call to skip cached LoadState check: first=%d secondDelta=%d", lines1, lines2-lines1)
 	}
 
-	if v1 := exec.runtimeBinaryVersion(ctx, core.EngineSingBox, fakeBin); v1 != "1.11.0" {
-		t.Fatalf("version 1 = %q; want 1.11.0", v1)
+	if v1 := exec.runtimeBinaryVersion(ctx, core.EngineSingBox, fakeBin); v1 != "v1.11.0" {
+		t.Fatalf("version 1 = %q; want v1.11.0", v1)
 	}
-	if v2 := exec.runtimeBinaryVersion(ctx, core.EngineSingBox, fakeBin); v2 != "1.11.0" {
-		t.Fatalf("version 2 = %q; want 1.11.0", v2)
+	if v2 := exec.runtimeBinaryVersion(ctx, core.EngineSingBox, fakeBin); v2 != "v1.11.0" {
+		t.Fatalf("version 2 = %q; want v1.11.0", v2)
 	}
 	verRaw, _ := os.ReadFile(verCallsPath)
 	if countNonEmptyLines(string(verRaw)) != 1 {
