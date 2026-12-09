@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -172,5 +173,53 @@ func TestMihomoManagementDisablesAndReenablesFinalUDP443Listener(t *testing.T) {
 			t.Fatal(err)
 		}
 		original = result.Config
+	}
+}
+
+func TestMihomoCustomManagementRetainsDisabledGlobalSettings(t *testing.T) {
+	db, ctx, _, owner, recipient := newConfigScopeAPIFixture(t)
+	node, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "custom-mihomo", core.EngineMihomo)
+	grantConfigScopeAPIAgent(t, ctx, db, node, recipient, 24116)
+	const custom = `port: 0
+socks-port: 0
+mixed-port: 0
+redir-port: 0
+tproxy-port: 0
+tun: {enable: false, stack: system}
+tunnels: []
+external-controller: ""
+listeners: [{name: hand-written, type: http, listen: 127.0.0.1, port: 24115}]
+rules: ['MATCH,DIRECT']
+`
+	base := "/agents/" + node.ID + "/configs/mihomo"
+	for index, client := range []configScopeAPIClient{owner, recipient} {
+		port := 24115 + index
+		source := strings.Replace(custom, "24115", strconv.Itoa(port), 1)
+		var saved configMutationResult
+		client.call("PUT", base, core.Config{Name: "custom", Content: source}, 200, &saved.Config)
+		for _, enabled := range []bool{true, false, true, false, true} {
+			disabled := []serverconfig.ManagedResource{}
+			if !enabled {
+				disabled = append(disabled, serverconfig.ManagedResource{Section: "listeners", Tag: "hand-written"})
+			}
+			client.call("PUT", base+"/management", map[string]any{"version": saved.Config.Version, "intent": "deploy", "disabled": disabled}, 200, &saved)
+			if saved.Config.Content != source {
+				t.Fatal("management changed the custom source")
+			}
+			claim, err := db.ClaimTask(ctx, node.ID)
+			if err != nil || claim == nil || claim.ID != saved.Task.ID {
+				t.Fatalf("claim: %v", err)
+			}
+			plan, err := serverconfig.PrepareIndependentEgress(core.EngineMihomo, claim.ConfigContent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if enabled && (len(plan.Ports) != 1 || plan.Ports[0].Port != port) || !enabled && (plan.Source != "disabled" || len(plan.Ports) != 0) {
+				t.Fatalf("incorrect effective runtime for enabled=%t: %+v %v", enabled, plan, err)
+			}
+			if err := db.CompleteTask(ctx, node.ID, claim.ID, core.TaskResultRequest{LeaseID: claim.LeaseID, Success: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

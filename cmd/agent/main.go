@@ -22,6 +22,13 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "probe-core-listener" {
+		if err := agent.RunCoreListenerPreflight(os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 4 && os.Args[1] == "recover-agent-network-policy" {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

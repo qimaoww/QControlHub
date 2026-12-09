@@ -2,13 +2,74 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+func TestMihomoListenerProbeTransitionsWithOlderAgentPermissions(t *testing.T) {
+	const enabled = "listeners: [{name: vision, type: vless, listen: 0.0.0.0, port: 443}]\nrules: ['MATCH,DIRECT']\n"
+	const disabled = "listeners: []\nrules: ['MATCH,DIRECT']\n"
+	spec := EngineSpec{ConfigPath: filepath.Join(t.TempDir(), "config.yaml")}
+	calls := 0
+	var serviceErr error
+	bind := listenerProbeWithFallback(
+		func(network, address string) error {
+			return &net.OpError{Op: "listen", Net: network, Err: syscall.EACCES}
+		},
+		func(network, address string) error {
+			if network != "tcp" && network != "udp" || address != "0.0.0.0:443" {
+				t.Fatalf("unexpected probe target %s %s", network, address)
+			}
+			calls++
+			return serviceErr
+		},
+	)
+	for _, stage := range []struct {
+		name, previous, next string
+		active               bool
+		shouldProbe          bool
+	}{
+		{"enable", disabled, enabled, false, true},
+		{"retain", enabled, enabled, true, false},
+		{"disable", enabled, disabled, true, false},
+		{"re-enable", disabled, enabled, false, true},
+	} {
+		t.Run(stage.name, func(t *testing.T) {
+			if err := os.WriteFile(spec.ConfigPath, []byte(stage.previous), 0600); err != nil {
+				t.Fatal(err)
+			}
+			before := calls
+			if err := probeMihomoListenerPorts(spec, stage.next, stage.active, bind); err != nil {
+				t.Fatal(err)
+			}
+			if (calls > before) != stage.shouldProbe {
+				t.Fatalf("unexpected service-identity probe count: %d", calls-before)
+			}
+		})
+	}
+	serviceErr = syscall.EADDRINUSE
+	if err := probeMihomoListenerPorts(spec, enabled, false, bind); !errors.Is(err, syscall.EADDRINUSE) || !strings.Contains(err.Error(), "占用") {
+		t.Fatalf("fallback must not bypass an occupied port: %v", err)
+	}
+}
+
+func TestCoreListenerProbeFallbackOnlyOnPermissionFailure(t *testing.T) {
+	for _, bindErr := range []error{nil, syscall.EADDRINUSE, syscall.EADDRNOTAVAIL} {
+		bind := listenerProbeWithFallback(
+			func(_, _ string) error { return bindErr },
+			func(_, _ string) error { t.Fatal("unexpected service-identity probe"); return nil },
+		)
+		if err := bind("tcp", "127.0.0.1:443"); !errors.Is(err, bindErr) {
+			t.Fatalf("wanted %v, got %v", bindErr, err)
+		}
+	}
+}
 
 func TestSharedXrayListenerPreflightReportsOccupiedPortBeforeDeployment(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
