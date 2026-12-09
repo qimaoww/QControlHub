@@ -246,6 +246,10 @@ func CompileManagedConfig(engine core.Engine, source string, state ManagedState,
 		if err != nil {
 			return "", err
 		}
+		if engine == core.EngineMihomo {
+			// The scoped rule still proves ownership before reconciliation.
+			removeManagedUDP443Mihomo(root, ref.Tag)
+		}
 		tags := map[string]bool{ref.Tag: true}
 		if engine == core.EngineXray && ref.Section == "inbounds" {
 			for _, item := range root[ref.Section].([]any) {

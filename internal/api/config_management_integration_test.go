@@ -117,3 +117,60 @@ func TestManagedOutboundAPIKeepsAccountSourceAndCAS(t *testing.T) {
 	body["owner_id"] = bob.userID
 	alice.call("POST", base+"/outbounds", body, 400, nil)
 }
+
+func TestMihomoManagementDisablesAndReenablesFinalUDP443Listener(t *testing.T) {
+	db, ctx, _, alice, _ := newConfigScopeAPIFixture(t)
+	agent := enrollConfigScopeAPIAgent(t, ctx, db)
+	protocol, ok := serverconfig.FindProtocol(core.EngineMihomo, serverconfig.ProtocolVLESS)
+	if !ok {
+		t.Fatal("Mihomo VLESS preset is missing")
+	}
+	input, err := serverconfig.NewPlan(protocol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Tag = "vision"
+	input.RealityServerName = "tls.example.test"
+	grantConfigScopeAPIAgent(t, ctx, db, agent, alice, input.Port)
+	source, err := serverconfig.Generate(core.EngineMihomo, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/agents/" + agent.ID + "/configs/mihomo"
+	var original core.Config
+	alice.call("PUT", base, core.Config{Name: "Mihomo Vision", Content: source}, http.StatusOK, &original)
+
+	for _, enabled := range []bool{false, true} {
+		disabled := []serverconfig.ManagedResource{}
+		if !enabled {
+			disabled = append(disabled, serverconfig.ManagedResource{Section: "listeners", Tag: input.Tag})
+		}
+		var result configMutationResult
+		alice.call("PUT", base+"/management", map[string]any{
+			"version": original.Version, "intent": "deploy", "disabled": disabled,
+		}, http.StatusOK, &result)
+		if result.Config.Content != source || result.Config.Version != original.Version+1 {
+			t.Fatal("management switch changed the saved source or lost its revision")
+		}
+		claim, err := db.ClaimTask(ctx, agent.ID)
+		if err != nil || claim == nil || claim.ID != result.Task.ID || !claim.SharedInstance {
+			t.Fatalf("expected the requested shared deployment to be claimable: %v", err)
+		}
+		plan, err := serverconfig.PrepareIndependentEgress(core.EngineMihomo, claim.ConfigContent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if enabled {
+			parsed, ok := serverconfig.Parse(core.EngineMihomo, claim.ConfigContent)
+			if !ok || parsed.Tag != input.Tag || parsed.BlockUDP443 == nil || !*parsed.BlockUDP443 || len(plan.Ports) != 1 {
+				t.Fatal("re-enabling did not restore the attributed listener and its UDP 443 policy")
+			}
+		} else if plan.Source != "disabled" || len(plan.Ports) != 0 || strings.Contains(plan.Content, "qch-block-udp443") {
+			t.Fatal("disabling left a listener or orphaned policy in the runtime snapshot")
+		}
+		if err := db.CompleteTask(ctx, agent.ID, claim.ID, core.TaskResultRequest{LeaseID: claim.LeaseID, Success: true}); err != nil {
+			t.Fatal(err)
+		}
+		original = result.Config
+	}
+}

@@ -3,6 +3,8 @@ package serverconfig
 import (
 	"fmt"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/qimaoww/qcontrolhub/internal/configschema"
@@ -11,6 +13,40 @@ import (
 )
 
 const udp443Provider = "qch-block-udp443"
+
+var udp443ProviderReference = regexp.MustCompile(`(?i)(?:^|[(,])\s*RULE-SET\s*,\s*` + regexp.QuoteMeta(udp443Provider) + `\s*(?:[,)]|$)`)
+
+// Mihomo also accepts rule-set references outside the main routing rules,
+// including in sub-rules, DNS policies and sniffer filters.
+func mihomoReferencesUDP443Provider(value any) bool {
+	switch value := value.(type) {
+	case string:
+		if udp443ProviderReference.MatchString(value) {
+			return true
+		}
+		prefix, names, found := strings.Cut(value, ":")
+		if found && strings.EqualFold(prefix, "rule-set") {
+			for _, name := range strings.Split(names, ",") {
+				if strings.TrimSpace(name) == udp443Provider {
+					return true
+				}
+			}
+		}
+	case []any:
+		for _, entry := range value {
+			if mihomoReferencesUDP443Provider(entry) {
+				return true
+			}
+		}
+	case map[string]any:
+		for key, entry := range value {
+			if mihomoReferencesUDP443Provider(key) || mihomoReferencesUDP443Provider(entry) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func udp443ProviderValue() map[string]any {
 	return map[string]any{"type": "inline", "behavior": "classical", "payload": []string{"AND,((NETWORK,UDP),(DST-PORT,443))"}}
@@ -49,6 +85,17 @@ func udp443MihomoEnabled(root map[string]any, tag string) bool {
 	return false
 }
 
+func removeManagedUDP443Mihomo(root map[string]any, tag string) {
+	if !udp443MihomoEnabled(root, tag) {
+		return
+	}
+	rule := udp443Rule(tag)
+	rules := slices.DeleteFunc(stringSliceValue(root["rules"]), func(candidate string) bool {
+		return candidate == rule
+	})
+	setUDP443MihomoRules(root, rules)
+}
+
 // Ownership requires both the reserved, exact inline provider and a canonical
 // scoped rule. A handwritten UDP/443 rule without that provider is never removed.
 func applyUDP443Mihomo(root map[string]any, tag string, enabled bool) error {
@@ -62,7 +109,7 @@ func applyUDP443Mihomo(root map[string]any, tag string, enabled bool) error {
 	}
 	current := stringSliceValue(root["rules"])
 	for _, rule := range current {
-		if (strings.Contains(rule, "RULE-SET,"+udp443Provider+",") || strings.Contains(rule, "RULE-SET,"+udp443Provider+")")) && (!owned || udp443RuleTag(rule) == "") {
+		if udp443ProviderReference.MatchString(rule) && (!owned || udp443RuleTag(rule) == "") {
 			if enabled || owned {
 				return fmt.Errorf("规则集 %s 被自定义规则引用，请在完整源码中调整", udp443Provider)
 			}
@@ -95,17 +142,21 @@ func applyUDP443Mihomo(root map[string]any, tag string, enabled bool) error {
 			rules = append(rules, rule)
 		}
 	}
+	setUDP443MihomoRules(root, rules)
+	return nil
+}
+
+func setUDP443MihomoRules(root map[string]any, rules []string) {
 	root["rules"] = rules
-	needed := false
-	for _, rule := range rules {
-		needed = needed || udp443RuleTag(rule) != ""
-	}
-	if needed {
+	providers := mapValue(root["rule-providers"])
+	if slices.ContainsFunc(rules, func(rule string) bool { return udp443RuleTag(rule) != "" }) {
 		if providers == nil {
 			providers = map[string]any{}
 		}
 		providers[udp443Provider] = udp443ProviderValue()
-	} else {
+	} else if !slices.ContainsFunc(rules, udp443ProviderReference.MatchString) &&
+		!mihomoReferencesUDP443Provider(root["sub-rules"]) &&
+		!mihomoReferencesUDP443Provider(root["dns"]) && !mihomoReferencesUDP443Provider(root["sniffer"]) {
 		delete(providers, udp443Provider)
 	}
 	if len(providers) > 0 {
@@ -113,7 +164,6 @@ func applyUDP443Mihomo(root map[string]any, tag string, enabled bool) error {
 	} else {
 		delete(root, "rule-providers")
 	}
-	return nil
 }
 
 // Apply the policy after native list mutation, including the delta-edit fast
