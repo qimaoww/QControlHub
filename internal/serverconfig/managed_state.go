@@ -246,13 +246,9 @@ func CompileManagedConfig(engine core.Engine, source string, state ManagedState,
 		if err != nil {
 			return "", err
 		}
-		if engine == core.EngineMihomo && udp443MihomoEnabled(root, ref.Tag) {
-			// Remove the owned provider when its last scoped rule goes away.
-			// Do this before reconciling the inbound references, while the
-			// matching rule still proves ownership of the provider.
-			if err := applyUDP443Mihomo(root, ref.Tag, false); err != nil {
-				return "", err
-			}
+		if engine == core.EngineMihomo {
+			// The scoped rule still proves ownership before reconciliation.
+			removeManagedUDP443Mihomo(root, ref.Tag)
 		}
 		tags := map[string]bool{ref.Tag: true}
 		if engine == core.EngineXray && ref.Section == "inbounds" {

@@ -158,6 +158,51 @@ func TestMihomoUDP443ManagementRetainsPolicyForEnabledSibling(t *testing.T) {
 	}
 }
 
+func TestMihomoUDP443ManagementPreservesCustomProviderReferences(t *testing.T) {
+	input := udp443TestPlan(t)
+	source, err := Generate(core.EngineMihomo, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, custom := range []struct {
+		name, fragment string
+	}{
+		{"rules", ""},
+		{"sub-rules", "sub-rules: {custom: ['RULE-SET, " + udp443Provider + ",REJECT']}\n"},
+		{"dns", "dns: {nameserver-policy: {'rule-set:other," + udp443Provider + "': 1.1.1.1}}\n"},
+		{"sniffer", "sniffer: {skip-domain: ['rule-set:" + udp443Provider + "']}\n"},
+	} {
+		t.Run(custom.name, func(t *testing.T) {
+			withCustom := source + custom.fragment
+			if custom.name == "rules" {
+				withCustom = strings.Replace(source, "- MATCH,DIRECT", "- RULE-SET,"+udp443Provider+",REJECT\n    - MATCH,DIRECT", 1)
+			}
+			runtime, err := CompileManagedConfig(core.EngineMihomo, withCustom, ManagedState{
+				Disabled: []ManagedResource{{Section: "listeners", Tag: input.Tag}},
+			}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := managedDocument(core.EngineMihomo, runtime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !udp443OwnedProvider(root) || !mihomoReferencesUDP443Provider(root[custom.name]) ||
+				strings.Contains(runtime, udp443Rule(input.Tag)) {
+				t.Fatal("removed a custom dependency or retained the disabled listener's scoped rule")
+			}
+			plan, err := PrepareIndependentEgress(core.EngineMihomo, runtime)
+			if err != nil || plan.Source != "disabled" || len(plan.Ports) != 0 {
+				t.Fatalf("routing-only configuration should be accepted without listeners: %v", err)
+			}
+			shared, err := SharedProcessPlan(core.EngineMihomo, runtime)
+			if err != nil || len(shared.Ports) != 0 {
+				t.Fatalf("shared configuration with no listeners should not claim ports: %v", err)
+			}
+		})
+	}
+}
+
 func TestMihomoUDP443RejectsBypassAndOwnershipCollisions(t *testing.T) {
 	input := udp443TestPlan(t)
 	for _, key := range []string{"proxy", "rule", "mode", "provider", "foreign"} {
