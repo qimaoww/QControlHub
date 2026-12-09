@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,93 @@ import (
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
+
+func TestTopologyReuseOnlyScansFreshSamples(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	a, _ := enrollTaskTestAgent(t, ctx, db)
+	b, _ := enrollTaskTestAgent(t, ctx, db)
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO dashboard_probe_pairs(id,owner_id,group_name,node1_agent_id,node1_address,node2_address,
+			parameters,auto_enabled,auto_interval_seconds)
+		SELECT 'reuse-'||i,'','reuse-'||i,$1,'192.0.2.1','192.0.2.2','{}',true,60
+		FROM generate_series(0,7) i`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO tasks(id,agent_id,action,engine,status,attempt,created_at,finished_at)
+		SELECT 'reuse-session-'||i,NULL,'network-diagnostic','mihomo','succeeded',1,$1,$1
+		FROM generate_series(1,24000) i`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO network_diagnostic_sessions(id,owner_id,owner_admin,request_id,node1,node2,node_ids,document,state,deadline)
+		SELECT id,'',true,id,$1,$2,ARRAY[$1,$2],jsonb_build_object('id',id),'succeeded',$3
+		FROM tasks WHERE action='network-diagnostic'`, a.ID, b.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO dashboard_probe_samples(id,pair_id,session_id,state,sampled_at)
+		SELECT 'reuse-sample-'||i,'reuse-'||(i%8),'reuse-session-'||i,'succeeded',
+			$1::timestamptz-CASE WHEN i>23984 THEN interval '45 seconds' ELSE interval '1 day' END
+		FROM generate_series(1,24000) i;
+		`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `ANALYZE dashboard_probe_pairs; ANALYZE dashboard_probe_samples;
+		ANALYZE network_diagnostic_sessions`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exercise both a value-specific plan and the generic plan used after a
+	// pooled connection has executed its cached statement several times.
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `PREPARE topology_reuse_plan(text,text,text,timestamptz,text[],integer,integer) AS `+dashboardProbeReuseSQL); err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Exec(context.Background(), `DEALLOCATE topology_reuse_plan`)
+	var explain string
+	if err := tx.QueryRow(ctx, `SELECT format(
+		'EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE topology_reuse_plan(%L,%L,%L,%L,%L,30,5)',
+		''::text,'reuse-0'::text,''::text,$1::timestamptz,ARRAY[$2::text])`, now, a.ID).Scan(&explain); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode); err != nil {
+			t.Fatal(err)
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		var plan []planSnapshot
+		if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
+			t.Fatalf("invalid plan: %s, %v", raw, err)
+		}
+		blocks := planSharedBlocks(plan[0])
+		t.Logf("%s shared blocks: %d", mode, blocks)
+		if blocks > 1000 {
+			t.Fatalf("reuse walked retained history in %s: %s", mode, raw)
+		}
+	}
+
+	rows, err := tx.Query(ctx, dashboardProbeReuseSQL, "", "reuse-0", "", now, []string{a.ID}, 30, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		count++
+	}
+	if rows.Err() != nil || count != 14 {
+		t.Fatalf("fresh samples within the source cadence: got %d, err %v", count, rows.Err())
+	}
+}
 
 func TestTopologyReusesRecentABWhileOnlyBCExecutes(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
