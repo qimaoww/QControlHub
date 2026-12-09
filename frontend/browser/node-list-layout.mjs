@@ -136,7 +136,7 @@ function checkListColumns(rows) {
     const ip = row.querySelector('.nm-ip');
     const status = row.querySelector('.nm-status');
     const next = row.querySelector('.nm-cpu, .nm-lastseen');
-    assert.ok(box(ip).width >= 200 && box(ip).width <= 250, '公网 IP 列超出 200–250px');
+    assert.ok(box(ip).width >= (list.clientWidth <= 800 ? 168 : 200) && box(ip).width <= 250, '公网 IP 列宽度不正确');
     assert.ok(box(status).width >= (list.clientWidth > 860 ? 92 : 78) && box(status).width <= 112, '状态列宽度不正确');
     assert.equal(getComputedStyle(ip).paddingInlineEnd, '16px');
     assert.equal(getComputedStyle(status).paddingInlineEnd, '20px');
@@ -144,6 +144,12 @@ function checkListColumns(rows) {
     assert.ok(box(next).left - box(status.firstElementChild).right >= 20, '状态徽标贴近 CPU 或最近在线文案');
     assert.ok(Math.abs(box(next).left - headings[3].left) <= 1, '最近在线与 CPU 列起点不一致');
     assert.equal(box(row).height, 54, '节点列表行高不一致');
+    for (const value of row.querySelectorAll('.nm-meter b')) {
+      const text = document.createRange();
+      text.selectNodeContents(value);
+      assert.equal(text.getClientRects().length, 1, '资源百分比被拆行');
+      assert.ok(text.getBoundingClientRect().right <= box(value.closest('td')).right - 2, '资源百分比紧贴下一列或越界');
+    }
     for (const [index, selector] of columns.entries()) {
       const cell = row.querySelector(selector);
       if (!cell) continue;
@@ -164,7 +170,7 @@ export async function testNodeListLayout({ testAPI }) {
     ...online, id: 'ipv6-' + index, name: 'IPv6 ' + index, metrics: { public_ipv6: value },
   }));
   const longIPv6 = singleStack.at(-1).metrics.public_ipv6;
-  const secondary = { ...online, id: 'second-dual', name: '第二个双栈节点', metrics: { ...online.metrics, public_ipv4: '1.1.1.1', public_ipv6: longIPv6 } };
+  const secondary = { ...online, id: 'second-dual', name: '第二个双栈节点', metrics: { ...online.metrics, cpu_percent: 100, public_ipv4: '1.1.1.1', public_ipv6: longIPv6 } };
   const dense = Array.from({length:16},(_,index)=>({...online,id:index<2 ? `ag_0${index+3}` : `dense-${String(index+1).padStart(2,'0')}`,
     name:index<2?'prod-tokyo-edge':index===2?'prod-tokyo-edge-very-long-unbroken-hostname-01':`dense-node-${index+1}`,
     region_code:'JP',metrics:{}, ...(index >= 11 ? { status:'offline', last_seen:'2025-01-01T00:00:00Z' } : {})}));
@@ -196,6 +202,9 @@ export async function testNodeListLayout({ testAPI }) {
   checkCompactToolbar();
   const cardFor = id => cards.querySelector(`article[data-agent-id="${CSS.escape(id)}"]`);
   const cardEndpoint = id => cardFor(id).querySelector('.nm-endpoint');
+  const pages = document.querySelector('.a-nodes-page > .a-pagination');
+  assert.equal(cards.children.length, 24, '卡片未直接展示全部 24 个节点');
+  assert.ok(pages.hidden && !pages.checkVisibility(), '卡片视图仍显示分页');
   for (const [id, expected] of states) checkEndpoint(cardEndpoint(id), expected);
   checkCardAlignment(states.map(([id]) => cardFor(id)));
   if (new URLSearchParams(location.search).has('preview')) return;
@@ -238,15 +247,9 @@ export async function testNodeListLayout({ testAPI }) {
     }
     checkMask(() => cardEndpoint(online.id));
 
-    const cardPages = document.querySelector('.a-nodes-page > .a-pagination');
-    assert.equal(cards.children.length,12,'节点卡片未按每页 12 项分页');
-    assert.ok(cardPages && !cardPages.hidden && cardPages.textContent.includes('共 24 条'),'24 个节点没有分页');
     const duplicateCards=[...cards.querySelectorAll('.a-node-card')].filter(item=>item.querySelector('.nm-id strong')?.textContent==='prod-tokyo-edge');
-    assert.equal(duplicateCards.length,2,'重名节点未在同页展示');
+    assert.equal(duplicateCards.length,2,'重名节点未同时展示');
     assert.notEqual(duplicateCards[0].querySelector('.a-probe-id')?.textContent,duplicateCards[1].querySelector('.a-probe-id')?.textContent,'重名节点身份未区分');
-    cardPages.querySelectorAll('button')[1].click();
-    assert.equal(cards.children.length,12,'节点第二页数量错误');
-    cardPages.querySelectorAll('button')[0].click();
     list.click();
     const rowFor = id => document.querySelector('.nm-row[data-refresh-key="' + CSS.escape(id) + '"]');
     const row = await waitFor(() => rowFor(online.id), '节点列表未显示');
@@ -307,8 +310,34 @@ export async function testNodeListLayout({ testAPI }) {
       }
     }
     const scroller = row.closest('.a-table-scroll');
+    assert.equal(scroller.querySelectorAll('.nm-row').length, 24, '节点列表未完整渲染 24 行');
     assert.ok(scroller.scrollWidth <= scroller.clientWidth + 1, '节点列表内出现横向滚动');
     assert.ok(document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1, '节点列表横向溢出');
+    const phoneList = scroller.closest('.a-phone-node-list');
+    if (!phoneList) {
+      const style = getComputedStyle(scroller);
+      assert.equal(style.maxHeight, 'none', '节点列表仍有高度上限');
+      assert.equal(style.overflowY, 'visible', '节点列表仍有内部纵向滚动');
+      assert.ok(scroller.scrollHeight <= scroller.clientHeight + 1, '节点列表未随内容展开');
+      const thead = scroller.querySelector('thead');
+      assert.equal(getComputedStyle(thead).position, 'sticky', '列表表头未吸顶');
+      if (document.documentElement.scrollHeight > innerHeight) {
+        window.scrollTo({top: box(thead).top + window.scrollY, behavior: 'instant'});
+        await waitFor(() => window.scrollY > 0 && Math.abs(box(thead).top - box(document.querySelector('.a-top')).bottom) <= 1, '表头未贴合顶部栏');
+        const {left, top, width, height} = box(thead);
+        assert.equal(document.elementFromPoint(left + width / 2, top + height / 2)?.closest('thead'), thead, '滚动行盖住了表头');
+        window.scrollTo({top: 0, behavior: 'instant'});
+      }
+      if (!compact) {
+        const last = scroller.querySelector('.nm-row:last-child');
+        assert.equal(getComputedStyle(last).borderBottomLeftRadius, '13px', '末行悬停背景未适配列表圆角');
+        last.querySelector('.a-node-expand').click();
+        const overview = scroller.querySelector('.a-node-detail-row:last-child .nm-overview');
+        for (const corner of ['borderBottomLeftRadius', 'borderBottomRightRadius']) {
+          assert.equal(getComputedStyle(overview)[corner], '13px', '末行展开面板未适配列表圆角');
+        }
+      }
+    }
   } finally {
     if (copyDescriptor) Object.defineProperty(navigator, 'clipboard', copyDescriptor); else delete navigator.clipboard;
   }

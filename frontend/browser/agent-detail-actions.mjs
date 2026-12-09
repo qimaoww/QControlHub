@@ -126,6 +126,20 @@ export async function testWriteOnlyCoreUninstall({ testAPI }) {
 }
 
 export async function testNativeNodeTaskLifecycle(fixture) {
+  const preview = new URLSearchParams(location.hash.split('?')[1]).get('capability-preview');
+  if (new URLSearchParams(location.search).has('preview') && ['pending', 'running', 'failed', 'succeeded'].includes(preview)) {
+    const { testAPI, onlineAgent } = fixture;
+    const agent = onlineAgent('native-guard');
+    agent.runtime.xray = { installed: false };
+    agent.capability_transitions = {
+      mihomo: { task_id: 'preview-transition', status: preview, enabled: true,
+        ...(preview === 'failed' ? { error: '服务未能启动' } : {}) },
+      xray: { task_id: 'preview-uninstalled', status: 'failed', enabled: true },
+    };
+    testAPI.agents = [agent];
+    await startNativeNodes();
+    return;
+  }
   if (fixture.mode.endsWith('mobile')) {
     assert.equal(innerWidth, 390, '节点任务移动回归没有使用 390px 视口');
     assert.ok(matchMedia('(pointer:coarse)').matches, '节点任务移动回归未启用触摸模拟');
@@ -145,6 +159,7 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   openNodeSettings();
   const settings = await waitFor(() => modal()?.matches('.ns-dialog') && modal(), '节点设置未打开');
   openCoreSettings(settings);
+  const refresh = () => button('刷新', document.querySelector('.a-top')).click();
   const core = () => settings.querySelector('[data-refresh-key=mihomo]');
   const uninstall = () => button('卸载内核', core());
   const writes = () => testAPI.submittedTasks.filter(task => task.action === 'uninstall');
@@ -197,6 +212,42 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   button('刷新', document.querySelector('.a-top')).click();
   const capability = engine => settings.querySelector(`[data-engine-capability="${engine}"]`);
   await waitFor(() => capability('mihomo').checked && !uninstall().disabled, '恢复能力未更新');
+  const transitionBar = engine => capability(engine).closest('.ns-engine').querySelector('.ns-transition');
+  const checkHiddenTransition = engine => {
+    const bar = transitionBar(engine), task = button('查看启停任务', bar);
+    assert.ok(bar.hidden && !bar.checkVisibility() && bar.getBoundingClientRect().height === 0, '无任务状态条仍占高度');
+    assert.ok(task.hidden && !task.checkVisibility(), '无可查看任务时仍显示任务按钮');
+    assert.equal(bar.querySelector('.a-notice').textContent, '', '残留历史启停提示');
+  };
+  const checkVisibleTransition = async (engine, message, taskID) => {
+    const bar = transitionBar(engine), task = button('查看启停任务', bar);
+    const card = bar.closest('.ns-engine');
+    const service = card.querySelector('.ns-service');
+    const state = bar.querySelector('.a-notice');
+    assert.match(state.textContent, message);
+    assert.ok(!bar.hidden && bar.checkVisibility() && !task.hidden && task.checkVisibility(), '启停状态条或任务按钮不可见');
+    const bounds = bar.getBoundingClientRect(), inside = card.getBoundingClientRect();
+    const buttonBounds = task.getBoundingClientRect(), noticeBounds = state.getBoundingClientRect();
+    const inset = parseFloat(getComputedStyle(service).paddingRight);
+    assert.ok(Math.abs(inside.right - 1 - inset - buttonBounds.right) <= 1, '任务按钮与服务内容右边缘未对齐');
+    assert.ok(Math.abs(inside.left + 1 + inset - noticeBounds.left) <= 1, '任务状态与服务内容左边缘未对齐');
+    for (const rect of [buttonBounds, noticeBounds]) {
+      assert.ok(rect.top >= bounds.top && rect.bottom <= bounds.bottom &&
+        rect.left >= bounds.left && rect.right <= bounds.right, '任务内容越过状态条边界');
+    }
+    const reads = () => testAPI.calls.filter(call => call.method === 'GET' && call.path === `/tasks/${taskID}`).length;
+    const before = reads();
+    task.click();
+    await waitFor(() => modal()?.querySelector('h2')?.textContent === '任务详情' && reads() > before, '查看启停任务未打开对应任务详情');
+    modal().querySelector('[aria-label=关闭]').click();
+    assert.equal(modal(), settings, '关闭任务详情后未返回节点设置');
+  };
+  const agent = testAPI.agents[0];
+  agent.runtime.xray = { installed: false };
+  agent.capability_transitions = { xray: { task_id: 'old-xray', status: 'failed', error: '历史失败' } };
+  refresh();
+  await waitFor(() => capability('xray').closest('.ns-engine').dataset.coreInstalled === '0', '未安装内核状态未更新');
+  checkHiddenTransition('xray');
   const toggle = async engine => {
     const input = capability(engine); input.click(); settings.querySelector('.ns-cap-form').requestSubmit();
     await waitFor(() => !document.querySelector('#app[aria-busy=true]'), '能力保存未结束');
@@ -206,14 +257,14 @@ export async function testNativeNodeTaskLifecycle(fixture) {
     }
   };
   const complete = async success => {
-    const agent = testAPI.agents[0], transition = agent.capability_transitions.mihomo;
+    const transition = agent.capability_transitions.mihomo;
     transition.status = success ? 'succeeded' : 'failed';
     if (success) {
       agent.capabilities = agent.capabilities.filter(engine => engine !== 'mihomo');
       if (transition.enabled) agent.capabilities.push('mihomo');
       agent.runtime.mihomo.service_status = transition.enabled ? 'running' : 'inactive';
     }
-    button('刷新', document.querySelector('.a-top')).click();
+    refresh();
     await waitFor(() => !capability('mihomo').disabled && capability('mihomo').checked === agent.capabilities.includes('mihomo'), '能力终态未更新或解锁');
   };
   await toggle('xray');
@@ -243,13 +294,22 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   assert.ok(save.disabled, '保存成功后仍有待保存状态');
   capability('xray').click(); capability('ss-rust').click(); combined.requestSubmit();
   await waitFor(() => !document.querySelector('#app[aria-busy=true]') && !testAPI.agents[0].capabilities.includes('xray') && !testAPI.agents[0].capabilities.includes('ss-rust'), '多内核关闭未保存');
-  for (const success of [false, true, false, true]) {
+  for (const [index, success] of [false, true, false, true].entries()) {
     const wasEnabled = testAPI.agents[0].capabilities.includes('mihomo');
     await toggle('mihomo');
     assert.ok(capability('mihomo').disabled && capability('mihomo').checked === wasEnabled, '启停任务完成前提前修改能力状态');
     assert.ok(capability('mihomo').closest('.ns-engine').textContent.includes('排队中'), '启停等待状态未显示');
+    const transition = agent.capability_transitions.mihomo;
+    if (index === 0) {
+      await checkVisibleTransition('mihomo', /排队中/, transition.task_id);
+      transition.status = 'running';
+      refresh();
+      await waitFor(() => transitionBar('mihomo').textContent.includes('执行中'), '启停执行状态未更新');
+      await checkVisibleTransition('mihomo', /执行中/, transition.task_id);
+    }
     await complete(success);
-    if (!success) assert.ok(capability('mihomo').closest('.ns-engine').textContent.includes('失败或取消'), '启停失败缺少可见提示');
+    if (success) checkHiddenTransition('mihomo');
+    else await checkVisibleTransition('mihomo', /失败或取消/, transition.task_id);
     if (!testAPI.agents[0].capabilities.includes('mihomo')) {
       assert.ok(core() && uninstall() && !uninstall().disabled, '停止能力后丢失已安装内核卸载入口');
       assert.ok(button('切换版本', core()).disabled, '能力关闭后允许切换版本');

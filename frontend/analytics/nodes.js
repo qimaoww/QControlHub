@@ -94,7 +94,7 @@ export async function nodesPage(context) {
   }
   const stats = summaryStrip([['all','全部'], ['online','在线','ok'], ['offline','离线','bad']], value => {
     filter = value;
-    activePaging().setPage(1);
+    paging.setPage(1);
   });
   stats.element.setAttribute('aria-label', '节点状态');
   bindPreferenceFields(ctx, 'nodes', [search], { restore: () => draw(true) });
@@ -104,12 +104,10 @@ export async function nodesPage(context) {
   });
   let view = 'cards', controlsLayout;
   const paging = recordPages(() => draw(true));
-  const cardPaging = recordPages(() => draw(true), 12);
-  const activePaging = () => view === 'cards' ? cardPaging : paging;
   const pageSize = pageSizePreference(ctx, 'nodes', size => paging.setSize(size));
   const pageCount = muted('');
-  const previousPage = button('上一页', () => activePaging().setPage(activePaging().page - 1));
-  const nextPage = button('下一页', () => activePaging().setPage(activePaging().page + 1));
+  const previousPage = button('上一页', () => paging.setPage(paging.page - 1));
+  const nextPage = button('下一页', () => paging.setPage(paging.page + 1));
   const sizeFooter = node('div',{className:'a-node-size-footer'});
   const desktopSize = node('div', {className:'a-node-toolbar-size'});
   const compactList = matchMedia('(max-width:40rem)');
@@ -139,7 +137,7 @@ export async function nodesPage(context) {
       if (ctx.current()) cardToggle.disabled = listToggle.disabled = false;
     }
   }
-  search.addEventListener('input', () => activePaging().setPage(1));
+  search.addEventListener('input', () => paging.setPage(1));
   const shownAgents = () => {
     const query = search.querySelector('input').value.trim().toLowerCase();
     const ordered = orderNodesBySavedOrder(agents, ordering.ids());
@@ -249,8 +247,7 @@ export async function nodesPage(context) {
     const offline = agents.filter(a=>a.status==='offline').length;
     stats.update({all:agents.length, online, offline}, filter);
     const all = shownAgents();
-    const currentPaging = activePaging();
-    const shown = currentPaging.slice(all);
+    const shown = view === 'list' ? paging.slice(all) : all;
     const returning = loaded && preference && phone.matches && view==='list' && resume;
     if (returning) {
       resume=null;
@@ -267,11 +264,11 @@ export async function nodesPage(context) {
       window.history.replaceState(rest,'');
     }
     pageSize.element.toggleAttribute('hidden', view !== 'list');
-    pages.toggleAttribute('hidden', currentPaging.last <= 1);
-    const pageSummary = currentPaging.summary();
+    pages.toggleAttribute('hidden', view !== 'list' || paging.last <= 1);
+    const pageSummary = paging.summary();
     if (pageCount.textContent !== pageSummary) pageCount.textContent = pageSummary;
-    previousPage.toggleAttribute('disabled', currentPaging.page <= 1);
-    nextPage.toggleAttribute('disabled', currentPaging.page >= currentPaging.last);
+    previousPage.toggleAttribute('disabled', paging.page <= 1);
+    nextPage.toggleAttribute('disabled', paging.page >= paging.last);
     if (cardToggle.getAttribute('aria-pressed') !== String(view === 'cards')) {
       cardToggle.setAttribute('aria-pressed', String(view === 'cards'));
       listToggle.setAttribute('aria-pressed', String(view === 'list'));
@@ -279,7 +276,7 @@ export async function nodesPage(context) {
     // Only retain the current projection, within this page/account lifetime.
     // Include permissions and formatted time (including relative
     // age), so unchanged payloads never suppress a visible state transition.
-    const signature = JSON.stringify([view, controlsLayout, wideList.matches, currentPaging.page, currentPaging.size, Boolean(agents.length), shown,
+    const signature = JSON.stringify([view, controlsLayout, wideList.matches, Boolean(agents.length), shown,
       ctx.can('agents.read'), ctx.can('agent-config.read'), shown.map(agent => [canManage(agent), date(agent.last_seen)])]);
     // Legacy responses without a resolved region still need their lookup's
     // normal retry/update path. Current API lists always include region_code.
@@ -448,18 +445,22 @@ export async function nodesPage(context) {
         input.setAttribute('aria-label', '启用 '+engine+' 内核能力');
         const transitionState = notice('');
         const task = button('查看启停任务', () => taskDetail(ctx, capability.taskID));
-        const capability = { input, view: stack(inputField, transitionState, actions(task)), saved: input.checked, failure: '', taskID: '' };
+        const transitionBar = node('div', { className: 'ns-transition' }, transitionState, task);
+        const capability = { input, view: [inputField, transitionBar], saved: input.checked, failure: '', taskID: '' };
         const update = () => {
           const latest = agent.capabilities.includes(engine), transition = agent.capability_transitions?.[engine];
+          const installed = agent.runtime?.[engine]?.installed === true;
           const waiting = ['pending', 'running'].includes(transition?.status);
+          const failedTransition = installed && ['failed', 'canceled'].includes(transition?.status);
           if (!savingCapabilities && !capability.failure && (waiting || input.checked === capability.saved || input.checked === latest)) {
             input.checked = latest; capability.saved = latest;
           }
           input.disabled = !canManage(agent) || waiting || savingCapabilities;
-          capability.taskID = transition?.task_id || capability.taskID;
+          capability.taskID = waiting || failedTransition ? transition?.task_id || '' : '';
           task.hidden = !ctx.can('tasks.read') || !capability.taskID;
           transitionState.textContent = capability.failure || (waiting ? `${transition.enabled ? '启动' : '停止'}${transition.status === 'pending' ? '排队中' : '执行中'}`
-            : ['failed', 'canceled'].includes(transition?.status) ? `上次启停失败或取消${transition.error ? `：${transition.error}` : ''}` : '');
+            : failedTransition ? `上次启停失败或取消${transition.error ? `：${transition.error}` : ''}` : '');
+          transitionBar.hidden = !transitionState.textContent && task.hidden;
         };
         input.addEventListener('change', () => { capability.failure = ''; update(); updateCapabilitySave(); });
         settingsUpdates.push(update); capabilities.set(engine, capability); update();
@@ -561,7 +562,7 @@ export async function nodesPage(context) {
           try {
             const received = await ctx.api(`${base}/capabilities/${engine}`, { method: 'PUT', body: { enabled } });
             if (!ctx.current() || !box.open || settingsScope() !== openedScope || !canManage(agent)) return;
-            capability.failure = ''; capability.taskID = received.task_id || '';
+            capability.failure = '';
             capability.saved = received.enabled; capability.input.checked = received.enabled;
           } catch (error) {
             if (error.name === 'AbortError') throw error;
