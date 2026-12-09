@@ -58,9 +58,11 @@ export async function testSharedNodeRuntime({ mode, testAPI, populatedAgents }) 
   assert.ok(core.querySelector('a[href*="live-config"]'), '共享内核缺少独立配置入口');
   assert.ok(!button('重启', core).disabled && !button('停止', core).disabled, '共享接收者不能操作本人实例');
   assert.ok(core.textContent.includes('运行 · 有修改待部署'), '共享详情丢失保存与运行配置差异');
+  assert.ok(!box.textContent.includes('host-only') && !box.querySelector('[title*="host-only"]'), '共享详情暴露宿主导入或资源更新错误');
   assert.ok(!box.querySelector('[data-engine-capability],input[name=name],[data-agent-timezone]'), '共享详情暴露宿主设置');
   for (const label of ['国家／地区', '卸载内核', '升级 Agent', '删除节点', '查看安装命令', '保存名称']) assert.ok(!button(label, box), `共享详情暴露宿主管理：${label}`);
   assert.ok(box.textContent.includes('所有者') && box.textContent.includes('端口'), '共享详情缺少授权范围');
+  if (new URLSearchParams(location.search).has('preview')) return;
   await close(box);
   const own = await settings('bravo'); fits(own); openCoreSettings(own);
   assert.ok(own.querySelector('input[name=name]') && button('卸载内核', own), '自有节点丢失管理入口');

@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 111
+const currentSchemaVersion = 112
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -473,7 +473,7 @@ ALTER TABLE panel_settings ADD CONSTRAINT panel_settings_operational_values_chec
     ui_font_scale IN (90,100,110) AND
     default_config_editor IN ('structured','source') AND
     task_page_size IN (50,100,500) AND task_poll_interval_ms IN (600,1000,2000,5000) AND
-    agent_heartbeat_interval_seconds IN (10,15,30) AND agent_metrics_interval_seconds IN (1,5,15,30) AND
+    agent_heartbeat_interval_seconds IN (10,15,30) AND agent_metrics_interval_seconds IN (1,2,3,5,15,30) AND
     agent_offline_threshold_seconds IN (45,60,90,180) AND agent_offline_threshold_seconds >= agent_heartbeat_interval_seconds*3 AND
     task_stale_timeout_seconds IN (60,120,300,600) AND install_task_stale_timeout_seconds IN (180,360,600,900) AND
     task_max_attempts IN (1,3,5) AND public_ip_probe_interval_seconds IN (300,900,3600) AND

@@ -3,6 +3,7 @@ import { managedCoreBlockReason } from "../modules/managed-core-state.js";
 import { outboundFallbackPicker } from './outbound-fallbacks.js';
 import { bindJSONEditor } from './json-editor.js';
 import { readableConfigSource } from '../modules/code-format.js';
+import { formatCoreVersion } from '../modules/core-version.js';
 import { preparedDialog, loadingForm, dialogContext, readRegion } from "./loading.js";
 import { recoverConfigInstance } from "./config-status-recovery.js";
 import { labels, numeric, booleans, multiline } from "./inbound-fields.js";
@@ -530,7 +531,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     box=ctx.dialog(title,form,{wide:true});
     box.classList.add('a-inbound-dialog');
     const head = box.querySelector('.a-dialog-head');
-    const version = agent.runtime?.[engine]?.instance?.version || agent.runtime?.[engine]?.version;
+    const version = agent.runtime?.[engine]?.instance?.version || formatCoreVersion(agent.runtime?.[engine]?.version, engine);
     head?.lastElementChild?.before(badge([engine, version].filter(Boolean).join(' ')), docs);
     const footer = form.querySelector(':scope > .a-actions');
     footer?.prepend(...[regenerate, native, button('取消', () => box.querySelector('[aria-label=关闭]')?.click())].filter(Boolean));

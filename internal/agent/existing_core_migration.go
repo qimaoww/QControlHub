@@ -71,6 +71,7 @@ func (e *Executor) LoadCoreMigrationState() error {
 				_ = cleanupCoreMigrationBackups(e.MigrationMarkerPrefix, engine)
 				delete(e.ExistingSpecs, engine)
 				delete(e.ExistingSources, engine)
+				delete(e.ExistingDiscoveryIssues, engine)
 				delete(e.ManagedSafetyIssues, engine)
 			} else {
 				if e.ManagedSafetyIssues == nil {
@@ -203,6 +204,7 @@ func (e *Executor) ReconcileExistingCoreServices(ctx context.Context) error {
 			}
 			delete(e.ExistingSpecs, engine)
 			delete(e.ExistingSources, engine)
+			delete(e.ExistingDiscoveryIssues, engine)
 			e.specsMu.Unlock()
 			return nil
 		}()

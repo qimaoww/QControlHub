@@ -75,8 +75,8 @@ func existingBinaryEngine(ctx context.Context, path string) core.Engine {
 	// candidate executable with the documented, non-running version switch.
 	data, _, readErr := readImportSource(path, maxReleaseAssetSize)
 	if readErr == nil && bytes.HasPrefix(data, []byte("\x7fELF")) && bytes.Contains(data, []byte("shadowsocks-rust")) && bytes.Contains(data, []byte("ssserver ")) {
-		version := binaryVersion(ctx, core.EngineShadowsocksRust, path)
-		if strings.Contains(strings.ToLower(version), "shadowsocks") {
+		version, err := rawBinaryVersion(ctx, core.EngineShadowsocksRust, path)
+		if err == nil && strings.Contains(strings.ToLower(version[:min(len(version), 160)]), "shadowsocks") {
 			return core.EngineShadowsocksRust
 		}
 	}
@@ -275,12 +275,15 @@ func inspectSystemdCoreSource(ctx context.Context, service string) (core.Engine,
 		}
 		proc := filepath.Join(openRCProcRoot, strconv.Itoa(pid))
 		executable, err := os.Readlink(filepath.Join(proc, "exe"))
-		if err != nil || executable != real {
+		if err != nil {
+			return engine, EngineSpec{}, existingProcessReadError(err)
+		}
+		if executable != real {
 			return engine, EngineSpec{}, errors.New("service MainPID executable does not match its configured core")
 		}
 		data, err := os.ReadFile(filepath.Join(proc, "cmdline"))
 		if err != nil {
-			return engine, EngineSpec{}, err
+			return engine, EngineSpec{}, existingProcessReadError(err)
 		}
 		actual := strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
 		if len(actual) != len(argv) {
@@ -335,7 +338,11 @@ func discoverAllInstalledCoreSources(ctx context.Context, manager *ServiceManage
 			continue
 		}
 		if err != nil {
-			issues[found] = append(issues[found], fmt.Sprintf("%s: %s", name, core.DiagnosticText(err.Error())))
+			separator := ": "
+			if errors.Is(err, errExistingProcessIsolated) {
+				separator = "："
+			}
+			issues[found] = append(issues[found], name+separator+core.DiagnosticText(err.Error()))
 			continue
 		}
 		if !seen[spec.Service] {

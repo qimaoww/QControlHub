@@ -20,6 +20,7 @@ import { publicAddressRows, manualConnectionAddressNote } from '../modules/agent
 import { geoRegionDetails } from '../modules/region-model.js';
 import { coreInstallBlockReason } from '../modules/core-install-state.js';
 import { coreSourceForInstall } from '../modules/core-install-source.js';
+import { formatCoreVersion } from '../modules/core-version.js';
 import { createServiceActionGuard } from '../modules/agent-service-state.js';
 import { enrollmentInstallCommand } from '../modules/enrollment-command.js';
 import { formatSharedPorts } from '../modules/user-model.js';
@@ -515,20 +516,25 @@ export async function nodesPage(context) {
             } finally { actionBusy.delete(key); if (ctx.current()) dialogUpdates.forEach(update => update()); }
           }, { tone: 'danger', disabled: busy || uninstallReason() });
           const compact = runtime.installed !== true;
+          const managesHost = agent.can_manage !== false && ctx.can('host.manage', agent);
+          const rawVersion = runtime.version || '';
+          const version = instance ? instance.version : formatCoreVersion(rawVersion, engine);
+          const versionTitle = !instance && rawVersion !== version && rawVersion.trim() && rawVersion.trim().toLowerCase() !== 'unknown' ? rawVersion : undefined;
+          const discoveryIssue = managesHost && (compact || !agent.features?.includes('import-isolation-v1')) && runtime.existing_config_unsupported_reason;
           const serviceState = runtime.service_status === 'running' ? 'active' : runtime.service_status;
           const stateBadge = instance ? badge(instance.label,instance.tone) : compact ? badge(runtime.installed === false ? '未安装' : '未上报') : status(serviceState);
           const edit = enabled && ctx.can('agent-config.read') && link('编辑配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}`, serviceState==='active' ? 'primary' : '');
-          const imported = runtime.existing_config_available && ctx.can('host.manage', agent) && link('导入系统配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}&source=import`);
+          const imported = runtime.existing_config_available && managesHost && link('导入系统配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}&source=import`);
           return node('div',{className:'ns-service'},
             node('div',{className:'ns-engine-top'},node('h3',{},engine),stateBadge,
-              !compact && muted(instance?.version || runtime.version || '版本未上报'), compact && install),
+              !compact && node('span', {className:'a-muted', title:versionTitle}, version || '版本未上报'), compact && install),
             !compact && node('div',{className:'ns-service-actions'},
               actions(...['status','start','stop','restart'].map(serviceButton)),actions(install,edit,agent.can_manage!==false && uninstall)),
             compact && edit && node('div',{className:'ns-compact-config'},edit),
             imported && actions(imported),
             instance?.reason && notice(instance.reason),
-            runtime.existing_config_unsupported_reason && notice(runtime.existing_config_unsupported_reason),
-            runtime.imported_resource_update_error && notice(runtime.imported_resource_update_error));
+            discoveryIssue && notice(discoveryIssue),
+            managesHost && runtime.imported_resource_update_error && notice(runtime.imported_resource_update_error));
         };
         let view = coreViews.get(engine);
         if (!view) {

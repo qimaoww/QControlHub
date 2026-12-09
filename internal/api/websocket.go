@@ -137,6 +137,11 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	var lastManagedScan time.Time
 	var managedPublicIPProbe bool
 	var managedAgentPolicy bool
+	var shortMetricsIntervals bool
+	sendAgentPolicy := func() error {
+		policy := compatibleAgentPolicy(agentPolicy, shortMetricsIntervals)
+		return writeWire(ctx, connection, core.WireMessage{Type: core.WireAgentPolicy, AgentPolicy: &policy})
+	}
 	var managedProcessTimeZone bool
 	var sharedEnginesSupported, independentEgressSupported bool
 	var timeZoneAckRevision int64
@@ -326,8 +331,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					}
 				}
 				if managedAgentPolicy {
-					policyCopy := agentPolicy
-					if err := writeWire(ctx, connection, core.WireMessage{Type: core.WireAgentPolicy, AgentPolicy: &policyCopy}); err != nil {
+					if err := sendAgentPolicy(); err != nil {
 						return
 					}
 				}
@@ -425,11 +429,13 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 				agentHasManagedCertificates = (agentHasFeature(message.Heartbeat.Features, core.AgentFeatureCaddyCertificates) || agentHasFeature(message.Heartbeat.Features, core.AgentFeatureNodeCertificates))
 				reportedManagedPublicIPProbe := agentHasFeature(message.Heartbeat.Features, core.AgentFeatureManagedPublicIPProbe)
 				reportedManagedAgentPolicy := agentHasFeature(message.Heartbeat.Features, core.AgentFeatureManagedPolicy)
+				reportedShortMetricsIntervals := agentHasFeature(message.Heartbeat.Features, core.AgentFeatureShortMetricsIntervals)
 				reportedProcessTimeZone := agentHasFeature(message.Heartbeat.Features, core.AgentFeatureProcessTimeZone)
 				reportedSharedEngines := agentHasFeature(message.Heartbeat.Features, core.AgentFeatureSharedEngines)
 				reportedIndependentEgress := agentHasFeature(message.Heartbeat.Features, core.AgentFeatureIndependentEgress)
 				capabilityChanged := heartbeatReceived && (reportedManagedPublicIPProbe != managedPublicIPProbe ||
-					reportedManagedAgentPolicy != managedAgentPolicy || reportedProcessTimeZone != managedProcessTimeZone || reportedSharedEngines != sharedEnginesSupported ||
+					reportedManagedAgentPolicy != managedAgentPolicy || reportedShortMetricsIntervals != shortMetricsIntervals ||
+					reportedProcessTimeZone != managedProcessTimeZone || reportedSharedEngines != sharedEnginesSupported ||
 					reportedIndependentEgress != independentEgressSupported)
 				trust := publicIPProbeTrust()
 				if !heartbeatReceived || capabilityChanged {
@@ -475,6 +481,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					heartbeatReceived = true
 					managedPublicIPProbe = reportedManagedPublicIPProbe
 					managedAgentPolicy = reportedManagedAgentPolicy
+					shortMetricsIntervals = reportedShortMetricsIntervals
 					managedProcessTimeZone = reportedProcessTimeZone
 					sharedEnginesSupported = reportedSharedEngines
 					independentEgressSupported = reportedIndependentEgress
@@ -499,7 +506,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 						}
 					}
 					if managedAgentPolicy {
-						if err := writeWire(ctx, connection, core.WireMessage{Type: core.WireAgentPolicy, AgentPolicy: &agentPolicy}); err != nil {
+						if err := sendAgentPolicy(); err != nil {
 							return
 						}
 					}

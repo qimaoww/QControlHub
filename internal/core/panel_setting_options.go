@@ -9,7 +9,7 @@ func PanelSettingOptions() map[string][]int {
 		"task_page_size":                     {50, 100, 500},
 		"task_poll_interval_ms":              {600, 1000, 2000, 5000},
 		"agent_heartbeat_interval_seconds":   {10, 15, 30},
-		"agent_metrics_interval_seconds":     {1, 5, 15, 30},
+		"agent_metrics_interval_seconds":     {1, 2, 3, 5, 15, 30},
 		"agent_offline_threshold_seconds":    {45, 60, 90, 180},
 		"task_stale_timeout_seconds":         {60, 120, 300, 600},
 		"install_task_stale_timeout_seconds": {180, 360, 600, 900},

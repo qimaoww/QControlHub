@@ -103,6 +103,7 @@ COPY frontend/modules/ui-preferences.js frontend/modules/read-coordinator.js fro
     frontend/modules/config-snapshot.js \
     frontend/modules/core-install-source.js \
     frontend/modules/core-install-state.js \
+    frontend/modules/core-version.js \
     frontend/modules/core-log-cache.js \
     frontend/modules/core-log-model.js \
     frontend/modules/core-log-preferences.js \

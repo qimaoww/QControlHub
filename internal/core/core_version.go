@@ -14,6 +14,38 @@ const (
 
 var exactCoreVersionPattern = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,31})?$`)
 
+// FormatCoreVersion extracts the release label from a core's version banner.
+// Keep the label intact: development builds need not use semantic versions.
+func FormatCoreVersion(engine Engine, raw string) string {
+	words := strings.Fields(raw)
+	for len(words) > 0 {
+		prefix := strings.ToLower(words[0])
+		switch {
+		case prefix == "version", prefix == string(engine):
+			words = words[1:]
+			if engine == EngineMihomo && prefix == string(engine) && len(words) > 0 && strings.EqualFold(words[0], "meta") {
+				words = words[1:]
+			}
+		case engine == EngineMihomo && (prefix == "clash" || prefix == "clash.meta"),
+			engine == EngineShadowsocksRust && (prefix == "shadowsocks" || prefix == "shadowsocks-rust"):
+			words = words[1:]
+		default:
+			version := words[0]
+			switch {
+			case strings.EqualFold(version, "unknown"):
+				return ""
+			case version[0] >= '0' && version[0] <= '9':
+				return "v" + version
+			case len(version) > 1 && version[0] == 'V' && version[1] >= '0' && version[1] <= '9':
+				return "v" + version[1:]
+			default:
+				return version
+			}
+		}
+	}
+	return ""
+}
+
 // NormalizeCoreVersionSelector accepts one of the two managed release
 // channels or an exact upstream version. URLs, paths and command fragments are
 // intentionally not part of this wire format.

@@ -150,6 +150,7 @@ func TestHotPolicyReloadIsolationAndLegacyFallbackWithPostgreSQL(t *testing.T) {
 		core.AgentFeatureSharedCoreInstances,
 		core.AgentFeatureSharedCoreLifecycle,
 		core.AgentFeatureManagedPolicy,
+		core.AgentFeatureShortMetricsIntervals,
 		core.AgentFeatureManagedPublicIPProbe,
 	}
 	aliceModern, aliceModernKey := enrollWSSAgentForUser(t, ctx, aliceLive, db, "alice-modern", aliceModernFeatures)
@@ -158,6 +159,7 @@ func TestHotPolicyReloadIsolationAndLegacyFallbackWithPostgreSQL(t *testing.T) {
 	})
 	bobModern, bobModernKey := enrollWSSAgentForUser(t, ctx, bobLive, db, "bob-modern", []string{
 		core.AgentFeatureManagedPolicy,
+		core.AgentFeatureShortMetricsIntervals,
 		core.AgentFeatureManagedPublicIPProbe,
 	})
 	if err := db.Heartbeat(ctx, aliceModern.ID, core.HeartbeatRequest{
@@ -187,7 +189,7 @@ func TestHotPolicyReloadIsolationAndLegacyFallbackWithPostgreSQL(t *testing.T) {
 	}{
 		{aliceModernConn, aliceModernFeatures},
 		{aliceLegacyConn, []string{core.AgentFeatureManagedPublicIPProbe}},
-		{bobModernConn, []string{core.AgentFeatureManagedPolicy, core.AgentFeatureManagedPublicIPProbe}},
+		{bobModernConn, []string{core.AgentFeatureManagedPolicy, core.AgentFeatureShortMetricsIntervals, core.AgentFeatureManagedPublicIPProbe}},
 	} {
 		if err := wsjson.Write(ctx, item.conn, core.WireMessage{
 			Type: core.WireHeartbeat,
@@ -218,7 +220,7 @@ func TestHotPolicyReloadIsolationAndLegacyFallbackWithPostgreSQL(t *testing.T) {
 	aliceUpdated := aliceCurrent
 	aliceUpdated.AgentHeartbeatIntervalSeconds = 30
 	aliceUpdated.AgentOfflineThresholdSeconds = 90
-	aliceUpdated.AgentMetricsIntervalSeconds = 15
+	aliceUpdated.AgentMetricsIntervalSeconds = 2
 	aliceUpdated.PublicIPProbeIntervalSeconds = 900
 	aliceLive.call("PUT", "/settings", aliceUpdated, http.StatusOK, nil)
 
@@ -228,7 +230,7 @@ func TestHotPolicyReloadIsolationAndLegacyFallbackWithPostgreSQL(t *testing.T) {
 		t.Fatalf("aliceModern updated probe = %+v, want IntervalSeconds=900", probeMsg.PublicIPProbe)
 	}
 	policyMsg := readWSSFrameType(t, aliceModernFrames, core.WireAgentPolicy, 3*time.Second)
-	if policyMsg.AgentPolicy == nil || policyMsg.AgentPolicy.HeartbeatIntervalSeconds != 30 || policyMsg.AgentPolicy.MetricsIntervalSeconds != 15 {
+	if policyMsg.AgentPolicy == nil || policyMsg.AgentPolicy.HeartbeatIntervalSeconds != 30 || policyMsg.AgentPolicy.MetricsIntervalSeconds != 2 {
 		t.Fatalf("aliceModern updated policy = %+v", policyMsg.AgentPolicy)
 	}
 
@@ -249,7 +251,7 @@ func TestHotPolicyReloadIsolationAndLegacyFallbackWithPostgreSQL(t *testing.T) {
 	var bobCurrent core.PanelSettings
 	bobLive.call("GET", "/settings", nil, http.StatusOK, &bobCurrent)
 	bobUpdated := bobCurrent
-	bobUpdated.AgentMetricsIntervalSeconds = 5
+	bobUpdated.AgentMetricsIntervalSeconds = 3
 	bobUpdated.PublicIPProbeIntervalSeconds = 3600
 	bobLive.call("PUT", "/settings", bobUpdated, http.StatusOK, nil)
 
@@ -258,9 +260,15 @@ func TestHotPolicyReloadIsolationAndLegacyFallbackWithPostgreSQL(t *testing.T) {
 		t.Fatalf("bobModern updated probe = %+v, want IntervalSeconds=3600", bobProbe.PublicIPProbe)
 	}
 	bobPolicy := readWSSFrameType(t, bobModernFrames, core.WireAgentPolicy, 3*time.Second)
-	if bobPolicy.AgentPolicy == nil || bobPolicy.AgentPolicy.MetricsIntervalSeconds != 5 {
-		t.Fatalf("bobModern updated policy = %+v, want MetricsIntervalSeconds=5", bobPolicy.AgentPolicy)
+	if bobPolicy.AgentPolicy == nil || bobPolicy.AgentPolicy.MetricsIntervalSeconds != 3 {
+		t.Fatalf("bobModern updated policy = %+v, want MetricsIntervalSeconds=3", bobPolicy.AgentPolicy)
 	}
+	bobLive.call("GET", "/settings", nil, http.StatusOK, &bobCurrent)
+	if bobCurrent.AgentMetricsIntervalSeconds != 3 {
+		t.Fatalf("Bob's saved metrics interval = %d, want 3", bobCurrent.AgentMetricsIntervalSeconds)
+	}
+	bobCurrent.AgentMetricsIntervalSeconds = 4
+	bobLive.call("PUT", "/settings", bobCurrent, http.StatusBadRequest, nil)
 	assertNoWSSFrame(t, aliceModernFrames, 250*time.Millisecond, "borrowed aliceModern after bob settings update")
 
 	// Another login's older edit arrives after the modern Agent reconnects.
@@ -276,13 +284,36 @@ func TestHotPolicyReloadIsolationAndLegacyFallbackWithPostgreSQL(t *testing.T) {
 	frames := startWSSFrameReader(ctx, reconnected)
 	_ = readWSSFrameType(t, frames, core.WirePublicIPProbe, 3*time.Second)
 	policy := readWSSFrameType(t, frames, core.WireAgentPolicy, 3*time.Second).AgentPolicy
-	if policy == nil || policy.HeartbeatIntervalSeconds != 30 || policy.MetricsIntervalSeconds != 15 {
+	if policy == nil || policy.HeartbeatIntervalSeconds != 30 || policy.MetricsIntervalSeconds != 2 {
 		t.Fatalf("reconnected policy after stale write: %+v", policy)
 	}
 	secondLogin.call("GET", "/settings", nil, http.StatusOK, &delayed)
-	if delayed.AgentHeartbeatIntervalSeconds != 30 || delayed.Revision <= aliceCurrent.Revision {
+	if delayed.AgentHeartbeatIntervalSeconds != 30 || delayed.AgentMetricsIntervalSeconds != 2 || delayed.Revision <= aliceCurrent.Revision {
 		t.Fatal("second login did not recover the committed settings")
 	}
+
+	// A downgraded Agent still speaks managed policy, but rejects 2s/3s.
+	older := dialPublicIPProbeWSS(t, ctx, httpServer.URL, aliceModern.ID, aliceModernKey)
+	defer older.Close(websocket.StatusNormalClosure, "done")
+	if err := wsjson.Write(ctx, older, core.WireMessage{Type: core.WireHeartbeat, Heartbeat: &core.HeartbeatRequest{
+		Features: []string{core.AgentFeatureManagedPolicy, core.AgentFeatureManagedPublicIPProbe},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	olderFrames := startWSSFrameReader(ctx, older)
+	_ = readWSSFrameType(t, olderFrames, core.WirePublicIPProbe, 3*time.Second)
+	assertOlderPolicy := func() {
+		t.Helper()
+		got := readWSSFrameType(t, olderFrames, core.WireAgentPolicy, 3*time.Second).AgentPolicy
+		if got == nil || got.MetricsIntervalSeconds != 5 || got.HeartbeatIntervalSeconds != 30 {
+			t.Fatalf("older Agent must receive a compatible policy: %+v", got)
+		}
+	}
+	assertOlderPolicy()
+	delayed.AgentMetricsIntervalSeconds = 3
+	secondLogin.call("PUT", "/settings", delayed, http.StatusOK, nil)
+	_ = readWSSFrameType(t, olderFrames, core.WirePublicIPProbe, 3*time.Second)
+	assertOlderPolicy()
 }
 
 func TestWSSInboundTelemetryFloodProtectionWithPostgreSQL(t *testing.T) {

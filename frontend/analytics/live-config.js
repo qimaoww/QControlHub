@@ -202,12 +202,13 @@ export async function liveConfigPage(ctx) {
   const execute = ctx.can("tasks.execute") && agent.status === "online";
   const canReadHost = ctx.can("host.manage", agent) && execute && ctx.can("tasks.read");
   const canReadCurrent = canReadHost || Boolean(agent.shared_allocation?.enabled && execute && ctx.can("tasks.read") && ["managed-config-read-v1","shared-core-instances-v1","shared-core-lifecycle-v1"].every(feature=>agent.features?.includes(feature)));
-  const canImport = Boolean(runtime.existing_config_available && canReadHost);
+  let canImport = Boolean(runtime.existing_config_available && canReadHost);
   const hostManaged = Boolean(runtime.installed && (agent.can_manage !== false || agent.shared_allocation?.enabled));
   const mode = params.get("source") === "import" && canReadHost ? "import" : params.get("source") === "managed" && hostManaged && canReadCurrent ? "managed" : "personal";
   const importSource = mode === "import";
-  const sources = canReadHost ? runtime.existing_sources || [] : [];
-  const selectedSource = sources.find(source => source.id === params.get('source_id')) || (sources.length === 1 ? sources[0] : null);
+  let sources = canReadHost ? runtime.existing_sources || [] : [];
+  const selectSource = values => values.find(source => source.id === params.get('source_id')) || (values.length === 1 ? values[0] : null);
+  let selectedSource = selectSource(sources);
   selectedSourceID = selectedSource?.id || '';
   if (importSource && sources.length) select.append(sourceField);
   const serviceStates = { active: '运行中', inactive: '已停止', unknown: '未知', failed: '失败' };
@@ -226,7 +227,8 @@ export async function liveConfigPage(ctx) {
   selectedMode = mode;
   setOptions(modeField, [['personal', '面板保存的配置'], ...(hostManaged && canReadCurrent ? [['managed', 'QAgent 托管配置']] : []), ...(canReadHost ? [['import', '导入系统配置']] : [])], mode);
   const liveNotice=node("p",{className:"a-save-state",role:"status"});savedSlot.replaceChildren(liveNotice);liveNotice.textContent=saved ? `已保存 · ${compactDate(saved.updated_at)}` : "尚未保存";
-  const errorText = runtime.existing_config_unsupported_reason;
+  let errorText = runtime.existing_config_unsupported_reason;
+  const importNotice = importSource && notice("");
   if(importSource && errorText)void ctx.recordFailure?.(new Error(errorText),`${agent.name} (${agent.id}) · ${engine} 系统配置导入`,"import_discovery");
   const api = (path, options) => ctx.api(path, { method: options?.method, body: options?.body ? JSON.parse(options.body) : undefined });
   const beforeDeploy = () => {
@@ -236,11 +238,13 @@ export async function liveConfigPage(ctx) {
     if (importSource && !canImport) throw new Error(errorText || "当前未发现可导入的系统服务配置。");
     if (!readAction || !canReadCurrent) throw new Error("当前节点或账号无法读取托管配置。");
     if (importSource && sources.length > 1 && !selectedSourceID) throw new Error("请选择要读取的系统服务。");
+    const existingSourceID = importSource ? selectedSourceID : "";
     const result = await requestConfigSnapshot({ api, waitForTask: id => waitTask(ctx, id) }, agent, engine, readAction, {
-      preferCached, isCurrent: ctx.current, existingSourceID: importSource ? selectedSourceID : "",
+      preferCached, isCurrent: ctx.current, existingSourceID,
     });
     if (!result || !ctx.current()) throw new DOMException("目标已切换", "AbortError");
-    return result;
+    if (importSource && (!canImport || existingSourceID !== selectedSourceID)) throw new Error("系统服务来源已变化，请重新读取配置。");
+    return { ...result, existingSourceID };
   };
   let canDeploy = !configDeployBlockReason(agent, engine, ctx.can);
   const formatNotice = notice("");
@@ -265,11 +269,13 @@ export async function liveConfigPage(ctx) {
   });
   const dependencyPreview = node("details", {}, node("summary", {}, "依赖资源"));
   dependencyPreview.hidden = true;
-  const sourcePaths = importSource && selectedSource && table(["来源", "路径"], [
+  const sourcePaths = node("div");
+  const renderSourcePaths = () => sourcePaths.replaceChildren(...(importSource && selectedSource ? [table(["来源", "路径"], [
     selectedSource.config_path && ["配置文件", selectedSource.config_path],
     selectedSource.config_directory && ["配置目录", selectedSource.config_directory],
-  ].filter(Boolean), {paginate: 0, label: "系统服务配置来源"});
-  let sourceBlocked = importSource && !canImport;
+  ].filter(Boolean), {paginate: 0, label: "系统服务配置来源"})] : []));
+  renderSourcePaths();
+  let sourceBlocked = false;
   const recovery = stack();
   const form = ctx.form([
     node("div", { className: "a-grid" },
@@ -281,8 +287,9 @@ export async function liveConfigPage(ctx) {
     if (!importSource && !canDeploy) throw new Error("没有配置部署权限，草稿已保留。");
     values.intent = importSource ? "import" : "deploy";
     if (values.intent === "import") {
-      if (!source?.content) throw new Error("请先读取可导入的系统服务配置。");
+      if (!canImport || !source?.content || source.existingSourceID !== selectedSourceID) throw new Error("请先读取可导入的系统服务配置。");
       if (!await ctx.confirm(`导入此配置并迁移${selectedSource ? " " + selectedSource.service : "现有系统服务"}？操作成功后由 QAgent 管理对应内核。`, "导入并迁移")) return;
+      if (!canImport || source?.existingSourceID !== selectedSourceID) throw new Error("系统服务来源已变化，请重新读取配置。");
     }
     if (values.intent === "deploy" && !await prepareConfigDeployment(ctx, base, agent, engine)) return;
     if (!ctx.current()) return;
@@ -427,12 +434,13 @@ export async function liveConfigPage(ctx) {
   }, { disabled: true });
   form.addEventListener("input", syncDraft);
   form.querySelector('button[type="submit"]').addEventListener("mutationend", syncDraft);
-  form.querySelector('button[type="submit"]').addEventListener("mutationend", ()=>{if(sourceBlocked || !importSource && !canDeploy)form.querySelector('[type=submit]').disabled=true;});
+  const cannotSubmit = () => sourceBlocked || (importSource ? !canImport : !canDeploy);
+  form.querySelector('button[type="submit"]').addEventListener("mutationend", ()=>{if(cannotSubmit())form.querySelector('[type=submit]').disabled=true;});
   form.addEventListener("submit", () => { if (reset && form.getAttribute("aria-busy") === "true") reset.disabled = true; });
   const deployNotice = notice(configDeployBlockReason(agent,engine,ctx.can));
   deployNotice.hidden = !deployNotice.textContent || importSource;
   if (!editable) form.querySelector('button[type="submit"]').remove();
-  else if (sourceBlocked || !importSource && !canDeploy) form.querySelector('button[type="submit"]').disabled = true;
+  else if (cannotSubmit()) form.querySelector('button[type="submit"]').disabled = true;
   form.querySelector('fieldset').append(deployNotice);
   const read = canReadCurrent && readAction && button(mode === "import" ? "读取系统配置" : "读取托管配置", async event => {
     const control = event.currentTarget;
@@ -468,6 +476,29 @@ export async function liveConfigPage(ctx) {
       }
     });
   }, {disabled: importSource && !canImport});
+  function syncImportAvailability(fresh) {
+    const authorized = fresh.can_manage !== false && ctx.can("host.manage", fresh) && ctx.can("tasks.execute") && ctx.can("tasks.read");
+    const latest = fresh.runtime?.[engine] || {};
+    const candidates = authorized ? latest.existing_sources || [] : [];
+    canImport = authorized && fresh.status === "online" && Boolean(latest.existing_config_available);
+    errorText = authorized ? latest.existing_config_unsupported_reason : "";
+    const message = canImport ? "" : errorText || "当前未发现可导入的系统服务配置。";
+    if (importNotice.textContent !== message) importNotice.textContent = message;
+    importNotice.hidden = !message;
+    if ((!authorized || !selectMenuOpen(sourceField.querySelector("select"))) && JSON.stringify(candidates) !== JSON.stringify(sources)) {
+      sources = candidates;
+      selectedSource = selectSource(sources);
+      selectedSourceID = selectedSource?.id || "";
+      if (sources.length && !sourceField.isConnected) select.append(sourceField);
+      else if (!sources.length) sourceField.remove();
+      setOptions(sourceField, [["", "请选择服务"], ...sources.map(source => [source.id, `${source.service} · ${serviceStates[source.status] || "未知"}`])], selectedSourceID);
+      renderSourcePaths();
+    }
+    if (read && !read.hasAttribute("aria-busy")) read.disabled = !canImport;
+    const submit = form.querySelector('[type=submit]');
+    if (submit && form.getAttribute("aria-busy") !== "true") submit.disabled = cannotSubmit();
+  }
+  if (importSource) read?.addEventListener("mutationend", () => { read.disabled = !canImport; });
   const format = editable && !importSource && engine !== "mihomo" && button("格式化 JSON", () => {
     if (form.getAttribute("aria-busy") === "true") return;
     try {
@@ -518,6 +549,7 @@ export async function liveConfigPage(ctx) {
   const inbounds = configStudio(ctx, {
     onAgent(fresh) {
       patch(nodeState, status(fresh.status));
+      if (importSource) { syncImportAvailability(fresh); return; }
       canDeploy = !configDeployBlockReason(fresh, engine, ctx.can);
       const reason = configDeployBlockReason(fresh,engine,ctx.can);
       if (deployNotice.textContent !== reason) deployNotice.textContent = reason;
@@ -534,7 +566,11 @@ export async function liveConfigPage(ctx) {
     beforeDeploy,
   });
   if (inbounds.commonFields) inbounds.commonFields.hidden = !saved;
-  studioHost.replaceChildren(...(importSource && !canImport ? [notice(errorText || "当前未发现可导入的系统服务配置。")] : []), inbounds);
+  studioHost.replaceChildren(inbounds);
+  if (importSource) {
+    scopeBar.after(importNotice);
+    syncImportAvailability(agent);
+  }
   const editor=stack(actions(read,reset,format),form);
   editor.hidden=true;
   const openEditor=()=>{

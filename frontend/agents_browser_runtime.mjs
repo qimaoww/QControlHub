@@ -94,6 +94,9 @@ try {
   } else if (mode === "config-inbounds" || mode === "config-inbounds-mobile") {
     const { testConfigInboundsRuntime } = await import("./config_inbounds_browser_runtime.mjs");
     await testConfigInboundsRuntime(new URLSearchParams(location.search).has("preview"));
+  } else if (mode.startsWith("core-version-inbounds")) {
+    const { testConfigInboundVersions } = await import("./browser/config-inbounds.mjs");
+    await testConfigInboundVersions(new URLSearchParams(location.hash.split("?")[1]).get("version-preview"));
   } else if (mode === "config-restrictions") {
     const { testConfigRestrictionsRuntime } = await import("./config_restrictions_browser_runtime.mjs");
     await testConfigRestrictionsRuntime();

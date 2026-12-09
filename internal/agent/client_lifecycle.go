@@ -860,10 +860,25 @@ func (c *Client) maintainImportedResources(ctx context.Context) {
 		if err != nil {
 			slog.Warn("refresh imported resource generation", "error", core.DiagnosticText(err.Error()))
 		}
+		c.maintainExistingDiscovery(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		}
+	}
+}
+
+func (c *Client) maintainExistingDiscovery(ctx context.Context) {
+	e := c.executor
+	if e.RefreshExistingSources == nil || !e.HasExistingDiscoveryIssues() || !e.mainOperationMu.TryLock() {
+		return
+	}
+	defer e.mainOperationMu.Unlock()
+	if e.refreshExistingDiscoveryIssues(ctx, "") {
+		select {
+		case c.runtimeRefresh <- struct{}{}:
+		default:
 		}
 	}
 }

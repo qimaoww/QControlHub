@@ -44,6 +44,16 @@ func (e *Executor) runtimeBinaryVersion(ctx context.Context, engine core.Engine,
 }
 
 func binaryVersion(ctx context.Context, engine core.Engine, binary string) string {
+	output, err := rawBinaryVersion(ctx, engine, binary)
+	if err == nil {
+		if version := core.FormatCoreVersion(engine, output); version != "" {
+			return version
+		}
+	}
+	return "unknown"
+}
+
+func rawBinaryVersion(ctx context.Context, engine core.Engine, binary string) (string, error) {
 	args := []string{"version"}
 	if engine == core.EngineMihomo {
 		args = []string{"-v"}
@@ -51,16 +61,8 @@ func binaryVersion(ctx context.Context, engine core.Engine, binary string) strin
 		args = []string{"--version"}
 	}
 	output, err := run(ctx, binary, args...)
-	if err != nil {
-		return "unknown"
-	}
-	if line, _, found := strings.Cut(output, "\n"); found {
-		output = line
-	}
-	if len(output) > 160 {
-		output = output[:160]
-	}
-	return strings.TrimSpace(output)
+	line, _, _ := strings.Cut(output, "\n")
+	return strings.TrimSpace(line), err
 }
 
 func run(ctx context.Context, name string, args ...string) (string, error) {

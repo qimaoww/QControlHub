@@ -56,6 +56,15 @@ func buildAgentSessionPolicy(baseProbe core.PublicIPProbeConfig, settings core.P
 	return policy, probe
 }
 
+func compatibleAgentPolicy(policy core.AgentPolicy, shortMetricsIntervals bool) core.AgentPolicy {
+	if !shortMetricsIntervals && (policy.MetricsIntervalSeconds == 2 || policy.MetricsIntervalSeconds == 3) {
+		// Older Agents reject unfamiliar intervals and disconnect. Use the
+		// next slower supported interval without changing the saved preference.
+		policy.MetricsIntervalSeconds = 5
+	}
+	return policy
+}
+
 func sameHTTPChallenges(a, b []core.HTTPChallenge) bool {
 	if len(a) != len(b) {
 		return false

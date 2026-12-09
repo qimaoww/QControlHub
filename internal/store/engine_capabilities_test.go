@@ -160,6 +160,64 @@ func TestEngineCapabilityDefaultsAndNodeOverrides(t *testing.T) {
 	assertCapabilities(core.AllEngines())
 }
 
+func TestCapabilityTransitionFailureConvergesAfterRecovery(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	credential, err := db.CreateEnrollmentToken(ctx, core.EnrollmentTokenRequest{Name: "transition recovery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrolled, err := db.EnrollAgent(ctx, core.EnrollRequest{Name: "transition recovery", OS: "linux", Arch: "amd64",
+		Capabilities: core.AllEngines(), PublicKey: base64.RawURLEncoding.EncodeToString(testEnrollmentPublicKey(t))}, credential.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insert := func(t *testing.T, id, action, status string, transition, shared bool) {
+		t.Helper()
+		// Identical timestamps exercise the task ID tie-breaker.
+		if _, err := db.pool.Exec(ctx, `INSERT INTO tasks
+			(id,agent_id,engine,action,status,created_at,capability_transition,shared_instance)
+			VALUES($1,$2,'mihomo',$3,$4,'2026-12-01', $5,$6)`, id, enrolled.ID, action, status, transition, shared); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertStatus := func(t *testing.T, want core.TaskStatus) {
+		t.Helper()
+		got, err := db.GetAgent(ctx, enrolled.ID)
+		if err != nil || got.CapabilityTransitions[core.EngineMihomo].Status != want {
+			t.Fatalf("GetAgent transitions = %+v, %v; want %q", got.CapabilityTransitions, err, want)
+		}
+		items, err := db.ListAgents(ctx)
+		if err != nil || len(items) != 1 || items[0].CapabilityTransitions[core.EngineMihomo].Status != want {
+			t.Fatalf("ListAgents transitions = %+v, %v; want %q", items, err, want)
+		}
+	}
+	for _, action := range []string{"start", "stop", "restart", "deploy", "uninstall", "import-existing", "fast path"} {
+		t.Run(action, func(t *testing.T) {
+			if _, err := db.pool.Exec(ctx, `DELETE FROM tasks WHERE agent_id=$1`, enrolled.ID); err != nil {
+				t.Fatal(err)
+			}
+			insert(t, "tsk_1", "restart", "succeeded", false, false)
+			insert(t, "tsk_2", "stop", "failed", true, false)
+			insert(t, "tsk_3", "status", "succeeded", false, false)
+			insert(t, "tsk_4", "restart", "succeeded", false, true)
+			assertStatus(t, core.TaskFailed)
+
+			// When the latest failure is filtered, do not resurrect an older one.
+			if action == "fast path" {
+				insert(t, "tsk_5", "stop", "canceled", true, false)
+				assertStatus(t, core.TaskCanceled)
+				change, err := db.ChangeAgentEngineCapability(ctx, enrolled.ID, core.EngineMihomo, false)
+				if err != nil || change.Enabled || change.TaskID != "" {
+					t.Fatalf("uninstalled fast path = %+v, %v", change, err)
+				}
+			} else {
+				insert(t, "tsk_5", action, "succeeded", false, false)
+			}
+			assertStatus(t, "")
+		})
+	}
+}
+
 func TestEngineCapabilitiesMigrationPreservesExistingNodes(t *testing.T) {
 	database := os.Getenv("QCH_TEST_DATABASE_URL")
 	if database == "" {

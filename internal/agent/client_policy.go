@@ -139,6 +139,7 @@ func (c *Client) advertisedFeatures() []string {
 		core.AgentFeatureMihomoDevelopmentSource,
 		core.AgentFeatureManagedPublicIPProbe,
 		core.AgentFeatureManagedPolicy,
+		core.AgentFeatureShortMetricsIntervals,
 		core.AgentFeatureProcessTimeZone,
 		core.AgentFeatureManagedConfigRead,
 		core.AgentFeatureImportIsolation,

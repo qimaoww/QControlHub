@@ -58,7 +58,7 @@ func (c *Client) executeTaskForSession(executionContext, deliveryContext context
 		default:
 		}
 	}
-	if task.InstallIfMissing && task.Action == core.ActionValidate {
+	if (!task.SharedInstance && task.Action == core.ActionStatus) || (task.InstallIfMissing && task.Action == core.ActionValidate) {
 		select {
 		case c.runtimeRefresh <- struct{}{}:
 		default:

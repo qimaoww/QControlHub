@@ -135,7 +135,7 @@ func inspectOpenRCCoreSource(ctx context.Context, service string, manager *Servi
 	if status == "active" {
 		identity, err := verifyOpenRCExistingServiceProcess(ctx, engine, spec)
 		if err != nil {
-			return engine, EngineSpec{}, fmt.Errorf("service-bound process: %w", err)
+			return engine, EngineSpec{}, existingProcessReadError(fmt.Errorf("service-bound process: %w", err))
 		}
 		if identity.Child.Executable != real {
 			return engine, EngineSpec{}, errors.New("OpenRC child executable changed")

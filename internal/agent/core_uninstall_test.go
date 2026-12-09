@@ -72,12 +72,16 @@ func TestUninstallManagedCoreStopsDisablesAndRemovesBinary(t *testing.T) {
 		Specs: map[core.Engine]EngineSpec{core.EngineMihomo: {
 			Binary: binary, ConfigPath: config, Service: "qagent-mihomo.service",
 		}},
-		Services: &ServiceManager{kind: ServiceManagerSystemd, executable: service, enableExecutable: service},
+		Services:               &ServiceManager{kind: ServiceManagerSystemd, executable: service, enableExecutable: service},
+		importedResourceIssues: map[core.Engine]string{core.EngineMihomo: "stale resource failure"},
 	}
 	for range 2 { // A retry after removal is safe and stays successful.
 		if _, err := executor.Execute(context.Background(), core.Task{Action: core.ActionUninstall, Engine: core.EngineMihomo}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if len(executor.importedResourceIssues) != 0 {
+		t.Fatalf("uninstall retained resource errors: %v", executor.importedResourceIssues)
 	}
 	if _, err := os.Lstat(binary); !os.IsNotExist(err) {
 		t.Fatalf("binary still exists: %v", err)

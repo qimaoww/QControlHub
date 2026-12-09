@@ -14,6 +14,9 @@ import (
 // exclusively from registrations and the capability registry.
 func (g *generator) annotateField(name string, field object) {
 	switch name {
+	case "agent_metrics_interval_seconds":
+		field["enum"] = core.PanelSettingOptions()[name]
+		field["description"] = "节点指标上报间隔（秒）；只影响当前账号所属的节点。不支持 2 或 3 秒的旧版 Agent 使用 5 秒，不改变保存值。"
 	case "fallback_tags":
 		field["type"] = []string{"array", "null"}
 		field["uniqueItems"] = true

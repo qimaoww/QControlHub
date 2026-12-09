@@ -51,7 +51,7 @@ func verifyExistingProcessContext(pid int, context existingServiceContext, direc
 	proc := filepath.Join(openRCProcRoot, strconv.Itoa(pid))
 	data, err := os.ReadFile(filepath.Join(proc, "status"))
 	if err != nil {
-		return err
+		return existingProcessReadError(err)
 	}
 	uidOK, gidOK := false, false
 	for _, line := range strings.Split(string(data), "\n") {
@@ -79,7 +79,7 @@ func verifyExistingProcessContext(pid int, context existingServiceContext, direc
 	}
 	actual, err := os.Readlink(filepath.Join(proc, "cwd"))
 	if err != nil {
-		return err
+		return existingProcessReadError(err)
 	}
 	want, err := filepath.EvalSymlinks(directory)
 	if err != nil {
@@ -89,4 +89,13 @@ func verifyExistingProcessContext(pid int, context existingServiceContext, direc
 		return errors.New("service process working directory differs from its configured runtime directory")
 	}
 	return nil
+}
+
+var errExistingProcessIsolated = errors.New("服务正在运行，受进程隔离限制无法核验运行上下文；如需导入请先停止该外部服务后重试")
+
+func existingProcessReadError(err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return errExistingProcessIsolated
+	}
+	return err
 }

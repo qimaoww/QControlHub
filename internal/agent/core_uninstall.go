@@ -70,6 +70,9 @@ func (e *Executor) uninstallCore(ctx context.Context, engine core.Engine, spec E
 	if err := syncRootDirectory(root); err != nil {
 		return output, fmt.Errorf("sync core binary directory: %w", err)
 	}
+	e.specsMu.Lock()
+	delete(e.importedResourceIssues, engine)
+	e.specsMu.Unlock()
 	return fmt.Sprintf("uninstalled %s core; managed configuration retained\n%s", engine, output), nil
 }
 

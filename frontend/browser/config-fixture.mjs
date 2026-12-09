@@ -31,7 +31,7 @@ export async function createConfigFixture(engine, options = {}) {
   const agent = {id:"node", name:"香港 · HK-01", region_code:"HK", os:"linux", arch:"amd64", status:options.offline ? "offline" : "online",
     can_manage:options.shared !== true, ...(options.shared ? {shared_allocation:{id:"share",enabled:true,status:"accepted"}} : {}), capabilities:options.multi ? ["mihomo", engine] : [engine], features:["managed-config-read-v1", "independent-egress-v1", "shared-core-instances-v1", "shared-core-lifecycle-v1",
       ...(options.legacy ? [] : ["preset-auto-install-v2","import-isolation-v1"])],
-    runtime:{...(options.multi ? {mihomo:{installed:false}} : {}), [engine]:{installed:!options.missing, service_status:options.serviceStatus || "active", version:"test-development", existing_config_available:Boolean(options.import)}}};
+    runtime:{...(options.multi ? {mihomo:{installed:false}} : {}), [engine]:{installed:!options.missing, service_status:options.serviceStatus || "active", version:options.runtimeVersion ?? "test-development", existing_config_available:Boolean(options.import)}}};
   const test = {writes:[], calls:[], readRequests:[], notices:[], confirmations:[], confirm:false, serial:0, fail:false, gate:null, taskStatus:"pending",deploymentState:options.deploymentState};
   let inbounds = options.missing || options.emptyInbounds ? [] : (options.tags || ["first", "second"]).map((tag, index) => ({...basePlan, tag, port:21001+index}));
   const primaryField = engine === "ss-rust" ? "timeout" : engine === "mihomo" ? "log-level" : "log";

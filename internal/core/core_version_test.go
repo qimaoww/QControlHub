@@ -2,6 +2,36 @@ package core
 
 import "testing"
 
+func TestFormatCoreVersion(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		engine    Engine
+		raw, want string
+	}{
+		{EngineMihomo, " Mihomo Meta v1.19.34 linux amd64 with go1.26.11 Wed Nov 11 06:48:49 UTC 2026 ", "v1.19.34"},
+		{EngineMihomo, "Clash.Meta V1.19.34-rc.2+3d12ab linux amd64", "v1.19.34-rc.2+3d12ab"},
+		{EngineMihomo, "Clash alpha-3d12ab", "alpha-3d12ab"},
+		{EngineMihomo, "Mihomo Meta Prerelease-Alpha", "Prerelease-Alpha"},
+		{EngineSingBox, "sing-box  version\t1.14.4\nTags: with_quic", "v1.14.4"},
+		{EngineSingBox, "sing-box sing-box version 1.12.0-beta.1", "v1.12.0-beta.1"},
+		{EngineXray, "Xray 26.2.6 (Xray, Penetrates Everything.) 5a229d1 (go1.26.1 linux/amd64)", "v26.2.6"},
+		{EngineShadowsocksRust, "shadowsocks 1.25.0", "v1.25.0"},
+		{EngineShadowsocksRust, "ss-rust shadowsocks-rust version 1.25.0-alpha", "v1.25.0-alpha"},
+		{EngineMihomo, "1.19.30", "v1.19.30"},
+		{EngineMihomo, "development-kept", "development-kept"},
+		{EngineMihomo, " \tUnKnOwN\n", ""},
+		{EngineMihomo, "Mihomo Meta", ""},
+		{EngineMihomo, " ", ""},
+	} {
+		if got := FormatCoreVersion(test.engine, test.raw); got != test.want {
+			t.Errorf("FormatCoreVersion(%q, %q) = %q, want %q", test.engine, test.raw, got, test.want)
+		}
+		if got := FormatCoreVersion(test.engine, test.want); got != test.want {
+			t.Errorf("FormatCoreVersion is not idempotent for %q: %q", test.want, got)
+		}
+	}
+}
+
 func TestNormalizeCoreVersionSelector(t *testing.T) {
 	t.Parallel()
 	for input, expected := range map[string]string{

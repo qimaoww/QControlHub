@@ -56,7 +56,7 @@ const sharedLogic = new Set([
   "inbound-options-model.js", "archive-draft-model.js", "config-defaults.js", "config-mutations.js",
   "ui-preferences.js", "read-coordinator.js", "account-request.js", "account-storage.js", "agent-service-state.js",
   "agent-address-model.js", "agent-time-zone-model.js", "agent-batch.js", "region-model.js",
-  "core-install-state.js", "core-install-source.js", "xray-api.js", "enrollment-command.js",
+  "core-install-state.js", "core-install-source.js", "core-version.js", "xray-api.js", "enrollment-command.js",
   "config-file-model.js", "config-field-model.js", "config-outbound-model.js", "outbound-preset-model.js", "outbound-preset-controller.js",
   "code-format.js", "core-log-selection.js",
   "certificate-order.js", "record-display.js", "wall-time.js", "client-access-model.js", "config-snapshot.js", "dashboard-model.js",
