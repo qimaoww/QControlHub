@@ -401,6 +401,40 @@ func TestClientConnectionDurableHistoryRepairsOnlyChangedGroups(t *testing.T) {
 	}
 }
 
+func TestClientConnectionJournalPrunesBatchesWithTheirFloor(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	now := time.Now().UTC()
+	cutoff := now.Add(-connectionJournalTTL)
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO client_connection_journal (xid,agent_id,engine,client_ip,day,changed_at)
+		SELECT i::text::xid8,'test','mihomo','192.0.2.1',current_date,
+			$1::timestamptz + i*interval '1 second'
+		FROM generate_series(1,$2::integer) AS items(i)`,
+		cutoff.Add(-time.Duration(connectionJournalPruneBatchSize+2)*time.Second), connectionJournalPruneBatchSize+2); err != nil {
+		t.Fatal(err)
+	}
+	assertState := func(wantRows int, wantFloor string) {
+		t.Helper()
+		var floor string
+		var rows int
+		if err := db.pool.QueryRow(ctx, `SELECT xid::text,(SELECT count(*) FROM client_connection_journal)
+			FROM client_connection_journal_floor WHERE id=1`).Scan(&floor, &rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows != wantRows || floor != wantFloor {
+			t.Fatalf("journal rows/floor = %d/%s, want %d/%s", rows, floor, wantRows, wantFloor)
+		}
+	}
+	if removed, err := db.pruneClientConnectionJournalBatch(ctx, cutoff); err != nil || removed != connectionJournalPruneBatchSize {
+		t.Fatalf("first batch: removed %d, err %v", removed, err)
+	}
+	assertState(2, fmt.Sprint(connectionJournalPruneBatchSize))
+	if err := db.pruneClientConnectionCache(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	assertState(1, fmt.Sprint(connectionJournalPruneBatchSize+1))
+}
+
 func TestClientConnectionJournalSeesOutOfOrderCommits(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
 	one, two := sharedTestAgent(t, db, ctx), sharedTestAgent(t, db, ctx)

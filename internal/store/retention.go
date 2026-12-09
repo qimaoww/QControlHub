@@ -60,7 +60,16 @@ func (s *Store) PruneConfigRevisions(ctx context.Context, keep int) (int64, erro
 // Prune outside the diagnostic result transaction: finding each pair's count
 // cutoff walks its history index even when there is nothing to delete.
 func (s *Store) pruneDashboardProbeSamples(ctx context.Context, now time.Time) error {
-	if _, err := s.pool.Exec(ctx, `DELETE FROM dashboard_probe_samples WHERE sampled_at < $1`,
+	// The history index leads with pair_id. Drive the expiry scan by group
+	// instead of walking the entire index for a timestamp-only predicate.
+	if _, err := s.pool.Exec(ctx, `
+		DELETE FROM dashboard_probe_samples sample
+		USING dashboard_probe_pairs pair
+		CROSS JOIN LATERAL (
+			SELECT ctid FROM dashboard_probe_samples
+			WHERE pair_id=pair.id AND sampled_at < $1 OFFSET 0
+		) expired
+		WHERE sample.ctid=expired.ctid`,
 		now.Add(-core.DashboardProbeRetentionWindow)); err != nil {
 		return fmt.Errorf("prune expired dashboard probe samples: %w", err)
 	}
@@ -107,6 +116,11 @@ func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bo
 	}
 	var failures []error
 	longestLogRetention := 1
+	type logRetentionPolicy struct {
+		owner  string
+		cutoff time.Time
+	}
+	var logPolicies []logRetentionPolicy
 	for _, owner := range owners {
 		account := WithConfigScope(ctx, owner, true)
 		settings, err := s.PanelSettings(account)
@@ -139,23 +153,32 @@ func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bo
 		}
 		_, err = s.PruneConfigRevisions(account, settings.ConfigRevisionRetention)
 		failures = append(failures, err)
-		args := []any{now.Add(-time.Duration(settings.CoreLogRetentionDays) * 24 * time.Hour)}
-		where := workspaceOwnerClause(account, "agent.owner_id", &args)
-		_, err = s.pool.Exec(account, `DELETE FROM core_logs log USING agents agent
-			WHERE log.agent_id=agent.id AND log.received_at<$1`+where, args...)
-		failures = append(failures, err)
+		logPolicies = append(logPolicies, logRetentionPolicy{owner, now.Add(-time.Duration(settings.CoreLogRetentionDays) * 24 * time.Hour)})
 	}
 	if prune {
 		failures = append(failures, s.pruneDashboardProbeSamples(ctx, now))
-		failures = append(failures, s.pruneClientConnectionCache(ctx, now))
 		failures = append(failures, s.PruneClientConnectionLocations(ctx))
 		cutoff := now.Add(-time.Duration(longestLogRetention) * 24 * time.Hour)
+		// Drop fully expired partitions before applying per-owner cutoffs to
+		// the remaining days. Deleting those rows first rewrites every index
+		// and emits WAL for data that the partition drop would remove anyway.
 		_, err = s.PruneCoreLogPartitions(ctx, cutoff)
 		failures = append(failures, err)
+		for _, policy := range logPolicies {
+			account := WithConfigScope(ctx, policy.owner, true)
+			args := []any{policy.cutoff}
+			where := workspaceOwnerClause(account, "agent.owner_id", &args)
+			_, err = s.pool.Exec(account, `DELETE FROM core_logs log USING agents agent
+				WHERE log.agent_id=agent.id AND log.received_at<$1`+where, args...)
+			failures = append(failures, err)
+		}
 		_, err = s.PruneCoreLogBatches(ctx, cutoff)
 		failures = append(failures, err)
 		_, err = s.DropLegacyCoreLogs(ctx, now)
 		failures = append(failures, err)
+		// The journal can have a backlog after downtime. Do not let it take
+		// the shared maintenance deadline before unrelated retention runs.
+		failures = append(failures, s.pruneClientConnectionCache(ctx, now))
 	}
 	return errors.Join(failures...)
 }
