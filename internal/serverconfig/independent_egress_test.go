@@ -65,6 +65,8 @@ func TestIndependentEgressRejectsBypasses(t *testing.T) {
 		{"mihomo-mutable-api", core.EngineMihomo, "listeners: [{name: a, type: http, port: 21001}]\nexternal-controller: 127.0.0.1:9090\n"},
 		{"mihomo-empty-disguised-ingress", core.EngineMihomo, "listeners: []\nmixed-port: 21001\n"},
 		{"mihomo-empty-disguised-tun", core.EngineMihomo, "listeners: []\ntun: {enable: true}\n"},
+		{"mihomo-empty-disguised-tunnel", core.EngineMihomo, "listeners: []\ntunnels: [{network: tcp, address: '0.0.0.0:21002', target: 'example.test:80', proxy: DIRECT}]\n"},
+		{"mihomo-empty-mutable-api", core.EngineMihomo, "listeners: []\nexternal-controller: 127.0.0.1:9090\n"},
 		{"sing-box-direct-action", core.EngineSingBox, `{"inbounds":[{"tag":"a","type":"http","listen_port":21001}],"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"action":"direct"}]}}`},
 		{"sing-box-implicit-route", core.EngineSingBox, `{"inbounds":[{"tag":"a","type":"http","listen_port":21001}],"outbounds":[{"type":"direct","tag":"d"}],"route":{"rules":[{"action":"route","domain":["example.test"]}]}}`},
 		{"sing-box-cased-detour", core.EngineSingBox, `{"inbounds":[{"tag":"a","type":"http","listen_port":21001}],"outbounds":[{"type":"direct","tag":"d","Detour":"other"},{"type":"direct","tag":"other"}]}`},
@@ -100,7 +102,7 @@ func TestIndependentEgressAllowsExplicitFinalInboundDeletion(t *testing.T) {
 		}
 	}
 	for engine, content := range map[core.Engine]string{
-		core.EngineMihomo:          "listeners: []\nproxies: []\nrules: ['MATCH,DIRECT']\n",
+		core.EngineMihomo:          "listeners: []\nproxies: []\nrules: ['MATCH,DIRECT']\nmixed-port: 0\ntun: {enable: false}\ntunnels: []\nexternal-controller: ''\n",
 		core.EngineXray:            `{"inbounds":[],"outbounds":[{"protocol":"freedom","tag":"direct"}]}`,
 		core.EngineSingBox:         `{"inbounds":[],"outbounds":[{"type":"direct","tag":"direct"}]}`,
 		core.EngineShadowsocksRust: `{"servers":[],"mode":"tcp_and_udp","timeout":300,"ipv6_first":false}`,

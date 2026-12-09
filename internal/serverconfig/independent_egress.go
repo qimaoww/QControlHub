@@ -117,6 +117,33 @@ func rejectMutableRoutingAPI(engine core.Engine, root map[string]any) error {
 	return nil
 }
 
+const mihomoOptionalIngressFields = "port socks-port mixed-port redir-port tproxy-port tun tunnels external-controller external-controller-tls external-controller-unix external-controller-pipe"
+
+// A custom source can retain explicitly disabled native ingress. Only accept
+// known disabled values: a malformed or enabled field might open an unmetered
+// socket when the core starts.
+func activeMihomoOptionalIngress(root map[string]any) string {
+	for _, key := range []string{"port", "socks-port", "mixed-port", "redir-port", "tproxy-port"} {
+		if value := root[key]; value != nil && value != 0 {
+			return key
+		}
+	}
+	for _, key := range []string{"external-controller", "external-controller-tls", "external-controller-unix", "external-controller-pipe"} {
+		if value := root[key]; value != nil && value != "" {
+			return key
+		}
+	}
+	if value := root["tun"]; value != nil && mapValue(value)["enable"] != false {
+		return "tun"
+	}
+	if value := root["tunnels"]; value != nil {
+		if tunnels, ok := value.([]any); !ok || len(tunnels) != 0 {
+			return "tunnels"
+		}
+	}
+	return ""
+}
+
 func explicitlyEmptyProxyConfig(engine core.Engine, root map[string]any) bool {
 	// The source editor and historical revisions use {} for an initial/reset
 	// configuration. It contains no listener or flow to attribute. Keep this
@@ -128,6 +155,10 @@ func explicitlyEmptyProxyConfig(engine core.Engine, root map[string]any) bool {
 	switch engine {
 	case core.EngineMihomo:
 		listKey, allowed = "listeners", "listeners rules sub-rules rule-providers proxies proxy-groups dns log-level ipv6 allow-lan bind-address mode tcp-concurrent unified-delay find-process-mode global-client-fingerprint profile geodata-mode geodata-loader geo-auto-update geo-update-interval geox-url sniffer hosts authentication skip-auth-prefixes lan-allowed-ips lan-disallowed-ips"
+		allowed += " routing-mark " + mihomoOptionalIngressFields
+		if activeMihomoOptionalIngress(root) != "" || root["routing-mark"] != nil && root["routing-mark"] != 0 {
+			return false
+		}
 		if dns := mapValue(root["dns"]); dns["listen"] != nil && dns["listen"] != "" {
 			return false
 		}

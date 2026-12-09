@@ -63,6 +63,35 @@ func TestCatalogInboundLifecycle(t *testing.T) {
 						}
 						foreign.call("GET", "/configs/"+saved.Config.ID+"/revisions", nil, 404, nil)
 						admin.call("GET", base, nil, 404, nil)
+						// Exercise the last listener too: with a neighbor this
+						// would never hit the Agent's all-disabled stop path.
+						var final serverconfig.ManagedResource
+						for _, object := range workspace.ManagedObjects {
+							if object.Inbound && object.Tag == input.Tag {
+								final = serverconfig.ManagedResource{Section: object.Section, Tag: object.Tag}
+							}
+						}
+						if final.Section == "" {
+							t.Fatal("sole listener identity missing")
+						}
+						originalSource := saved.Config.Content
+						for _, disabled := range [][]serverconfig.ManagedResource{{final}, {}, {final}, {}} {
+							client.call("PUT", base+"/management", map[string]any{"version": saved.Config.Version, "intent": "deploy", "disabled": disabled}, 200, &saved)
+							if saved.Config.Content != originalSource {
+								t.Fatal("management changed the source")
+							}
+							finish()
+							client.call("GET", base+"/workspace", nil, 200, &workspace)
+							found := false
+							for _, object := range workspace.ManagedObjects {
+								if object.Inbound && object.Section == final.Section && object.Tag == final.Tag {
+									found = object.Enabled == (len(disabled) == 0)
+								}
+							}
+							if !found {
+								t.Fatalf("management did not preserve the listener and requested state: %+v", workspace.ManagedObjects)
+							}
+						}
 						siblingProtocol, _ := serverconfig.FindProtocol(engine, "ss2022")
 						sibling, err := serverconfig.NewPlan(siblingProtocol)
 						if err != nil {

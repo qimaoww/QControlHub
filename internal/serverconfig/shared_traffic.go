@@ -29,7 +29,11 @@ func SharedTrafficEndpoints(engine core.Engine, content string) ([]core.PortTraf
 	switch engine {
 	case core.EngineMihomo:
 		allowed = "routing-mark listeners rules proxies proxy-groups proxy-providers rule-providers sub-rules dns log-level ipv6 allow-lan bind-address mode tcp-concurrent unified-delay find-process-mode global-client-fingerprint profile geodata-mode geodata-loader geo-auto-update geo-update-interval geox-url sniffer hosts authentication skip-auth-prefixes lan-allowed-ips lan-disallowed-ips"
+		allowed += " " + mihomoOptionalIngressFields
 		listKey, portKey, nameKey, kindKey = "listeners", "port", "name", "type"
+		if key := activeMihomoOptionalIngress(root); key != "" {
+			return nil, fmt.Errorf("shared configuration field %q is not supported; use explicit fixed-port server listeners", key)
+		}
 		if dns := mapValue(root["dns"]); dns["listen"] != nil && dns["listen"] != "" {
 			return nil, fmt.Errorf("shared configuration cannot expose a separate DNS listener")
 		}
