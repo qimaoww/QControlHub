@@ -22,7 +22,7 @@ func (s *Store) DashboardProbeHistory(ctx context.Context, id, period string, ho
 		return empty, err
 	}
 	defer tx.Rollback(ctx)
-	pair, err := scanDashboardProbePairTx(ctx, tx, id, scopeForConfig(ctx).OwnerID, false)
+	pair, err := scanDashboardProbePairTx(ctx, tx, id, scopeForConfig(ctx).OwnerID, "")
 	if err != nil {
 		return empty, err
 	}

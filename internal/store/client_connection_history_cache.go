@@ -112,15 +112,39 @@ func (s *Store) saveConnectionSnapshot(ctx context.Context, key string, data *co
 }
 
 func (s *Store) pruneClientConnectionCache(ctx context.Context, now time.Time) error {
-	// A reader with xmin at/below a removed xid must rebuild. This also
-	// covers a long-running writer committing just before a retention pass.
-	_, err := s.pool.Exec(ctx, `WITH removed AS (
-	  DELETE FROM client_connection_journal WHERE changed_at < $1 RETURNING xid
-	), floor AS (SELECT xid FROM removed ORDER BY xid DESC LIMIT 1)
-	UPDATE client_connection_journal_floor j SET xid=floor.xid FROM floor WHERE j.id=1 AND j.xid<floor.xid`, now.Add(-connectionJournalTTL))
-	if err != nil {
-		return err
+	cutoff := now.Add(-connectionJournalTTL)
+	for {
+		removed, err := s.pruneClientConnectionJournalBatch(ctx, cutoff)
+		if err != nil {
+			return err
+		}
+		if removed < connectionJournalPruneBatchSize {
+			break
+		}
 	}
-	_, err = s.pool.Exec(ctx, `DELETE FROM client_connection_history_cache WHERE updated_at < $1`, now.Add(-connectionSyncTTL))
+	_, err := s.pool.Exec(ctx, `DELETE FROM client_connection_history_cache WHERE updated_at < $1`, now.Add(-connectionSyncTTL))
 	return err
+}
+
+const connectionJournalPruneBatchSize = 5000
+
+func (s *Store) pruneClientConnectionJournalBatch(ctx context.Context, cutoff time.Time) (int, error) {
+	// Readers whose snapshot might still need any removed xid must rebuild.
+	// Advance the floor atomically with each batch so an interrupted pass
+	// keeps its progress without letting readers miss removed changes.
+	var removed int
+	err := s.pool.QueryRow(ctx, `
+		WITH batch AS (
+			SELECT ctid FROM client_connection_journal WHERE changed_at < $1
+			ORDER BY changed_at LIMIT $2 FOR UPDATE SKIP LOCKED
+		), removed AS (
+			DELETE FROM client_connection_journal
+			WHERE ctid=ANY(ARRAY(SELECT ctid FROM batch)) RETURNING xid
+		), floor AS (SELECT xid FROM removed ORDER BY xid DESC LIMIT 1),
+		advance AS (
+			UPDATE client_connection_journal_floor j SET xid=floor.xid
+			FROM floor WHERE j.id=1 AND j.xid<floor.xid
+		)
+		SELECT count(*) FROM removed`, cutoff, connectionJournalPruneBatchSize).Scan(&removed)
+	return removed, err
 }

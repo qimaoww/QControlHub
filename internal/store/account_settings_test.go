@@ -88,6 +88,22 @@ func TestAccountRuntimePoliciesAndRetentionAreIndependent(t *testing.T) {
 	if _, err := db.pool.Exec(ctx, `UPDATE core_logs SET received_at=$1,logged_at=$1`, now.Add(-4*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
+	fullyExpired := now.Add(-9 * 24 * time.Hour)
+	if err := db.ensureCoreLogPartitionsFrom(ctx, fullyExpired.Truncate(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at)
+		SELECT batch_id,entry_index,agent_id,engine,level,message,$1,$1 FROM core_logs LIMIT 1`, fullyExpired); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `
+		CREATE FUNCTION reject_expired_log_row_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'expected a partition drop, not a row delete'; END
+		$$;
+		CREATE TRIGGER reject_expired_log_row_delete BEFORE DELETE ON `+coreLogPartitionName(fullyExpired)+`
+			FOR EACH ROW EXECUTE FUNCTION reject_expired_log_row_delete()`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.pool.Exec(ctx, `UPDATE agents SET last_seen=$1,presence_notification_state='online'`, now.Add(-70*time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +113,11 @@ func TestAccountRuntimePoliciesAndRetentionAreIndependent(t *testing.T) {
 	}
 	if err := db.MaintainAccountData(ctx, now, true); err != nil {
 		t.Fatal(err)
+	}
+	var partitionDropped bool
+	if err := db.pool.QueryRow(ctx, `SELECT to_regclass($1) IS NULL`, coreLogPartitionName(fullyExpired)).
+		Scan(&partitionDropped); err != nil || !partitionDropped {
+		t.Fatalf("fully expired partition was not dropped: %t, %v", partitionDropped, err)
 	}
 	for _, item := range []struct {
 		scope context.Context

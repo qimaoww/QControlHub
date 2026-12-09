@@ -569,7 +569,7 @@ func (s *Store) RunDashboardProbePair(ctx context.Context, id string) (core.Dash
 	if err := requireTaskPermission(ctx, tx, core.ActionStatus, false); err != nil {
 		return core.DashboardProbePair{}, err
 	}
-	pair, err := scanDashboardProbePairTx(ctx, tx, id, scopeForConfig(ctx).OwnerID, true)
+	pair, err := scanDashboardProbePairTx(ctx, tx, id, scopeForConfig(ctx).OwnerID, " FOR NO KEY UPDATE")
 	if err != nil {
 		return core.DashboardProbePair{}, err
 	}
@@ -651,11 +651,7 @@ func (s *Store) ListDashboardProbePairs(ctx context.Context) ([]core.DashboardPr
 	return s.listDashboardProbePairs(ctx, "")
 }
 
-func scanDashboardProbePairTx(ctx context.Context, q storeExecutor, id, ownerID string, forUpdate bool) (core.DashboardProbePair, error) {
-	suffix := ""
-	if forUpdate {
-		suffix = " FOR UPDATE"
-	}
+func scanDashboardProbePairTx(ctx context.Context, q storeExecutor, id, ownerID, lockClause string) (core.DashboardProbePair, error) {
 	var pair core.DashboardProbePair
 	var paramsJSON, nodesJSON []byte
 	err := q.QueryRow(ctx, `
@@ -665,7 +661,7 @@ func scanDashboardProbePairTx(ctx context.Context, q storeExecutor, id, ownerID 
 		       nodes, bidirectional, parameters, auto_enabled, auto_interval_seconds,
 		       last_session_id, last_run_at, next_run_at, revision, created_at, updated_at
 		FROM dashboard_probe_pairs
-		WHERE id=$1 AND owner_id=$2`+suffix, id, ownerID).Scan(
+		WHERE id=$1 AND owner_id=$2`+lockClause, id, ownerID).Scan(
 		&pair.ID, &pair.Name, &pair.GroupName, &pair.TargetMode,
 		&pair.Node1.AgentID, &pair.Node1.InstanceID, &pair.Node1.Address,
 		&pair.Node2.AgentID, &pair.Node2.InstanceID, &pair.Node2.Address,
@@ -1093,16 +1089,6 @@ func syncDashboardProbeSampleTx(ctx context.Context, tx pgx.Tx, d core.Diagnosti
 		); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM dashboard_probe_samples
-			WHERE pair_id=$1
-			  AND (sampled_at < $2 OR (sampled_at, id) <= (
-				SELECT sampled_at, id FROM dashboard_probe_samples
-				WHERE pair_id=$1 ORDER BY sampled_at DESC, id DESC
-				OFFSET $3 LIMIT 1
-			  ))`, pairID, sampledAt.Add(-core.DashboardProbeRetentionWindow), dashboardProbeMaxRetainedSamples); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -1180,7 +1166,7 @@ func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.
 		if err := tx.QueryRow(ctx, `
 			SELECT document FROM network_diagnostic_sessions
 			WHERE id=$1 AND state IN ('preparing','running','stopping','cleanup_pending') AND deadline <= $2
-			FOR UPDATE`, id, now).Scan(&doc); err != nil {
+			FOR UPDATE SKIP LOCKED`, id, now).Scan(&doc); err != nil {
 			_ = tx.Rollback(ctx)
 			continue
 		}
@@ -1257,7 +1243,9 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 		}
 	}
 
-	pair, err := scanDashboardProbePairTx(ctx, tx, pairID, ownerID, true)
+	// Scheduling changes no group keys. Let sample inserts take their foreign
+	// key locks, and leave groups being edited or run elsewhere for the next tick.
+	pair, err := scanDashboardProbePairTx(ctx, tx, pairID, ownerID, " FOR NO KEY UPDATE SKIP LOCKED")
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			return nil

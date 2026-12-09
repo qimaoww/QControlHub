@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -153,6 +154,65 @@ func TestTopologyProbesDoNotCrowdOutForegroundHistory(t *testing.T) {
 	allTasks, err := db.ListTasksFiltered(ctx, "", core.TaskSucceeded, core.ActionNetworkDiagnostic, 1)
 	if err != nil || len(allTasks) != 1 || allTasks[0].ID != "ndg_history_32" {
 		t.Fatalf("unfiltered tasks = %+v, %v", allTasks, err)
+	}
+}
+
+func TestDashboardProbeSchedulerDoesNotWaitForGroupLocks(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	create := func(name string) core.DashboardProbePair {
+		t.Helper()
+		agent, _ := enrollTaskTestAgent(t, ctx, db)
+		address := "192.0.2.1"
+		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{Features: append(agent.Features, core.AgentFeatureNetworkDiagnostics)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpdateDiagnosticCapabilities(ctx, agent.ID, &core.DiagnosticCapabilities{
+			Addresses: []string{address},
+			Tools:     map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		pair, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{
+			GroupName: name, TargetMode: "ip", AutoEnabled: true,
+			Node1: core.DiagnosticEndpoint{AgentID: agent.ID, Address: address},
+			Node2: core.DiagnosticEndpoint{Address: "192.0.2.2"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pair
+	}
+	edited, receiving := create("being edited"), create("receiving samples")
+	for _, lock := range []struct{ id, statement string }{
+		{edited.ID, `SELECT id FROM dashboard_probe_pairs WHERE id=$1 FOR UPDATE`},
+		{receiving.ID, `INSERT INTO dashboard_probe_samples (id,pair_id,session_id,state,sampled_at)
+			VALUES ('in-flight-sample',$1,'previous-session','succeeded',now())`},
+	} {
+		tx, err := db.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if _, err := tx.Exec(ctx, lock.statement, lock.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	operation, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := db.RunDueDashboardProbes(operation, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id      string
+		started bool
+	}{{edited.ID, false}, {receiving.ID, true}} {
+		var session string
+		if err := db.pool.QueryRow(ctx, `SELECT last_session_id FROM dashboard_probe_pairs WHERE id=$1`, tc.id).Scan(&session); err != nil {
+			t.Fatal(err)
+		}
+		if (session != "") != tc.started {
+			t.Fatalf("group %s started: %t, want %t", tc.id, session != "", tc.started)
+		}
 	}
 }
 
