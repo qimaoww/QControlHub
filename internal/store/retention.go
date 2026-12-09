@@ -57,6 +57,29 @@ func (s *Store) PruneConfigRevisions(ctx context.Context, keep int) (int64, erro
 	return result.RowsAffected(), nil
 }
 
+// Prune outside the diagnostic result transaction: finding each pair's count
+// cutoff walks its history index even when there is nothing to delete.
+func (s *Store) pruneDashboardProbeSamples(ctx context.Context, now time.Time) error {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM dashboard_probe_samples WHERE sampled_at < $1`,
+		now.Add(-core.DashboardProbeRetentionWindow)); err != nil {
+		return fmt.Errorf("prune expired dashboard probe samples: %w", err)
+	}
+	_, err := s.pool.Exec(ctx, `
+		DELETE FROM dashboard_probe_samples sample
+		USING dashboard_probe_pairs pair
+		CROSS JOIN LATERAL (
+			SELECT sampled_at, id FROM dashboard_probe_samples
+			WHERE pair_id=pair.id ORDER BY sampled_at DESC, id DESC
+			OFFSET $1 LIMIT 1
+		) overflow
+		WHERE sample.pair_id=pair.id AND (sample.sampled_at, sample.id) <= (overflow.sampled_at, overflow.id)`,
+		dashboardProbeMaxRetainedSamples)
+	if err != nil {
+		return fmt.Errorf("prune excess dashboard probe samples: %w", err)
+	}
+	return nil
+}
+
 // MaintainAccountData applies each account's policy only to its own records.
 // Host logs and metrics follow the Agent owner; task/revision/audit policy
 // follows the record owner, including work performed on a shared Agent.
@@ -123,8 +146,7 @@ func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bo
 		failures = append(failures, err)
 	}
 	if prune {
-		_, err = s.pool.Exec(ctx, "DELETE FROM dashboard_probe_samples WHERE sampled_at < $1", now.Add(-core.DashboardProbeRetentionWindow))
-		failures = append(failures, err)
+		failures = append(failures, s.pruneDashboardProbeSamples(ctx, now))
 		failures = append(failures, s.pruneClientConnectionCache(ctx, now))
 		failures = append(failures, s.PruneClientConnectionLocations(ctx))
 		cutoff := now.Add(-time.Duration(longestLogRetention) * 24 * time.Hour)

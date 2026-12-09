@@ -1093,16 +1093,6 @@ func syncDashboardProbeSampleTx(ctx context.Context, tx pgx.Tx, d core.Diagnosti
 		); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM dashboard_probe_samples
-			WHERE pair_id=$1
-			  AND (sampled_at < $2 OR (sampled_at, id) <= (
-				SELECT sampled_at, id FROM dashboard_probe_samples
-				WHERE pair_id=$1 ORDER BY sampled_at DESC, id DESC
-				OFFSET $3 LIMIT 1
-			  ))`, pairID, sampledAt.Add(-core.DashboardProbeRetentionWindow), dashboardProbeMaxRetainedSamples); err != nil {
-			return err
-		}
 	}
 	return nil
 }

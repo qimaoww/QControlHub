@@ -2,9 +2,56 @@ package store
 
 import (
 	"testing"
+	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
+
+func TestDashboardProbeSampleRetention(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	now := time.Now().UTC().Truncate(time.Second)
+	cutoff := now.Add(-core.DashboardProbeRetentionWindow)
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO dashboard_probe_pairs
+			(id, owner_id, name, group_name, node1_agent_id, node1_address, node2_address, parameters)
+		VALUES ('full', '', 'full', 'full', $1, '', '', '{}'),
+		       ('small', 'other', 'small', 'small', $1, '', '', '{}')`, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO dashboard_probe_samples (id, pair_id, session_id, state, sampled_at)
+		SELECT 'full-' || lpad(i::text, 6, '0'), 'full', i::text, 'succeeded', $1::timestamptz
+		FROM generate_series(1, $2::integer) AS series(i)
+		UNION ALL VALUES ('expired', 'small', 'expired', 'failed', $3::timestamptz),
+		                 ('at-cutoff', 'small', 'at-cutoff', 'failed', $4::timestamptz)`,
+		now, dashboardProbeMaxRetainedSamples+2, cutoff.Add(-time.Second), cutoff); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if err := db.pruneDashboardProbeSamples(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		var oldest string
+		if err := db.pool.QueryRow(ctx, `SELECT count(*), min(id) FROM dashboard_probe_samples WHERE pair_id='full'`).
+			Scan(&count, &oldest); err != nil {
+			t.Fatal(err)
+		}
+		if count != dashboardProbeMaxRetainedSamples || oldest != "full-000003" {
+			t.Fatalf("count retention with tied timestamps: got %d samples, oldest ID %q", count, oldest)
+		}
+		var ids []string
+		if err := db.pool.QueryRow(ctx, `SELECT array_agg(id ORDER BY id) FROM dashboard_probe_samples WHERE pair_id='small'`).
+			Scan(&ids); err != nil {
+			t.Fatal(err)
+		}
+		if len(ids) != 1 || ids[0] != "at-cutoff" {
+			t.Fatalf("age retention in another group: got %v", ids)
+		}
+	}
+}
 
 func TestDashboardProbeHistorySingleDirectionNullableSamples(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
