@@ -369,7 +369,7 @@ func (e *Executor) execute(parent context.Context, task core.Task) (output strin
 				return output, fmt.Errorf("existing core binary is not executable; owner intervention is required: %w", err)
 			}
 			if task.Engine == core.EngineMihomo && task.Action == core.ActionDeploy {
-				if err := checkMihomoListenerPorts(spec, task.ConfigContent, false); err != nil {
+				if err := probeMihomoListenerPorts(spec, task.ConfigContent, false, e.coreListenerBindProbe(ctx)); err != nil {
 					return output, tlsPhaseError("依赖和环境检查", err)
 				}
 			}
@@ -629,7 +629,7 @@ func (e *Executor) execute(parent context.Context, task core.Task) (output strin
 			resultErr = errors.Join(resultErr, e.executeTLSFrontendOperation(recovery, spec, task, false, false, operation))
 		}()
 		if task.Engine == core.EngineMihomo {
-			if err := checkMihomoListenerPorts(spec, task.ConfigContent, previousStatus == "active"); err != nil {
+			if err := probeMihomoListenerPorts(spec, task.ConfigContent, previousStatus == "active", e.coreListenerBindProbe(ctx)); err != nil {
 				return validation, errors.Join(err, restoreIdentity())
 			}
 		}
@@ -645,7 +645,7 @@ func (e *Executor) execute(parent context.Context, task core.Task) (output strin
 				}
 				preflight = content
 			}
-			if err := checkXrayListenerPorts(spec, preflight, task.SharedInstance); err != nil {
+			if err := probeXrayListenerPorts(spec, preflight, task.SharedInstance, previousStatus == "active", e.coreListenerBindProbe(ctx)); err != nil {
 				return validation, errors.Join(err, restoreIdentity())
 			}
 		}

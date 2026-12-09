@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/qimaoww/qcontrolhub/internal/core"
-	"github.com/qimaoww/qcontrolhub/internal/serverconfig"
-	"go.yaml.in/yaml/v4"
 	"net"
 	"os"
 	"regexp"
 	"strconv"
+
+	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/serverconfig"
+	"go.yaml.in/yaml/v4"
 )
 
 var xrayVersionPattern = regexp.MustCompile(`Xray\s+([0-9]+)\.([0-9]+)\.([0-9]+)`)
@@ -54,9 +55,15 @@ func checkXHTTPListenerPorts(spec EngineSpec, content string) error {
 	return checkXrayListenerPorts(spec, content, false)
 }
 
+type listenerBindProbe func(network, address string) error
+
 // Mihomo can remain active after a listener fails. Probe every new listener,
 // including UDP and native/global ports, before accepting a deployment.
 func checkMihomoListenerPorts(spec EngineSpec, content string, retainActive bool) error {
+	return probeMihomoListenerPorts(spec, content, retainActive, bindCoreListener)
+}
+
+func probeMihomoListenerPorts(spec EngineSpec, content string, retainActive bool, bind listenerBindProbe) error {
 	type listener struct {
 		address  string
 		protocol core.TrafficProtocol
@@ -108,24 +115,24 @@ func checkMihomoListenerPorts(spec EngineSpec, content string, retainActive bool
 			continue
 		}
 		if entry.protocol != core.TrafficProtocolUDP {
-			probe, err := net.Listen("tcp", entry.address)
-			if err != nil {
-				return fmt.Errorf("Mihomo TCP 监听预检 %s：%w；请检查地址及端口占用", entry.address, err)
+			if err := bind("tcp", entry.address); err != nil {
+				return coreListenerProbeError("Mihomo", "TCP", entry.address, err)
 			}
-			probe.Close()
 		}
 		if entry.protocol == core.TrafficProtocolUDP || entry.protocol == core.TrafficProtocolBoth {
-			probe, err := net.ListenPacket("udp", entry.address)
-			if err != nil {
-				return fmt.Errorf("Mihomo UDP 监听预检 %s：%w；请检查地址及端口占用", entry.address, err)
+			if err := bind("udp", entry.address); err != nil {
+				return coreListenerProbeError("Mihomo", "UDP", entry.address, err)
 			}
-			probe.Close()
 		}
 	}
 	return nil
 }
 
 func checkXrayListenerPorts(spec EngineSpec, content string, allListeners bool) error {
+	return probeXrayListenerPorts(spec, content, allListeners, true, bindCoreListener)
+}
+
+func probeXrayListenerPorts(spec EngineSpec, content string, allListeners, retainActive bool, bind listenerBindProbe) error {
 	type inbound struct {
 		Listen string `json:"listen"`
 		Port   int    `json:"port"`
@@ -147,8 +154,10 @@ func checkXrayListenerPorts(spec EngineSpec, content string, allListeners bool) 
 	if !hasXHTTP && !allListeners {
 		return nil
 	}
-	if data, err := os.ReadFile(spec.ConfigPath); err == nil {
-		_ = json.Unmarshal(data, &previous)
+	if retainActive {
+		if data, err := os.ReadFile(spec.ConfigPath); err == nil {
+			_ = json.Unmarshal(data, &previous)
+		}
 	}
 	owned := map[string]bool{}
 	for _, ib := range previous.Inbounds {
@@ -162,11 +171,9 @@ func checkXrayListenerPorts(spec EngineSpec, content string, allListeners bool) 
 		if owned[address] {
 			continue
 		}
-		listener, err := net.Listen("tcp", address)
-		if err != nil {
-			return fmt.Errorf("Xray 监听预检 %s：%w；请检查地址是否属于节点、IPv6 支持及端口占用", address, err)
+		if err := bind("tcp", address); err != nil {
+			return coreListenerProbeError("Xray", "TCP", address, err)
 		}
-		listener.Close()
 	}
 	return nil
 }
