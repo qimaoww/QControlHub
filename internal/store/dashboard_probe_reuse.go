@@ -29,18 +29,7 @@ func dashboardHopOf(c core.DiagnosticCommand, d core.DiagnosticSession) dashboar
 // caller has already authorized and locked the endpoints. Never wait for an
 // in-progress group or use receipts from other owners or keys.
 func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticSession, pairID, keyID string, agentIDs []string) error {
-	rows, err := tx.Query(ctx, `
-		SELECT ds.document, freshness.seconds
-		FROM dashboard_probe_pairs p
-		JOIN dashboard_probe_samples sample ON sample.pair_id=p.id
-		JOIN network_diagnostic_sessions ds ON ds.id=sample.session_id
-		CROSS JOIN LATERAL (
-		  SELECT CASE WHEN p.auto_enabled THEN GREATEST($6, p.auto_interval_seconds+$7) ELSE $6 END AS seconds
-		) freshness
-		WHERE p.owner_id=$1 AND p.id<>$2 AND ds.owner_id=p.owner_id
-		  AND ds.api_key_id=$3 AND ds.state IN ('succeeded','failed')
-		  AND sample.sampled_at>$4::timestamptz-make_interval(secs=>freshness.seconds)
-		  AND ds.node_ids && $5::text[]`, d.OwnerID, pairID, keyID, d.CreatedAt, agentIDs,
+	rows, err := tx.Query(ctx, dashboardProbeReuseSQL, d.OwnerID, pairID, keyID, d.CreatedAt, agentIDs,
 		int(dashboardProbeHopReuseWindow.Seconds()), int(dashboardProbeBusyRetryDelay.Seconds()))
 	if err != nil {
 		return err
@@ -87,3 +76,27 @@ func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticS
 	}
 	return rows.Err()
 }
+
+// Keep the indexed lookups in group -> fresh samples -> session order, including
+// cached generic plans. OFFSET 0 preserves each dependency without discarding
+// any eligible receipt. A flat join can instead walk every retained session and
+// repeatedly scan each group's history to match its session ID.
+const dashboardProbeReuseSQL = `
+	SELECT ds.document, freshness.seconds
+	FROM dashboard_probe_pairs p
+	CROSS JOIN LATERAL (
+		SELECT CASE WHEN p.auto_enabled THEN GREATEST($6, p.auto_interval_seconds+$7) ELSE $6 END AS seconds
+	) freshness
+	CROSS JOIN LATERAL (
+		SELECT session_id FROM dashboard_probe_samples
+		WHERE pair_id=p.id
+		  AND sampled_at>$4::timestamptz-make_interval(secs=>freshness.seconds)
+		OFFSET 0
+	) sample
+	CROSS JOIN LATERAL (
+		SELECT document FROM network_diagnostic_sessions
+		WHERE id=sample.session_id AND owner_id=$1 AND api_key_id=$3
+		  AND state IN ('succeeded','failed') AND node_ids && $5::text[]
+		OFFSET 0
+	) ds
+	WHERE p.owner_id=$1 AND p.id<>$2`
