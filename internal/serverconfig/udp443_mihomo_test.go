@@ -123,6 +123,41 @@ func TestMihomoUDP443LifecycleAndAccounting(t *testing.T) {
 		t.Fatal("delete leaked policy", source)
 	}
 }
+func TestMihomoUDP443ManagementRetainsPolicyForEnabledSibling(t *testing.T) {
+	input := udp443TestPlan(t)
+	input.Tag = "first"
+	source, err := Generate(core.EngineMihomo, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Tag = "second"
+	input.Port++
+	sibling, err := Generate(core.EngineMihomo, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err = MutateGenerated(core.EngineMihomo, source, sibling, "", "add")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runtime, err := CompileManagedConfig(core.EngineMihomo, source, ManagedState{
+		Disabled: []ManagedResource{{Section: "listeners", Tag: "first"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PrepareIndependentEgress(core.EngineMihomo, runtime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, ok := Parse(core.EngineMihomo, plan.Content)
+	if !ok || parsed.Tag != "second" || parsed.BlockUDP443 == nil || !*parsed.BlockUDP443 ||
+		len(plan.Ports) != 1 || strings.Contains(plan.Content, udp443Rule("first")) {
+		t.Fatal("disabling one listener removed its sibling's policy or left a stale rule")
+	}
+}
+
 func TestMihomoUDP443RejectsBypassAndOwnershipCollisions(t *testing.T) {
 	input := udp443TestPlan(t)
 	for _, key := range []string{"proxy", "rule", "mode", "provider", "foreign"} {
