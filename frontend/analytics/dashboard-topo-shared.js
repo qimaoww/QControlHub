@@ -1036,48 +1036,50 @@ const HUB_GEO_KEYWORDS = Object.freeze([
   { countries: ["RU"], keys: ["莫斯科", "moscow", "mow", "svo"], prefixes: ["ru-"], lat: 55.76, lon: 37.62 },
   { countries: ["RU"], keys: ["圣彼得堡", "st petersburg", "led"], lat: 59.93, lon: 30.36 },
   { countries: ["RU"], keys: ["海参崴", "伯力", "vladivostok", "vvo"], lat: 43.12, lon: 131.89 },
-  { countries: ["US"], keys: ["圣何塞", "san jose", "sjc", "硅谷", "silicon valley"], prefixes: ["us-10"], lat: 37.34, lon: -121.89 },
-  { countries: ["US"], keys: ["旧金山", "san francisco", "sfo"], lat: 37.77, lon: -122.42 },
-  { countries: ["US"], keys: ["洛杉矶", "los angeles", "lax"], prefixes: ["us-04"], lat: 34.05, lon: -118.24 },
-  { countries: ["US"], keys: ["西雅图", "seattle", "sea"], lat: 47.61, lon: -122.33 },
-  { countries: ["US"], keys: ["波特兰", "portland", "pdx", "俄勒冈", "oregon"], lat: 45.52, lon: -122.68 },
-  { countries: ["US"], keys: ["凤凰城", "phoenix", "phx"], lat: 33.45, lon: -112.07 },
-  { countries: ["US"], keys: ["拉斯维加斯", "las vegas", "las"], lat: 36.17, lon: -115.14 },
-  { countries: ["US"], keys: ["丹佛", "denver", "den"], lat: 39.74, lon: -104.99 },
-  { countries: ["US"], keys: ["盐湖城", "salt lake", "slc"], lat: 40.76, lon: -111.89 },
-  { countries: ["US"], keys: ["达拉斯", "dallas", "dfw"], lat: 32.78, lon: -96.80 },
-  { countries: ["US"], keys: ["休斯顿", "houston", "iah"], lat: 29.76, lon: -95.37 },
-  { countries: ["US"], keys: ["夏洛特", "charlotte", "clt"], lat: 35.23, lon: -80.84 },
-  { countries: ["US"], keys: ["奥斯汀", "austin", "aus"], lat: 30.27, lon: -97.74 },
-  { countries: ["US"], keys: ["圣安东尼奥", "san antonio", "sat"], lat: 29.42, lon: -98.49 },
-  { countries: ["US"], keys: ["圣迭戈", "san diego"], countryOnlyKeys: ["圣地亚哥"], lat: 32.72, lon: -117.16 },
-  { countries: ["US"], keys: ["弗里蒙特", "fremont"], lat: 37.55, lon: -121.99 },
-  { countries: ["US"], keys: ["萨克拉门托", "sacramento", "smf"], lat: 38.58, lon: -121.49 },
-  { countries: ["US"], keys: ["堪萨斯城", "kansas city", "mci"], lat: 39.10, lon: -94.58 },
-  { countries: ["US"], keys: ["圣路易斯", "st louis", "st. louis", "stl"], lat: 38.63, lon: -90.20 },
-  { countries: ["US"], keys: ["奥兰多", "orlando", "mco"], lat: 28.54, lon: -81.38 },
-  { countries: ["US"], keys: ["坦帕", "tampa", "tpa"], lat: 27.95, lon: -82.46 },
-  { countries: ["US"], keys: ["罗利", "raleigh", "rdu"], lat: 35.78, lon: -78.64 },
-  { countries: ["US"], keys: ["杰克逊维尔", "jacksonville", "jax"], lat: 30.33, lon: -81.66 },
-  { countries: ["US"], keys: ["费城", "philadelphia", "phl"], lat: 39.95, lon: -75.17 },
-  { countries: ["US"], keys: ["水牛城", "布法罗", "buffalo", "buf"], lat: 42.89, lon: -78.88 },
-  { countries: ["US"], keys: ["底特律", "detroit", "dtw"], lat: 42.33, lon: -83.05 },
-  { countries: ["US"], keys: ["明尼阿波利斯", "minneapolis", "msp"], lat: 44.98, lon: -93.27 },
-  { countries: ["US"], keys: ["哥伦布", "columbus", "cmh"], lat: 39.96, lon: -83.00 },
-  { countries: ["US"], keys: ["匹兹堡", "pittsburgh", "pit"], lat: 40.44, lon: -79.99 },
-  { countries: ["US"], keys: ["纽瓦克", "newark"], lat: 40.74, lon: -74.17 },
-  { countries: ["US"], keys: ["皮斯卡塔韦", "piscataway"], lat: 40.55, lon: -74.46 },
-  { countries: ["US"], keys: ["锡考克斯", "secaucus"], lat: 40.79, lon: -74.06 },
-  { countries: ["US"], keys: ["奥格登", "ogden"], lat: 41.22, lon: -111.97 },
-  { countries: ["US"], keys: ["纳什维尔", "nashville", "bna"], lat: 36.16, lon: -86.78 },
-  { countries: ["US"], keys: ["印第安纳波利斯", "indianapolis", "ind"], lat: 39.77, lon: -86.16 },
-  { countries: ["US"], keys: ["芝加哥", "chicago", "ord"], lat: 41.88, lon: -87.63 },
-  { countries: ["US"], keys: ["亚特兰大", "atlanta", "atl"], lat: 33.75, lon: -84.39 },
-  { countries: ["US"], keys: ["纽约", "new york", "nyc", "jfk", "ewr", "新泽西", "new jersey"], lat: 40.71, lon: -74.01 },
-  { countries: ["US"], keys: ["阿什本", "ashburn", "iad", "弗吉尼亚", "virginia", "华盛顿"], lat: 39.04, lon: -77.49 },
-  { countries: ["US"], keys: ["波士顿", "boston", "bos"], lat: 42.36, lon: -71.06 },
-  { countries: ["US"], keys: ["迈阿密", "miami", "mia"], lat: 25.76, lon: -80.19 },
-  { countries: ["US"], keys: ["夏威夷", "檀香山", "honolulu", "hnl"], lat: 21.31, lon: -157.86 },
+  { countries: ["US"], state: "CA", keys: ["圣何塞", "san jose", "sjc", "硅谷", "silicon valley"], prefixes: ["us-10"], lat: 37.34, lon: -121.89 },
+  { countries: ["US"], state: "CA", keys: ["旧金山", "san francisco", "sfo"], lat: 37.77, lon: -122.42 },
+  { countries: ["US"], state: "CA", keys: ["洛杉矶", "los angeles", "lax"], prefixes: ["us-04"], lat: 34.05, lon: -118.24 },
+  { countries: ["US"], state: "WA", keys: ["西雅图", "seattle", "sea"], lat: 47.61, lon: -122.33 },
+  { countries: ["US"], state: "OR", keys: ["波特兰", "portland", "pdx", "俄勒冈", "oregon"], lat: 45.52, lon: -122.68 },
+  // Approximate city reference point; not a provider-reported position.
+  { countries: ["US"], state: "ME", structuredOnly: true, keys: ["波特兰（缅因州）", "portland"], lat: 43.66, lon: -70.25 },
+  { countries: ["US"], state: "AZ", keys: ["凤凰城", "phoenix", "phx"], lat: 33.45, lon: -112.07 },
+  { countries: ["US"], state: "NV", keys: ["拉斯维加斯", "las vegas", "las"], lat: 36.17, lon: -115.14 },
+  { countries: ["US"], state: "CO", keys: ["丹佛", "denver", "den"], lat: 39.74, lon: -104.99 },
+  { countries: ["US"], state: "UT", keys: ["盐湖城", "salt lake", "slc"], lat: 40.76, lon: -111.89 },
+  { countries: ["US"], state: "TX", keys: ["达拉斯", "dallas", "dfw"], lat: 32.78, lon: -96.80 },
+  { countries: ["US"], state: "TX", keys: ["休斯顿", "houston", "iah"], lat: 29.76, lon: -95.37 },
+  { countries: ["US"], state: "NC", keys: ["夏洛特", "charlotte", "clt"], lat: 35.23, lon: -80.84 },
+  { countries: ["US"], state: "TX", keys: ["奥斯汀", "austin", "aus"], lat: 30.27, lon: -97.74 },
+  { countries: ["US"], state: "TX", keys: ["圣安东尼奥", "san antonio", "sat"], lat: 29.42, lon: -98.49 },
+  { countries: ["US"], state: "CA", keys: ["圣迭戈", "san diego"], countryOnlyKeys: ["圣地亚哥"], lat: 32.72, lon: -117.16 },
+  { countries: ["US"], state: "CA", keys: ["弗里蒙特", "fremont"], lat: 37.55, lon: -121.99 },
+  { countries: ["US"], state: "CA", keys: ["萨克拉门托", "sacramento", "smf"], lat: 38.58, lon: -121.49 },
+  { countries: ["US"], state: "MO", keys: ["堪萨斯城", "kansas city", "mci"], lat: 39.10, lon: -94.58 },
+  { countries: ["US"], state: "MO", keys: ["圣路易斯", "st louis", "st. louis", "stl"], lat: 38.63, lon: -90.20 },
+  { countries: ["US"], state: "FL", keys: ["奥兰多", "orlando", "mco"], lat: 28.54, lon: -81.38 },
+  { countries: ["US"], state: "FL", keys: ["坦帕", "tampa", "tpa"], lat: 27.95, lon: -82.46 },
+  { countries: ["US"], state: "NC", keys: ["罗利", "raleigh", "rdu"], lat: 35.78, lon: -78.64 },
+  { countries: ["US"], state: "FL", keys: ["杰克逊维尔", "jacksonville", "jax"], lat: 30.33, lon: -81.66 },
+  { countries: ["US"], state: "PA", keys: ["费城", "philadelphia", "phl"], lat: 39.95, lon: -75.17 },
+  { countries: ["US"], state: "NY", keys: ["水牛城", "布法罗", "buffalo", "buf"], lat: 42.89, lon: -78.88 },
+  { countries: ["US"], state: "MI", keys: ["底特律", "detroit", "dtw"], lat: 42.33, lon: -83.05 },
+  { countries: ["US"], state: "MN", keys: ["明尼阿波利斯", "minneapolis", "msp"], lat: 44.98, lon: -93.27 },
+  { countries: ["US"], state: "OH", keys: ["哥伦布", "columbus", "cmh"], lat: 39.96, lon: -83.00 },
+  { countries: ["US"], state: "PA", keys: ["匹兹堡", "pittsburgh", "pit"], lat: 40.44, lon: -79.99 },
+  { countries: ["US"], state: "NJ", keys: ["纽瓦克", "newark"], lat: 40.74, lon: -74.17 },
+  { countries: ["US"], state: "NJ", keys: ["皮斯卡塔韦", "piscataway"], lat: 40.55, lon: -74.46 },
+  { countries: ["US"], state: "NJ", keys: ["锡考克斯", "secaucus"], lat: 40.79, lon: -74.06 },
+  { countries: ["US"], state: "UT", keys: ["奥格登", "ogden"], lat: 41.22, lon: -111.97 },
+  { countries: ["US"], state: "TN", keys: ["纳什维尔", "nashville", "bna"], lat: 36.16, lon: -86.78 },
+  { countries: ["US"], state: "IN", keys: ["印第安纳波利斯", "indianapolis", "ind"], lat: 39.77, lon: -86.16 },
+  { countries: ["US"], state: "IL", keys: ["芝加哥", "chicago", "ord"], lat: 41.88, lon: -87.63 },
+  { countries: ["US"], state: "GA", keys: ["亚特兰大", "atlanta", "atl"], lat: 33.75, lon: -84.39 },
+  { countries: ["US"], state: "NY", keys: ["纽约", "new york", "nyc", "jfk", "ewr", "新泽西", "new jersey"], lat: 40.71, lon: -74.01 },
+  { countries: ["US"], state: "VA", keys: ["阿什本", "ashburn", "iad", "弗吉尼亚", "virginia", "华盛顿"], lat: 39.04, lon: -77.49 },
+  { countries: ["US"], state: "MA", keys: ["波士顿", "boston", "bos"], lat: 42.36, lon: -71.06 },
+  { countries: ["US"], state: "FL", keys: ["迈阿密", "miami", "mia"], lat: 25.76, lon: -80.19 },
+  { countries: ["US"], state: "HI", keys: ["夏威夷", "檀香山", "honolulu", "hnl"], lat: 21.31, lon: -157.86 },
   { countries: ["CA"], keys: ["多伦多", "toronto", "yyz"], prefixes: ["ca-"], lat: 43.65, lon: -79.38 },
   { countries: ["CA"], keys: ["温哥华", "vancouver", "yvr"], lat: 49.28, lon: -123.12 },
   { countries: ["CA"], keys: ["蒙特利尔", "montreal", "yul"], lat: 45.50, lon: -73.57 },
@@ -1162,6 +1164,21 @@ const normCountryCode = (code) => {
   return c === "UK" ? "GB" : c;
 };
 
+const GEO_US_STATES = Object.freeze({
+  AZ: "arizona", CA: "california", CO: "colorado", FL: "florida", GA: "georgia",
+  HI: "hawaii", IL: "illinois", IN: "indiana", MA: "massachusetts", ME: "maine",
+  MI: "michigan", MN: "minnesota", MO: "missouri", NC: "north carolina", NJ: "new jersey",
+  NV: "nevada", NY: "new york", OH: "ohio", OR: "oregon", PA: "pennsylvania",
+  TN: "tennessee", TX: "texas", UT: "utah", VA: "virginia", WA: "washington",
+});
+const canonicalGeoName = value => String(value || "").normalize("NFD").replace(/\p{M}/gu, "")
+  .toLowerCase().replace(/[.\s]+/g, " ").trim();
+const usStateKey = value => {
+  const text = canonicalGeoName(value).replace(/^us[-_\s]+/, "");
+  if (/^[a-z]{2}$/.test(text)) return text.toUpperCase();
+  return Object.keys(GEO_US_STATES).find(code => GEO_US_STATES[code] === text) || "";
+};
+
 // IANA zones describe a timekeeping region, not a GPS fix. Resolve only
 // explicit representative cities and never use a zone to cross a known country.
 const HUB_TIME_ZONES = new Map(Object.entries({
@@ -1183,7 +1200,7 @@ export function resolveNodeGeoPoint(node, fallbackIndex = 0) {
   const normRC = normCountryCode(rawRC);
   const haystack = `${node?.name || ""} ${node?.id || ""}`;
   const inCountry = hub => !normRC || hub.countries.some(c => normCountryCode(c) === normRC);
-  const city = HUB_GEO_KEYWORDS.find(hub => inCountry(hub)
+  const city = HUB_GEO_KEYWORDS.find(hub => !hub.structuredOnly && inCountry(hub)
     && (hub.keys.some(kw => matchesGeoKeyword(haystack, kw))
       || (normRC && hub.countryOnlyKeys?.some(kw => matchesGeoKeyword(haystack, kw)))));
   if (city) {
@@ -1206,14 +1223,14 @@ export function resolveNodeGeoPoint(node, fallbackIndex = 0) {
     const geoCity = String(rawGeo.city || "").trim();
     const subdivision = String(rawGeo.subdivision || "").trim();
     // Structured city names must not match airport/state codes or substrings.
-    const canonicalCity = value => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
-      .replace(/[.\s]+/g, " ").trim();
-    const geoCityName = canonicalCity(geoCity);
+    const geoCityName = canonicalGeoName(geoCity);
     const sourceCountry = geoCountry || normRC;
+    const sourceState = usStateKey(subdivision);
     const matchingHubs = geoCityName ? HUB_GEO_KEYWORDS.filter(hub => {
       if (sourceCountry && !hub.countries.some(code => normCountryCode(code) === sourceCountry)) return false;
-      const englishName = hub.keys.find(key => /^[a-z][a-z .'-]{3,}$/i.test(canonicalCity(key)));
-      return [hub.keys[0], englishName].some(name => name && canonicalCity(name) === geoCityName);
+      if (hub.state && subdivision && hub.state !== sourceState) return false;
+      const englishName = hub.keys.find(key => /^[a-z][a-z .'-]{3,}$/i.test(canonicalGeoName(key)));
+      return [hub.keys[0], englishName].some(name => name && canonicalGeoName(name) === geoCityName);
     }) : [];
     const geoCityHub = matchingHubs.length === 1 ? matchingHubs[0] : null;
     if (hasCoords && (geoCity || subdivision)) {
@@ -1316,9 +1333,12 @@ export function clusterTopologyNodes(nodes, { radiusPx = CO_LOCATED_RADIUS_PX, s
     const rawWx = geo.x * scaleX;
     const wx = wrapMod(rawWx);
     const wy = geo.y * scaleY;
-    const geoIPCity = String(node?.geo?.city || "").trim().toLocaleLowerCase();
+    const geoIPCity = canonicalGeoName(node?.geo?.city);
+    const geoIPSubdivision = geo.country === "US"
+      ? usStateKey(node?.geo?.subdivision) || canonicalGeoName(node?.geo?.subdivision)
+      : canonicalGeoName(node?.geo?.subdivision);
     const geoIPKey = geo.source === "geoip"
-      ? (geoIPCity ? `geoip:${geo.country}:${geoIPCity}` : `geoip:${geo.country}:${geo.lat.toFixed(3)},${geo.lon.toFixed(3)}`)
+      ? (geoIPCity && geoIPSubdivision ? `geoip:${geo.country}:${geoIPSubdivision}:${geoIPCity}` : `geoip:${geo.country}:${geo.lat.toFixed(3)},${geo.lon.toFixed(3)}`)
       : "";
     const cityKey = geo.matched
       ? (geo.source === "country"

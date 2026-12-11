@@ -825,7 +825,7 @@ export async function testDashboardRuntime(mode, preview = false) {
       previous = projection;
     }
   }
-  const { extractCityClusterLabel, matchesGeoKeyword, resolveNodeGeoPoint } = await import("./analytics/dashboard-topo-shared.js");
+  const { clusterTopologyNodes, extractCityClusterLabel, matchesGeoKeyword, resolveNodeGeoPoint } = await import("./analytics/dashboard-topo-shared.js");
   const { buildProbeGroupModels } = await import("./modules/dashboard-model.js");
   const geoCases = [
     [{ region: "CA", name: "温哥华 · CA-11" }, 49.28, -123.12, "city"],
@@ -896,6 +896,20 @@ export async function testDashboardRuntime(mode, preview = false) {
     const resolved = resolveNodeGeoPoint({ region: "US", name: "edge-node", geo: { city } });
     assert(resolved.source === "country", "structured GeoIP city matched a loose node alias");
   }
+  const portland = subdivision => resolveNodeGeoPoint({
+    region: "US", name: "Edge-1", geo: { city: "Portland", subdivision, country: "US" },
+  });
+  assert(portland("Maine").lon === -70.25 && portland("US-ME").lon === -70.25, "Maine Portland was confused with Oregon");
+  assert(portland("Oregon").lon === -122.68 && portland("OR").lon === -122.68, "Oregon Portland lost its known state match");
+  assert(portland("").source === "country" && portland("Texas").source === "country", "ambiguous or mismatched Portland guessed a city");
+  const fromProvider = resolveNodeGeoPoint({
+    region: "US", name: "Edge-1", geo: { city: "Portland", subdivision: "Maine", country: "US", lat: 43.6591, lon: -70.2568 },
+  });
+  assert(fromProvider.lat === 43.6591 && fromProvider.lon === -70.2568, "city-center fallback displaced exact GeoIP coordinates");
+  const namesakes = ["Maine", "Oregon"].map((subdivision, index) => ({
+    id: String(index), region: "US", name: "Edge-1", geo: { city: "Portland", subdivision, country: "US" },
+  }));
+  assert(clusterTopologyNodes(namesakes, { radiusPx: 0 }).length === 2, "same-name cities in two states collapsed into one cluster");
   const cityLabels = extractCityClusterLabel([{ node: { region: "US", name: "IP-located host", geo: { city: "Dallas", subdivision: "Texas", lat: 32.7767, lon: -96.797 } } }]);
   assert(cityLabels === "达拉斯", `GeoIP city label was not preserved for same-city grouping: ${cityLabels}`);
   const normalized = buildProbeGroupModels({
