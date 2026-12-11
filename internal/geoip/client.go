@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,9 +52,14 @@ var errRecentFailure = errors.New("the GeoIP provider failed recently for this a
 
 // Region is the country/region returned by the GeoIP provider.
 type Region struct {
-	ISOCode  string
-	Name     string
-	Province string
+	ISOCode     string
+	Name        string
+	Province    string
+	City        string
+	Subdivision string
+	Latitude    float64
+	Longitude   float64
+	HasCoords   bool
 }
 
 type cachedRegion struct {
@@ -195,6 +202,23 @@ func (client *Client) LookupCountry(ctx context.Context, address netip.Addr) (Re
 	return client.lookup(ctx, address, false)
 }
 
+// CachedRegion returns a still-valid in-memory result without contacting a
+// GeoIP provider. Callers can use it when an explicit country preference is
+// present without changing that preference's no-network behavior.
+func (client *Client) CachedRegion(address netip.Addr) (Region, bool) {
+	if !address.IsValid() {
+		return Region{}, false
+	}
+	key := address.Unmap().String()
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	cached, ok := client.cache[key]
+	if !ok || !time.Now().Before(cached.expiresAt) {
+		return Region{}, false
+	}
+	return cached.value, true
+}
+
 func (client *Client) lookup(ctx context.Context, address netip.Addr, needProvince bool) (Region, error) {
 	address = address.Unmap()
 	if !netpolicy.IsPublicAddress(address) {
@@ -305,15 +329,18 @@ func (client *Client) lookupRegion(ctx context.Context, ip string) (Region, erro
 
 func (client *Client) lookupGeoJS(ctx context.Context, ip string) (Region, error) {
 	var payload struct {
-		CountryCode string `json:"country_code"`
-		Country     string `json:"country"`
-		Region      string `json:"region"`
+		CountryCode string          `json:"country_code"`
+		Country     string          `json:"country"`
+		Region      string          `json:"region"`
+		City        string          `json:"city"`
+		Latitude    json.RawMessage `json:"latitude"`
+		Longitude   json.RawMessage `json:"longitude"`
 	}
 	err := client.readJSON(ctx, strings.TrimRight(client.endpoint, "/")+"/"+ip+".json", &payload)
 	if err != nil {
 		return Region{}, err
 	}
-	return providerRegion(payload.CountryCode, payload.Country, payload.Region)
+	return providerLocationRegion(payload.CountryCode, payload.Country, payload.City, payload.Region, payload.Latitude, payload.Longitude)
 }
 
 func (client *Client) lookupIPWho(ctx context.Context, ip string) (Region, error) {
@@ -321,11 +348,14 @@ func (client *Client) lookupIPWho(ctx context.Context, ip string) (Region, error
 		return Region{}, errors.New("IPWho disabled")
 	}
 	var payload struct {
-		Success     bool   `json:"success"`
-		IP          string `json:"ip"`
-		CountryCode string `json:"country_code"`
-		Country     string `json:"country"`
-		Region      string `json:"region"`
+		Success     bool            `json:"success"`
+		IP          string          `json:"ip"`
+		CountryCode string          `json:"country_code"`
+		Country     string          `json:"country"`
+		Region      string          `json:"region"`
+		City        string          `json:"city"`
+		Latitude    json.RawMessage `json:"latitude"`
+		Longitude   json.RawMessage `json:"longitude"`
 	}
 	err := client.readJSON(ctx, strings.TrimRight(client.ipWhoEndpoint, "/")+"/"+ip, &payload)
 	if err != nil {
@@ -334,7 +364,7 @@ func (client *Client) lookupIPWho(ctx context.Context, ip string) (Region, error
 	if !payload.Success || !sameIP(payload.IP, ip) {
 		return Region{}, errors.New("IPWho returned no location for the requested IP")
 	}
-	return providerRegion(payload.CountryCode, payload.Country, payload.Region)
+	return providerLocationRegion(payload.CountryCode, payload.Country, payload.City, payload.Region, payload.Latitude, payload.Longitude)
 }
 
 func (client *Client) lookupFreeIPAPI(ctx context.Context, ip string) (Region, error) {
@@ -345,10 +375,13 @@ func (client *Client) lookupFreeIPAPI(ctx context.Context, ip string) (Region, e
 		return Region{}, errors.New("FreeIPAPI local rate limit reached")
 	}
 	var payload struct {
-		IP          string `json:"ipAddress"`
-		CountryCode string `json:"countryCode"`
-		Country     string `json:"countryName"`
-		Region      string `json:"regionName"`
+		IP          string          `json:"ipAddress"`
+		CountryCode string          `json:"countryCode"`
+		Country     string          `json:"countryName"`
+		Region      string          `json:"regionName"`
+		City        string          `json:"cityName"`
+		Latitude    json.RawMessage `json:"latitude"`
+		Longitude   json.RawMessage `json:"longitude"`
 	}
 	err := client.readJSON(ctx, strings.TrimRight(client.freeIPAPIEndpoint, "/")+"/"+ip, &payload)
 	if err != nil {
@@ -357,7 +390,7 @@ func (client *Client) lookupFreeIPAPI(ctx context.Context, ip string) (Region, e
 	if !sameIP(payload.IP, ip) {
 		return Region{}, errors.New("FreeIPAPI returned a different IP")
 	}
-	return providerRegion(payload.CountryCode, payload.Country, payload.Region)
+	return providerLocationRegion(payload.CountryCode, payload.Country, payload.City, payload.Region, payload.Latitude, payload.Longitude)
 }
 
 func sameIP(got, want string) bool {
@@ -405,6 +438,51 @@ func providerRegion(countryCode, country, subdivision string) (Region, error) {
 		region.Province = chinaProvince(subdivision)
 	}
 	return region, nil
+}
+
+func providerLocationRegion(countryCode, country, city, subdivision string, latitude, longitude json.RawMessage) (Region, error) {
+	region, err := providerRegion(countryCode, country, subdivision)
+	if err != nil {
+		return Region{}, err
+	}
+	region.City = validLocationText(city)
+	region.Subdivision = validLocationText(subdivision)
+	if region.ISOCode == "CN" {
+		region.Province = chinaProvince(region.Subdivision)
+	}
+	lat, latOK := parseProviderCoordinate(latitude)
+	lon, lonOK := parseProviderCoordinate(longitude)
+	if !latOK || !lonOK || lat < -90 || lat > 90 || lon < -180 || lon > 180 || (math.Abs(lat) < 1e-6 && math.Abs(lon) < 1e-6) {
+		return region, nil
+	}
+	region.Latitude = lat
+	region.Longitude = lon
+	region.HasCoords = true
+	return region, nil
+}
+
+func validLocationText(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) > 200 || strings.ContainsRune(value, '\x00') {
+		return ""
+	}
+	return value
+}
+
+func parseProviderCoordinate(raw json.RawMessage) (float64, bool) {
+	value := strings.TrimSpace(string(raw))
+	if value == "" || value == "null" {
+		return 0, false
+	}
+	if strings.HasPrefix(value, `"`) {
+		var text string
+		if err := json.Unmarshal(raw, &text); err != nil {
+			return 0, false
+		}
+		value = strings.TrimSpace(text)
+	}
+	coordinate, err := strconv.ParseFloat(value, 64)
+	return coordinate, err == nil && !math.IsNaN(coordinate) && !math.IsInf(coordinate, 0)
 }
 
 func (client *Client) readJSON(ctx context.Context, url string, payload any) error {

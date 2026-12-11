@@ -2,6 +2,7 @@ package geoip
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,129 @@ func TestLookupReadsCountryAndCachesByAddress(t *testing.T) {
 	}
 	if requests != 1 {
 		t.Fatalf("GeoIP provider requests = %d, want one cached request", requests)
+	}
+}
+
+func TestProviderLookupsKeepCitySubdivisionAndCoordinates(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		path       string
+		payload    string
+		lookup     func(*Client, context.Context, string) (Region, error)
+		wantCity   string
+		wantRegion string
+		wantLat    float64
+		wantLon    float64
+	}{
+		{
+			name:       "GeoJS string coordinates",
+			path:       "/geo/8.8.8.8.json",
+			payload:    `{"country_code":"US","country":"United States","region":"Texas","city":" Houston ","latitude":"29.7604","longitude":"-95.3698"}`,
+			lookup:     (*Client).lookupGeoJS,
+			wantCity:   "Houston",
+			wantRegion: "Texas",
+			wantLat:    29.7604,
+			wantLon:    -95.3698,
+		},
+		{
+			name:       "GeoJS numeric coordinates",
+			path:       "/geo/8.8.8.8.json",
+			payload:    `{"country_code":"US","country":"United States","region":"North Carolina","city":"Charlotte","latitude":35.2271,"longitude":-80.8431}`,
+			lookup:     (*Client).lookupGeoJS,
+			wantCity:   "Charlotte",
+			wantRegion: "North Carolina",
+			wantLat:    35.2271,
+			wantLon:    -80.8431,
+		},
+		{
+			name:       "IPWho numeric coordinates",
+			path:       "/who/8.8.8.8",
+			payload:    `{"success":true,"ip":"8.8.8.8","country_code":"US","country":"United States","region":"North Carolina","city":"Charlotte","latitude":35.2271,"longitude":-80.8431}`,
+			lookup:     (*Client).lookupIPWho,
+			wantCity:   "Charlotte",
+			wantRegion: "North Carolina",
+			wantLat:    35.2271,
+			wantLon:    -80.8431,
+		},
+		{
+			name:       "FreeIPAPI string coordinates",
+			path:       "/free/8.8.8.8",
+			payload:    `{"ipAddress":"8.8.8.8","countryCode":"US","countryName":"United States","regionName":"Texas","cityName":"Dallas","latitude":"32.7767","longitude":"-96.7970"}`,
+			lookup:     (*Client).lookupFreeIPAPI,
+			wantCity:   "Dallas",
+			wantRegion: "Texas",
+			wantLat:    32.7767,
+			wantLon:    -96.797,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				if request.URL.Path != test.path {
+					t.Errorf("provider path = %q, want %q", request.URL.Path, test.path)
+				}
+				_, _ = w.Write([]byte(test.payload))
+			}))
+			defer server.Close()
+			client := New(server.Client())
+			client.endpoint = server.URL + "/geo"
+			client.ipWhoEndpoint = server.URL + "/who"
+			client.freeIPAPIEndpoint = server.URL + "/free"
+
+			region, err := test.lookup(client, context.Background(), "8.8.8.8")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if region.City != test.wantCity || region.Subdivision != test.wantRegion || !region.HasCoords || region.Latitude != test.wantLat || region.Longitude != test.wantLon {
+				t.Fatalf("region = %+v", region)
+			}
+		})
+	}
+}
+
+func TestProviderCoordinatesRejectInvalidValues(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		latitude  string
+		longitude string
+	}{
+		{name: "null island", latitude: `0`, longitude: `0`},
+		{name: "out of latitude range", latitude: `91`, longitude: `-95`},
+		{name: "out of longitude range", latitude: `30`, longitude: `181`},
+		{name: "non-finite", latitude: `"NaN"`, longitude: `-95`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			payload := `{"country_code":"US","country":"United States","region":"Texas","city":"Houston","latitude":` + test.latitude + `,"longitude":` + test.longitude + `}`
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(payload))
+			}))
+			defer server.Close()
+			client := New(server.Client())
+			client.endpoint = server.URL
+			region, err := client.lookupGeoJS(context.Background(), "8.8.8.8")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if region.HasCoords || region.City != "Houston" || region.Subdivision != "Texas" {
+				t.Fatalf("invalid coordinates were not discarded independently of location text: %+v", region)
+			}
+		})
+	}
+}
+
+func TestProviderLocationTextIsTrimmedAndValidated(t *testing.T) {
+	region, err := providerLocationRegion("US", "United States", "  Houston  ", " Texas ", json.RawMessage(`29.76`), json.RawMessage(`-95.37`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if region.City != "Houston" || region.Subdivision != "Texas" || !region.HasCoords {
+		t.Fatalf("provider location was not normalized: %+v", region)
+	}
+	region, err = providerLocationRegion("US", "United States", strings.Repeat("x", 201), "Texas\x00", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if region.City != "" || region.Subdivision != "" || region.HasCoords {
+		t.Fatalf("invalid location text was retained: %+v", region)
 	}
 }
 

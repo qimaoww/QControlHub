@@ -142,7 +142,7 @@ export function linkMapSize(width, { minHeight = 220, maxHeight = 320, ratio = 0
 
 function resolveNodeGeo(item) {
   if (!item || item.kind === "ext") return { vector: null, flag: null };
-  const geo = resolveNodeGeoPoint({ name: item.name, id: item.agentID, regionCode: item.region || item.region_code || item.regionCode, timeZone: item.timeZone }, 0);
+  const geo = resolveNodeGeoPoint({ name: item.name, id: item.agentID, regionCode: item.region || item.region_code || item.regionCode, timeZone: item.timeZone, geo: item.geo }, 0);
   const rawRegion = String(item.region || item.regionCode || item.region_code || "").trim().toUpperCase();
   const flagCodeSrc = (rawRegion === "CN" && (geo?.country === "HK" || geo?.country === "MO"))
     ? geo.country
@@ -1799,9 +1799,10 @@ export function renderFleetLinkMap(groups, {
       return a.degree - b.degree;
     });
 
-  // Detect tight regional clusters (pairwise spacing <= 28px) for compact pins,
+  // Detect tight regional clusters for compact pins,
   // outward radial callout labels, and 1-click `+N` zoom-expand chips.
-  const CLUSTER_LINK_PX = 28;
+  const CLUSTER_LINK_PX = 15;
+  const CLUSTER_MAX_SEED_SPAN_PX = 24;
   const clusterVisited = new Array(nodeList.length).fill(false);
   const tightNodeSet = new Set();
   const tightClusters = [];
@@ -1816,7 +1817,8 @@ export function renderFleetLinkMap(groups, {
       for (let j = 0; j < nodeList.length; j++) {
         if (clusterVisited[j]) continue;
         const d = Math.hypot(nodeList[cur].spot.x - nodeList[j].spot.x, nodeList[cur].spot.y - nodeList[j].spot.y);
-        if (d <= CLUSTER_LINK_PX) {
+        const seedSpan = Math.hypot(nodeList[i].spot.x - nodeList[j].spot.x, nodeList[i].spot.y - nodeList[j].spot.y);
+        if (d <= CLUSTER_LINK_PX && seedSpan <= CLUSTER_MAX_SEED_SPAN_PX) {
           clusterVisited[j] = true;
           queue.push(j);
         }

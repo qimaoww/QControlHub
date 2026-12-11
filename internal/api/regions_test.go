@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -392,6 +393,88 @@ func TestAgentListRegionsPreferManualPreference(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("provider calls = %d, want only the node without a preference", calls.Load())
+	}
+}
+
+func TestAgentListRegionsIncludeGeoIPOnlyWithMetricsPermission(t *testing.T) {
+	admin := strings.Repeat("a", 48)
+	reader := strings.Repeat("r", 48)
+	var calls atomic.Int64
+	handler := New(nil, Config{
+		AdminToken: admin,
+		GeoIPHTTPClient: &http.Client{Transport: connectionGeoTransport(func(request *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return regionTestResponse(http.StatusOK, `{"country_code":"US","country":"United States","region":"Texas","city":"Houston","latitude":"29.7604","longitude":-95.3698}`), nil
+		})},
+	})
+	handler.roleTokens[sha256.Sum256([]byte(reader))] = tokenPrincipal{Role: core.RoleUser, Permissions: []core.Permission{core.PermissionAgentsRead}}
+
+	withMetrics := []core.Agent{{ID: "automatic", Metrics: core.HostMetrics{PublicIPv4: "8.8.8.8"}}}
+	handler.resolveAgentRegions(regionTestRequest(t, admin), withMetrics)
+	if withMetrics[0].RegionCode != "US" || withMetrics[0].Geo == nil || withMetrics[0].Geo.City != "Houston" || withMetrics[0].Geo.Subdivision != "Texas" || withMetrics[0].Geo.Latitude == nil || withMetrics[0].Geo.Longitude == nil || *withMetrics[0].Geo.Latitude != 29.7604 || *withMetrics[0].Geo.Longitude != -95.3698 {
+		t.Fatalf("authorized GeoIP metadata = %+v", withMetrics[0])
+	}
+
+	withoutMetrics := []core.Agent{{ID: "restricted", Metrics: core.HostMetrics{PublicIPv4: "1.1.1.1"}, Geo: &core.AgentGeo{City: "stale"}}}
+	handler.resolveAgentRegions(regionTestRequest(t, reader), withoutMetrics)
+	if withoutMetrics[0].Geo != nil || withoutMetrics[0].RegionCode != "" {
+		t.Fatalf("metrics.read-free session received automatic region metadata: %+v", withoutMetrics[0])
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("provider requests = %d, want only the metrics.read lookup", calls.Load())
+	}
+}
+
+func TestAgentListRegionsOmitCountryOnlyCoordinates(t *testing.T) {
+	admin := strings.Repeat("a", 48)
+	handler := New(nil, Config{
+		AdminToken: admin,
+		GeoIPHTTPClient: &http.Client{Transport: connectionGeoTransport(func(request *http.Request) (*http.Response, error) {
+			return regionTestResponse(http.StatusOK, `{"country_code":"US","country":"United States","latitude":"37.751","longitude":"-97.822"}`), nil
+		})},
+	})
+	agents := []core.Agent{{ID: "country-only", Metrics: core.HostMetrics{PublicIPv4: "8.8.8.8"}}}
+
+	handler.resolveAgentRegions(regionTestRequest(t, admin), agents)
+	if agents[0].RegionCode != "US" {
+		t.Fatalf("region code = %q, want US", agents[0].RegionCode)
+	}
+	if agents[0].Geo != nil {
+		t.Fatalf("country-only coordinates were exposed as city-level GeoIP: %+v", agents[0].Geo)
+	}
+}
+
+func TestAgentListRegionsManualCountryOnlyReusesMatchingCachedGeoIP(t *testing.T) {
+	admin := strings.Repeat("a", 48)
+	var calls atomic.Int64
+	handler := New(nil, Config{
+		AdminToken: admin,
+		GeoIPHTTPClient: &http.Client{Transport: connectionGeoTransport(func(request *http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return regionTestResponse(http.StatusOK, `{"country_code":"US","country":"United States","region":"Texas","city":"Dallas","latitude":32.7767,"longitude":-96.797}`), nil
+		})},
+	})
+	address := netip.MustParseAddr("8.8.8.8")
+	if _, err := handler.geoip.LookupCountry(context.Background(), address); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("cache warm-up requests = %d, want one", calls.Load())
+	}
+
+	agents := []core.Agent{
+		{ID: "matching", Labels: map[string]string{"region_code": "US"}, Metrics: core.HostMetrics{PublicIPv4: address.String()}},
+		{ID: "foreign", Labels: map[string]string{"region_code": "JP"}, Metrics: core.HostMetrics{PublicIPv4: address.String()}},
+	}
+	handler.resolveAgentRegions(regionTestRequest(t, admin), agents)
+	if agents[0].Geo == nil || agents[0].Geo.City != "Dallas" || agents[0].RegionCode != "US" {
+		t.Fatalf("matching manual country did not reuse cached GeoIP: %+v", agents[0])
+	}
+	if agents[1].Geo != nil || agents[1].RegionCode != "JP" {
+		t.Fatalf("foreign manual country reused another country's GeoIP: %+v", agents[1])
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("manual preferences triggered a provider request: %d", calls.Load())
 	}
 }
 

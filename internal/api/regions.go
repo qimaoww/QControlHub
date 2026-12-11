@@ -29,8 +29,21 @@ type regionLookup struct {
 }
 
 type regionLookupResult struct {
-	index int
-	code  string
+	index  int
+	region geoip.Region
+}
+
+func agentGeoFromRegion(region geoip.Region) *core.AgentGeo {
+	if region.City == "" && region.Subdivision == "" {
+		return nil
+	}
+	geo := &core.AgentGeo{City: region.City, Subdivision: region.Subdivision}
+	if region.HasCoords {
+		latitude, longitude := region.Latitude, region.Longitude
+		geo.Latitude = &latitude
+		geo.Longitude = &longitude
+	}
+	return geo
 }
 
 func agentGeoIP(agent core.Agent) netip.Addr {
@@ -161,8 +174,19 @@ func (s *Server) resolveAgentRegions(request *http.Request, agents []core.Agent)
 	lookups := make([]regionLookup, 0, len(agents))
 	byAddress := make(map[netip.Addr]int, len(agents))
 	for index := range agents {
+		// GeoIP coordinates are derived from host metrics and are never exposed
+		// without metrics.read, even if an internal caller supplied stale data.
+		agents[index].Geo = nil
 		if code := store.AgentRegionCode(agents[index]); code != "" {
 			agents[index].RegionCode = code
+			if auto {
+				address := agentGeoIP(agents[index])
+				if address.IsValid() {
+					if cached, ok := s.geoip.CachedRegion(address); ok && cached.ISOCode == code {
+						agents[index].Geo = agentGeoFromRegion(cached)
+					}
+				}
+			}
 			continue
 		}
 		if !auto {
@@ -207,18 +231,19 @@ func (s *Server) resolveAgentRegions(request *http.Request, agents []core.Agent)
 				// never makes the list wait out the whole budget.
 				result := regionLookupResult{index: index}
 				if region, err := s.geoip.LookupCountry(lookupContext, lookups[index].address); err == nil {
-					result.code = region.ISOCode
+					result.region = region
 				}
 				results <- result
 			}
 		}()
 	}
 	applyResult := func(result regionLookupResult) {
-		if result.code == "" {
+		if result.region.ISOCode == "" {
 			return
 		}
 		for _, index := range lookups[result.index].indexes {
-			agents[index].RegionCode = result.code
+			agents[index].RegionCode = result.region.ISOCode
+			agents[index].Geo = agentGeoFromRegion(result.region)
 		}
 	}
 
