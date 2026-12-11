@@ -840,6 +840,32 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
         ? (address || ep?.name || "公网目标")
         : String(meta?.name || ep?.name || liveAgent?.name || agentID || address || `节点 ${idx + 1}`);
       const region = ext ? "" : String(meta?.region || meta?.region_code || ep?.region || ep?.region_code || liveAgent?.region_code || liveAgent?.labels?.region_code || "").trim().toUpperCase();
+      // The probe chain and live agents refresh independently; keep the
+      // country of the coordinate source separate from the display region.
+      const geoRecord = ext ? null : [liveAgent, meta, ep].find(record => record?.geo);
+      const rawGeo = geoRecord?.geo || null;
+      const latitude = rawGeo?.latitude ?? rawGeo?.lat;
+      const longitude = rawGeo?.longitude ?? rawGeo?.lon;
+      const validGeoCoords = typeof latitude === "number" && Number.isFinite(latitude)
+        && latitude >= -90 && latitude <= 90
+        && typeof longitude === "number" && Number.isFinite(longitude)
+        && longitude >= -180 && longitude <= 180
+        && !(Math.abs(latitude) < 1e-6 && Math.abs(longitude) < 1e-6);
+      const city = String(rawGeo?.city || "").trim();
+      const subdivision = String(rawGeo?.subdivision || "").trim();
+      const validCity = city.length <= 200 && !city.includes("\x00") ? city : "";
+      const validSubdivision = subdivision.length <= 200 && !subdivision.includes("\x00") ? subdivision : "";
+      const geoCountry = String(rawGeo?.country || geoRecord?.region_code
+        || geoRecord?.region || geoRecord?.labels?.region_code || "").trim().toUpperCase();
+      const geo = rawGeo && (validGeoCoords || validCity || validSubdivision)
+        ? {
+          lat: validGeoCoords ? latitude : null,
+          lon: validGeoCoords ? longitude : null,
+          city: validCity,
+          subdivision: validSubdivision,
+          ...(geoCountry ? { country: geoCountry } : {}),
+        }
+        : null;
       const zone = liveAgent?.time_zone;
       const timeZone = typeof zone === "string" ? zone : zone?.applied_time_zone || zone?.time_zone || "";
       const online = ext ? true : (meta ? Boolean(meta.online) : liveAgent ? liveAgent.status === "online" : false);
@@ -856,6 +882,7 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
         publicIP: ext || ep?.use_node_ip ? address : liveAgent?.node_ips?.[0]?.address || address,
         name,
         region,
+        geo,
         timeZone,
         address,
         online,
@@ -1107,7 +1134,7 @@ const MACRO_REGION_CODES = {
 const MACRO_REGION_PHRASES = {
   APAC: ["香港", "hong kong", "hongkong", "东京", "大阪", "日本", "tokyo", "osaka", "japan", "新加坡", "狮城", "singapore", "台北", "台湾", "高雄", "taipei", "taiwan", "首尔", "韩国", "seoul", "korea", "吉隆坡", "马来", "kuala lumpur", "malaysia", "悉尼", "墨尔本", "澳洲", "澳大利亚", "sydney", "melbourne", "australia", "孟买", "印度", "mumbai", "india", "曼谷", "bangkok", "雅加达", "jakarta", "马尼拉", "manila", "胡志明", "河内", "hanoi", "奥克兰", "auckland", "北京", "上海", "深圳", "广州", "杭州", "成都"],
   EMEA: ["法兰克福", "德国", "frankfurt", "germany", "阿姆斯特丹", "荷兰", "amsterdam", "netherlands", "伦敦", "英国", "london", "paris", "巴黎", "法国", "france", "苏黎世", "zurich", "维也纳", "vienna", "华沙", "warsaw", "斯德哥尔摩", "stockholm", "都柏林", "dublin", "马德里", "madrid", "米兰", "milan", "罗马", "rome", "莫斯科", "moscow", "迪拜", "阿联酋", "dubai", "uae", "利雅得", "riyadh", "约翰内斯堡", "南非", "johannesburg", "开罗", "cairo", "伊斯坦布尔", "istanbul"],
-  AMER: ["洛杉矶", "圣何塞", "硅谷", "纽约", "西雅图", "芝加哥", "达拉斯", "迈阿密", "华盛顿", "亚特兰大", "凤凰城", "丹佛", "美国", "los angeles", "san jose", "new york", "seattle", "chicago", "dallas", "miami", "ashburn", "atlanta", "phoenix", "denver", "多伦多", "温哥华", "蒙特利尔", "加拿大", "toronto", "vancouver", "montreal", "canada", "圣保罗", "巴西", "sao paulo", "são paulo", "brazil", "墨西哥城", "mexico", "布宜诺斯艾利斯", "buenos aires", "圣地亚哥", "santiago", "波哥大", "bogota"],
+  AMER: ["洛杉矶", "圣何塞", "硅谷", "纽约", "西雅图", "芝加哥", "达拉斯", "休斯顿", "夏洛特", "奥斯汀", "圣迭戈", "圣安东尼奥", "堪萨斯", "罗利", "坦帕", "奥兰多", "费城", "水牛城", "底特律", "迈阿密", "华盛顿", "亚特兰大", "凤凰城", "丹佛", "美国", "los angeles", "san jose", "new york", "seattle", "chicago", "dallas", "houston", "charlotte", "austin", "san diego", "san antonio", "kansas", "raleigh", "tampa", "orlando", "philadelphia", "buffalo", "detroit", "miami", "ashburn", "atlanta", "phoenix", "denver", "多伦多", "温哥华", "蒙特利尔", "加拿大", "toronto", "vancouver", "montreal", "canada", "卡尔加里", "渥太华", "埃德蒙顿", "calgary", "ottawa", "edmonton", "圣保罗", "巴西", "sao paulo", "são paulo", "brazil", "墨西哥城", "mexico", "布宜诺斯艾利斯", "buenos aires", "圣地亚哥", "santiago", "波哥大", "bogota"],
 };
 
 const MACRO_CODE_RE = {

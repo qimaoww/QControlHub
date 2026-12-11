@@ -825,14 +825,37 @@ export async function testDashboardRuntime(mode, preview = false) {
       previous = projection;
     }
   }
-  const { resolveNodeGeoPoint } = await import("./analytics/dashboard-topo-shared.js");
+  const { clusterTopologyNodes, extractCityClusterLabel, matchesGeoKeyword, resolveNodeGeoPoint } = await import("./analytics/dashboard-topo-shared.js");
   const { buildProbeGroupModels } = await import("./modules/dashboard-model.js");
   const geoCases = [
     [{ region: "CA", name: "温哥华 · CA-11" }, 49.28, -123.12, "city"],
     [{ region_code: "JP", name: "大阪 · JP-02" }, 34.69, 135.50, "city"],
     [{ region: "RU", name: "海参崴 · RU-02" }, 43.12, 131.89, "city"],
     [{ region: "US", name: "纽约 · US-04" }, 40.71, -74.01, "city"],
+    [{ region: "US", name: "达拉斯" }, 32.78, -96.80, "city"],
+    [{ region: "US", name: "MeowBox Dallas" }, 32.78, -96.80, "city"],
+    [{ region: "US", name: "MeowBox DallasTX" }, 32.78, -96.80, "city"],
+    [{ region: "US", name: "DallasTX" }, 32.78, -96.80, "city"],
+    [{ region: "US", name: "US-Dallas1A" }, 32.78, -96.80, "city"],
+    [{ region: "US", name: "MeowBoxDallas1" }, 32.78, -96.80, "city"],
+    [{ region: "US", name: "Dallas02" }, 32.78, -96.80, "city"],
+    [{ region: "US", name: "Taipei101Houston" }, 29.76, -95.37, "city"],
+    [{ region: "US", name: "Taipei101 Houston1" }, 29.76, -95.37, "city"],
+    [{ region: "US", name: "Taipei101 HoustonTX" }, 29.76, -95.37, "city"],
+    [{ region: "US", name: "夏洛特" }, 35.23, -80.84, "city"],
+    [{ region: "US", name: "Charlotte" }, 35.23, -80.84, "city"],
+    [{ region: "US", name: "CharlotteNC" }, 35.23, -80.84, "city"],
+    [{ region: "US", name: "CLT1" }, 35.23, -80.84, "city"],
+    [{ name: "Edge-1", geo: { city: "Dallas", subdivision: "Texas", lat: 32.7767, lon: -96.797, country: "US" } }, 32.7767, -96.797, "geoip"],
+    [{ region: "US", name: "US edge 91", geo: { city: "Dallas", subdivision: "Texas", lat: 32.7767, lon: -96.797, country: "US" } }, 32.7767, -96.797, "geoip"],
+    [{ region: "US", name: "US edge 92", geo: { city: "Charlotte", subdivision: "North Carolina", lat: 35.2271, lon: -80.8431, country: "US" } }, 35.2271, -80.8431, "geoip"],
+    [{ region: "US", name: "US edge 93", geo: { city: "Charlotte" } }, 35.23, -80.84, "geoip"],
+    [{ region: "US", name: "San Jose" }, 37.34, -121.89, "city"],
+    [{ region: "US", name: "San Francisco" }, 37.77, -122.42, "city"],
+    [{ region: "US", name: "San Diego" }, 32.72, -117.16, "city"],
     [{ region: "US", name: "美东节点", timeZone: "America/New_York" }, 40.71, -74.01, "timezone"],
+    [{ region: "US", name: "Unlocated US host", timeZone: "UTC" }, 39.83, -98.58, "country"],
+    [{ region: "US", name: "Unlocated US host", timeZone: "Asia/Shanghai" }, 39.83, -98.58, "country"],
     [{ region: "AU", id: "AU-01", timeZone: "Australia/Perth" }, -31.95, 115.86, "timezone"],
     [{ region: "DE", timeZone: "Europe/Berlin" }, 52.52, 13.40, "timezone"],
     [{ region: "CA", id: "CA-11", timeZone: "America/Vancouver" }, 49.28, -123.12, "timezone"],
@@ -841,13 +864,80 @@ export async function testDashboardRuntime(mode, preview = false) {
     [{ timeZone: "Asia/Vladivostok" }, 43.12, 131.89, "timezone"],
   ];
   assert(!resolveNodeGeoPoint({ region: "ZZ", name: "纽约 · US-04", timeZone: "America/New_York" }).matched, "unknown country borrowed another country's coordinates");
+  assert(!resolveNodeGeoPoint({ region: "ZZ", name: "unlocated", geo: { city: "Dallas", subdivision: "Texas", lat: 32.78, lon: -96.8, country: "US" } }).matched, "unknown country borrowed GeoIP coordinates");
   assert(!resolveNodeGeoPoint({ name: "Unknown endpoint" }).matched, "unknown location acquired false coordinates");
   assert(resolveNodeGeoPoint({ region: "JP", name: "温哥华", timeZone: "America/Los_Angeles" }).source === "country", "foreign hints overrode a known country");
+  assert(resolveNodeGeoPoint({ region: "JP", name: "edge-node", geo: { city: "Dallas", lat: 32.78, lon: -96.8, country: "US" } }).source === "country", "foreign GeoIP coordinates overrode a known country");
+  assert(resolveNodeGeoPoint({ name: "Edge-1", geo: { city: "Dallas", subdivision: "Texas", lat: 32.7767, lon: -96.797, country: "US" } }).country === "US", "country on regionless GeoIP metadata was not preserved");
+  assert(resolveNodeGeoPoint({ region: "US", name: "Charlotte", geo: { city: "Dallas", lat: 32.78, lon: -96.8, country: "US" } }).source === "city", "explicit city name was overwritten by GeoIP coordinates");
+  assert(!matchesGeoKeyword("dallas", "las") && !matchesGeoKeyword("laser", "las"), "short Las Vegas code matched a word substring");
+  assert(!matchesGeoKeyword("canada", "can") && !matchesGeoKeyword("order", "ord") && !matchesGeoKeyword("seattle", "sea"), "short city codes matched an English word prefix");
+  assert(matchesGeoKeyword("CLT1", "clt") && matchesGeoKeyword("LAX2", "lax"), "short city code did not accept a trailing node number");
+  assert(!matchesGeoKeyword("San Jose", "san diego") && !matchesGeoKeyword("San Francisco", "san diego"), "San Diego name prefix claimed another city");
+  for (const hint of [
+    { region: "US", name: "dallasville" },
+    { region: "US", name: "HostHatch" },
+    { region: "US", name: "HostDare" },
+    { region: "DE", name: "Hammer DE" },
+    { region: "US", name: "Saturday US" },
+    { region: "GB", name: "Edit GB" },
+    { region: "US", name: "Buffer US" },
+  ]) {
+    assert(resolveNodeGeoPoint(hint).source === "country", `vendor or word-prefix name falsely matched a city: ${hint.name}`);
+  }
+  assert(resolveNodeGeoPoint({ name: "圣地亚哥 · CL-01" }).country === "CL", "regionless Santiago moved to California");
+  assert(resolveNodeGeoPoint({ region: "US", name: "圣地亚哥" }).lon === -117.16, "explicit US lost the San Diego alias");
+  const charlottesville = resolveNodeGeoPoint({
+    region: "US", name: "CHARLOTTESVILLE-VA",
+    geo: { city: "Charlottesville", lat: 38.03, lon: -78.48 },
+  });
+  assert(charlottesville.source === "geoip" && charlottesville.lon === -78.48, "all-caps city prefix overrode the correct location");
+  for (const city of ["Las Cruces", "Virginia Beach"]) {
+    const resolved = resolveNodeGeoPoint({ region: "US", name: "edge-node", geo: { city } });
+    assert(resolved.source === "country", "structured GeoIP city matched a loose node alias");
+  }
+  const portland = subdivision => resolveNodeGeoPoint({
+    region: "US", name: "Edge-1", geo: { city: "Portland", subdivision, country: "US" },
+  });
+  assert(portland("Maine").lon === -70.25 && portland("US-ME").lon === -70.25, "Maine Portland was confused with Oregon");
+  assert(portland("Oregon").lon === -122.68 && portland("OR").lon === -122.68, "Oregon Portland lost its known state match");
+  assert(portland("").source === "country" && portland("Texas").source === "country", "ambiguous or mismatched Portland guessed a city");
+  const fromProvider = resolveNodeGeoPoint({
+    region: "US", name: "Edge-1", geo: { city: "Portland", subdivision: "Maine", country: "US", lat: 43.6591, lon: -70.2568 },
+  });
+  assert(fromProvider.lat === 43.6591 && fromProvider.lon === -70.2568, "city-center fallback displaced exact GeoIP coordinates");
+  const namesakes = ["Maine", "Oregon"].map((subdivision, index) => ({
+    id: String(index), region: "US", name: "Edge-1", geo: { city: "Portland", subdivision, country: "US" },
+  }));
+  assert(clusterTopologyNodes(namesakes, { radiusPx: 0 }).length === 2, "same-name cities in two states collapsed into one cluster");
+  const cityLabels = extractCityClusterLabel([{ node: { region: "US", name: "IP-located host", geo: { city: "Dallas", subdivision: "Texas", lat: 32.7767, lon: -96.797 } } }]);
+  assert(cityLabels === "达拉斯", `GeoIP city label was not preserved for same-city grouping: ${cityLabels}`);
   const normalized = buildProbeGroupModels({
     pairs: [{ id: "time-zone", nodes: [{ agent_id: "ny" }, { agent_id: "de" }] }],
     agents: [{ id: "ny", name: "美东节点", region_code: "US", time_zone: { applied_time_zone: "America/New_York" } }],
   })[0].nodes[0];
   assert(normalized.timeZone === "America/New_York" && resolveNodeGeoPoint(normalized).lon === -74.01, "agent time zone was not forwarded to the globe");
+  const geoNormalized = buildProbeGroupModels({
+    pairs: [{ id: "geo-metadata", nodes: [{ agent_id: "live-geo" }, { agent_id: "meta-geo" }, { agent_id: "endpoint-geo" }] , chain: [{}, { agent_id: "meta-geo", geo: { city: "Houston", subdivision: "Texas", latitude: 29.7604, longitude: -95.3698 } }] }],
+    agents: [{ id: "live-geo", name: "edge live", region_code: "US", geo: { city: "Dallas", subdivision: "Texas", latitude: 32.7767, longitude: -96.797 } }],
+  })[0].nodes;
+  assert(geoNormalized[0].geo?.lat === 32.7767 && geoNormalized[0].geo?.lon === -96.797 && geoNormalized[0].geo.city === "Dallas", "live Agent GeoIP metadata was not normalized");
+  assert(geoNormalized[1].geo?.lat === 29.7604 && geoNormalized[1].geo?.lon === -95.3698 && geoNormalized[1].geo.city === "Houston", "chain metadata GeoIP was not normalized");
+  const mixedGeo = buildProbeGroupModels({
+    pairs: [{ id: "stale-agent", nodes: [{ agent_id: "edge" }, { agent_id: "peer" }],
+      chain: [{ agent_id: "edge", region: "JP" }, {}] }],
+    agents: [{ id: "edge", region_code: "US", geo: { city: "Dallas", latitude: 32.78, longitude: -96.8 } }],
+  })[0].nodes[0];
+  assert(mixedGeo.region === "JP" && mixedGeo.geo.country === "US"
+    && resolveNodeGeoPoint(mixedGeo).source === "country", "stale coordinates crossed the displayed country");
+  const endpointGeo = buildProbeGroupModels({
+    pairs: [{ id: "endpoint-geo", nodes: [{ agent_id: "node" , geo: { city: "Charlotte", lat: 35.23, lon: -80.84 } }, { agent_id: "other" }] }],
+  })[0].nodes[0];
+  assert(endpointGeo.geo?.lat === 35.23 && endpointGeo.geo?.city === "Charlotte", "endpoint GeoIP metadata was not normalized");
+  const externalGeo = buildProbeGroupModels({
+    pairs: [{ id: "external-geo", target_mode: "ip", nodes: [{ agent_id: "node" }, { name: "198.51.100.8", address: "198.51.100.8", geo: { city: "Dallas", lat: 32.78, lon: -96.8 } }] }],
+  })[0].nodes[1];
+  assert(externalGeo.kind === "ext" && externalGeo.geo === null, "external target unexpectedly inherited GeoIP metadata");
   const withoutSelectedIP = buildProbeGroupModels({
     pairs: [{ id: "no-node-ip", nodes: [{ agent_id: "ny", address: "192.0.2.1", use_node_ip: true }, { agent_id: "de" }], chain: [{ address: "" }, {}] }],
     agents: [{ id: "ny", node_ips: [], metrics: { public_ipv4: "192.0.2.2" } }],
@@ -867,6 +957,51 @@ export async function testDashboardRuntime(mode, preview = false) {
       assert(dot && Math.hypot(dot.cx.baseVal.value - expected.x, dot.cy.baseVal.value - expected.y) <= .001, "resolved hub drifted from its orthographic projection");
     }
   }
+
+  const usGeoNodes = [
+    { kind: "node", agentID: "lax-1", name: "LAX1", region: "US", online: true },
+    { kind: "node", agentID: "lax-2", name: "Halo LAX", region: "US", online: true },
+    { kind: "node", agentID: "lax-3", name: "Datawave LAX", region: "US", online: true },
+    { kind: "node", agentID: "geo-us-04", name: "US endpoint 04", region: "US", online: true, geo: { city: "Dallas", subdivision: "Texas", lat: 32.7767, lon: -96.797 } },
+    { kind: "node", agentID: "geo-us-05", name: "US endpoint 05", region: "US", online: true, geo: { city: "Houston", subdivision: "Texas", lat: 29.7604, lon: -95.3698 } },
+    { kind: "node", agentID: "geo-us-06", name: "US endpoint 06", region: "US", online: true, geo: { city: "Charlotte", subdivision: "North Carolina", lat: 35.2271, lon: -80.8431 } },
+  ];
+  const usGroup = { id: "us-geo-cluster", groupName: "美国节点", nodes: usGeoNodes, hops: [] };
+  const usCameras = [
+    { look: vector(39.83 * radians, -98.58 * radians), radius: 360 },
+    { look: vector(34.5 * radians, -91 * radians), radius: 285 },
+  ];
+  for (const camera of usCameras) {
+    const map = renderFleetLinkMap([usGroup], { width: 600, camera });
+    const expectedByID = new Map([
+      ["lax-1", [34.05, -118.24]], ["lax-2", [34.05, -118.24]], ["lax-3", [34.05, -118.24]],
+      ["geo-us-04", [32.7767, -96.797]], ["geo-us-05", [29.7604, -95.3698]], ["geo-us-06", [35.2271, -80.8431]],
+    ]);
+    for (const [id, [lat, lon]] of expectedByID) {
+      const core = find(`[data-lm-node="${id}"] .a-lm-fleet-core`, map);
+      const expected = projectGeo(camera, linkMapSize(600), lat, lon);
+      assert(core && Math.hypot(core.cx.baseVal.value - expected.x, core.cy.baseVal.value - expected.y) <= .001, `${id} shifted away from its true globe projection`);
+    }
+  }
+  const clusterMap = renderFleetLinkMap([usGroup], { width: 600, camera: usCameras[0] });
+  const tightIDs = [...clusterMap.querySelectorAll(".a-lm-fleet-node.is-tight")].map(element => element.getAttribute("data-lm-node")).sort();
+  assert(tightIDs.join(",") === "lax-1,lax-2,lax-3", `distant US cities were merged into the Los Angeles cluster: ${tightIDs.join(",")}`);
+  assert([...clusterMap.querySelectorAll(".a-lm-cluster-chip text")].some(element => element.textContent === "+3"), "three co-located LAX nodes did not remain a clickable +3 cluster");
+
+  const spacingNodes = ["PHX", "LAX", "SFO"].map(name => ({
+    kind: "node", agentID: name, name, region: "US", online: true,
+  }));
+  const [phx, lax, sfo] = spacingNodes;
+  const spacingGroups = [[phx, lax], [lax, sfo], [sfo, phx]].map((nodes, index) => ({
+    id: String(index), groupName: ["Z", "A", "B"][index], nodes, hops: [],
+  }));
+  const spacingCamera = { look: vector(35 * radians, -117 * radians), radius: 162 };
+  const groupMembers = groups => [...renderFleetLinkMap(groups, { width: 360, camera: spacingCamera })
+    .querySelectorAll(".a-lm-fleet-node.is-tight")]
+    .map(element => element.getAttribute("data-lm-node")).sort().join(",");
+  const members = groupMembers(spacingGroups);
+  assert(members.split(",").length === 2 && members === groupMembers([...spacingGroups.slice(1), spacingGroups[0]]),
+    "reordering groups changed tight-cluster membership or allowed an excessive cluster span");
 
   const healthy = { available: true, outcome: "reachable", reached: true, avgMS: 16.5, lossPercent: 0 };
   const fault = { available: true, outcome: "unreachable", reached: false, lossPercent: 100 };

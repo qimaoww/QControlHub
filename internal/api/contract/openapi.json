@@ -362,6 +362,16 @@
             },
             "type": "array"
           },
+          "geo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_AgentGeo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -1362,6 +1372,16 @@
             },
             "type": "array"
           },
+          "geo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_AgentGeo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -1556,6 +1576,38 @@
             "type": "boolean"
           },
           "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "core_AgentGeo": {
+        "additionalProperties": false,
+        "properties": {
+          "city": {
+            "type": "string"
+          },
+          "latitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "longitude": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "subdivision": {
             "type": "string"
           }
         },
@@ -9012,6 +9064,10 @@
                     "features": [
                       "example"
                     ],
+                    "geo": {
+                      "city": "example",
+                      "subdivision": "example"
+                    },
                     "id": "resource_example",
                     "labels": {},
                     "last_seen": "2026-11-10T12:00:00Z",
@@ -13271,6 +13327,12 @@
                   "features": [
                     "example"
                   ],
+                  "geo": {
+                    "city": "example",
+                    "latitude": 1,
+                    "longitude": 1,
+                    "subdivision": "example"
+                  },
                   "id": "resource_example",
                   "labels": {},
                   "last_seen": "2026-11-10T12:00:00Z",
@@ -13513,6 +13575,7 @@
                     "features": [
                       "example"
                     ],
+                    "geo": null,
                     "id": "resource_example",
                     "labels": {},
                     "last_seen": "2026-11-10T12:00:00Z",
@@ -13929,6 +13992,7 @@
                     "features": [
                       "example"
                     ],
+                    "geo": {},
                     "id": "resource_example",
                     "labels": {},
                     "last_seen": "2026-11-10T12:00:00Z",

@@ -80,7 +80,8 @@ type Agent struct {
 	// RegionCode is the node's resolved country/region: the owner's manual
 	// preference when one is set, otherwise the control plane's GeoIP result.
 	// List views render the flag from this instead of one request per node.
-	RegionCode string `json:"region_code,omitempty"`
+	RegionCode string    `json:"region_code,omitempty"`
+	Geo        *AgentGeo `json:"geo,omitempty"`
 	// AdminHidden lets the owner keep a node out of every administrator view
 	// while the node keeps running and accounting. Only the owner and explicit
 	// share recipients can see or manage it.
@@ -90,6 +91,16 @@ type Agent struct {
 	// the control for someone else's node.
 	CanHide     bool `json:"can_hide,omitempty"`
 	Reinstalled bool `json:"-"`
+}
+
+// AgentGeo is a privacy-gated, best-effort location derived from public
+// network metadata. Coordinates are omitted unless the provider returned a
+// validated city-level point.
+type AgentGeo struct {
+	City        string   `json:"city,omitempty"`
+	Subdivision string   `json:"subdivision,omitempty"`
+	Latitude    *float64 `json:"latitude,omitempty"`
+	Longitude   *float64 `json:"longitude,omitempty"`
 }
 
 // AgentTimeZoneState is scoped to one registered Agent. AutoAddressHash is

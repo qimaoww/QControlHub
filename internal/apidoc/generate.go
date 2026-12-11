@@ -769,7 +769,19 @@ func (g *generator) example(schema object, depth int) any {
 	}
 	if ref, ok := schema["$ref"].(string); ok {
 		if resolved, ok := g.schemas[strings.TrimPrefix(ref, "#/components/schemas/")].(object); ok {
-			return g.example(resolved, depth+1)
+			value := g.example(resolved, depth+1)
+			if ref == "#/components/schemas/core_AgentGeo" {
+				if fields, ok := value.(object); ok {
+					// Geo fields are optional; omit values truncated by the
+					// example depth limit rather than emitting null.
+					for name, field := range fields {
+						if field == nil {
+							delete(fields, name)
+						}
+					}
+				}
+			}
+			return value
 		}
 	}
 	if choices, ok := schema["anyOf"].([]any); ok && len(choices) > 0 {
