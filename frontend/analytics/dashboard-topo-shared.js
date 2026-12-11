@@ -1050,7 +1050,7 @@ const HUB_GEO_KEYWORDS = Object.freeze([
   { countries: ["US"], keys: ["夏洛特", "charlotte", "clt"], lat: 35.23, lon: -80.84 },
   { countries: ["US"], keys: ["奥斯汀", "austin", "aus"], lat: 30.27, lon: -97.74 },
   { countries: ["US"], keys: ["圣安东尼奥", "san antonio", "sat"], lat: 29.42, lon: -98.49 },
-  { countries: ["US"], keys: ["圣迭戈", "圣地亚哥", "san diego"], lat: 32.72, lon: -117.16 },
+  { countries: ["US"], keys: ["圣迭戈", "san diego"], countryOnlyKeys: ["圣地亚哥"], lat: 32.72, lon: -117.16 },
   { countries: ["US"], keys: ["弗里蒙特", "fremont"], lat: 37.55, lon: -121.99 },
   { countries: ["US"], keys: ["萨克拉门托", "sacramento", "smf"], lat: 38.58, lon: -121.49 },
   { countries: ["US"], keys: ["堪萨斯城", "kansas city", "mci"], lat: 39.10, lon: -94.58 },
@@ -1144,11 +1144,12 @@ export function matchesGeoKeyword(haystack, kw) {
       const genericEnd = `(?:$|[^a-z0-9]|[0-9]+(?=$|[^a-z0-9]))`;
       matchers = [new RegExp(`(?:^|[^a-z])${escaped}${genericEnd}`, "i")];
       if (/^[a-z]{5,}$/i.test(needle)) {
-        const folded = [...needle].map(letter => `[${letter.toLowerCase()}${letter.toUpperCase()}]`).join("");
-        const cityEnd = `(?=$|[^a-z0-9]|[0-9]+(?=$|[^a-z0-9]|[A-Z])|[A-Z])`;
-        const camel = `${needle[0].toUpperCase()}${needle.slice(1)}`;
-        matchers.push(new RegExp(`(?:^|[^a-zA-Z])${folded}${cityEnd}`));
-        matchers.push(new RegExp(`(?:^|[^a-zA-Z]|[a-z])${escapeRegExp(camel)}${cityEnd}`));
+        const lower = needle.toLowerCase();
+        const camel = lower[0].toUpperCase() + lower.slice(1);
+        const titleOrLower = [camel, lower].map(escapeRegExp).join("|");
+        const taggedEnd = "(?:(?:[0-9]+[A-Z]?|[A-Z]{2})(?=$|[^a-zA-Z0-9])|(?=[A-Z][a-z]))";
+        matchers.push(new RegExp(`(?:^|[^a-zA-Z])(?:${titleOrLower})${taggedEnd}`));
+        matchers.push(new RegExp(`[a-z]${escapeRegExp(camel)}(?:${taggedEnd}|(?=$|[^a-zA-Z0-9]))`));
       }
     }
     GEO_REGEX_CACHE.set(needle, matchers);
@@ -1182,7 +1183,9 @@ export function resolveNodeGeoPoint(node, fallbackIndex = 0) {
   const normRC = normCountryCode(rawRC);
   const haystack = `${node?.name || ""} ${node?.id || ""}`;
   const inCountry = hub => !normRC || hub.countries.some(c => normCountryCode(c) === normRC);
-  const city = HUB_GEO_KEYWORDS.find(hub => inCountry(hub) && hub.keys.some(kw => matchesGeoKeyword(haystack, kw)));
+  const city = HUB_GEO_KEYWORDS.find(hub => inCountry(hub)
+    && (hub.keys.some(kw => matchesGeoKeyword(haystack, kw))
+      || (normRC && hub.countryOnlyKeys?.some(kw => matchesGeoKeyword(haystack, kw)))));
   if (city) {
     const { lat, lon } = city;
     return { ...projectPacificGeo(lat, lon), lat, lon, matched: true, source: "city", label: city.keys[0], country: city.countries[0] };
@@ -1191,7 +1194,7 @@ export function resolveNodeGeoPoint(node, fallbackIndex = 0) {
   const rawGeo = node?.geo || null;
   const geoCountry = normCountryCode(rawGeo?.country);
   const geoCountryMatches = !normRC || !geoCountry || geoCountry === normRC;
-  const knownCountry = !rawRC || Boolean(geoRegionDetails(normRC));
+  const knownCountry = !rawRC || (normRC !== "ZZ" && Boolean(geoRegionDetails(normRC)));
   if (rawGeo && knownCountry && geoCountryMatches) {
     const latitude = rawGeo.lat ?? rawGeo.latitude;
     const longitude = rawGeo.lon ?? rawGeo.longitude;
@@ -1202,9 +1205,17 @@ export function resolveNodeGeoPoint(node, fallbackIndex = 0) {
       && !(Math.abs(latitude) < 1e-6 && Math.abs(longitude) < 1e-6);
     const geoCity = String(rawGeo.city || "").trim();
     const subdivision = String(rawGeo.subdivision || "").trim();
-    const geoCityHub = geoCity
-      ? HUB_GEO_KEYWORDS.find(hub => inCountry(hub) && hub.keys.some(kw => matchesGeoKeyword(geoCity, kw)))
-      : null;
+    // Structured city names must not match airport/state codes or substrings.
+    const canonicalCity = value => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase()
+      .replace(/[.\s]+/g, " ").trim();
+    const geoCityName = canonicalCity(geoCity);
+    const sourceCountry = geoCountry || normRC;
+    const matchingHubs = geoCityName ? HUB_GEO_KEYWORDS.filter(hub => {
+      if (sourceCountry && !hub.countries.some(code => normCountryCode(code) === sourceCountry)) return false;
+      const englishName = hub.keys.find(key => /^[a-z][a-z .'-]{3,}$/i.test(canonicalCity(key)));
+      return [hub.keys[0], englishName].some(name => name && canonicalCity(name) === geoCityName);
+    }) : [];
+    const geoCityHub = matchingHubs.length === 1 ? matchingHubs[0] : null;
     if (hasCoords && (geoCity || subdivision)) {
       const lat = latitude;
       const lon = longitude;

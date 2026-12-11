@@ -885,6 +885,17 @@ export async function testDashboardRuntime(mode, preview = false) {
   ]) {
     assert(resolveNodeGeoPoint(hint).source === "country", `vendor or word-prefix name falsely matched a city: ${hint.name}`);
   }
+  assert(resolveNodeGeoPoint({ name: "圣地亚哥 · CL-01" }).country === "CL", "regionless Santiago moved to California");
+  assert(resolveNodeGeoPoint({ region: "US", name: "圣地亚哥" }).lon === -117.16, "explicit US lost the San Diego alias");
+  const charlottesville = resolveNodeGeoPoint({
+    region: "US", name: "CHARLOTTESVILLE-VA",
+    geo: { city: "Charlottesville", lat: 38.03, lon: -78.48 },
+  });
+  assert(charlottesville.source === "geoip" && charlottesville.lon === -78.48, "all-caps city prefix overrode the correct location");
+  for (const city of ["Las Cruces", "Virginia Beach"]) {
+    const resolved = resolveNodeGeoPoint({ region: "US", name: "edge-node", geo: { city } });
+    assert(resolved.source === "country", "structured GeoIP city matched a loose node alias");
+  }
   const cityLabels = extractCityClusterLabel([{ node: { region: "US", name: "IP-located host", geo: { city: "Dallas", subdivision: "Texas", lat: 32.7767, lon: -96.797 } } }]);
   assert(cityLabels === "达拉斯", `GeoIP city label was not preserved for same-city grouping: ${cityLabels}`);
   const normalized = buildProbeGroupModels({
@@ -898,6 +909,13 @@ export async function testDashboardRuntime(mode, preview = false) {
   })[0].nodes;
   assert(geoNormalized[0].geo?.lat === 32.7767 && geoNormalized[0].geo?.lon === -96.797 && geoNormalized[0].geo.city === "Dallas", "live Agent GeoIP metadata was not normalized");
   assert(geoNormalized[1].geo?.lat === 29.7604 && geoNormalized[1].geo?.lon === -95.3698 && geoNormalized[1].geo.city === "Houston", "chain metadata GeoIP was not normalized");
+  const mixedGeo = buildProbeGroupModels({
+    pairs: [{ id: "stale-agent", nodes: [{ agent_id: "edge" }, { agent_id: "peer" }],
+      chain: [{ agent_id: "edge", region: "JP" }, {}] }],
+    agents: [{ id: "edge", region_code: "US", geo: { city: "Dallas", latitude: 32.78, longitude: -96.8 } }],
+  })[0].nodes[0];
+  assert(mixedGeo.region === "JP" && mixedGeo.geo.country === "US"
+    && resolveNodeGeoPoint(mixedGeo).source === "country", "stale coordinates crossed the displayed country");
   const endpointGeo = buildProbeGroupModels({
     pairs: [{ id: "endpoint-geo", nodes: [{ agent_id: "node" , geo: { city: "Charlotte", lat: 35.23, lon: -80.84 } }, { agent_id: "other" }] }],
   })[0].nodes[0];
@@ -955,6 +973,21 @@ export async function testDashboardRuntime(mode, preview = false) {
   const tightIDs = [...clusterMap.querySelectorAll(".a-lm-fleet-node.is-tight")].map(element => element.getAttribute("data-lm-node")).sort();
   assert(tightIDs.join(",") === "lax-1,lax-2,lax-3", `distant US cities were merged into the Los Angeles cluster: ${tightIDs.join(",")}`);
   assert([...clusterMap.querySelectorAll(".a-lm-cluster-chip text")].some(element => element.textContent === "+3"), "three co-located LAX nodes did not remain a clickable +3 cluster");
+
+  const spacingNodes = ["PHX", "LAX", "SFO"].map(name => ({
+    kind: "node", agentID: name, name, region: "US", online: true,
+  }));
+  const [phx, lax, sfo] = spacingNodes;
+  const spacingGroups = [[phx, lax], [lax, sfo], [sfo, phx]].map((nodes, index) => ({
+    id: String(index), groupName: ["Z", "A", "B"][index], nodes, hops: [],
+  }));
+  const spacingCamera = { look: vector(35 * radians, -117 * radians), radius: 162 };
+  const groupMembers = groups => [...renderFleetLinkMap(groups, { width: 360, camera: spacingCamera })
+    .querySelectorAll(".a-lm-fleet-node.is-tight")]
+    .map(element => element.getAttribute("data-lm-node")).sort().join(",");
+  const members = groupMembers(spacingGroups);
+  assert(members.split(",").length === 2 && members === groupMembers([...spacingGroups.slice(1), spacingGroups[0]]),
+    "reordering groups changed tight-cluster membership or allowed an excessive cluster span");
 
   const healthy = { available: true, outcome: "reachable", reached: true, avgMS: 16.5, lossPercent: 0 };
   const fault = { available: true, outcome: "unreachable", reached: false, lossPercent: 100 };

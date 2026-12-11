@@ -840,7 +840,10 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
         ? (address || ep?.name || "公网目标")
         : String(meta?.name || ep?.name || liveAgent?.name || agentID || address || `节点 ${idx + 1}`);
       const region = ext ? "" : String(meta?.region || meta?.region_code || ep?.region || ep?.region_code || liveAgent?.region_code || liveAgent?.labels?.region_code || "").trim().toUpperCase();
-      const rawGeo = ext ? null : (liveAgent?.geo || meta?.geo || ep?.geo || null);
+      // The probe chain and live agents refresh independently; keep the
+      // country of the coordinate source separate from the display region.
+      const geoRecord = ext ? null : [liveAgent, meta, ep].find(record => record?.geo);
+      const rawGeo = geoRecord?.geo || null;
       const latitude = rawGeo?.latitude ?? rawGeo?.lat;
       const longitude = rawGeo?.longitude ?? rawGeo?.lon;
       const validGeoCoords = typeof latitude === "number" && Number.isFinite(latitude)
@@ -852,7 +855,8 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       const subdivision = String(rawGeo?.subdivision || "").trim();
       const validCity = city.length <= 200 && !city.includes("\x00") ? city : "";
       const validSubdivision = subdivision.length <= 200 && !subdivision.includes("\x00") ? subdivision : "";
-      const geoCountry = String(rawGeo?.country || "").trim().toUpperCase();
+      const geoCountry = String(rawGeo?.country || geoRecord?.region_code
+        || geoRecord?.region || geoRecord?.labels?.region_code || "").trim().toUpperCase();
       const geo = rawGeo && (validGeoCoords || validCity || validSubdivision)
         ? {
           lat: validGeoCoords ? latitude : null,

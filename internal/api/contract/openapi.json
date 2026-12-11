@@ -9066,8 +9066,6 @@
                     ],
                     "geo": {
                       "city": "example",
-                      "latitude": null,
-                      "longitude": null,
                       "subdivision": "example"
                     },
                     "id": "resource_example",
@@ -13994,12 +13992,7 @@
                     "features": [
                       "example"
                     ],
-                    "geo": {
-                      "city": null,
-                      "latitude": null,
-                      "longitude": null,
-                      "subdivision": null
-                    },
+                    "geo": {},
                     "id": "resource_example",
                     "labels": {},
                     "last_seen": "2026-11-10T12:00:00Z",

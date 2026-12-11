@@ -1802,30 +1802,30 @@ export function renderFleetLinkMap(groups, {
   // Detect tight regional clusters for compact pins,
   // outward radial callout labels, and 1-click `+N` zoom-expand chips.
   const CLUSTER_LINK_PX = 15;
-  const CLUSTER_MAX_SEED_SPAN_PX = 24;
-  const clusterVisited = new Array(nodeList.length).fill(false);
+  const CLUSTER_MAX_SPAN_PX = 24;
+  // Paint order changes with focus and group sorting; membership must not.
+  const clusterNodes = [...nodeList].sort((a, b) => a.agentID < b.agentID ? -1 : a.agentID > b.agentID ? 1 : 0);
+  const clusterVisited = new Array(clusterNodes.length).fill(false);
+  const clusterDistance = (a, b) => Math.hypot(clusterNodes[a].spot.x - clusterNodes[b].spot.x,
+    clusterNodes[a].spot.y - clusterNodes[b].spot.y);
   const tightNodeSet = new Set();
   const tightClusters = [];
-  for (let i = 0; i < nodeList.length; i++) {
+  for (let i = 0; i < clusterNodes.length; i++) {
     if (clusterVisited[i]) continue;
-    const comp = [];
-    const queue = [i];
+    const comp = [i];
     clusterVisited[i] = true;
-    while (queue.length) {
-      const cur = queue.shift();
-      comp.push(cur);
-      for (let j = 0; j < nodeList.length; j++) {
-        if (clusterVisited[j]) continue;
-        const d = Math.hypot(nodeList[cur].spot.x - nodeList[j].spot.x, nodeList[cur].spot.y - nodeList[j].spot.y);
-        const seedSpan = Math.hypot(nodeList[i].spot.x - nodeList[j].spot.x, nodeList[i].spot.y - nodeList[j].spot.y);
-        if (d <= CLUSTER_LINK_PX && seedSpan <= CLUSTER_MAX_SEED_SPAN_PX) {
+    for (let cursor = 0; cursor < comp.length; cursor++) {
+      const cur = comp[cursor];
+      for (let j = 0; j < clusterNodes.length; j++) {
+        if (clusterVisited[j] || clusterDistance(cur, j) > CLUSTER_LINK_PX) continue;
+        if (comp.every(member => clusterDistance(member, j) <= CLUSTER_MAX_SPAN_PX)) {
           clusterVisited[j] = true;
-          queue.push(j);
+          comp.push(j);
         }
       }
     }
     if (comp.length >= 2) {
-      const members = comp.map(idx => nodeList[idx]);
+      const members = comp.map(idx => clusterNodes[idx]);
       members.forEach(m => tightNodeSet.add(m.agentID));
       const cx = members.reduce((s, m) => s + m.spot.x, 0) / members.length;
       const cy = members.reduce((s, m) => s + m.spot.y, 0) / members.length;
