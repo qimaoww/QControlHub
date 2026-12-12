@@ -112,6 +112,12 @@ func TestDashboardProbeResultsSeparateExecutionAndReachability(t *testing.T) {
 		{"complete timeout", "succeeded", "", `{"sent":6,"received":0,"verified_loss":true}`, core.DashboardProbeUnreachable},
 		{"timeout with execution error", "succeeded", "socket error", `{"sent":6,"received":0,"verified_loss":true}`, core.DashboardProbeInconclusive},
 		{"ICMP destination unreachable", "failed", core.DiagnosticPingUnreachableError, `{"sent":6,"received":0,"unreachable":6,"verified_loss":true}`, core.DashboardProbeUnreachable},
+		{"missing received counter", "succeeded", "", `{"sent":6,"verified_loss":true}`, core.DashboardProbeInconclusive},
+		{"incomplete success", "succeeded", "", `{"sent":1,"received":1,"avg_ms":2}`, core.DashboardProbeInconclusive},
+		{"no loss but claimed confirmation", "succeeded", "", `{"sent":6,"received":6,"avg_ms":2}`, core.DashboardProbeInconclusive},
+		{"contradictory loss proof", "succeeded", "", `{"sent":6,"received":1,"verified_loss":true}`, core.DashboardProbeInconclusive},
+		{"impossible unreachable count", "succeeded", "", `{"sent":3,"received":2,"unreachable":2}`, core.DashboardProbeInconclusive},
+		{"reply in confirmation", "succeeded", "", `{"sent":6,"received":2,"avg_ms":18.5}`, core.DashboardProbeReachable},
 		{"reply", "succeeded", "", `{"sent":3,"received":2,"avg_ms":18.5}`, core.DashboardProbeReachable},
 		{"successful legacy reply with advisory text", "succeeded", "diagnostic note", `{"sent":3,"received":2,"avg_ms":18.5}`, core.DashboardProbeReachable},
 	}
@@ -129,5 +135,18 @@ func TestDashboardProbeResultsSeparateExecutionAndReachability(t *testing.T) {
 				t.Fatalf("unexpected group outcome: %+v", group)
 			}
 		})
+	}
+}
+
+func TestTopologyPingCountersOverrideReportedLoss(t *testing.T) {
+	result := core.DiagnosticResult{State: "succeeded", Output: []byte(`{"sent":8,"received":7,"avg_ms":25,"min_ms":35,"max_ms":20,"stdev_ms":-1,"loss_percent":0}`)}
+	d := extractPingDirectionMetrics(result, true, "succeeded", 5)
+	if !d.Reached || d.LossPercent != 12.5 || d.AvgMS == nil || *d.AvgMS != 25 || d.MinMS != nil || d.MaxMS != nil || d.StdevMS != nil {
+		t.Fatalf("invalid partial loss: %+v", d)
+	}
+	good := &core.DashboardProbeDirectionMetrics{State: "succeeded", Reached: true, AvgMS: new(5.0), StdevMS: new(1.0)}
+	chain := aggregateChainDirectionMetrics([]*core.DashboardProbeDirectionMetrics{good, d}, make([]core.DiagnosticEndpoint, 3), false, "succeeded")
+	if chain.AvgMS == nil || *chain.AvgMS != 30 || chain.StdevMS != nil || chain.LossPercent != 12.5 {
+		t.Fatalf("incomplete jitter exposed as a full chain metric: %+v", chain)
 	}
 }

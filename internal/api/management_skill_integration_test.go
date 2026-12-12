@@ -249,7 +249,7 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 		if err != nil || len(commands) != 1 {
 			t.Fatal("expected one command per probe endpoint", err)
 		}
-		result := json.RawMessage(`{"sent": 3, "received": 3, "reached": true, "avg_ms": 14.2, "stdev_ms": 1.4, "loss_percent": 0}`)
+		result := json.RawMessage(`{"sent": 5, "received": 5, "reached": true, "avg_ms": 14.2, "stdev_ms": 1.4, "loss_percent": 0}`)
 		state := "succeeded"
 		if i == 1 {
 			state, result = "failed", nil

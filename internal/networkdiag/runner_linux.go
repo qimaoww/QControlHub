@@ -601,13 +601,31 @@ func ping(ctx context.Context, c core.DiagnosticCommand) core.DiagnosticResult {
 
 func measurePing(ctx context.Context, c core.DiagnosticCommand, round func(context.Context, core.DiagnosticCommand, int) (core.DiagnosticResult, pingReport)) core.DiagnosticResult {
 	r, report := round(ctx, c, c.Parameters.Count)
-	if c.TopologyPing && completePingLoss(r, report, c.Parameters.Count) && ctx.Err() == nil {
+	// Space the check away from the last packet, even after an immediate ICMP
+	// error. A partial first round is evidence too: never replace it with a retry.
+	if c.TopologyPing && report.Received < report.Sent && completePingRound(r, report, c.Parameters.Count) &&
+		waitPing(ctx, time.Duration(c.Parameters.IntervalMS)*time.Millisecond) {
 		count := core.TopologyPingConfirmationCount(c.Parameters.Count)
 		confirmed, check := round(ctx, c, count)
-		check.VerifiedLoss = completePingLoss(confirmed, check, count) && ctx.Err() == nil
-		check.Sent += report.Sent
-		check.Unreachable += report.Unreachable
-		r, report = confirmed, check
+		complete := completePingRound(confirmed, check, count) && ctx.Err() == nil
+		// On local retry failure keep a complete first measurement with echoes;
+		// a zero-reply first round alone cannot prove a total outage.
+		if complete || report.Received == 0 || confirmed.State == "canceled" {
+			r = confirmed
+			report.merge(check)
+			report.VerifiedLoss = complete && report.Received == 0
+			if complete && report.Received > 0 {
+				r.State, r.Error, r.ExitCode = "succeeded", "", 0
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		r.State, r.ExitCode, r.At = "canceled", 1, time.Now().UTC()
+		r.Error = "测量已停止"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			r.State = "failed"
+			r.Error = "测量执行超时"
+		}
 	}
 	if report.Sent > 0 {
 		report.Loss = 100 * float64(report.Sent-report.Received) / float64(report.Sent)
@@ -618,21 +636,50 @@ func measurePing(ctx context.Context, c core.DiagnosticCommand, round func(conte
 	return r
 }
 
-func completePingLoss(r core.DiagnosticResult, report pingReport, count int) bool {
-	return report.Sent == count && report.Received == 0 &&
-		(r.State == "succeeded" || r.State == "failed" && r.Error == core.DiagnosticPingUnreachableError)
+func waitPing(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return ctx.Err() == nil
+	}
+}
+
+func completePingRound(r core.DiagnosticResult, report pingReport, count int) bool {
+	return report.Sent == count && (r.State == "succeeded" ||
+		r.State == "failed" && r.Error == core.DiagnosticPingUnreachableError)
+}
+
+// Pool RTT distributions by replies, not by rounds. Both rounds contribute
+// all transmitted packets to loss, including the first round's misses.
+func (p *pingReport) merge(other pingReport) {
+	p.Sent += other.Sent
+	p.Unreachable += other.Unreachable
+	if other.Received == 0 {
+		return
+	}
+	if p.Received == 0 {
+		p.Min, p.Max = other.Min, other.Max
+	} else {
+		p.Min, p.Max = min(p.Min, other.Min), max(p.Max, other.Max)
+	}
+	weight := float64(other.Received) / float64(p.Received+other.Received)
+	delta := other.Avg - p.Avg
+	variance := (1-weight)*p.Stddev*p.Stddev + weight*other.Stddev*other.Stddev + weight*(1-weight)*delta*delta
+	p.Avg += weight * delta
+	p.Stddev = math.Sqrt(variance)
+	p.Received += other.Received
+	p.Reached = true
 }
 
 func pingRound(ctx context.Context, c core.DiagnosticCommand, count int) (core.DiagnosticResult, pingReport) {
 	r := core.DiagnosticResult{ID: c.ID, State: "failed", Cleaned: true, ExitCode: -1}
-	p := c.Parameters
-	protocol, network, requestType, replyType := 1, "ip4:icmp", icmp.Type(ipv4.ICMPTypeEcho), icmp.Type(ipv4.ICMPTypeEchoReply)
 	target, _ := core.DiagnosticAddress(c.Target.Address)
+	network := "ip4:icmp"
 	if target.Is6() {
-		protocol = 58
 		network = "ip6:ipv6-icmp"
-		requestType = ipv6.ICMPTypeEchoRequest
-		replyType = ipv6.ICMPTypeEchoReply
 	}
 	conn, err := icmp.ListenPacket(network, c.Source.Address)
 	if err != nil {
@@ -642,90 +689,7 @@ func pingRound(ctx context.Context, c core.DiagnosticCommand, count int) (core.D
 	defer conn.Close()
 	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopClose()
-	report := pingReport{}
-	var sum, sum2 float64
-	var randomID [2]byte
-	if _, err := rand.Read(randomID[:]); err != nil {
-		r.Error = "无法分配 ICMP 标识"
-		return r, pingReport{}
-	}
-	id := int(binary.BigEndian.Uint16(randomID[:]))
-	// Payload includes a per-session marker so unrelated echo replies cannot
-	// satisfy a sample, even if two Agent processes share an ICMP identifier.
-	marker := []byte(c.ID)
-	payload := make([]byte, p.Size)
-	copy(payload, marker)
-	buf := make([]byte, 65536)
-	targetIP := net.IP(target.AsSlice())
-	for seq := 1; seq <= count && ctx.Err() == nil && err == nil; seq++ {
-		start := time.Now()
-		m := icmp.Message{Type: requestType, Body: &icmp.Echo{ID: id, Seq: seq, Data: payload}}
-		b, e := m.Marshal(nil)
-		if e != nil {
-			err = e
-			break
-		}
-		if _, e = conn.WriteTo(b, &net.IPAddr{IP: targetIP}); e != nil {
-			err = e
-			break
-		}
-		report.Sent++
-		if err = conn.SetReadDeadline(start.Add(time.Duration(p.TimeoutMS) * time.Millisecond)); err != nil {
-			break
-		}
-		for {
-			n, peer, e := conn.ReadFrom(buf)
-			if e != nil {
-				if !errors.Is(e, os.ErrDeadlineExceeded) {
-					err = e
-				}
-				break
-			}
-			reply, e := icmp.ParseMessage(protocol, buf[:n])
-			if e != nil {
-				continue
-			}
-			if unreachableReply(reply, protocol, id, seq, targetIP) {
-				report.Unreachable++
-				break
-			}
-			if ip, ok := peer.(*net.IPAddr); !ok || !ip.IP.Equal(targetIP) || reply.Type != replyType {
-				continue
-			}
-			echo, ok := reply.Body.(*icmp.Echo)
-			if !ok || echo.ID != id || echo.Seq != seq || !bytes.Equal(echo.Data, payload) {
-				continue
-			}
-			ms := float64(time.Since(start)) / float64(time.Millisecond)
-			report.Received++
-			sum += ms
-			sum2 += ms * ms
-			if report.Received == 1 || ms < report.Min {
-				report.Min = ms
-			}
-			if ms > report.Max {
-				report.Max = ms
-			}
-			break
-		}
-		if seq == count || err != nil {
-			break
-		}
-		wait := time.Until(start.Add(time.Duration(p.IntervalMS) * time.Millisecond))
-		if wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-			case <-timer.C:
-			}
-		}
-	}
-	if report.Received > 0 {
-		report.Reached = true
-		report.Avg = sum / float64(report.Received)
-		report.Stddev = math.Sqrt(math.Max(0, sum2/float64(report.Received)-report.Avg*report.Avg))
-	}
+	report, err := exchangeEchoes(ctx, conn, c, net.IP(target.AsSlice()), count)
 	if err == nil && report.Unreachable > 0 && report.Received == 0 {
 		err = errors.New(core.DiagnosticPingUnreachableError)
 	}
@@ -736,16 +700,121 @@ func pingRound(ctx context.Context, c core.DiagnosticCommand, count int) (core.D
 		r.Error = err.Error()
 		r.ExitCode = 1
 	}
-	if ctx.Err() != nil {
-		r.State = "canceled"
-		r.Error = "测量已停止"
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			r.State = "failed"
-			r.Error = "测量执行超时"
-		}
-	}
 	r.At = time.Now().UTC()
 	return r, report
+}
+
+// Topology pings run at the configured cadence even if earlier probes are
+// still in flight. A single reader owns the per-sequence deadlines and RTTs.
+func exchangeEchoes(ctx context.Context, conn net.PacketConn, c core.DiagnosticCommand, target net.IP, count int) (pingReport, error) {
+	protocol, requestType, replyType := 1, icmp.Type(ipv4.ICMPTypeEcho), icmp.Type(ipv4.ICMPTypeEchoReply)
+	if target.To4() == nil {
+		protocol, requestType, replyType = 58, ipv6.ICMPTypeEchoRequest, ipv6.ICMPTypeEchoReply
+	}
+	p := c.Parameters
+	interval := time.Duration(p.IntervalMS) * time.Millisecond
+	timeout := time.Duration(p.TimeoutMS) * time.Millisecond
+	// Distinguish parallel commands and late replies from the first round,
+	// even if the kernel delivers them to a socket with the same 16-bit ID.
+	marker := make([]byte, 2+p.Size)
+	if _, err := rand.Read(marker); err != nil {
+		return pingReport{}, errors.New("无法分配 ICMP 标识")
+	}
+	id, payload := int(binary.BigEndian.Uint16(marker)), marker[2:]
+	buf := make([]byte, 65536)
+	pending := make(map[int]time.Time)
+	var report pingReport
+	var nextSend time.Time
+	var sum, sum2 float64
+	for ctx.Err() == nil {
+		now := time.Now()
+		var wake time.Time
+		for seq, start := range pending {
+			deadline := start.Add(timeout)
+			if !now.Before(deadline) {
+				delete(pending, seq)
+			} else if wake.IsZero() || deadline.Before(wake) {
+				wake = deadline
+			}
+		}
+		if report.Sent < count && (c.TopologyPing || len(pending) == 0) {
+			if !now.Before(nextSend) {
+				seq := report.Sent + 1
+				msg := icmp.Message{Type: requestType, Body: &icmp.Echo{ID: id, Seq: seq, Data: payload}}
+				packet, err := msg.Marshal(nil)
+				if err != nil {
+					return report, err
+				}
+				start := time.Now()
+				if _, err := conn.WriteTo(packet, &net.IPAddr{IP: target}); err != nil {
+					return report, err
+				}
+				report.Sent++
+				pending[seq] = start
+				nextSend = start.Add(interval)
+				continue
+			}
+			if wake.IsZero() || nextSend.Before(wake) {
+				wake = nextSend
+			}
+		}
+		if wake.IsZero() {
+			break
+		}
+		if len(pending) == 0 {
+			waitPing(ctx, time.Until(wake))
+			continue
+		}
+		if err := conn.SetReadDeadline(wake); err != nil {
+			return report, err
+		}
+		n, peer, err := conn.ReadFrom(buf)
+		at := time.Now()
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			continue
+		}
+		if err != nil {
+			return report, err
+		}
+		reply, err := icmp.ParseMessage(protocol, buf[:n])
+		if err != nil {
+			continue
+		}
+		var seq int
+		if reply.Type == replyType {
+			ip, ok := peer.(*net.IPAddr)
+			echo, isEcho := reply.Body.(*icmp.Echo)
+			if !ok || !ip.IP.Equal(target) || reply.Code != 0 || !isEcho || echo.ID != id || !bytes.Equal(echo.Data, payload) {
+				continue
+			}
+			seq = echo.Seq
+		} else {
+			seq = unreachableSequence(reply, protocol, id, target, payload)
+		}
+		start, ok := pending[seq]
+		if !ok || !at.Before(start.Add(timeout)) {
+			continue
+		}
+		delete(pending, seq)
+		if reply.Type != replyType {
+			report.Unreachable++
+			continue
+		}
+		ms := float64(at.Sub(start)) / float64(time.Millisecond)
+		report.Received++
+		sum += ms
+		sum2 += ms * ms
+		if report.Received == 1 || ms < report.Min {
+			report.Min = ms
+		}
+		report.Max = max(report.Max, ms)
+	}
+	if report.Received > 0 {
+		report.Reached = true
+		report.Avg = sum / float64(report.Received)
+		report.Stddev = math.Sqrt(math.Max(0, sum2/float64(report.Received)-report.Avg*report.Avg))
+	}
+	return report, ctx.Err()
 }
 
 // Manager persists admission before execution and terminal results before
@@ -1293,36 +1362,40 @@ func (m *Manager) Active() bool {
 	return false
 }
 
-func unreachableReply(message *icmp.Message, protocol, id, seq int, target net.IP) bool {
-	if message.Type != ipv4.ICMPTypeDestinationUnreachable && message.Type != ipv6.ICMPTypeDestinationUnreachable {
-		return false
-	}
+// ICMP errors may quote only the original IP and echo headers. Validate the
+// request and any payload bytes actually quoted before consuming a sequence.
+func unreachableSequence(message *icmp.Message, protocol, id int, target net.IP, payload []byte) int {
 	body, ok := message.Body.(*icmp.DstUnreach)
 	if !ok {
-		return false
+		return 0
 	}
 	data := body.Data
 	offset := 40
+	requestType := icmp.Type(ipv6.ICMPTypeEchoRequest)
 	if protocol == 1 {
-		if len(data) < 20 || data[0]>>4 != 4 || !net.IP(data[16:20]).Equal(target) {
-			return false
+		if len(data) < 20 || data[0]>>4 != 4 || data[9] != 1 || !net.IP(data[16:20]).Equal(target) {
+			return 0
 		}
 		offset = int(data[0]&15) * 4
 		if offset < 20 {
-			return false
+			return 0
 		}
-	} else if len(data) < 40 || data[0]>>4 != 6 || !net.IP(data[24:40]).Equal(target) {
-		return false
+		requestType = ipv4.ICMPTypeEcho
+	} else if len(data) < 40 || data[0]>>4 != 6 || data[6] != 58 || !net.IP(data[24:40]).Equal(target) {
+		return 0
 	}
 	if len(data) < offset+8 {
-		return false
+		return 0
 	}
 	original, err := icmp.ParseMessage(protocol, data[offset:])
-	if err != nil {
-		return false
+	if err != nil || original.Type != requestType || original.Code != 0 {
+		return 0
 	}
 	echo, ok := original.Body.(*icmp.Echo)
-	return ok && echo.ID == id && echo.Seq == seq
+	if !ok || echo.ID != id || !bytes.HasPrefix(payload, echo.Data) {
+		return 0
+	}
+	return echo.Seq
 }
 
 func redactProviderSecrets(value any) any {
