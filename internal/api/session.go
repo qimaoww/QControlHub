@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/authn"
+	"github.com/qimaoww/qcontrolhub/internal/authn/panelauth"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/store"
 )
@@ -87,7 +88,7 @@ func (s *Server) login(w http.ResponseWriter, request *http.Request) {
 	if username != "" && secret != "" && s.store != nil {
 		user, hash, lookupErr := s.store.UserForLogin(request.Context(), strings.ToLower(username))
 		if lookupErr == nil {
-			if authn.CheckPassword(hash, secret) {
+			if panelauth.CheckPassword(hash, secret) {
 				role, ok, userID, permissions = user.Role, true, user.ID, user.Permissions
 				configOwnerID = user.ID
 				authRevision = user.AuthRevision
@@ -96,7 +97,7 @@ func (s *Server) login(w http.ResponseWriter, request *http.Request) {
 		} else if errors.Is(lookupErr, store.ErrNotFound) {
 			// An unknown username must pay the same bcrypt cost as a wrong
 			// password so logins cannot be timed to enumerate valid users.
-			authn.CheckPasswordDummy(secret)
+			panelauth.CheckPasswordDummy(secret)
 		} else {
 			loginLookupErr = fmt.Errorf("lookup database account for login: %w", lookupErr)
 		}

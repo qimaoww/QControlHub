@@ -18,6 +18,17 @@ func atomicDeploy(destination, content string) (string, error) {
 }
 
 func atomicDeployWithDefaultMetadata(destination, content string, defaultMetadata fileMetadata) (string, error) {
+	return atomicWriteFile(destination, content, defaultMetadata, true)
+}
+
+// Observations and identity sidecars are replaced atomically, not rolled
+// back as configurations. Do not copy and fsync a backup only to unlink it.
+func replaceAgentMetadata(destination, content string) error {
+	_, err := atomicWriteFile(destination, content, fileMetadata{mode: 0o600}, false)
+	return err
+}
+
+func atomicWriteFile(destination, content string, defaultMetadata fileMetadata, keepBackup bool) (string, error) {
 	if destination == "" || !filepath.IsAbs(destination) {
 		return "", errors.New("configuration destination must be an absolute path")
 	}
@@ -61,18 +72,20 @@ func atomicDeployWithDefaultMetadata(destination, content string, defaultMetadat
 			return "", errors.New("configuration file must not be writable by group or others")
 		}
 		metadata = metadataFromFileInfo(info)
-		suffix, err := randomSuffix(6)
-		if err != nil {
-			return "", err
-		}
-		backupName = baseName + ".bak-" + time.Now().UTC().Format("20060102T150405Z") + "-" + suffix
-		backup = filepath.Join(directory, backupName)
-		if err := copyFileInRoot(root, baseName, backupName, metadata); err != nil {
-			return "", fmt.Errorf("back up current configuration: %w", err)
-		}
-		if err := cleanupBackups(root, baseName, backupName, 3); err != nil {
-			_ = root.Remove(backupName)
-			return "", fmt.Errorf("clean up old configuration backups: %w", err)
+		if keepBackup {
+			suffix, err := randomSuffix(6)
+			if err != nil {
+				return "", err
+			}
+			backupName = baseName + ".bak-" + time.Now().UTC().Format("20060102T150405Z") + "-" + suffix
+			backup = filepath.Join(directory, backupName)
+			if err := copyFileInRoot(root, baseName, backupName, metadata); err != nil {
+				return "", fmt.Errorf("back up current configuration: %w", err)
+			}
+			if err := cleanupBackups(root, baseName, backupName, 3); err != nil {
+				_ = root.Remove(backupName)
+				return "", fmt.Errorf("clean up old configuration backups: %w", err)
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err

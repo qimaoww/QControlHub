@@ -80,7 +80,7 @@ func (manager *TrafficManager) setUnavailableLocked(err error) error {
 			}
 		}
 	}
-	manager.refreshSnapshotLocked(false, message)
+	manager.refreshSnapshotLocked(sortedTrafficRecordIDs(manager.records), false, message)
 	return err
 }
 

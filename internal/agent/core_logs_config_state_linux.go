@@ -109,11 +109,7 @@ func (collector *CoreLogCollector) rememberSingBoxConfiguration(executor *Execut
 	if err != nil {
 		return err
 	}
-	backup, err := atomicDeploy(path, string(content)+"\n")
-	if err == nil && backup != "" {
-		_ = os.Remove(backup)
-	}
-	return err
+	return replaceAgentMetadata(path, string(content)+"\n")
 }
 
 func (collector *CoreLogCollector) clearMissingSingBoxInstallation() {

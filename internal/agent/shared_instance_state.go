@@ -67,13 +67,7 @@ func writeSharedDeploymentState(spec EngineSpec, state sharedDeploymentState) er
 	if err != nil {
 		return err
 	}
-	backup, err := atomicDeploy(sharedStatePath(spec), string(content)+"\n")
-	if err == nil && backup != "" {
-		// This sidecar contains identity metadata only. Configuration backups
-		// remain under the ordinary deployment recovery policy.
-		_ = os.Remove(backup)
-	}
-	return err
+	return replaceAgentMetadata(sharedStatePath(spec), string(content)+"\n")
 }
 
 func (e *Executor) commitSharedDeployment(spec EngineSpec, task core.Task) error {

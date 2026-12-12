@@ -13,7 +13,7 @@ export async function testAgentOverview({ testAPI }) {
   await waitFor(() => card('bravo').querySelector('img[src="/api/v1/region-flags/sg"]'), '内联地区未渲染');
   assert.ok(!testAPI.calls.some(call => call.path === '/agents/bravo/region'), '已有内联地区仍逐节点查询');
   const network = card('alpha').querySelector('.nm-readings');
-  assert.ok([...network.querySelectorAll('[data-reading]')].map(el=>el.dataset.reading).join(',')==='rx,tx' && network.textContent.includes('MiB/s') && network.textContent.includes('累计收发'), '节点丢失速率或累计流量');
+  assert.ok([...network.querySelectorAll('[data-reading]')].map(el=>el.dataset.reading).join(',')==='rx,tx,total' && network.textContent.includes('MiB/s') && network.textContent.includes('累计收发'), '节点丢失速率或累计流量');
   const stableCard = card('alpha'), search = document.querySelector('input[name=search]');
   search.focus(); search.value = 'ALPHA'; search.dispatchEvent(new Event('input', { bubbles: true }));
   search.setSelectionRange(1, 3);

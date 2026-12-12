@@ -80,6 +80,7 @@ func sameHTTPChallenges(a, b []core.HTTPChallenge) bool {
 
 func sameHostMetricsSnapshot(prev, cur core.HostMetrics) bool {
 	if prev.CollectedAt.IsZero() != cur.CollectedAt.IsZero() ||
+		prev.CPUCores != cur.CPUCores ||
 		prev.CPUAvailable != cur.CPUAvailable ||
 		prev.CPUPercent != cur.CPUPercent ||
 		prev.MemoryAvailable != cur.MemoryAvailable ||
