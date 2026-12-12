@@ -484,12 +484,12 @@ func TestDashboardProbeChainABCDExtension(t *testing.T) {
 			for _, cmd := range cmds {
 				progressed = true
 				avg := 10.0 + float64(idx+round)
-				loss := 0.0
+				received := cmd.Parameters.Count
 				if cmd.Source.AgentID == b.ID && cmd.Target.AgentID == c.ID {
-					loss = 10.0
+					received--
 				}
 				raw, _ := json.Marshal(map[string]any{
-					"sent": 5, "received": 5, "loss_percent": loss,
+					"sent": cmd.Parameters.Count, "received": received, "loss_percent": 0, // Counters override stale percentages.
 					"min_ms": avg - 2, "avg_ms": avg, "max_ms": avg + 2, "stdev_ms": 0.8, "reached": true,
 				})
 				if err := db.CompleteDiagnosticCommand(ctx, ag.ID, core.DiagnosticResult{
@@ -513,8 +513,17 @@ func TestDashboardProbeChainABCDExtension(t *testing.T) {
 	if sample.Forward == nil || sample.Reverse == nil || !sample.Forward.Reached || !sample.Reverse.Reached {
 		t.Fatalf("expected bidirectional aggregated forward/reverse chain metrics: %+v", sample)
 	}
-	if sample.Forward.LossPercent != 10 {
-		t.Fatalf("expected combined forward chain loss 10%%, got %+v", sample.Forward)
+	if sample.Forward.LossPercent != 25 || sample.Hops[1].Forward.LossPercent != 25 || sample.Reverse.LossPercent != 0 {
+		t.Fatalf("expected combined forward chain loss 25%%, got %+v", sample.Forward)
+	}
+
+	for _, suffix := range []string{"", "&hop=1"} {
+		var history core.DashboardProbeHistoryResponse
+		alice.call("GET", "/dashboard/probes/"+chain.ID+"/history?range=1h"+suffix, nil, 200, &history)
+		stats := history.Summary
+		if stats.Forward == nil || stats.Reverse == nil || stats.Forward.LossPercent != 25 || stats.Reverse.LossPercent != 0 {
+			t.Fatalf("directional history disagrees with latest sample (%s): %+v", suffix, stats)
+		}
 	}
 
 	// A separate route can complete entirely from fresh physical receipts,

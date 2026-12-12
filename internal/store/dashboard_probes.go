@@ -840,37 +840,49 @@ func extractPingDirectionMetrics(res core.DiagnosticResult, ok bool, sessionStat
 	}
 	var parsed struct {
 		Sent         int      `json:"sent"`
-		Received     int      `json:"received"`
+		Received     *int     `json:"received"`
 		Unreachable  int      `json:"unreachable"`
 		VerifiedLoss bool     `json:"verified_loss"`
-		LossPercent  *float64 `json:"loss_percent"`
 		MinMS        *float64 `json:"min_ms"`
 		AvgMS        *float64 `json:"avg_ms"`
 		MaxMS        *float64 `json:"max_ms"`
 		StdevMS      *float64 `json:"stdev_ms"`
 	}
-	if json.Unmarshal(res.Output, &parsed) != nil || parsed.Sent <= 0 ||
-		parsed.Received < 0 || parsed.Received > parsed.Sent {
+	if json.Unmarshal(res.Output, &parsed) != nil || parsed.Sent <= 0 || parsed.Received == nil ||
+		*parsed.Received < 0 || *parsed.Received > parsed.Sent || parsed.Unreachable < 0 || parsed.Unreachable > parsed.Sent-*parsed.Received {
 		return out
 	}
-	out.Sent, out.Received = parsed.Sent, parsed.Received
+	out.Sent, out.Received = parsed.Sent, *parsed.Received
+	// A loss check can extend a completed round only after at least one miss.
+	confirmedRound := out.Sent == count+core.TopologyPingConfirmationCount(count) && out.Received < out.Sent
+	if (out.Sent != count && !confirmedRound) || (parsed.VerifiedLoss && out.Received != 0) {
+		return out
+	}
 	complete := res.State == "succeeded" && out.Error == ""
 	icmpUnreachable := res.State == "failed" && res.Error == core.DiagnosticPingUnreachableError &&
-		parsed.Unreachable > 0 && parsed.Unreachable <= parsed.Sent
-	if parsed.Received == 0 && parsed.VerifiedLoss && parsed.Sent == count+core.TopologyPingConfirmationCount(count) &&
+		parsed.Unreachable > 0
+	if out.Received == 0 && parsed.VerifiedLoss && confirmedRound &&
 		(complete || icmpUnreachable) {
 		out.Outcome, out.LossPercent = core.DashboardProbeUnreachable, 100
-	} else if parsed.Received == 0 && parsed.Sent > 0 && (complete || icmpUnreachable) {
+	} else if out.Received == 0 && (complete || icmpUnreachable) {
 		out.Error = "探测未收响应，尚未完成复核"
-	} else if parsed.Received > 0 && res.State == "succeeded" {
+	} else if out.Received > 0 && res.State == "succeeded" {
 		// Successful older Agents can attach advisory text. A recorded echo
 		// reply is positive evidence; proving loss still requires a clean run.
 		out.Outcome, out.Reached = core.DashboardProbeReachable, true
-		out.LossPercent = float64(parsed.Sent-parsed.Received) * 100 / float64(parsed.Sent)
-		if parsed.LossPercent != nil && *parsed.LossPercent >= 0 && *parsed.LossPercent < 100 {
-			out.LossPercent = *parsed.LossPercent
+		out.LossPercent = 100 * float64(out.Sent-out.Received) / float64(out.Sent)
+		if parsed.AvgMS != nil && *parsed.AvgMS >= 0 {
+			out.AvgMS = parsed.AvgMS
+			if parsed.MinMS != nil && *parsed.MinMS >= 0 && *parsed.MinMS <= *parsed.AvgMS {
+				out.MinMS = parsed.MinMS
+			}
+			if parsed.MaxMS != nil && *parsed.MaxMS >= *parsed.AvgMS {
+				out.MaxMS = parsed.MaxMS
+			}
+			if parsed.StdevMS != nil && *parsed.StdevMS >= 0 {
+				out.StdevMS = parsed.StdevMS
+			}
 		}
-		out.MinMS, out.AvgMS, out.MaxMS, out.StdevMS = parsed.MinMS, parsed.AvgMS, parsed.MaxMS, parsed.StdevMS
 	}
 	return out
 }
@@ -883,7 +895,7 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 	allHaveAvg := true
 	allHaveMinMax := true
 	var minSum, avgSum, maxSum, stdevSqSum float64
-	var hasStdev bool
+	allHaveStdev := true
 	survival := 1.0
 	var totalSent, totalRecv int
 	state := "succeeded"
@@ -948,7 +960,8 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 		}
 		if d.StdevMS != nil {
 			stdevSqSum += (*d.StdevMS) * (*d.StdevMS)
-			hasStdev = true
+		} else {
+			allHaveStdev = false
 		}
 		if d.Error != "" {
 			errs = append(errs, fmt.Sprintf("[%s→%s] %s", fromLabel, toLabel, d.Error))
@@ -958,8 +971,11 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 		state = sessionState
 	}
 	var combinedLoss float64
-	if outcome != core.DashboardProbeInconclusive {
-		combinedLoss = math.Round((1-survival)*10000) / 100
+	if outcome == core.DashboardProbeUnreachable {
+		combinedLoss = 100
+	} else if outcome == core.DashboardProbeReachable {
+		// Rounding must not turn weak, positive evidence into a total outage.
+		combinedLoss = min(99.99, math.Round((1-survival)*10000)/100)
 	}
 	allReached := outcome == core.DashboardProbeReachable
 	out := &core.DashboardProbeDirectionMetrics{
@@ -981,7 +997,7 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 		out.MinMS = &vMin
 		out.MaxMS = &vMax
 	}
-	if allReached && hasStdev {
+	if allReached && allHaveStdev {
 		vStd := math.Round(math.Sqrt(stdevSqSum)*100) / 100
 		out.StdevMS = &vStd
 	}
