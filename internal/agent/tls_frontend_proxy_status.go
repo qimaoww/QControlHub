@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -65,8 +66,12 @@ func (m *tlsFrontendManager) saveProxyObservation(ctx context.Context, mode stri
 	if previous == row && time.Since(row.ObservedAt) < proxyObservationMaxAge {
 		return nil
 	}
-	path := filepath.Join(tlsFrontendRequests, mode+"-status.json")
-	row.ObservedAt = time.Now().UTC()
+	return writeProxyReport(tlsFrontendRequests, mode, row, time.Now())
+}
+
+func writeProxyReport(directory, mode string, row core.ProxyStatus, now time.Time) error {
+	path := filepath.Join(directory, mode+"-status.json")
+	row.ObservedAt = now.UTC()
 	data, err := json.Marshal(row)
 	if err != nil {
 		return err
@@ -237,17 +242,14 @@ func (e *Executor) runProxyTask(ctx context.Context, task core.Task, build strin
 	return log.String(), err
 }
 
-// The helper would perform no writes on a node with two fresh, missing
-// reports and no proxy installations. Recheck the files on every tick; a
-// pending migration, new unit, stale report or uncertain result needs the
-// ordinary locked helper, including its recovery and reconciliation steps.
-func (m *tlsFrontendManager) missingProxiesFresh(reports map[string]core.ProxyStatus, now time.Time, lstat func(string) (os.FileInfo, error)) bool {
+// Never bypass migration recovery, process inspection or update reconciliation.
+// Only plain missing reports on a host with no installation qualify.
+func (m *tlsFrontendManager) proxiesAbsent(reports map[string]core.ProxyStatus, now time.Time, lstat func(string) (os.FileInfo, error)) bool {
 	paths := []string{filepath.Join(m.root, migrationPending), filepath.Join(m.root, "deployments.json"), managedCaddyBinary}
 	paths = append(paths, systemNginxPaths...)
 	for _, mode := range []string{"nginx", "caddy"} {
 		row := reports[mode]
-		age := now.Sub(row.ObservedAt)
-		if row != (core.ProxyStatus{State: "missing", ObservedAt: row.ObservedAt}) || age < 0 || age >= proxyObservationMaxAge {
+		if row != (core.ProxyStatus{State: "missing", ObservedAt: row.ObservedAt}) || row.ObservedAt.IsZero() || row.ObservedAt.After(now) {
 			return false
 		}
 		binary := managedCaddyBinary
@@ -265,12 +267,54 @@ func (m *tlsFrontendManager) missingProxiesFresh(reports map[string]core.ProxySt
 	return true
 }
 
+// Refresh only the missing timestamps under the helper's deployment lock.
+// Recheck after locking so a concurrent installation cannot be overwritten.
+// The service sandbox may mount /run read-only; flock on the existing local
+// lock still serializes with the helper without expanding write permissions.
+func (m *tlsFrontendManager) observeAbsentProxies(ctx context.Context) bool {
+	reports := readProxyReports()
+	now := time.Now()
+	if !m.proxiesAbsent(reports, now, os.Lstat) {
+		return false
+	}
+	if now.Sub(reports["nginx"].ObservedAt) < proxyObservationMaxAge && now.Sub(reports["caddy"].ObservedAt) < proxyObservationMaxAge {
+		return true
+	}
+	if validateProtectedDirectoryChain(tlsFrontendRequests) != nil || m.services.validate() != nil {
+		return false
+	}
+	lockCtx, cancel := context.WithDeadline(ctx, tlsOperationDeadline(ctx))
+	defer cancel()
+	lock, err := acquireIPQualityDependencyLock(lockCtx, tlsFrontendLockDir)
+	if errors.Is(err, syscall.EROFS) {
+		lock, err = openDependencyLock(lockCtx, tlsFrontendLockDir, os.O_RDONLY)
+	}
+	if err != nil {
+		return false
+	}
+	defer lock.Close()
+	return m.refreshAbsentProxyReports(tlsFrontendRequests, readProxyReports(), time.Now(), os.Lstat)
+}
+
+func (m *tlsFrontendManager) refreshAbsentProxyReports(directory string, reports map[string]core.ProxyStatus, now time.Time, lstat func(string) (os.FileInfo, error)) bool {
+	if !m.proxiesAbsent(reports, now, lstat) {
+		return false
+	}
+	for _, mode := range []string{"nginx", "caddy"} {
+		row := reports[mode]
+		if now.Sub(row.ObservedAt) >= proxyObservationMaxAge && writeProxyReport(directory, mode, row, now) != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Client) observeProxies(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	manager := tlsFrontendManager{root: tlsFrontendRoot, state: tlsFrontendState, services: c.executor.serviceManager()}
 	for ctx.Err() == nil {
-		if !manager.missingProxiesFresh(readProxyReports(), time.Now(), os.Lstat) {
+		if !manager.observeAbsentProxies(ctx) && ctx.Err() == nil {
 			services := manager.services.Kind()
 			req := tlsFrontendRequest{ObserveProxies: true, Action: core.ActionStatus, Service: DefaultSpecsForServiceManager(services)[core.EngineSingBox].Service, Kind: services, Deadline: tlsOperationDeadline(ctx)}
 			if err := c.executor.runTLSFrontendRequest(ctx, req); err != nil && ctx.Err() == nil {

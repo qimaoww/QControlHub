@@ -131,13 +131,13 @@ func TestCaddyModuleProtection(t *testing.T) {
 	}
 }
 
-func TestMissingProxyObservationRequiresFreshAndEmptyHost(t *testing.T) {
+func TestMissingProxyObservationRequiresPlainReportsAndEmptyHost(t *testing.T) {
 	now := time.Now()
 	missing := core.ProxyStatus{State: "missing", ObservedAt: now.Add(-time.Minute)}
 	reports := map[string]core.ProxyStatus{"nginx": missing, "caddy": missing}
 	manager := &tlsFrontendManager{root: t.TempDir(), services: defaultSystemdServiceManager()}
 	absent := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
-	if !manager.missingProxiesFresh(reports, now, absent) {
+	if !manager.proxiesAbsent(reports, now, absent) {
 		t.Fatal("fresh missing reports should not launch the helper")
 	}
 	for _, path := range []string{filepath.Join(manager.root, migrationPending), filepath.Join(manager.root, "deployments.json"), managedCaddyBinary, systemNginxPaths[1]} {
@@ -148,20 +148,53 @@ func TestMissingProxyObservationRequiresFreshAndEmptyHost(t *testing.T) {
 				}
 				return absent(name)
 			}
-			if manager.missingProxiesFresh(reports, now, probe) {
+			if manager.proxiesAbsent(reports, now, probe) {
 				t.Fatalf("skipped helper with %s: %v", path, issue)
 			}
 		}
 	}
 	for _, row := range []core.ProxyStatus{
-		{}, {State: "missing", ObservedAt: now.Add(-proxyObservationMaxAge)},
+		{}, {State: "missing"},
 		{State: "missing", ObservedAt: now.Add(time.Minute)},
 		{State: "missing", ObservedAt: now, UpdateStartedAt: now},
 		{State: "active", ObservedAt: now},
 	} {
 		reports["caddy"] = row
-		if manager.missingProxiesFresh(reports, now, absent) {
-			t.Fatalf("skipped helper with stale or unsettled report: %+v", row)
+		if manager.proxiesAbsent(reports, now, absent) {
+			t.Fatalf("skipped helper with invalid or unsettled report: %+v", row)
 		}
+	}
+}
+
+func TestRefreshAbsentProxyReportsRechecksDeploymentAndOnlyWritesExpiredStatus(t *testing.T) {
+	now := time.Now().UTC()
+	dir := t.TempDir()
+	manager := &tlsFrontendManager{root: dir, services: defaultSystemdServiceManager()}
+	reports := map[string]core.ProxyStatus{
+		"nginx": {State: "missing", ObservedAt: now.Add(-proxyObservationMaxAge)},
+		"caddy": {State: "missing", ObservedAt: now.Add(-time.Minute)},
+	}
+	probe := func(path string) (os.FileInfo, error) {
+		if filepath.Dir(path) == dir {
+			return os.Lstat(path)
+		}
+		return nil, os.ErrNotExist
+	}
+	if !manager.refreshAbsentProxyReports(dir, reports, now, probe) {
+		t.Fatal("missing report refresh failed")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "caddy-status.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("fresh report was rewritten")
+	}
+	if err := os.WriteFile(filepath.Join(dir, migrationPending), []byte("pending"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if manager.refreshAbsentProxyReports(dir, reports, now.Add(proxyObservationMaxAge), probe) {
+		t.Fatal("missed migration started while waiting for lock")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "nginx-status.json"))
+	var row core.ProxyStatus
+	if err != nil || json.Unmarshal(data, &row) != nil || row.State != "missing" || !row.ObservedAt.Equal(now) {
+		t.Fatalf("unexpected observation after migration: %+v, %v", row, err)
 	}
 }

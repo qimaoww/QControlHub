@@ -244,14 +244,18 @@ func RunIPQualityDependencyPreparation(parent context.Context, progress func(str
 	return newIPQualityDependencyPreparer().prepare(ctx, progress)
 }
 
-func acquireIPQualityDependencyLock(ctx context.Context, directory string) (_ *os.File, err error) {
+func acquireIPQualityDependencyLock(ctx context.Context, directory string) (*os.File, error) {
 	if err := os.Mkdir(directory, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
+	return openDependencyLock(ctx, directory, os.O_CREATE|os.O_RDWR)
+}
+
+func openDependencyLock(ctx context.Context, directory string, flags int) (_ *os.File, err error) {
 	if err := validateProtectedDirectoryChain(directory); err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(directory+"/install.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	lock, err := os.OpenFile(directory+"/install.lock", flags|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
 	if err != nil {
 		return nil, err
 	}
