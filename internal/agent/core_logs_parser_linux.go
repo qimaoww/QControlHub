@@ -35,6 +35,10 @@ func sanitizeCoreLogMessage(raw string) string {
 			message = message[:len(message)-1]
 		}
 	}
+	// A short slice of a large journal line would otherwise pin its entire backing string.
+	if len(raw) > core.MaxCoreLogMessageBytes && len(raw) > 2*len(message) {
+		return strings.Clone(message)
+	}
 	return message
 }
 

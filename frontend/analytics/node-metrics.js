@@ -1,7 +1,7 @@
 import {dialogContext} from './loading.js';
 import {node,button,actions,stack,table,muted,notice,list,pathID} from './ui.js';
 import {date} from './operations.js';
-import {historyPoint,plot,percent,rate} from './node-telemetry.js';
+import {historyPoint,markArchiveGaps,plot,percent,rate} from './node-telemetry.js';
 
 // Keep narrow spikes visible when several samples occupy one screen pixel.
 function displayPoints(points) {
@@ -10,7 +10,10 @@ function displayPoints(points) {
   for(let start=0;start<points.length;start+=Math.ceil(points.length/60)){
     const bin=points.slice(start,start+Math.ceil(points.length/60));
     const extrema=new Set([bin[0],bin.at(-1)]);
-    for(const key of ['cpu','mem','rx','tx']) extrema.add(bin.reduce((a,b)=>a[key]>b[key]?a:b));
+    for(const key of ['cpu','mem','rx','tx']) {
+      const available=bin.filter(p=>Number.isFinite(p[key]));
+      if(available.length)extrema.add(available.reduce((a,b)=>a[key]>b[key]?a:b));
+    }
     result.push(...[...extrema].sort((a,b)=>a.time-b.time));
   }
   return result;
@@ -51,12 +54,14 @@ export function nodeMetrics(ctx,agent) {
       }
       loadedHours=hours;
       if(!points.length){content.replaceChildren(muted('该时段暂无指标记录'));return;}
+      markArchiveGaps(points);
       const graphPoints=displayPoints(points);
       const graphs=[];
       const panels=[['load','CPU 与内存',[['cpu','CPU'],['mem','内存']]],['net','网络收发',[['rx','接收'],['tx','发送']]]].map(([mode,title,channels])=>{
         const graph=plot(agent.id,mode,'history');graphs.push([graph,mode]);
         const summary=channels.map(([key,label])=>{
           const values=points.map(p=>p[key]).filter(Number.isFinite);
+          if(!values.length)return muted(label+' · 暂无采样');
           const format=mode==='load'?percent:v=>rate(v)+' MiB/s';
           return muted(label+' · 均值 '+format(values.reduce((a,b)=>a+b,0)/values.length)+' / 峰值 '+format(values.reduce((a,b)=>Math.max(a,b),0)));
         });

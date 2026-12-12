@@ -41,48 +41,58 @@ func (collector *CoreLogCollector) rotateFile(source coreLogFileSource) {
 		}
 		return
 	}
-	file, err := os.Open(source.path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := archiveCoreLogTail(source.path, rotateBytes, rotateCount); err != nil && !errors.Is(err, os.ErrNotExist) {
 		slog.Warn("managed core log rotation snapshot failed", "path", source.path, "error", err)
-	}
-	var contents []byte
-	if err == nil {
-		if info, statErr := file.Stat(); statErr != nil {
-			slog.Warn("managed core log rotation snapshot failed", "path", source.path, "error", statErr)
-		} else {
-			start := info.Size() - rotateBytes
-			if start < 0 {
-				start = 0
-			}
-			if _, seekErr := file.Seek(start, io.SeekStart); seekErr != nil {
-				slog.Warn("managed core log rotation snapshot failed", "path", source.path, "error", seekErr)
-			} else if tail, readErr := io.ReadAll(io.LimitReader(file, rotateBytes)); readErr != nil {
-				slog.Warn("managed core log rotation snapshot failed", "path", source.path, "error", readErr)
-			} else {
-				contents = tail
-			}
-		}
-		_ = file.Close()
-	}
-	if len(contents) > 0 {
-		for index := 1; index <= rotateCount; index++ {
-			path := coreLogArchivePath(source.path, index)
-			if info, statErr := os.Lstat(path); statErr == nil && info.Size() > rotateBytes {
-				_ = os.Remove(path)
-			}
-		}
-		for index := rotateCount; index >= 2; index-- {
-			_ = os.Rename(coreLogArchivePath(source.path, index-1), coreLogArchivePath(source.path, index))
-		}
-		if err := os.WriteFile(coreLogArchivePath(source.path, 1), contents, 0o600); err != nil {
-			slog.Warn("managed core log rotation snapshot failed", "path", source.path, "error", err)
-		}
 	}
 	if err := os.Truncate(source.path, 0); err != nil {
 		slog.Warn("managed core log rotation failed", "path", source.path, "error", err)
 	} else {
 		collector.recordFileTruncate(source)
 	}
+}
+
+func archiveCoreLogTail(path string, limit int64, count int) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || info.Size() == 0 {
+		return err
+	}
+	size := min(info.Size(), limit)
+	if _, err := file.Seek(info.Size()-size, io.SeekStart); err != nil {
+		return err
+	}
+	// Free the oldest slot before copying so rotation never needs an extra
+	// archive's worth of disk space. Never follow an existing archive link.
+	for index := count; index >= 1; index-- {
+		archive := coreLogArchivePath(path, index)
+		if info, err := os.Lstat(archive); err == nil {
+			if index == count || !info.Mode().IsRegular() || info.Size() > limit {
+				err = os.Remove(archive)
+			} else {
+				err = os.Rename(archive, coreLogArchivePath(path, index+1))
+			}
+			if err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	name := coreLogArchivePath(path, 1)
+	archive, err := os.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.CopyN(archive, file, size)
+	if err := errors.Join(copyErr, archive.Close()); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
 }
 
 func (collector *CoreLogCollector) recordFileTruncate(source coreLogFileSource) {

@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,5 +29,29 @@ func TestCoreLogCollectorKeepsBatchUntilAcknowledged(t *testing.T) {
 	}
 	if !collector.Acknowledge(first.ID) || collector.NextBatch() != nil {
 		t.Fatal("acknowledged batch remained queued")
+	}
+}
+
+func TestCoreLogQueueReclaimsSourcesAndWrapsCursors(t *testing.T) {
+	collector := NewCoreLogCollector()
+	collector.executor = &Executor{}
+	entry := core.CoreLogEntry{Engine: core.EngineXray, InstanceID: "main", Level: "info"}
+	for i := range coreLogQueueLimit*2 + 1 {
+		entry.Message = strconv.Itoa(i)
+		collector.appendJournal(entry, entry.Message)
+	}
+	for batch := collector.NextBatch(); batch != nil; batch = collector.NextBatch() {
+		collector.Acknowledge(batch.ID)
+	}
+	if len(collector.queuedPerSource) != 0 || len(collector.seenCursors) != coreLogQueueLimit*2 {
+		t.Fatal("queue retained empty sources or exceeded its cursor budget")
+	}
+	collector.appendJournal(entry, "1")
+	if collector.NextBatch() != nil {
+		t.Fatal("accepted cursor still held in the ring")
+	}
+	collector.appendJournal(entry, "0")
+	if batch := collector.NextBatch(); batch == nil || len(batch.Entries) != 1 {
+		t.Fatal("evicted cursor prevented a new delivery")
 	}
 }

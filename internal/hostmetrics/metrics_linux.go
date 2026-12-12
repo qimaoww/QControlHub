@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
 	"time"
 
@@ -75,7 +76,7 @@ func collectHostMetrics(ctx context.Context, previous metricSample) (core.HostMe
 		return core.HostMetrics{}, previous, err
 	}
 	now := time.Now()
-	metrics := core.HostMetrics{CollectedAt: now.UTC()}
+	metrics := core.HostMetrics{CollectedAt: now.UTC(), CPUCores: int32(runtime.NumCPU())}
 	next := previous
 	problems := make([]error, 0, 4)
 

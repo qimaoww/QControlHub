@@ -52,7 +52,15 @@ export async function nodesPage(context) {
   search.prepend(icon('search'));
   const results = node('div', {className:'a-node-results'});
   let filter = 'all';
-  const history = telemetryStore(ctx, () => { renderSignature=undefined; draw(true); });
+  const history = telemetryStore(ctx, () => {
+    if (view === 'cards') {
+      monitor.sync(results, agents);
+      hydrateVisible();
+    } else {
+      renderSignature = undefined;
+      draw(true);
+    }
+  });
   const monitor = nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,peers:()=>agents,
     expanded:()=>expandedID, toggle:toggleDetails,
     openHistory:a=>nodeMetrics(nodeDialogContext(ctx,a),a)});
@@ -278,7 +286,7 @@ export async function nodesPage(context) {
     // Include permissions and formatted time (including relative
     // age), so unchanged payloads never suppress a visible state transition.
     const signature = JSON.stringify([view, controlsLayout, wideList.matches, Boolean(agents.length), shown,
-      ctx.can('agents.read'), ctx.can('agent-config.read'), shown.map(agent => [canManage(agent), date(agent.last_seen)])]);
+      ctx.can('agents.read'), ctx.can('agent-config.read'), ctx.can('metrics.read'), shown.map(agent => [canManage(agent), date(agent.last_seen)])]);
     // Legacy responses without a resolved region still need their lookup's
     // normal retry/update path. Current API lists always include region_code.
     const regionsResolved = shown.every(agent => Object.hasOwn(agent, 'region_code') || geoRegionDetails(agent.labels?.region_code) || !ctx.can('agents.read'));
@@ -809,7 +817,6 @@ export async function nodesPage(context) {
 
   const failedRefresh = error => { refreshState.hidden = false; refreshState.textContent = error?.status === 403 ? '节点访问权限已变化' : loaded ? '更新失败，保留上次数据' : '节点读取失败，请重试'; };
   poll({ ...ctx, onRefreshError: failedRefresh }, async () => { if (loaded) await load(); });
-  ctx.onRefresh(async () => { try { await load(); } catch (error) { if (ctx.current()) failedRefresh(error); throw error; } });
   results.append(monitor.table([],true));
   refreshState.hidden=true;
   search.querySelector('input').addEventListener('input', draw);
@@ -831,7 +838,10 @@ export async function nodesPage(context) {
   cardToggle.disabled = listToggle.disabled = true;
   const orderRead = readRegion(ctx, '节点排序', () => ordering.load(), () => draw(true));
   void nodeRead.load(); void preferenceRead.load(); void orderRead.load();
-  ctx.onRefresh(() => Promise.all([nodeRead.load(), !preference && preferenceRead.load(), orderRead.load()]));
+  ctx.onRefresh(() => {
+    history.refresh();
+    return Promise.all([nodeRead.load(), !preference && preferenceRead.load(), orderRead.load()]);
+  });
   const add=ctx.can('enrollment.manage')&&button('添加节点',enrollment,{tone:'primary',glyph:'plus'});
   const directoryButton=ctx.can('users.manage')&&button('节点目录',directory,{glyph:'book'});
   const ipVisibility=button('',()=>{

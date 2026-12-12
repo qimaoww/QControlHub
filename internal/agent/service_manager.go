@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -151,6 +152,39 @@ func (manager *ServiceManager) command(ctx context.Context, service string, acti
 		output = fmt.Sprintf("%s %s %s completed", manager.Kind(), action, service)
 	}
 	return output, nil
+}
+
+// systemctl prints one active state per explicit unit, in argument order.
+// Never attribute partial or diagnostic output to a service: nil makes the
+// caller fall back to the regular per-unit probes (also used for OpenRC).
+func (manager *ServiceManager) runtimeStatuses(ctx context.Context, services []string) []string {
+	if manager.Kind() != ServiceManagerSystemd || len(services) < 2 {
+		return nil
+	}
+	for _, service := range services {
+		if !safeServiceName(service) {
+			return nil
+		}
+	}
+	output, err := run(ctx, manager.executable, append([]string{"is-active"}, services...)...)
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || (exit.ExitCode() != 3 && exit.ExitCode() != 4) || ctx.Err() != nil {
+			return nil
+		}
+	}
+	states := strings.Split(output, "\n")
+	if len(states) != len(services) {
+		return nil
+	}
+	for _, state := range states {
+		switch state {
+		case "active", "inactive", "failed", "activating", "deactivating", "reloading", "unknown":
+		default:
+			return nil
+		}
+	}
+	return states
 }
 
 func (manager *ServiceManager) status(ctx context.Context, service string) (string, error) {

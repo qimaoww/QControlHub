@@ -55,13 +55,15 @@ type CoreLogCollector struct {
 
 	mu                   sync.Mutex
 	filePublishMu        sync.Mutex
-	queued               []core.CoreLogEntry
+	queued               []*core.CoreLogEntry
+	queuedPerSource      map[coreLogQueueSource]int
 	pending              *core.CoreLogBatch
 	dropped              uint64
 	sources              []coreLogJournalSource
 	fileSources          []coreLogFileSource
 	seenCursors          map[string]struct{}
 	cursorOrder          []string
+	cursorNext           int
 	runContext           context.Context
 	runWait              sync.WaitGroup
 	runStopped           bool

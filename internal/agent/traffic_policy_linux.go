@@ -28,9 +28,9 @@ func (manager *TrafficManager) settledSnapshot(ctx context.Context, task core.Ta
 	return snapshot, settled
 }
 
-func (manager *TrafficManager) refreshSnapshotLocked(available bool, message string) {
+func (manager *TrafficManager) refreshSnapshotLocked(ids []string, available bool, message string) {
 	result := make([]core.PortTrafficUsage, 0, len(manager.records))
-	for _, id := range sortedTrafficRecordIDs(manager.records) {
+	for _, id := range ids {
 		record := manager.records[id]
 		accounting := cloneTrafficAccounting(record.Accounting)
 		healthMessage := message

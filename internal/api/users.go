@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/qimaoww/qcontrolhub/internal/authn"
+	"github.com/qimaoww/qcontrolhub/internal/authn/panelauth"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
@@ -48,7 +48,7 @@ func (s *Server) createUser(w http.ResponseWriter, request *http.Request) {
 	if input.Role == core.RoleAdmin {
 		input.Permissions = core.AllPermissions()
 	}
-	hash, err := authn.HashPassword(input.Password)
+	hash, err := panelauth.HashPassword(input.Password)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -103,7 +103,7 @@ func (s *Server) updateUser(w http.ResponseWriter, request *http.Request) {
 	}
 	passwordHash := ""
 	if input.Password != nil {
-		hash, err := authn.HashPassword(*input.Password)
+		hash, err := panelauth.HashPassword(*input.Password)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -171,7 +171,7 @@ func (s *Server) purgeUser(w http.ResponseWriter, request *http.Request) {
 }
 
 func validateUserRequest(input *core.UserRequest) error {
-	username, err := authn.NormalizeUsername(input.Username)
+	username, err := panelauth.NormalizeUsername(input.Username)
 	if err != nil {
 		return err
 	}
@@ -183,7 +183,7 @@ func validateUserRequest(input *core.UserRequest) error {
 	if !input.Role.Valid() {
 		return &userInputError{"invalid user role"}
 	}
-	return authn.ValidatePassword(input.Password)
+	return panelauth.ValidatePassword(input.Password)
 }
 
 type userInputError struct{ message string }

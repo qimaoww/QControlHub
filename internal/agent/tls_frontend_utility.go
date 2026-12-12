@@ -37,6 +37,7 @@ var tlsRequestName = regexp.MustCompile(`^[a-f0-9]{24}\.json$`)
 
 // StateDirectory is writable even for older Agent units whose /etc mount is
 // read-only. Only the fixed privileged helper writes TLS service configuration.
+const tlsFrontendLockDir = "/run/qagent-managed-tls"
 const tlsFrontendRequests = "/var/lib/qcontrolhub/tls-requests"
 
 // RunTLSFrontendRequest is a fixed local helper. Request files are root-owned,
@@ -100,7 +101,7 @@ func RunTLSFrontendRequest(ctx context.Context, name string) error {
 		ctx, cancel = context.WithDeadline(ctx, request.Deadline)
 		defer cancel()
 	}
-	lock, err := acquireIPQualityDependencyLock(ctx, "/run/qagent-managed-tls")
+	lock, err := acquireIPQualityDependencyLock(ctx, tlsFrontendLockDir)
 	if err != nil {
 		return err
 	}

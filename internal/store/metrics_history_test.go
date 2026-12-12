@@ -37,7 +37,7 @@ func TestMetricSamplesRecordQueryAndPrune(t *testing.T) {
 	now := time.Now().UTC()
 	first := core.HeartbeatRequest{
 		Metrics: &core.HostMetrics{
-			CollectedAt: now, CPUAvailable: true, CPUPercent: 42.5,
+			CollectedAt: now, CPUCores: 4, CPUAvailable: true, CPUPercent: 42.5,
 			MemoryAvailable: true, MemoryUsedBytes: 2 << 30, MemoryTotalBytes: 4 << 30,
 			NetworkAvailable: true, NetworkRXBPS: 1 << 20, NetworkTXBPS: 2 << 20,
 		},
@@ -48,7 +48,9 @@ func TestMetricSamplesRecordQueryAndPrune(t *testing.T) {
 	if err := dataStore.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{Metrics: &core.HostMetrics{
 		CollectedAt: now.Add(90 * time.Second), CPUAvailable: true, CPUPercent: 12.25,
 		MemoryAvailable: true, MemoryUsedBytes: 1 << 30, MemoryTotalBytes: 4 << 30,
+		DiskAvailable: true, DiskUsedBytes: 0, DiskTotalBytes: 10 << 30,
 		NetworkAvailable: true, NetworkRXBPS: 3 << 20, NetworkTXBPS: 4 << 20,
+		NetworkRXBytes: 5 << 30, NetworkTXBytes: 6 << 30,
 	}}); err != nil {
 		t.Fatalf("second heartbeat: %v", err)
 	}
@@ -79,6 +81,31 @@ func TestMetricSamplesRecordQueryAndPrune(t *testing.T) {
 	if samples[0].CPUPercent != 12.25 || samples[0].MemoryPercent != 25 || samples[0].RXRateBPS != 3<<20 || samples[0].TXRateBPS != 4<<20 {
 		t.Fatalf("metric sample = %+v", samples[0])
 	}
+	// An omitted core count keeps the last reported value. Later hardware
+	// changes must not rewrite the previous sample or turn missing rates into idle traffic.
+	sample := samples[0]
+	if sample.CPUCores != 4 || sample.CPUAvailable == nil || !*sample.CPUAvailable ||
+		sample.MemoryUsedBytes == nil || *sample.MemoryUsedBytes != 1<<30 || sample.MemoryTotalBytes == nil || *sample.MemoryTotalBytes != 4<<30 ||
+		sample.DiskUsedBytes == nil || *sample.DiskUsedBytes != 0 || sample.DiskTotalBytes == nil || *sample.DiskTotalBytes != 10<<30 ||
+		sample.NetworkRXBytes == nil || *sample.NetworkRXBytes != 5<<30 || sample.NetworkTXBytes == nil || *sample.NetworkTXBytes != 6<<30 ||
+		sample.NetworkRateAvailable == nil || !*sample.NetworkRateAvailable {
+		t.Fatalf("missing archived readings: %+v", sample)
+	}
+	unavailable := false
+	if err := dataStore.UpdateAgentMetrics(ctx, agent.ID, core.HostMetrics{
+		CPUCores: 8, NetworkAvailable: true, NetworkRateAvailable: &unavailable,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := dataStore.RecordAgentMetricSamples(ctx, time.Now().UTC()); err != nil || n != 1 {
+		t.Fatalf("record changed capacity: %d, %v", n, err)
+	}
+	samples, err = dataStore.MetricSamples(ctx, agent.ID, now.Add(-time.Hour), 100)
+	if err != nil || len(samples) != 2 || samples[0].CPUCores != 4 || samples[1].CPUCores != 8 ||
+		samples[1].NetworkRateAvailable == nil || *samples[1].NetworkRateAvailable || samples[1].CPUAvailable == nil || *samples[1].CPUAvailable ||
+		samples[1].MemoryAvailable == nil || *samples[1].MemoryAvailable || samples[1].DiskTotalBytes != nil {
+		t.Fatalf("archive changed or invented missing metrics: %+v, %v", samples, err)
+	}
 	empty, err := dataStore.MetricSamples(ctx, agent.ID, now.Add(time.Hour), 100)
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("future window samples = %d, %v; want none", len(empty), err)
@@ -89,12 +116,39 @@ func TestMetricSamplesRecordQueryAndPrune(t *testing.T) {
 		t.Fatalf("prune future window = %d, %v; want 0", pruned, err)
 	}
 	pruned, err = dataStore.PruneMetricSamples(ctx, now.Add(time.Hour))
-	if err != nil || pruned != 1 {
-		t.Fatalf("prune past window = %d, %v; want 1", pruned, err)
+	if err != nil || pruned != 2 {
+		t.Fatalf("prune past window = %d, %v; want 2", pruned, err)
 	}
 	remaining, err := dataStore.MetricSamples(ctx, agent.ID, now.Add(-time.Hour), 100)
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("samples after prune = %d, %v; want none", len(remaining), err)
+	}
+}
+
+func TestMetricHistoryUpgradePreservesLegacyReadings(t *testing.T) {
+	db := openPerformanceStore(t)
+	ctx := context.Background()
+	id := seedLiveStateAgent(t, db, "legacy metrics")
+	if _, err := db.pool.Exec(ctx, `ALTER TABLE metric_samples
+		DROP COLUMN cpu_cores, DROP COLUMN cpu_available, DROP COLUMN memory_available,
+		DROP COLUMN memory_used_bytes, DROP COLUMN memory_total_bytes, DROP COLUMN disk_used_bytes,
+		DROP COLUMN disk_total_bytes, DROP COLUMN network_rate_available,
+		DROP COLUMN network_rx_bytes, DROP COLUMN network_tx_bytes;
+		DELETE FROM qcontrolhub_schema_migrations;
+		INSERT INTO qcontrolhub_schema_migrations(version) VALUES (112)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO metric_samples(agent_id,sampled_at,cpu_percent,rx_rate_bps)
+		VALUES ($1, now(), 31.5, 42)`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.MetricSamples(ctx, id, time.Time{}, 1)
+	if err != nil || len(rows) != 1 || rows[0].CPUPercent != 31.5 || rows[0].RXRateBPS != 42 ||
+		rows[0].CPUCores != 0 || rows[0].DiskUsedBytes != nil || rows[0].NetworkRateAvailable != nil {
+		t.Fatalf("legacy metric sample = %+v, %v", rows, err)
 	}
 }
 

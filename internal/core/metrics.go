@@ -8,6 +8,7 @@ type HostMetrics struct {
 	BBR                  *SystemBBRStatus       `json:"bbr,omitempty"`
 	ClockSync            *ClockSyncStatus       `json:"clock_sync,omitempty"`
 	CollectedAt          time.Time              `json:"collected_at"`
+	CPUCores             int32                  `json:"cpu_cores,omitempty"`
 	CPUAvailable         bool                   `json:"cpu_available"`
 	CPUPercent           float64                `json:"cpu_percent"`
 	MemoryAvailable      bool                   `json:"memory_available"`
@@ -66,4 +67,17 @@ type MetricSample struct {
 	MemoryPercent float64   `json:"memory_percent"`
 	RXRateBPS     uint64    `json:"rx_rate_bps"`
 	TXRateBPS     uint64    `json:"tx_rate_bps"`
+
+	// Legacy samples predate availability flags and capacity measurements.
+	// Do not substitute the node's current hardware for missing history.
+	CPUCores             int32   `json:"cpu_cores,omitempty"`
+	CPUAvailable         *bool   `json:"cpu_available,omitempty"`
+	MemoryAvailable      *bool   `json:"memory_available,omitempty"`
+	MemoryUsedBytes      *uint64 `json:"memory_used_bytes,omitempty"`
+	MemoryTotalBytes     *uint64 `json:"memory_total_bytes,omitempty"`
+	DiskUsedBytes        *uint64 `json:"disk_used_bytes,omitempty"`
+	DiskTotalBytes       *uint64 `json:"disk_total_bytes,omitempty"`
+	NetworkRateAvailable *bool   `json:"network_rate_available,omitempty"`
+	NetworkRXBytes       *uint64 `json:"network_rx_bytes,omitempty"`
+	NetworkTXBytes       *uint64 `json:"network_tx_bytes,omitempty"`
 }

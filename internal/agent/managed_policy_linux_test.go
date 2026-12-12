@@ -181,3 +181,27 @@ func TestCoreLogPolicyEnforcesUnchangedLimitAfterAgentRestart(t *testing.T) {
 		t.Fatalf("oversized cache survived unchanged policy: %d bytes", info.Size())
 	}
 }
+
+func TestLogRotationKeepsOrderedTailsAndDoesNotFollowLinks(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "core.log")
+	other := filepath.Join(dir, "other")
+	if err := os.WriteFile(other, []byte("unchanged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	collector := &CoreLogCollector{coreLogMaxBytes: 12, coreLogRotateCount: 2}
+	for _, content := range []string{"oldest", "first", "second"} {
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		collector.rotateFile(coreLogFileSource{kind: "openrc", path: path})
+	}
+	for file, want := range map[string]string{other: "unchanged", path: "", path + ".old": "cond", path + ".old.2": "irst"} {
+		if data, err := os.ReadFile(file); err != nil || string(data) != want {
+			t.Fatalf("%s = %q, %v; want %q", file, data, err, want)
+		}
+	}
+}

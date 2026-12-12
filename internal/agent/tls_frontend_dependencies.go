@@ -18,13 +18,15 @@ import (
 
 const managedCaddyBinary = "/usr/local/lib/qagent/cores/caddy"
 
+var systemNginxPaths = []string{"/usr/sbin/nginx", "/usr/bin/nginx", "/sbin/nginx"}
+
 func systemNginxBinary() string {
-	for _, path := range []string{"/usr/sbin/nginx", "/usr/bin/nginx", "/sbin/nginx"} {
+	for _, path := range systemNginxPaths {
 		if _, err := os.Lstat(path); err == nil {
 			return path
 		}
 	}
-	return "/usr/sbin/nginx"
+	return systemNginxPaths[0]
 }
 
 func (m *tlsFrontendManager) ensureDependency(ctx context.Context, mode string) error {

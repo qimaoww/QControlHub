@@ -1,4 +1,6 @@
-package authn
+// Package panelauth keeps panel password initialization out of Agent processes
+// that only need signed requests.
+package panelauth
 
 import (
 	"errors"

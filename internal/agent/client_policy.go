@@ -66,7 +66,7 @@ func (c *Client) buildHeartbeatMessage(ctx context.Context) core.WireMessage {
 	heartbeat := &core.HeartbeatRequest{
 		Diagnostics: &diagnostics, Metrics: &metrics,
 		Version: c.config.Version, OS: operatingSystemPlatform(), Arch: runtime.GOARCH, Runtime: runtimeState,
-		Features: c.advertisedFeatures(), TrafficUsage: c.traffic.Snapshot(),
+		Features: c.advertisedFeatures(), TrafficUsage: c.traffic.publishedSnapshot(),
 		SharedInstances:     sharedInstances,
 		ProxyIngressReports: c.ingressReports(), ManagedProxies: readProxyReports(),
 	}

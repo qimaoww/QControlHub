@@ -5,6 +5,7 @@ package agent
 import (
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
@@ -29,14 +30,31 @@ func (collector *CoreLogCollector) appendJournal(entry core.CoreLogEntry, cursor
 			collector.seenCursors = make(map[string]struct{})
 		}
 		collector.seenCursors[cursor] = struct{}{}
-		collector.cursorOrder = append(collector.cursorOrder, cursor)
-		if len(collector.cursorOrder) > coreLogQueueLimit*2 {
-			oldest := collector.cursorOrder[0]
-			collector.cursorOrder = collector.cursorOrder[1:]
-			delete(collector.seenCursors, oldest)
+		if len(collector.cursorOrder) < coreLogQueueLimit*2 {
+			collector.cursorOrder = append(collector.cursorOrder, cursor)
+		} else {
+			delete(collector.seenCursors, collector.cursorOrder[collector.cursorNext])
+			collector.cursorOrder[collector.cursorNext] = cursor
+			collector.cursorNext = (collector.cursorNext + 1) % len(collector.cursorOrder)
 		}
 	}
 	collector.appendLocked(entry)
+}
+
+type coreLogQueueSource struct {
+	engine   core.Engine
+	instance string
+}
+
+func (collector *CoreLogCollector) uncountEntry(entry *core.CoreLogEntry) {
+	if collector.queuedPerSource == nil {
+		return
+	}
+	key := coreLogQueueSource{entry.Engine, entry.InstanceID}
+	collector.queuedPerSource[key]--
+	if collector.queuedPerSource[key] == 0 {
+		delete(collector.queuedPerSource, key)
+	}
 }
 
 func (collector *CoreLogCollector) appendLocked(entry core.CoreLogEntry) {
@@ -48,35 +66,45 @@ func (collector *CoreLogCollector) appendLocked(entry core.CoreLogEntry) {
 		collector.parent.append(entry)
 		return
 	}
+	// Only search for an eviction candidate once this source reaches its
+	// budget. Move pointers, not entire log records, and reuse the victim.
+	key := coreLogQueueSource{entry.Engine, entry.InstanceID}
+	victim := -1
 	if collector.executor != nil {
-		// Reserve a bounded share of the queue for each source. A busy instance
-		// replaces its own oldest line instead of evicting another user's lines.
-		count := 0
-		oldest := -1
-		for index, queued := range collector.queued {
-			if queued.Engine == entry.Engine && queued.InstanceID == entry.InstanceID {
-				count++
-				if oldest < 0 {
-					oldest = index
+		if collector.queuedPerSource == nil {
+			collector.queuedPerSource = make(map[coreLogQueueSource]int)
+		}
+		limit := max(1, coreLogQueueLimit/max(32, collector.fileBudgetInstances+3))
+		if collector.queuedPerSource[key] >= limit {
+			for i, queued := range collector.queued {
+				if queued.Engine == entry.Engine && queued.InstanceID == entry.InstanceID {
+					victim = i
+					break
 				}
 			}
 		}
-		if count >= max(1, coreLogQueueLimit/max(32, collector.fileBudgetInstances+3)) && oldest >= 0 {
-			copy(collector.queued[oldest:], collector.queued[oldest+1:])
-			collector.queued = collector.queued[:len(collector.queued)-1]
+	}
+	if victim < 0 && len(collector.queued)+pendingCoreLogCount(collector.pending) >= coreLogQueueLimit {
+		if len(collector.queued) == 0 {
 			collector.dropped++
+			return
 		}
+		victim = 0
 	}
-
-	for len(collector.queued)+pendingCoreLogCount(collector.pending) >= coreLogQueueLimit && len(collector.queued) > 0 {
-		collector.queued = collector.queued[1:]
+	var slot *core.CoreLogEntry
+	if victim >= 0 {
+		slot = collector.queued[victim]
+		collector.uncountEntry(slot)
+		collector.queued = slices.Delete(collector.queued, victim, victim+1)
 		collector.dropped++
+	} else {
+		slot = new(core.CoreLogEntry)
 	}
-	if len(collector.queued)+pendingCoreLogCount(collector.pending) >= coreLogQueueLimit {
-		collector.dropped++
-		return
+	*slot = entry
+	collector.queued = append(collector.queued, slot)
+	if collector.queuedPerSource != nil {
+		collector.queuedPerSource[key]++
 	}
-	collector.queued = append(collector.queued, entry)
 	collector.signalReady()
 }
 
@@ -117,8 +145,12 @@ func (collector *CoreLogCollector) NextBatch() *core.CoreLogBatch {
 		return nil
 	}
 	count := min(len(collector.queued), core.MaxCoreLogBatchEntries)
-	entries := append([]core.CoreLogEntry(nil), collector.queued[:count]...)
-	collector.queued = collector.queued[count:]
+	entries := make([]core.CoreLogEntry, count)
+	for i, queued := range collector.queued[:count] {
+		entries[i] = *queued
+		collector.uncountEntry(queued)
+	}
+	collector.queued = slices.Delete(collector.queued, 0, count)
 	collector.pending = &core.CoreLogBatch{ID: batchID, Entries: entries}
 	return cloneCoreLogBatch(collector.pending)
 }

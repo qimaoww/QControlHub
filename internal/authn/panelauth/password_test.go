@@ -1,4 +1,4 @@
-package authn
+package panelauth
 
 import (
 	"strings"

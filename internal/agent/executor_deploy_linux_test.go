@@ -133,3 +133,27 @@ func TestRollbackDeployRestoresBackupAndBackupRetentionIsBounded(t *testing.T) {
 	}
 	assertFileContentAndMode(t, destination, "version-4", 0o600)
 }
+
+func TestReplaceAgentMetadataWithoutBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "status.json")
+	if err := os.WriteFile(path, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := statFileMetadata(t, path)
+	if err := replaceAgentMetadata(path, "after"); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContentAndMetadata(t, path, "after", before)
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
+		t.Fatalf("unexpected metadata files: %v, %v", files, err)
+	}
+	link := filepath.Join(dir, "linked.json")
+	if err := os.Symlink(path, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceAgentMetadata(link, "unsafe"); err == nil {
+		t.Fatal("replaced symlinked metadata")
+	}
+	assertFileContentAndMetadata(t, path, "after", before)
+}

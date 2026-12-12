@@ -81,6 +81,12 @@ func TestSameHostMetricsSnapshotAndMergeCompact(t *testing.T) {
 		t.Fatal("compact snapshot with identical scalars treated as changed")
 	}
 
+	resized := compactUnchanged
+	resized.CPUCores = 4
+	if sameHostMetricsSnapshot(prev, resized) {
+		t.Fatal("changed CPU core count treated as identical")
+	}
+
 	compactChanged := compactUnchanged
 	compactChanged.CPUPercent = 25.0
 	if sameHostMetricsSnapshot(prev, compactChanged) {

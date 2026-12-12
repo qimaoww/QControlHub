@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qimaoww/qcontrolhub/internal/authn"
+	"github.com/qimaoww/qcontrolhub/internal/authn/panelauth"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -83,7 +83,7 @@ func TestUserCredentialsSurviveMigrationRetryAndFailure(t *testing.T) {
 	}
 	for _, name := range []string{"mixed", "admin", "operator", "auditor", "readonly"} {
 		user, actualHash, err := db.UserForLogin(ctx, strings.ToUpper(name))
-		if err != nil || actualHash != string(hash) || !authn.CheckPassword(actualHash, password) || user.AuthRevision != 1 {
+		if err != nil || actualHash != string(hash) || !panelauth.CheckPassword(actualHash, password) || user.AuthRevision != 1 {
 			t.Fatal("migration lost original password, username lookup, or revision")
 		}
 		expectedRole := core.RoleUser

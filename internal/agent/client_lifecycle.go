@@ -601,7 +601,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 			case <-metricsTrigger:
 				latestHost.Store(c.collectHostMetrics(sessionContext))
 				extra := &core.HostMetrics{ClockSync: c.cachedClockSyncSnapshot(sessionContext), BBR: c.bbr.Cached()}
-				outbox.EnqueueMetric(core.WireMessage{Type: core.WireMetrics, Metrics: extra, TrafficUsage: c.traffic.Snapshot()})
+				outbox.EnqueueMetric(core.WireMessage{Type: core.WireMetrics, Metrics: extra, TrafficUsage: c.traffic.publishedSnapshot()})
 			}
 		}
 	}()

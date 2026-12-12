@@ -28,12 +28,16 @@ import (
 
 // upsertAgentLiveStateSQL replaces the stored snapshot for one Agent.
 //
-// An Agent that omits slow-changing snapshot sections (network_interfaces, bbr,
+// An Agent that omits slow-changing snapshot sections (cpu_cores, network_interfaces, bbr,
 // clock_sync) keeps the previously stored values, so a compact metrics push or
 // partial probe cannot erase a usable host snapshot. This preserves the merge
 // semantics of the single-table layout while cutting high-frequency wire size.
 const upsertAgentLiveStateConflictBodySQL = `
 		metrics = $2::jsonb
+			|| CASE
+				WHEN $2::jsonb ? 'cpu_cores' OR NOT (agent_live_state.metrics ? 'cpu_cores') THEN '{}'::jsonb
+				ELSE jsonb_build_object('cpu_cores', agent_live_state.metrics->'cpu_cores')
+			END
 			|| CASE
 				WHEN $2::jsonb ? 'network_interfaces' OR NOT (agent_live_state.metrics ? 'network_interfaces') THEN '{}'::jsonb
 				ELSE jsonb_build_object('network_interfaces', agent_live_state.metrics->'network_interfaces')

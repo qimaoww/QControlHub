@@ -10,11 +10,18 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
+
+// Only partial lines survive a read. Idle followers share scratch space
+// rather than each pinning a block while waiting for the next write.
+type coreLogReadBlock [64 << 10]byte
+
+var coreLogReadBlocks = sync.Pool{New: func() any { return new(coreLogReadBlock) }}
 
 func (collector *CoreLogCollector) startFileSource(source coreLogFileSource) {
 	collector.mu.Lock()
@@ -190,7 +197,6 @@ func (collector *CoreLogCollector) followFile(ctx context.Context, source coreLo
 	// A single Fstat gates every block before any byte can enter partial state or
 	// the shared queue. A 64 KiB block keeps that fail-closed check bounded
 	// without imposing one metadata syscall per small log line.
-	buffer := make([]byte, 64<<10)
 	var partial []byte
 	bytesSinceValidation := int64(0)
 	nextValidation := time.Now().Add(coreLogRevalidateEvery)
@@ -206,15 +212,18 @@ func (collector *CoreLogCollector) followFile(ctx context.Context, source coreLo
 			offset = 0
 			partial = nil
 		}
-		read, readErr := file.Read(buffer)
+		buffer := coreLogReadBlocks.Get().(*coreLogReadBlock)
+		read, readErr := file.Read(buffer[:])
 		if read > 0 {
 			idleEOFs = 0
 			if err := collector.publishFileBlock(ctx, file, source, run, trusted,
 				buffer[:read], &partial, &offset); err != nil {
+				coreLogReadBlocks.Put(buffer)
 				return err
 			}
 			bytesSinceValidation += int64(read)
 		}
+		coreLogReadBlocks.Put(buffer)
 		if readErr == nil && bytesSinceValidation < coreLogRevalidateBytes && time.Now().Before(nextValidation) {
 			continue
 		}
@@ -343,8 +352,11 @@ func (collector *CoreLogCollector) publishFileBlock(ctx context.Context, file *o
 			}
 			break
 		}
-		line := append(*partial, chunk[:index]...)
-		*partial = nil
+		line := chunk[:index]
+		if len(*partial) > 0 {
+			line = append(*partial, line...)
+			*partial = nil
+		}
 		chunk = chunk[index+1:]
 		collector.appendFileEntry(source, line)
 	}

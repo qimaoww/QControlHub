@@ -156,8 +156,7 @@ type compactTelemetryState struct {
 	bbr             *core.SystemBBRStatus
 	clockKnown      bool
 	clockSync       *core.ClockSyncStatus
-	trafficKnown    bool
-	traffic         map[string]core.PortTrafficUsage
+	traffic         []core.PortTrafficUsage
 }
 
 func newCompactTelemetryState() *compactTelemetryState {
@@ -213,8 +212,7 @@ func (s *compactTelemetryState) Invalidate() {
 	s.bbr = nil
 	s.clockKnown = false
 	s.clockSync = nil
-	s.trafficKnown = false
-	clear(s.traffic)
+	s.traffic = nil
 }
 
 func (s *compactTelemetryState) RecordHeartbeat(msg core.WireMessage) {
@@ -239,7 +237,7 @@ func (s *compactTelemetryState) RecordHeartbeat(msg core.WireMessage) {
 			s.clockKnown = true
 		}
 	}
-	s.recordTrafficLocked(msg.Heartbeat.TrafficUsage)
+	s.traffic = msg.Heartbeat.TrafficUsage
 }
 
 func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMessage {
@@ -262,7 +260,7 @@ func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMe
 			s.clockSync = cloneClockSync(msg.Metrics.ClockSync)
 			s.clockKnown = true
 		}
-		s.recordTrafficLocked(msg.TrafficUsage)
+		s.traffic = msg.TrafficUsage
 		if s.resyncPending {
 			msg.TelemetryFullSync = true
 			s.resyncPending = false
@@ -292,43 +290,37 @@ func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMe
 	}
 	msg.Metrics = &mCopy
 
-	if len(msg.TrafficUsage) > 0 && s.trafficKnown {
-		var diff []core.PortTrafficUsage
-		for _, usage := range msg.TrafficUsage {
-			prev, exists := s.traffic[usage.PolicyID]
-			if exists && sameTrafficUsageSnapshot(prev, usage) {
-				continue
-			}
-			diff = append(diff, usage)
-		}
-		s.recordTrafficLocked(msg.TrafficUsage)
-		msg.TrafficUsage = diff
-	} else {
-		s.recordTrafficLocked(msg.TrafficUsage)
-	}
+	previous := s.traffic
+	s.traffic = msg.TrafficUsage
+	msg.TrafficUsage = changedTrafficUsage(previous, s.traffic)
 	return msg
 }
 
-func (s *compactTelemetryState) recordTrafficLocked(usages []core.PortTrafficUsage) {
-	s.trafficKnown = true
-	if len(usages) == 0 {
-		clear(s.traffic)
-		return
+// Both frames borrow sorted, immutable snapshots from TrafficManager. The
+// common cases (same sample, or all ports sampled again) need no new slice.
+func changedTrafficUsage(previous, current []core.PortTrafficUsage) []core.PortTrafficUsage {
+	if len(previous) == 0 || len(current) == 0 {
+		return current
 	}
-	if s.traffic == nil {
-		s.traffic = make(map[string]core.PortTrafficUsage, len(usages))
-	} else {
-		clear(s.traffic)
+	if len(previous) == len(current) && &previous[0] == &current[0] {
+		return nil
 	}
-	for _, usage := range usages {
-		if usage.Accounting != nil {
-			acc := *usage.Accounting
-			acc.Outbounds = slices.Clone(usage.Accounting.Outbounds)
-			acc.Counters = maps.Clone(usage.Accounting.Counters)
-			usage.Accounting = &acc
+	var changed []core.PortTrafficUsage
+	for i := range current {
+		for len(previous) > 0 && previous[0].PolicyID < current[i].PolicyID {
+			previous = previous[1:]
 		}
-		s.traffic[usage.PolicyID] = usage
+		if len(previous) > 0 && sameTrafficUsageSnapshot(&previous[0], &current[i]) {
+			continue
+		}
+		if len(changed) == i {
+			// Limit capacity so a later append after a gap cannot overwrite current.
+			changed = current[: i+1 : i+1]
+		} else {
+			changed = append(changed, current[i])
+		}
 	}
+	return changed
 }
 
 func equalBBRStatus(a, b *core.SystemBBRStatus) bool {
@@ -392,8 +384,9 @@ func equalAccounting(a, b *core.TrafficAccounting) bool {
 		maps.Equal(a.Counters, b.Counters)
 }
 
-func sameTrafficUsageSnapshot(a, b core.PortTrafficUsage) bool {
-	return a.PolicyID == b.PolicyID &&
+func sameTrafficUsageSnapshot(a, b *core.PortTrafficUsage) bool {
+	return a.PolicyID == b.PolicyID && a.CollectedAt.Equal(b.CollectedAt) &&
+		(a.ProcessUsage == b.ProcessUsage || a.ProcessUsage != nil && b.ProcessUsage != nil && *a.ProcessUsage == *b.ProcessUsage) &&
 		a.ShareID == b.ShareID &&
 		a.ShareUsedBytes == b.ShareUsedBytes &&
 		a.ResetGeneration == b.ResetGeneration &&
@@ -408,7 +401,6 @@ func sameTrafficUsageSnapshot(a, b core.PortTrafficUsage) bool {
 		a.EnforcementAvailable == b.EnforcementAvailable &&
 		a.EnforcementError == b.EnforcementError &&
 		a.CounterEpoch == b.CounterEpoch &&
-		a.CollectedAt.Equal(b.CollectedAt) &&
 		a.PeriodStart.Equal(b.PeriodStart) &&
 		a.PeriodEnd.Equal(b.PeriodEnd) &&
 		equalAccounting(a.Accounting, b.Accounting)

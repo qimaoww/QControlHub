@@ -31,7 +31,7 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	db, ctx, admin, _, other := newConfigScopeAPIFixture(t)
 	key, created := testCreateBusinessKey(t, admin, []core.Permission{
 		core.PermissionConfigsRead, core.PermissionConfigsWrite, core.PermissionPreferencesRead, core.PermissionPreferencesWrite,
-		core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute, core.PermissionPanelMetricsRead,
+		core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute, core.PermissionPanelMetricsRead, core.PermissionMetricsRead,
 	})
 	root := installReleaseSkill(t, ctx, key)
 	checkReleaseCatalog(t, ctx, python, root)
@@ -169,6 +169,17 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 		endpoints = append(endpoints, core.DiagnosticEndpoint{AgentID: agent.ID, Name: injection, Address: node.addr})
+	}
+	if err := db.UpdateAgentMetrics(ctx, endpoints[0].AgentID, core.HostMetrics{CPUCores: 4, CPUAvailable: true, CPUPercent: 12.5}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RecordAgentMetricSamples(ctx, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	raw = run(base, "GET", "/metrics/"+endpoints[0].AgentID, nil, true)
+	var nodeHistory []core.MetricSample
+	if json.Unmarshal(raw, &nodeHistory) != nil || len(nodeHistory) != 1 || nodeHistory[0].SampledAt.IsZero() || nodeHistory[0].CPUCores != 4 || nodeHistory[0].CPUPercent != 12.5 {
+		t.Fatal("release client lost archived node readings")
 	}
 	const probes = "/dashboard/probes"
 	probeRequest := core.DashboardProbePairRequest{Name: injection, GroupName: group, Nodes: endpoints, Bidirectional: true}

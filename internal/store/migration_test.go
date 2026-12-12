@@ -54,8 +54,8 @@ func TestOpenMigratesV111MetricsIntervals(t *testing.T) {
 	}
 	defer db.Close()
 	var version int
-	if err := db.pool.QueryRow(ctx, `SELECT max(version) FROM qcontrolhub_schema_migrations`).Scan(&version); err != nil || version != 112 {
-		t.Fatalf("migrated schema version = %d, want 112 (%v)", version, err)
+	if err := db.pool.QueryRow(ctx, `SELECT max(version) FROM qcontrolhub_schema_migrations`).Scan(&version); err != nil || version != currentSchemaVersion {
+		t.Fatalf("migrated schema version = %d, want %d (%v)", version, currentSchemaVersion, err)
 	}
 	assertMetricsIntervalSettings(t, ctx, db)
 }

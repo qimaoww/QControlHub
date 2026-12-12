@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -220,6 +221,9 @@ func TestMetricsCollectorReadsLiveLinuxHost(t *testing.T) {
 	first, err := collector.Collect(context.Background())
 	if err != nil && !HasData(first) {
 		t.Fatalf("first metrics collection: %v", err)
+	}
+	if first.CPUCores != int32(runtime.NumCPU()) || first.CPUCores <= 0 {
+		t.Fatalf("first reading must include logical CPUs before utilization is available: %d", first.CPUCores)
 	}
 	time.Sleep(20 * time.Millisecond)
 	second, err := collector.Collect(context.Background())

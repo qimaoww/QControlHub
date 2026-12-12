@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/qimaoww/qcontrolhub/internal/authn"
+	"github.com/qimaoww/qcontrolhub/internal/authn/panelauth"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
@@ -110,7 +110,7 @@ func TestDatabaseAdminIdentityAndUnavailableTokenProtection(t *testing.T) {
 	for _, config := range []Config{{}, {AdminToken: token, ReadonlyTokens: []string{token}}} {
 		t.Run("unavailable-token", func(t *testing.T) {
 			db, ctx, _, _, _ := newConfigScopeAPIFixture(t)
-			hash, err := authn.HashPassword(password)
+			hash, err := panelauth.HashPassword(password)
 			if err != nil {
 				t.Fatal(err)
 			}

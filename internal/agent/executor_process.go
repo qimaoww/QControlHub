@@ -143,7 +143,7 @@ func (w *boundedOutput) Write(input []byte) (int, error) {
 func (w *boundedOutput) String() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	value := string(append([]byte(nil), w.contents...))
+	value := string(w.contents)
 	if w.truncated {
 		value += "\n[output acquisition limit reached; later content was not collected; diagnostic is incomplete]"
 	}
