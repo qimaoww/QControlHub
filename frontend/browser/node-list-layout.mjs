@@ -163,9 +163,23 @@ function checkListColumns(rows) {
 export async function testNodeListLayout({ testAPI }) {
   const [online, ipv4Only, offline] = testAPI.agents;
   const ipv4 = '198.123.234.123', ipv6 = '2001:4860:1234:5678:9abc:def0:1111:2222';
-  Object.assign(online, { metrics: { ...online.metrics, public_ipv4: ipv4, public_ipv6: ipv6, cpu_available: true, cpu_percent: 42 } });
+  Object.assign(online, { metrics: { ...online.metrics, public_ipv4: ipv4, public_ipv6: ipv6, cpu_available: true, cpu_percent: 42, cpu_cores: 8 } });
   Object.assign(ipv4Only, { metrics: { public_ipv4: '9.9.9.9' } });
   Object.assign(offline, { status: 'offline', last_seen: '2025-01-01T00:00:00Z' });
+  const archive = Array.from({length: 24}, (_, i) => ({
+    sampled_at: new Date(Date.now() - (24-i)*60_000).toISOString(),
+    cpu_cores: 4, cpu_percent: 25, memory_percent: 50,
+    memory_used_bytes: 2 ** 30, memory_total_bytes: 2 ** 31,
+    disk_used_bytes: 2 ** 31, disk_total_bytes: 2 ** 33,
+    network_rx_bytes: 2 ** 30, network_tx_bytes: 2 ** 31,
+    rx_rate_bps: 1048576 + 500000 * Math.sin(i), tx_rate_bps: 524288 + 400000 * Math.cos(i/2),
+  }));
+  archive[10].network_rate_available = false;
+  testAPI.metricSamples.set(online.id, archive);
+  testAPI.metricSamples.set(offline.id, archive.map(({sampled_at,rx_rate_bps,tx_rate_bps}) => ({
+    sampled_at: new Date(Date.parse(offline.last_seen) + Date.parse(sampled_at) - Date.now()).toISOString(),
+    rx_rate_bps, tx_rate_bps, cpu_percent: 30, memory_percent: 20,
+  })));
   const singleStack = ['2400::1', '2001:4860:4860::8888', '2600:1234:5678:9abc:def0:1234:123.234.123.234'].map((value, index) => ({
     ...online, id: 'ipv6-' + index, name: 'IPv6 ' + index, metrics: { public_ipv6: value },
   }));
@@ -208,6 +222,29 @@ export async function testNodeListLayout({ testAPI }) {
   for (const [id, expected] of states) checkEndpoint(cardEndpoint(id), expected);
   checkCardAlignment(states.map(([id]) => cardFor(id)));
   if (new URLSearchParams(location.search).has('preview')) return;
+  const chart = cardFor(online.id).querySelector('qch-telemetry');
+  const reading = key => cardFor(online.id).querySelector(`[data-reading=${key}]`).textContent;
+  await waitFor(() => chart.points?.length === archive.length, '曲线必须直接使用归档，不能拼接实时快照');
+  assert.equal(chart.points[10].rx, null, '未采到的速率被当作实际读数');
+  assert.equal(chart.shadowRoot.querySelectorAll('path[stroke-linecap]').length, 4, '曲线跨越了未采样区间');
+  assert.equal(reading('cores'), '8 核');
+  chart.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft'}));
+  assert.equal(reading('cores'), '4 核', '回看混入当前核数');
+  assert.equal(reading('total'), '3 GiB');
+  assert.equal(reading('memory'), '1 / 2 GiB');
+  assert.equal(reading('disk'), '25.0%');
+  chart.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}));
+  assert.equal(reading('cores'), '8 核');
+  assert.equal(reading('cpu'), '42.0%');
+  const offlineCard = cardFor(offline.id);
+  const saved = offlineCard.querySelector('qch-telemetry');
+  offlineCard.scrollIntoView({block:'center'});
+  await waitFor(() => saved.shadowRoot.querySelector('path[stroke-linecap]'), '离线后丢失已存曲线');
+  assert.equal(offlineCard.querySelector('[data-reading=rx]').textContent, '—');
+  saved.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft'}));
+  assert.equal(offlineCard.querySelector('[data-reading=cores]').textContent, '核数未记录');
+  saved.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}));
+  cardFor(online.id).scrollIntoView({block:'start'});
   const longEndpoint = cardEndpoint(secondary.id);
   const longText = addressLine(longEndpoint, 'v6').querySelector('.nm-ip-value');
   longEndpoint.style.maxInlineSize = '180px';

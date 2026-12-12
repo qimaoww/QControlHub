@@ -16,13 +16,18 @@ export function unitsPair(used,total) {
   const usedText=binaryBytes(used),totalText=binaryBytes(total);
   return (usedText.split(' ')[1]===totalText.split(' ')[1]?usedText.split(' ')[0]:usedText)+' / '+totalText;
 }
+function totalBytes(metrics) {
+  const {network_rx_bytes: rx, network_tx_bytes: tx} = metrics;
+  return finite(rx) && finite(tx) ? rx + tx : null;
+}
 export function snapshot(agent) {
   const m = agent.metrics || {};
   const live = agent.status === 'online';
   const network = live && m.network_available && m.network_rate_available !== false;
   return {
     time:Date.parse(m.collected_at || agent.last_seen), rx:network ? m.network_rx_bps : null, tx:network ? m.network_tx_bps : null,
-    cpu:live && m.cpu_available ? m.cpu_percent : null,
+    cores:m.cpu_cores, cpu:live && m.cpu_available ? m.cpu_percent : null,
+    total:m.network_available ? totalBytes(m) : null,
     mem:live && m.memory_available && m.memory_total_bytes ? 100*m.memory_used_bytes/m.memory_total_bytes : null,
     disk:live && m.disk_available && m.disk_total_bytes ? 100*m.disk_used_bytes/m.disk_total_bytes : null,
     memoryUsed:m.memory_available ? m.memory_used_bytes : null, memoryTotal:m.memory_available ? m.memory_total_bytes : null,
@@ -30,109 +35,101 @@ export function snapshot(agent) {
   };
 }
 export function historyPoint(p) {
-  return {archived:true,time:Date.parse(p.sampled_at),cpu:p.cpu_percent,mem:p.memory_percent,rx:p.rx_rate_bps,tx:p.tx_rate_bps};
+  const network = p.network_rate_available !== false;
+  return {
+    archived: true, time: Date.parse(p.sampled_at), cores: p.cpu_cores,
+    cpu: p.cpu_available === false ? null : p.cpu_percent,
+    mem: p.memory_available === false ? null : p.memory_percent,
+    memoryUsed: p.memory_used_bytes, memoryTotal: p.memory_total_bytes,
+    disk: finite(p.disk_used_bytes) && p.disk_total_bytes > 0 ? 100 * p.disk_used_bytes / p.disk_total_bytes : null,
+    diskUsed: p.disk_used_bytes, diskTotal: p.disk_total_bytes,
+    rx: network ? p.rx_rate_bps : null, tx: network ? p.tx_rate_bps : null,
+    total: totalBytes(p),
+  };
 }
-const livePointLimit = 30;
-const historyWindow = 30 * 60_000;
-// The control plane archives one reading per minute. Allow recorder jitter,
-// but never draw through a missed archive interval as if it were measured.
-const archiveGap = 90_000;
-const liveGap = interval => Math.max(12_000, 3 * interval);
+
+// Only the control plane records history. A tab's polling cadence must not
+// change the density of the curve or fill gaps between saved reports.
+const archiveInterval = 60_000;
+const historyMinutes = 30;
+const historyWindow = historyMinutes * archiveInterval;
+const archiveGap = 1.5 * archiveInterval;
+
+// Calculate gaps before downsampling; widely separated display points can
+// still belong to one uninterrupted series of database samples.
+export function markArchiveGaps(points) {
+  let group = 0;
+  for (let i = 0; i < points.length; i++) {
+    if (i && points[i].time - points[i-1].time > archiveGap) group++;
+    points[i].group = group;
+  }
+}
 
 export function telemetryStore(ctx, onHistory) {
   const entries = new Map();
-  let pending = 0, hiddenAt = document.hidden ? Date.now() : null;
+  let pending = 0;
 
-  function newEntry() {
-    return {points: [], lastLive: null, interval: null, resumed: false,
-      interrupted: null, recovered: false, loading: false, retryAt: 0};
-  }
-
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) {
-      hiddenAt = Date.now();
-    } else if (hiddenAt !== null) {
-      const away = Date.now() - hiddenAt;
-      for (const entry of entries.values()) {
-        if (away > liveGap(entry.interval ?? 0)) entry.resumed = true;
-      }
-      hiddenAt = null;
+  async function read(id, entry) {
+    entry.loading = true;
+    pending++;
+    const start = (entry.offlineAt ?? Date.now()) - historyWindow;
+    const last = entry.points.at(-1)?.time;
+    // Include the last timestamp again to handle sub-millisecond timestamps
+    // and replace that boundary point, not append a duplicate.
+    const cursor = entry.nextRead && entry.offlineAt === null && last > start ? last : start;
+    const since = new Date(cursor).toISOString();
+    try {
+      const query = new URLSearchParams({since, limit: historyMinutes * 2});
+      const rows = await ctx.api('/metrics/'+pathID(id)+'?'+query, {signal: ctx.signal});
+      if (!ctx.current() || entries.get(id) !== entry || !ctx.can('metrics.read')) return;
+      const retained = entry.points.filter(p => p.time >= start && p.time < cursor);
+      const incoming = list(rows).map(historyPoint).filter(p => p.time >= cursor);
+      entry.points = retained.concat(incoming);
+      markArchiveGaps(entry.points);
+      entry.error = false;
+      entry.nextRead = Date.now() + archiveInterval;
+    } catch (error) {
+      if ([401,403,404].includes(error.status)) entry.points = [];
+      entry.error = true;
+      entry.nextRead = Date.now() + archiveInterval / 2;
+    } finally {
+      entry.loading = false;
+      pending--;
+      if (ctx.current()) onHistory();
     }
-  }, {signal: ctx.signal});
-
-  function backfill(entry, rows) {
-    const archived = list(rows).map(historyPoint).filter(p => finite(p.time));
-    const gap = entry.interrupted;
-    // With no server reading inside the interruption, start at the first
-    // fresh sample. Old archive rows must not reintroduce the missing span.
-    const covered = !gap || archived.some(p => p.time > gap.from && p.time < gap.to);
-    const times = new Map();
-    for (const p of archived) if (covered || p.time >= gap.to) times.set(p.time, p);
-    for (const p of entry.points) times.set(p.time, p);
-    const latest = [...times.values()].sort((a,b) => a.time - b.time).slice(-livePointLimit);
-    let start = latest.length - 1;
-    while (start > 0 && latest[start].time - latest[start-1].time <= archiveGap) start--;
-    entry.points = latest.slice(Math.max(0,start));
   }
 
   return {
     observe(agents) {
-      const allowed = new Set(agents.map(a => a.id));
+      const allowed = new Set(ctx.can('metrics.read') ? agents.map(a => a.id) : []);
       for (const id of entries.keys()) if (!allowed.has(id)) entries.delete(id);
       for (const agent of agents) {
-        if (agent.status !== 'online') {
-          entries.delete(agent.id);
-          continue;
+        if (!allowed.has(agent.id)) continue;
+        // An offline node still has history ending at its last report.
+        const reported = Date.parse(agent.metrics?.collected_at || agent.last_seen);
+        const offlineAt = agent.status !== 'online' && reported > 0 ? reported : null;
+        const previous = entries.get(agent.id);
+        if (previous?.offlineAt !== offlineAt) {
+          entries.set(agent.id, {offlineAt, points: previous?.points ?? [], nextRead: 0});
         }
-        const current = snapshot(agent);
-        if (!finite(current.time)) continue;
-        let entry = entries.get(agent.id);
-        if (!entry) {
-          entry = newEntry();
-          entries.set(agent.id, entry);
-        }
-        if (entry.lastLive !== null) {
-          const elapsed = current.time - entry.lastLive;
-          if (elapsed <= 0) continue;
-          if (entry.resumed || elapsed > liveGap(entry.interval ?? 30_000)) {
-            const previous = entry;
-            entry = newEntry();
-            entry.interrupted = {from: previous.lastLive, to: current.time};
-            entries.set(agent.id, entry);
-          } else {
-            entry.interval = entry.interval === null ? elapsed : (entry.interval * 3 + elapsed) / 4;
-          }
-        }
-        entry.lastLive = current.time;
-        // Archive reads can finish ahead of /agents. Keep newer timestamps and
-        // prefer the richer live snapshot when the same report arrives twice.
-        entry.points = [...entry.points.filter(p => p.time !== current.time), current]
-          .sort((a,b) => a.time - b.time).slice(-livePointLimit);
       }
     },
-    get(id) { return entries.get(id)?.points || []; },
-    minSpan(id) { return (livePointLimit - 1) * (entries.get(id)?.interval ?? 2000); },
+    get(id) { return entries.get(id)?.points ?? []; },
+    refresh() {
+      for (const entry of entries.values()) entry.nextRead = 0;
+    },
+    emptyLabel(id) {
+      const entry = entries.get(id);
+      if (!entry) return '无指标查看权限';
+      if (entry.error) return '历史指标读取失败';
+      return entry.nextRead ? '暂无历史速率' : '正在读取历史指标…';
+    },
     hydrate(ids) {
       if (document.hidden || !ctx.can('metrics.read') || !ctx.current()) return;
       for (const id of ids) {
         if (pending >= 3) break;
         const entry = entries.get(id);
-        if (!entry || entry.recovered || entry.loading || Date.now() < entry.retryAt) continue;
-        entry.loading = true;
-        pending++;
-        const since = new Date(Date.now() - historyWindow).toISOString();
-        ctx.api('/metrics/'+pathID(id)+'?since='+encodeURIComponent(since)+'&limit=5000', {signal: ctx.signal})
-          .then(rows => {
-            if (!ctx.current() || entries.get(id) !== entry || !ctx.can('metrics.read')) return;
-            backfill(entry, rows);
-            entry.recovered = true;
-          })
-          .catch(() => { entry.retryAt = Date.now() + 30_000; })
-          .finally(() => {
-            entry.loading = false;
-            pending--;
-            if (ctx.current()) onHistory();
-          });
+        if (entry && !entry.loading && Date.now() >= entry.nextRead) void read(id, entry);
       }
     },
   };
@@ -212,7 +209,7 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
   configure(model){
     const prior=this.model;
     this.model=model;
-    if(prior && this.points===model.points && prior.mode===model.mode && prior.offline===model.offline){
+    if(prior && this.points===model.points && prior.mode===model.mode && prior.emptyLabel===model.emptyLabel){
       if(this.index!=null)model.preview?.(this.points[this.index]);
       return;
     }
@@ -220,7 +217,7 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
     const stamp=this.index==null ? null : this.points?.[this.index]?.time;
     this.points=model.points;
     this.paint();
-    if(latest && model.points.at(-1)?.time>latest && model.points.some(p=>p.time===latest) && !model.offline && !matchMedia('(prefers-reduced-motion:reduce)').matches){
+    if(latest && model.points.at(-1)?.time>latest && model.points.some(p=>p.time===latest) && !matchMedia('(prefers-reduced-motion:reduce)').matches){
       const previous=model.points.find(p=>p.time===latest);
       const shift=Math.min(12,Math.max(0,(this.axes?.right || 0)-(this.axes?.x(previous) || 0)));
       this.svg.querySelector('g[data-wave]')?.animate([{transform:'translateX('+shift+'px)'},{transform:'translateX(0px)'}],{duration:240,easing:'ease-out'});
@@ -232,7 +229,7 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
   }
   paint(){
     if(!this.model || !this.isConnected)return;
-    const {mode,offline,compact,mini}=this.model, keys=channels[mode] || [];
+    const {mode,compact,mini}=this.model, keys=channels[mode] || [];
     const width=this.clientWidth, height=this.clientHeight;
     if(width<4 || height<4)return;
     const svg=this.svg;svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
@@ -246,28 +243,28 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
     const min = autoScale ? Math.max(0,low-padding) : 0;
     const max = mode==='load' ? 100 : autoScale ? peak+padding : peak*1.06;
     const end=data.at(-1)?.time;
-    const span=Math.max(end-data[0]?.time, this.model.minSpan || 0);
+    const span=end-data[0]?.time;
     const x=p=>span ? right-(right-left)*(end-p.time)/span : right;
     const y=v=>bottom-(bottom-top)*(Math.max(min,Math.min(max,v))-min)/(max-min);
     this.axes={x,y,right,left};
     const grid=(yy)=>svgPart('path',{d:`M${left} ${yy}H${right}`,stroke:'#edeef0','stroke-dasharray':showAxis?'3 4':'none',fill:'none'});
-    if (this.model.snapshot && (offline || !vals.length)) {
+    if (this.model.snapshot && !vals.length) {
       svg.append(grid(height*.35));
       const label=svgPart('text',{part:'axis',x:width/2,y:height*.8,'text-anchor':'middle'});
-      label.textContent='暂无实时速率'; svg.append(label);
+      label.textContent=this.model.emptyLabel; svg.append(label);
       return;
     }
     for(let i=0;i<(mini?1:3);i++){
       const v=min+(max-min)*i/2, yy=y(v);svg.append(grid(yy));
-      if(showAxis && vals.length && !offline){
+      if(showAxis && vals.length){
         const label=svgPart('text',{part:'axis',x:width-2,y:Math.max(10,yy+3),'text-anchor':'end'});
         label.textContent=mode==='load'?Math.round(v)+'%':Number((v/mib).toFixed(1)); svg.append(label);
       }
     }
-    if(offline || !vals.length){
+    if(!vals.length){
       if(!mini){
         const label=svgPart('text',{part:'axis',x:width/2,y:height/2+3,'text-anchor':'middle'});
-        label.textContent=offline?'节点离线 · 暂无实时数据流':'暂未上报';svg.append(label);
+        label.textContent=this.model.emptyLabel || '暂无采样';svg.append(label);
       }
       return;
     }
@@ -279,11 +276,24 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
       let segment=[];
       const flush=()=>{
         if(!segment.length)return;
+        if (segment.length === 1) {
+          const [cx,cy] = segment[0];
+          waves.append(svgPart('circle',{cx,cy,r:2.4,fill:colours[i]}));
+          segment=[];
+          return;
+        }
         const d=line(segment);
         waves.append(svgPart('path',{d:d+`V${bottom}H${segment[0][0]}Z`,fill:`url(#area${i})`}),
           svgPart('path',{d,fill:'none',stroke:colours[i],'stroke-width':i?1.5:2,'stroke-linecap':'round'}));segment=[];
       };
-      for(const p of data) {if(finite(p[key]))segment.push([x(p),y(p[key])]);else flush();}flush();
+      let previous;
+      for (const p of data) {
+        if (previous && p.group !== previous.group) flush();
+        if (finite(p[key])) segment.push([x(p),y(p[key])]);
+        else flush();
+        previous = p;
+      }
+      flush();
       const last=data.at(-1);
       if(finite(last?.[key])){
         const attrs={cx:x(last),cy:y(last[key]),fill:colours[i]};
@@ -296,7 +306,7 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
     if(this.frame) return;
     this.frame=requestAnimationFrame(()=>{
       this.frame=0;
-      if(!this.axes || !this.points.length || !channels[this.model.mode] || this.model.offline || this.model.mini)return;
+      if(!this.axes || !this.points.length || !channels[this.model.mode] || this.model.mini)return;
       const x=this.nextX-this.getBoundingClientRect().left;
       if (x < this.axes.x(this.points[0])-4) return this.clear();
       const i=this.points.reduce((best,p,j)=>Math.abs(this.axes.x(p)-x)<Math.abs(this.axes.x(this.points[best])-x)?j:best,0);

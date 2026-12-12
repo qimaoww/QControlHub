@@ -32,14 +32,16 @@ function state(agent){
 }
 const dataValue=(key,tag='b')=>node(tag,{'data-reading':key});
 const cardCapacity=(used,total)=>Number.isFinite(used) && Number.isFinite(total) && total>0 ? unitsPair(used,total) : null;
-function updateReadings(card,p,cores) {
+function updateReadings(card,p) {
   if(!card)return;
+  const cores=p.cores;
   const hasCores=Number.isInteger(cores) && cores>0;
   const memory=cardCapacity(p.memoryUsed,p.memoryTotal);
   const disk=cardCapacity(p.diskUsed,p.diskTotal);
   const fields={
     rx:rate(p.rx),tx:rate(p.tx),cpu:percent(p.cpu),mem:percent(p.mem),disk:percent(p.disk),
-    cores:hasCores ? cores+' 核' : '核数未上报',
+    total:binaryBytes(p.total),
+    cores:hasCores ? cores+' 核' : (p.archived?'核数未记录':'核数未上报'),
     memory:memory ?? (p.archived?'容量未记录':'容量未上报'),
     capacity:disk ?? (p.archived?'容量未记录':'容量未上报'),
   };
@@ -68,26 +70,24 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
     return node('div',{'data-gauge':key},muted(label),dataValue(key),bar(null),dataValue(detail,'small'));
   }
   function card(a){
-    const p=snapshot(a),m=a.metrics || {};
+    const p=snapshot(a);
     const reading=(key,label)=>node('div',{},muted(label),dataValue(key),node('small',{},'MiB/s'));
-    const total=m.network_available && Number.isFinite(m.network_rx_bytes) && Number.isFinite(m.network_tx_bytes)
-      ? binaryBytes(m.network_rx_bytes+m.network_tx_bytes) : '—';
     const arch=a.arch || a.reported_arch || a.platform_arch;
     const seen=a.status==='online'?'刚刚':relative(a);
     const article=node('article',{className:'a-node-card','data-agent-id':a.id},
       node('header',{},identity(a,''),state(a),dragControl(a)),
       addresses(a),
       node('div',{className:'nm-stage'},node('div',{className:'nm-readings'},reading('rx','接收'),reading('tx','发送'),
-        node('div',{},muted('累计收发'),node('b',{'data-no-value':total==='—'},total))),
+        node('div',{},muted('累计收发'),dataValue('total'))),
         plot(a.id,'net','card')),
       node('div',{className:'nm-gauges'},gauge('CPU','cpu','cores'),gauge('内存','mem','memory'),gauge('磁盘','disk','capacity')),
       node('footer',{},node('span',{className:'nm-seen'+(a.status==='online'?' online':''),title:date(a.last_seen)},[seen,a.can_manage===false?'共享实例':arch].filter(Boolean).join(' · ')),tools(a)));
-    updateReadings(article,p,m.cpu_cores);
+    updateReadings(article,p);
     return article;
   }
   function overview(a){
-    const m=a.metrics || {},p=snapshot(a),online=a.status==='online',points=history.get(a.id);
-    const hasSamples=Number.isFinite(p.rx) || Number.isFinite(p.tx);
+    const m=a.metrics || {},p=snapshot(a),points=history.get(a.id);
+    const online=a.status==='online';
     const peaks=points.flatMap(sample=>[sample.rx,sample.tx]).filter(Number.isFinite);
     const tile=(title,...children)=>node('section',{className:'nm-tile'},node('h4',{},title),...children);
     const caps=Object.entries(a.runtime || {}).filter(([,r])=>r?.installed);
@@ -98,10 +98,10 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
       node('header',{},node('h3',{},'运行概况'),tools(a)),node('div',{className:'nm-mobile-ip'},addresses(a)),
       node('div',{className:'nm-panels'},
         node('section',{className:'nm-plot-card'},node('div',{className:'nm-chart-header'},node('h4',{},'网络吞吐'),
-          node('span',{className:'nm-live'+(online && hasSamples?' on':'')},!online?'离线':hasSamples?'实时':'暂无采样')),
+          node('span',{className:'nm-live'},online?'历史趋势':'离线')),
           node('div',{className:'nm-headline'},throughput('↓ 接收',p.rx),throughput('↑ 发送',p.tx),
-            online&&peaks.length>0&&muted('峰值 '+rate(Math.max(...peaks))+' MiB/s')),
-          plot(a.id,'net'),node('div',{className:'nm-time-axis'},[points[0],points.at(-1)].map(sample=>node('span',{},sample && hasSamples?clockTime(sample.time):'')))),
+            peaks.length>0&&muted('峰值 '+rate(Math.max(...peaks))+' MiB/s')),
+          plot(a.id,'net'),node('div',{className:'nm-time-axis'},[points[0],points.at(-1)].map(sample=>node('span',{},sample?clockTime(sample.time):'')))),
         node('div',{className:'nm-tiles'},
           tile('资源负载',node('div',{className:'nm-tile-values'},metric('CPU',percent(p.cpu)),metric('内存',percent(p.mem))),bar(p.mem),muted(unitsPair(p.memoryUsed,p.memoryTotal))),
           tile('心跳延迟',node('b',{className:'nm-missing'},'暂未上报'),node('div',{className:'nm-missing-baseline'})),
@@ -137,10 +137,10 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
       const a=agentById.get(el.dataset.plotAgent);
       if(!a)continue;
       const variant=el.dataset.variant,isCard=variant==='card';
-      el.configure({points:history.get(a.id),minSpan:history.minSpan(a.id),offline:a.status!=='online',mode:el.dataset.mode,
+      el.configure({points:history.get(a.id),emptyLabel:history.emptyLabel(a.id),mode:el.dataset.mode,
         compact:variant!=='main',mini:variant==='mini',snapshot:isCard,
         open:isCard&&ctx.can('metrics.read')?()=>openHistory(a):null,
-        preview:isCard?sample=>updateReadings(el.closest('article'),sample || snapshot(a),a.metrics?.cpu_cores):null});
+        preview:isCard?sample=>updateReadings(el.closest('article'),sample || snapshot(a)):null});
     }
   }
   return {card,table,sync};

@@ -370,6 +370,13 @@ def dashboard_probe_history(item):
     return result
 
 
+def node_metric_sample(item):
+    return telemetry(item, booleans=("cpu_available", "memory_available", "network_rate_available"),
+                     integers=("cpu_cores", "memory_used_bytes", "memory_total_bytes", "disk_used_bytes", "disk_total_bytes",
+                               "network_rx_bytes", "network_tx_bytes", "rx_rate_bps", "tx_rate_bps"),
+                     numbers=("cpu_percent", "memory_percent"), times=("sampled_at",))
+
+
 def panel_metric_sample(item):
     return telemetry(item, booleans=("cpu_available", "memory_available", "disk_available",
                                      "network_available", "network_rate_available"),
@@ -419,6 +426,8 @@ def project(path, value, contract):
             return dashboard_probe_history(value) if probe[1] == "history" else dashboard_probe_pair(value)
         if path == "/panel-metrics":
             return panel_metrics(value)
+    if re.fullmatch(r"/metrics/agt_[0-9a-f]{16}", path):
+        return project_rows(value, node_metric_sample)
     if path == "/preferences/ui" and isinstance(value, dict):
         schema = contract["paths"]["/api/v1/preferences/ui"]["patch"]["requestBody"]["content"]["application/json"]["schema"]
         result = resource(value)

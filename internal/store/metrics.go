@@ -84,6 +84,9 @@ func encodeHeartbeatMetrics(input *core.HostMetrics, receivedAt time.Time) ([]by
 		}
 	}
 	metrics.CollectedAt = receivedAt.UTC()
+	if metrics.CPUCores < 0 {
+		return nil, errors.New("agent reported invalid CPU core count")
+	}
 	if metrics.CPUAvailable {
 		if math.IsNaN(metrics.CPUPercent) || math.IsInf(metrics.CPUPercent, 0) || metrics.CPUPercent < 0 || metrics.CPUPercent > 100 {
 			return nil, errors.New("agent reported invalid CPU usage")

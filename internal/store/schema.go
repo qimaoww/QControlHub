@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 112
+const currentSchemaVersion = 113
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -671,6 +671,17 @@ CREATE TABLE IF NOT EXISTS metric_samples (
     tx_rate_bps bigint NOT NULL DEFAULT 0 CHECK (tx_rate_bps >= 0),
     PRIMARY KEY (agent_id, sampled_at)
 );
+ALTER TABLE metric_samples
+    ADD COLUMN IF NOT EXISTS cpu_cores integer,
+    ADD COLUMN IF NOT EXISTS cpu_available boolean,
+    ADD COLUMN IF NOT EXISTS memory_available boolean,
+    ADD COLUMN IF NOT EXISTS memory_used_bytes bigint,
+    ADD COLUMN IF NOT EXISTS memory_total_bytes bigint,
+    ADD COLUMN IF NOT EXISTS disk_used_bytes bigint,
+    ADD COLUMN IF NOT EXISTS disk_total_bytes bigint,
+    ADD COLUMN IF NOT EXISTS network_rate_available boolean,
+    ADD COLUMN IF NOT EXISTS network_rx_bytes bigint,
+    ADD COLUMN IF NOT EXISTS network_tx_bytes bigint;
 CREATE INDEX IF NOT EXISTS metric_samples_recent_idx ON metric_samples(agent_id, sampled_at DESC);
 CREATE INDEX IF NOT EXISTS metric_samples_retention_idx ON metric_samples(sampled_at);
 
