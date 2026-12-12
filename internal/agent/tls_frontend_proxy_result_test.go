@@ -137,7 +137,7 @@ func TestMissingProxyObservationRequiresPlainReportsAndEmptyHost(t *testing.T) {
 	reports := map[string]core.ProxyStatus{"nginx": missing, "caddy": missing}
 	manager := &tlsFrontendManager{root: t.TempDir(), services: defaultSystemdServiceManager()}
 	absent := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
-	if !manager.proxiesAbsent(reports, now, absent) {
+	if !manager.proxiesAbsent(manager.root, reports, now, absent) {
 		t.Fatal("fresh missing reports should not launch the helper")
 	}
 	for _, path := range []string{filepath.Join(manager.root, migrationPending), filepath.Join(manager.root, "deployments.json"), managedCaddyBinary, systemNginxPaths[1]} {
@@ -148,7 +148,7 @@ func TestMissingProxyObservationRequiresPlainReportsAndEmptyHost(t *testing.T) {
 				}
 				return absent(name)
 			}
-			if manager.proxiesAbsent(reports, now, probe) {
+			if manager.proxiesAbsent(manager.root, reports, now, probe) {
 				t.Fatalf("skipped helper with %s: %v", path, issue)
 			}
 		}
@@ -160,7 +160,7 @@ func TestMissingProxyObservationRequiresPlainReportsAndEmptyHost(t *testing.T) {
 		{State: "active", ObservedAt: now},
 	} {
 		reports["caddy"] = row
-		if manager.proxiesAbsent(reports, now, absent) {
+		if manager.proxiesAbsent(manager.root, reports, now, absent) {
 			t.Fatalf("skipped helper with invalid or unsettled report: %+v", row)
 		}
 	}
@@ -196,5 +196,41 @@ func TestRefreshAbsentProxyReportsRechecksDeploymentAndOnlyWritesExpiredStatus(t
 	var row core.ProxyStatus
 	if err != nil || json.Unmarshal(data, &row) != nil || row.State != "missing" || !row.ObservedAt.Equal(now) {
 		t.Fatalf("unexpected observation after migration: %+v, %v", row, err)
+	}
+}
+
+func TestInitialProxyObservationRequiresBothReportsAbsent(t *testing.T) {
+	now := time.Now().UTC()
+	dir := t.TempDir()
+	manager := &tlsFrontendManager{root: dir, services: defaultSystemdServiceManager()}
+	probe := func(path string) (os.FileInfo, error) {
+		if filepath.Dir(path) == dir {
+			return os.Lstat(path)
+		}
+		return nil, os.ErrNotExist
+	}
+	// readProxyReports also returns an empty map for corrupt state. Never
+	// replace such a file or one that appeared while waiting for the lock.
+	for _, mode := range []string{"nginx", "caddy"} {
+		path := filepath.Join(dir, mode+"-status.json")
+		if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if manager.refreshAbsentProxyReports(dir, nil, now, probe) {
+			t.Fatalf("unexpected initialization with existing %s report", mode)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !manager.refreshAbsentProxyReports(dir, nil, now, probe) {
+		t.Fatal("could not initialize missing reports on an empty host")
+	}
+	for _, mode := range []string{"nginx", "caddy"} {
+		data, err := os.ReadFile(filepath.Join(dir, mode+"-status.json"))
+		var row core.ProxyStatus
+		if err != nil || json.Unmarshal(data, &row) != nil || row != (core.ProxyStatus{State: "missing", ObservedAt: now}) {
+			t.Fatalf("unexpected initial %s observation: %+v, %v", mode, row, err)
+		}
 	}
 }

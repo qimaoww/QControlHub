@@ -21,6 +21,7 @@ import (
 
 	"github.com/qimaoww/qcontrolhub/internal/api"
 	"github.com/qimaoww/qcontrolhub/internal/authn"
+	"github.com/qimaoww/qcontrolhub/internal/authn/panelauth"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/store"
 )
@@ -41,7 +42,7 @@ func main() {
 	for _, user := range users {
 		ids[user.Username] = user.ID
 	}
-	hash, err := authn.HashPassword("traffic fixture password")
+	hash, err := panelauth.HashPassword("traffic fixture password")
 	must(err)
 	permissions := []core.Permission{}
 	for _, p := range core.AllPermissions() {

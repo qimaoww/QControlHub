@@ -243,13 +243,16 @@ func (e *Executor) runProxyTask(ctx context.Context, task core.Task, build strin
 }
 
 // Never bypass migration recovery, process inspection or update reconciliation.
-// Only plain missing reports on a host with no installation qualify.
-func (m *tlsFrontendManager) proxiesAbsent(reports map[string]core.ProxyStatus, now time.Time, lstat func(string) (os.FileInfo, error)) bool {
+// A new host must have neither report on disk. An empty map alone could
+// also mean both files are unreadable or malformed.
+func (m *tlsFrontendManager) proxiesAbsent(directory string, reports map[string]core.ProxyStatus, now time.Time, lstat func(string) (os.FileInfo, error)) bool {
 	paths := []string{filepath.Join(m.root, migrationPending), filepath.Join(m.root, "deployments.json"), managedCaddyBinary}
 	paths = append(paths, systemNginxPaths...)
 	for _, mode := range []string{"nginx", "caddy"} {
 		row := reports[mode]
-		if row != (core.ProxyStatus{State: "missing", ObservedAt: row.ObservedAt}) || row.ObservedAt.IsZero() || row.ObservedAt.After(now) {
+		if len(reports) == 0 {
+			paths = append(paths, filepath.Join(directory, mode+"-status.json"))
+		} else if row != (core.ProxyStatus{State: "missing", ObservedAt: row.ObservedAt}) || row.ObservedAt.IsZero() || row.ObservedAt.After(now) {
 			return false
 		}
 		binary := managedCaddyBinary
@@ -267,18 +270,23 @@ func (m *tlsFrontendManager) proxiesAbsent(reports map[string]core.ProxyStatus, 
 	return true
 }
 
-// Refresh only the missing timestamps under the helper's deployment lock.
+// Initialize or refresh missing reports under the helper's deployment lock.
 // Recheck after locking so a concurrent installation cannot be overwritten.
 // The service sandbox may mount /run read-only; flock on the existing local
 // lock still serializes with the helper without expanding write permissions.
 func (m *tlsFrontendManager) observeAbsentProxies(ctx context.Context) bool {
 	reports := readProxyReports()
 	now := time.Now()
-	if !m.proxiesAbsent(reports, now, os.Lstat) {
+	if !m.proxiesAbsent(tlsFrontendRequests, reports, now, os.Lstat) {
 		return false
 	}
 	if now.Sub(reports["nginx"].ObservedAt) < proxyObservationMaxAge && now.Sub(reports["caddy"].ObservedAt) < proxyObservationMaxAge {
 		return true
+	}
+	if len(reports) == 0 {
+		if err := os.MkdirAll(tlsFrontendRequests, 0700); err != nil {
+			return false
+		}
 	}
 	if validateProtectedDirectoryChain(tlsFrontendRequests) != nil || m.services.validate() != nil {
 		return false
@@ -297,12 +305,14 @@ func (m *tlsFrontendManager) observeAbsentProxies(ctx context.Context) bool {
 }
 
 func (m *tlsFrontendManager) refreshAbsentProxyReports(directory string, reports map[string]core.ProxyStatus, now time.Time, lstat func(string) (os.FileInfo, error)) bool {
-	if !m.proxiesAbsent(reports, now, lstat) {
+	if !m.proxiesAbsent(directory, reports, now, lstat) {
 		return false
 	}
 	for _, mode := range []string{"nginx", "caddy"} {
-		row := reports[mode]
-		if now.Sub(row.ObservedAt) >= proxyObservationMaxAge && writeProxyReport(directory, mode, row, now) != nil {
+		if now.Sub(reports[mode].ObservedAt) < proxyObservationMaxAge {
+			continue
+		}
+		if writeProxyReport(directory, mode, core.ProxyStatus{State: "missing"}, now) != nil {
 			return false
 		}
 	}

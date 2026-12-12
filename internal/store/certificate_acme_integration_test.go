@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/qimaoww/qcontrolhub/internal/authn"
+	"github.com/qimaoww/qcontrolhub/internal/authn/panelauth"
 	"github.com/qimaoww/qcontrolhub/internal/certificates"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
@@ -57,7 +57,7 @@ func testCertificateLocalACMEPersistenceRenewalAndCancellation(t *testing.T, leg
 	old := certificates.Directories["letsencrypt-staging"]
 	certificates.Directories["letsencrypt-staging"] = directory
 	defer func() { certificates.Directories["letsencrypt-staging"] = old }()
-	hash, err := authn.HashPassword("local certificate account password")
+	hash, err := panelauth.HashPassword("local certificate account password")
 	if err != nil {
 		t.Fatal(err)
 	}

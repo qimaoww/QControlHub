@@ -22,6 +22,7 @@ import (
 
 	"github.com/qimaoww/qcontrolhub/internal/api"
 	"github.com/qimaoww/qcontrolhub/internal/authn"
+	"github.com/qimaoww/qcontrolhub/internal/authn/panelauth"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/store"
 )
@@ -45,7 +46,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
-	hash, err := authn.HashPassword("certificate local fixture password")
+	hash, err := panelauth.HashPassword("certificate local fixture password")
 	if err != nil {
 		log.Fatal(err)
 	}
