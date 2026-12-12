@@ -43,7 +43,22 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 	if tableExists && !trafficRuleSetComplete(counters, manager.records) {
 		manager.rulesDirty = true
 	}
-	desired := make(map[string]*trafficRecord, len(manager.records))
+	// Accounting advances independently of rule installation. Only stage a
+	// separate record when its enforced state would actually change.
+	var desired map[string]*trafficRecord
+	stageBlock := func(id string, blocked bool) {
+		record := manager.records[id]
+		if blocked == record.Blocked {
+			return
+		}
+		if desired == nil {
+			desired = maps.Clone(manager.records)
+		}
+		next := *record
+		next.Blocked = blocked
+		desired[id] = &next
+		manager.rulesDirty, manager.dirty, manager.urgentDirty = true, true, true
+	}
 	type sourceKey struct {
 		engine  core.Engine
 		shareID string
@@ -83,7 +98,8 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 	}
 	stopResults := map[sourceKey]error{}
 	sampledProcesses := map[sourceKey]processCheckpoint{}
-	for _, id := range sortedTrafficRecordIDs(manager.records) {
+	ids := sortedTrafficRecordIDs(manager.records)
+	for _, id := range ids {
 		record := manager.records[id]
 		shared := record.Policy.SharedQuota != nil
 		key := sourceKey{record.Policy.Engine, sharedQuotaID(record.Policy.SharedQuota)}
@@ -92,8 +108,6 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 			// Existing nft rules keep protecting the allocation while its
 			// configuration and deployment digest are committed atomically.
 			// Retain every baseline; the next sample includes the full tail.
-			next := *record
-			desired[id] = &next
 			continue
 		}
 		if !tableExists && record.CounterEpoch != "" &&
@@ -274,15 +288,13 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 							record.AccountingError += "; stop instance: " + stopErr.Error()
 						}
 					}
-					next := *record
 					// Explicit quota relaxation and calendar expiry do not depend
 					// on a working stats API. Keep accounting timestamps intact
 					// so recovery still commits every unreported byte.
-					if !record.Policy.AutoBlock || !record.PeriodEnd.After(now) ||
-						saturatedTrafficAdd(trafficUsed(record), record.QuotaBaselineBytes) < record.Policy.LimitBytes {
-						next.Blocked = false
+					if !shared && (!record.Policy.AutoBlock || !record.PeriodEnd.After(now) ||
+						saturatedTrafficAdd(trafficUsed(record), record.QuotaBaselineBytes) < record.Policy.LimitBytes) {
+						stageBlock(id, false)
 					}
-					desired[id] = &next
 					continue
 				}
 			}
@@ -332,27 +344,24 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 			record.LastKernelReceived != previousRecord.LastKernelReceived || record.LastKernelSent != previousRecord.LastKernelSent {
 			manager.dirty = true
 		}
-		blocked := record.Policy.AutoBlock && saturatedTrafficAdd(trafficUsed(record), record.QuotaBaselineBytes) >= record.Policy.LimitBytes
-		next := *record
-		next.Blocked = blocked
-		desired[id] = &next
+		if !shared {
+			stageBlock(id, record.Policy.AutoBlock && saturatedTrafficAdd(trafficUsed(record), record.QuotaBaselineBytes) >= record.Policy.LimitBytes)
+		}
 	}
 	// One aggregate decision after sampling every port. Billing a full quota
 	// independently to each port would multiply the user's allowance.
-	sharedUsed := sharedTrafficTotals(desired)
-	for id, record := range desired {
+	sharedUsed := sharedTrafficTotals(manager.records)
+	for id, record := range manager.records {
 		if quota := record.Policy.SharedQuota; quota != nil {
-			record.Blocked = quota.ProcessMetering && record.AccountingError != "" || !quota.AllowsEngine(record.Policy.Engine) || (quota.LimitBytes > 0 && sharedUsed[quota.ID] >= quota.LimitBytes)
-		}
-		if record.Blocked != manager.records[id].Blocked {
-			manager.rulesDirty = true
-			manager.dirty = true
-			manager.urgentDirty = true
+			stageBlock(id, quota.ProcessMetering && record.AccountingError != "" || !quota.AllowsEngine(record.Policy.Engine) || (quota.LimitBytes > 0 && sharedUsed[quota.ID] >= quota.LimitBytes))
 		}
 	}
 
 	if manager.rulesDirty || (len(manager.records) > 0 && !tableExists) || (len(manager.records) == 0 && tableExists) {
 		manager.rulesDirty = true
+		if desired == nil {
+			desired = manager.records
+		}
 		script := renderTrafficRules(desired, tableExists, counters)
 		if err := manager.backend.Replace(ctx, script); err != nil {
 			// Counting can still succeed while enforcement is broken. Keep
@@ -371,7 +380,7 @@ func (manager *TrafficManager) collectLocked(ctx context.Context, forceRules boo
 		manager.dirty = true
 		manager.urgentDirty = true
 	}
-	manager.refreshSnapshotLocked(true, "")
+	manager.refreshSnapshotLocked(ids, true, "")
 	if err := manager.saveLocked(); err != nil {
 		return manager.setUnavailableLocked(fmt.Errorf("persist traffic counters: %w", err))
 	}

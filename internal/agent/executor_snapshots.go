@@ -181,6 +181,11 @@ func (e *Executor) Runtime(ctx context.Context) map[core.Engine]core.RuntimeStat
 	outputs := make([]runtimeProbeOutput, len(probes))
 	manager := e.serviceManager()
 	defaultSpecs := DefaultSpecsForServiceManager(manager.Kind())
+	services := make([]string, len(probes))
+	for i := range probes {
+		services[i] = probes[i].spec.Service
+	}
+	statuses := manager.runtimeStatuses(ctx, services)
 	var wg sync.WaitGroup
 	wg.Add(len(probes))
 	for idx, probe := range probes {
@@ -217,7 +222,9 @@ func (e *Executor) Runtime(ctx context.Context) map[core.Engine]core.RuntimeStat
 				state.Installed = true
 				state.Version = e.runtimeBinaryVersion(ctx, engine, path)
 			}
-			if status, err := serviceStatusWithManager(ctx, manager, spec.Service); err == nil {
+			if statuses != nil {
+				state.ServiceStatus = statuses[i]
+			} else if status, err := serviceStatusWithManager(ctx, manager, spec.Service); err == nil {
 				state.ServiceStatus = strings.TrimSpace(status)
 			} else {
 				state.ServiceStatus = "unknown"

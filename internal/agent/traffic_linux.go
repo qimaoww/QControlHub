@@ -36,13 +36,13 @@ type trafficRecord struct {
 	Accounting            *core.TrafficAccounting `json:"accounting,omitempty"`
 	AccountingError       string                  `json:"-"`
 	Policy                core.PortTrafficPolicy  `json:"policy"`
-	ReceivedBytes         uint64                  `json:"received_bytes"`
-	SentBytes             uint64                  `json:"sent_bytes"`
-	LastKernelReceived    uint64                  `json:"last_kernel_received"`
-	LastKernelSent        uint64                  `json:"last_kernel_sent"`
+	ReceivedBytes         uint64                  `json:"received_bytes,omitempty"`
+	SentBytes             uint64                  `json:"sent_bytes,omitempty"`
+	LastKernelReceived    uint64                  `json:"last_kernel_received,omitempty"`
+	LastKernelSent        uint64                  `json:"last_kernel_sent,omitempty"`
 	PeriodStart           time.Time               `json:"period_start"`
 	PeriodEnd             time.Time               `json:"period_end"`
-	Blocked               bool                    `json:"blocked"`
+	Blocked               bool                    `json:"blocked,omitempty"`
 	ReceiveBPS            uint64                  `json:"-"`
 	SendBPS               uint64                  `json:"-"`
 	LastCollectedAt       time.Time               `json:"-"`
@@ -656,11 +656,25 @@ func (manager *TrafficManager) ClearPolicies(ctx context.Context) error {
 }
 
 func (manager *TrafficManager) Snapshot() []core.PortTrafficUsage {
+	result := slices.Clone(manager.publishedSnapshot())
+	for i := range result {
+		result[i].Accounting = cloneTrafficAccounting(result[i].Accounting)
+		if usage := result[i].ProcessUsage; usage != nil {
+			copyUsage := *usage
+			result[i].ProcessUsage = &copyUsage
+		}
+	}
+	return result
+}
+
+// publishedSnapshot is sorted by policy ID and immutable, including nested
+// accounting data. The outbox can retain it across subsequent collections.
+func (manager *TrafficManager) publishedSnapshot() []core.PortTrafficUsage {
 	if manager == nil {
 		return nil
 	}
 	if snapshot := manager.snapshot.Load(); snapshot != nil {
-		return slices.Clone(*snapshot)
+		return *snapshot
 	}
 	return nil
 }

@@ -128,7 +128,7 @@ func BenchmarkExecutorRuntimeCached(b *testing.B) {
 		"for arg in \"$@\"; do\n" +
 		"  case \"$arg\" in\n" +
 		"    --property=LoadState) echo not-found; exit 0;;\n" +
-		"    is-active) echo inactive; exit 3;;\n" +
+		"    is-active) shift; for unit do echo inactive; done; exit 3;;\n" +
 		"  esac\n" +
 		"done\n" +
 		"exit 0\n"
@@ -147,5 +147,30 @@ func BenchmarkExecutorRuntimeCached(b *testing.B) {
 	b.ResetTimer()
 	for b.Loop() {
 		_ = exec.Runtime(ctx)
+	}
+}
+
+func TestRuntimeStatusesValidateBatchBeforeAttribution(t *testing.T) {
+	command := filepath.Join(t.TempDir(), "systemctl")
+	manager := &ServiceManager{kind: ServiceManagerSystemd, executable: command}
+	units := []string{"first.service", "second.service"}
+	for _, tc := range []struct {
+		output string
+		valid  bool
+	}{
+		{"failed\ninactive", true}, {"failed", false}, {"warning\ninactive", false}, {"failed\ninactive\nextra", false},
+	} {
+		script := "#!/bin/sh\n[ \"$*\" = 'is-active first.service second.service' ] || exit 1\necho '" + tc.output + "'\nexit 3\n"
+		if err := os.WriteFile(command, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		states := manager.runtimeStatuses(t.Context(), units)
+		if tc.valid {
+			if len(states) != 2 || states[0] != "failed" || states[1] != "inactive" {
+				t.Fatalf("lost unit order: %v", states)
+			}
+		} else if states != nil {
+			t.Fatalf("unexpected batch result for %q: %v", tc.output, states)
+		}
 	}
 }

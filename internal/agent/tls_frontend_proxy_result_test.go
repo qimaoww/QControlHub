@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -126,5 +128,40 @@ func TestCaddyModuleProtection(t *testing.T) {
 	}
 	if err := validateCaddyModuleList("", errors.New("permission denied")); err != issueModuleInspection {
 		t.Fatal(err)
+	}
+}
+
+func TestMissingProxyObservationRequiresFreshAndEmptyHost(t *testing.T) {
+	now := time.Now()
+	missing := core.ProxyStatus{State: "missing", ObservedAt: now.Add(-time.Minute)}
+	reports := map[string]core.ProxyStatus{"nginx": missing, "caddy": missing}
+	manager := &tlsFrontendManager{root: t.TempDir(), services: defaultSystemdServiceManager()}
+	absent := func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
+	if !manager.missingProxiesFresh(reports, now, absent) {
+		t.Fatal("fresh missing reports should not launch the helper")
+	}
+	for _, path := range []string{filepath.Join(manager.root, migrationPending), filepath.Join(manager.root, "deployments.json"), managedCaddyBinary, systemNginxPaths[1]} {
+		for _, issue := range []error{nil, os.ErrPermission} {
+			probe := func(name string) (os.FileInfo, error) {
+				if name == path {
+					return nil, issue
+				}
+				return absent(name)
+			}
+			if manager.missingProxiesFresh(reports, now, probe) {
+				t.Fatalf("skipped helper with %s: %v", path, issue)
+			}
+		}
+	}
+	for _, row := range []core.ProxyStatus{
+		{}, {State: "missing", ObservedAt: now.Add(-proxyObservationMaxAge)},
+		{State: "missing", ObservedAt: now.Add(time.Minute)},
+		{State: "missing", ObservedAt: now, UpdateStartedAt: now},
+		{State: "active", ObservedAt: now},
+	} {
+		reports["caddy"] = row
+		if manager.missingProxiesFresh(reports, now, absent) {
+			t.Fatalf("skipped helper with stale or unsettled report: %+v", row)
+		}
 	}
 }

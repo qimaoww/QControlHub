@@ -322,3 +322,38 @@ func TestRunWebSocketPingTimeoutClosesHalfOpenSession(t *testing.T) {
 		t.Fatalf("expected websocket keepalive ping timeout error, got %v", err)
 	}
 }
+
+func TestTrafficDeltaPreservesPublishedSamples(t *testing.T) {
+	manager := &TrafficManager{}
+	previous := []core.PortTrafficUsage{
+		{PolicyID: "a"}, {PolicyID: "b"}, {PolicyID: "c"},
+		{PolicyID: "d", ProcessUsage: &core.SharedProcessUsage{Epoch: "first", Bytes: 1}},
+	}
+	current := []core.PortTrafficUsage{
+		{PolicyID: "a", SentBytes: 1}, {PolicyID: "c"},
+		{PolicyID: "d", ProcessUsage: &core.SharedProcessUsage{Epoch: "first", Bytes: 2}},
+		{PolicyID: "e", Accounting: &core.TrafficAccounting{Counters: map[string]uint64{"rx": 4}}},
+	}
+	manager.snapshot.Store(&previous)
+	baseline := newCompactTelemetryState()
+	baseline.RecordHeartbeat(core.WireMessage{Heartbeat: &core.HeartbeatRequest{TrafficUsage: manager.publishedSnapshot()}})
+	manager.snapshot.Store(&current)
+	copyUsage := manager.Snapshot()
+	copyUsage[2].ProcessUsage.Bytes++
+	copyUsage[3].Accounting.Counters["rx"]++
+	message := core.WireMessage{Metrics: &core.HostMetrics{}, TrafficUsage: manager.publishedSnapshot()}
+	delta := baseline.CompactMetrics(message).TrafficUsage
+	if len(delta) != 3 || delta[0].PolicyID != "a" || delta[1].PolicyID != "d" || delta[2].PolicyID != "e" {
+		t.Fatalf("unexpected delta: %+v", delta)
+	}
+	if current[1].PolicyID != "c" || current[2].ProcessUsage.Bytes != 2 || current[3].Accounting.Counters["rx"] != 4 {
+		t.Fatal("delta or public snapshot mutated the published sample")
+	}
+	if got := baseline.CompactMetrics(message).TrafficUsage; len(got) > 0 {
+		t.Fatal("identical sample was resent")
+	}
+	baseline.CompactMetrics(core.WireMessage{Metrics: &core.HostMetrics{}})
+	if got := baseline.CompactMetrics(message).TrafficUsage; len(got) != len(current) {
+		t.Fatal("an empty snapshot did not clear the previous baseline")
+	}
+}
