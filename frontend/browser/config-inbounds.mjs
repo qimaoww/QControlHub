@@ -261,6 +261,7 @@ export async function testConfigInboundsRuntime(preview = false) {
   await testSourceCorrection();
   await testWireGuardConfigRuntime(); await testPresetFieldLayoutRuntime(); await testNodeConfigHistory();
   await testInboundProtocolChanges();
+  await testInboundMethodCredentialSync();
   for (const engine of ['xray','sing-box','mihomo','ss-rust']) for (const shared of [false,true]) {
     const test=await fixture(engine,{shared});test.click('modify');await ready();
     const form=editor();form.elements.port.value='23459';test.portConflict='port';test.recoveryEngine=engine;test.confirm=true;test.submit('deploy');
@@ -484,6 +485,159 @@ export async function testInboundProtocolChanges() {
   let form=editor();form.elements.protocol.value='trojan';form.elements.protocol.dispatchEvent(new Event('change',{bubbles:true}));
   await waitFor(()=>form.elements.tls_enabled,'TLS protocol did not replace old fields');
   assert(form.elements.tls_enabled.checked&&!form.elements.method&&form.querySelector('[type=submit]').disabled&&!form.elements.protocol.disabled,'offline protocol switch lost TLS rules or enabled deployment');offline.dispose();
+}
+
+async function testInboundMethodCredentialSync() {
+  const aes128 = '2022-blake3-aes-128-gcm';
+  const aes256 = '2022-blake3-aes-256-gcm';
+  const chacha20 = '2022-blake3-chacha20-poly1305';
+  const shortPSK = btoa('s'.repeat(16));
+  const longPSK = btoa('l'.repeat(32));
+  const set = (control, value, type = 'input') => {
+    control.value = value;
+    control.dispatchEvent(new Event(type, {bubbles:true}));
+  };
+  const syncing = form => form.dataset.credentialSyncing === 'true';
+  const settled = form => waitFor(() => !syncing(form), 'method credential sync did not settle');
+  const submit = form => form.querySelector('[type=submit]');
+  const credentialField = form => form.elements.credential.closest('.a-field');
+  const generate = form => credentialField(form).querySelector('[aria-label="生成凭据"]');
+  const regenerate = form => [...form.querySelectorAll('button')].find(control => control.textContent === '重新生成凭据');
+  const change = (form, method) => set(form.elements.method, method, 'change');
+  const requestCount = test => test.planRequests?.length || 0;
+  const valid = (credential, size) => atob(credential).length === size && btoa(atob(credential)) === credential;
+  async function open(engine, operation, options) {
+    const test = await fixture(engine, {protocol:'ss2022', plan:{method:aes256, credential:longPSK}, ...options});
+    test.click(operation);
+    await ready();
+    return test;
+  }
+
+  for (const engine of ['xray','sing-box','mihomo','ss-rust']) for (const shared of [false,true]) {
+    for (const operation of ['add','modify']) {
+      const test = await open(engine, operation, {shared});
+      const form = editor(), control = form.elements.credential;
+      const target = `${engine}/${shared ? 'shared' : 'main'}/${operation}`;
+      const initialRequests = operation === 'add' ? 1 : 0;
+      assert(requestCount(test) === initialRequests, `${target}: opening silently regenerated credentials`);
+      if (operation === 'modify') assert(control.value === longPSK, `${target}: saved credential changed at open`);
+      // SS Rust defaults to AES-128 on add. Set a valid draft without an
+      // extra generation request to start each matrix case on AES-256.
+      set(control, longPSK);
+      change(form, aes256);
+      change(form, chacha20);
+      assert(control.value === longPSK && requestCount(test) === initialRequests, `${target}: compatible 32-byte PSK was rotated`);
+      set(control, shortPSK);
+      change(form, aes128);
+      assert(control.value === shortPSK && requestCount(test) === initialRequests, `${target}: compatible manual PSK was rotated`);
+      change(form, aes256);
+      await settled(form);
+      assert(valid(control.value, 32) && requestCount(test) === initialRequests + 1, `${target}: AES-256 did not get 32 bytes`);
+      change(form, aes128);
+      await settled(form);
+      change(form, chacha20);
+      await settled(form);
+      assert(valid(control.value, 32) && requestCount(test) === initialRequests + 3, `${target}: ChaCha20 did not get 32 bytes`);
+
+      change(form, aes256);
+      set(form.elements.tag, 'method-draft');
+      set(form.elements.port, '23459');
+      set(form.elements.listen, '127.0.0.1');
+      change(form, aes128);
+      await settled(form);
+      const request = test.planRequests.at(-1);
+      assert(valid(control.value, 16) && requestCount(test) === initialRequests + 4, `${target}: AES-128 did not get 16 bytes`);
+      assert(request.path === `/agents/node/configs/${engine}/plans` && request.input.protocol === 'ss2022' &&
+        request.input.input.method === aes128 && request.input.input.tag === 'method-draft' &&
+        request.input.input.port === 23459 && request.input.input.listen === '127.0.0.1', `${target}: plan did not use current draft`);
+      test.confirm = true;
+      test.submit('deploy');
+      await test.settle(1);
+      const saved = test.writes[0];
+      assert(saved.operation === operation && saved.expected_instance_id === (shared ? 'share' : '') &&
+        saved.input.method === aes128 && saved.input.credential === control.value &&
+        saved.input.tag === 'method-draft' && saved.input.port === 23459 && saved.input.listen === '127.0.0.1',
+        `${target}: submission lost target, generated credential or draft fields`);
+      test.dispose();
+    }
+  }
+
+  const test = await open('ss-rust', 'modify', {shared:true});
+  const form = editor(), credential = form.elements.credential;
+  function holdPlan() {
+    let release;
+    test.planGate = new Promise(resolve => { release = resolve; });
+    return () => { test.planGate = null; release(); };
+  }
+  let release = holdPlan();
+  change(form, aes128);
+  assert(syncing(form) && credentialField(form).getAttribute('aria-busy') === 'true' && submit(form).disabled &&
+    generate(form).disabled && regenerate(form).disabled && !form.elements.method.disabled && !test.root.hasAttribute('aria-busy'),
+    'credential sync did not confine the busy state to the credential field');
+  change(form, aes256);
+  assert(!syncing(form) && !submit(form).disabled && !generate(form).disabled && !regenerate(form).disabled, 'switching back did not cancel local sync');
+  release();
+  await pause();
+  assert(credential.value === longPSK && requestCount(test) === 1, 'stale AES-128 response overwrote compatible AES-256 draft');
+
+  release = holdPlan();
+  const polls = () => test.calls.filter(call => call.path.endsWith('/workspace?view=deployment')).length;
+  const before = polls();
+  change(form, aes128);
+  set(form.elements.port, '23460');
+  await waitFor(() => polls() > before, 'background deployment refresh did not run during sync');
+  await pause();
+  assert(submit(form).disabled, 'background refresh unlocked submit during credential sync');
+  release();
+  await settled(form);
+  assert(valid(credential.value, 16) && form.elements.port.value === '23460', 'sync lost a concurrent port edit or discarded the new PSK');
+
+  release = holdPlan();
+  change(form, aes256);
+  set(credential, longPSK);
+  assert(!syncing(form) && !credentialField(form).hasAttribute('aria-busy'), 'hand editing did not release local sync');
+  release();
+  await pause();
+  assert(credential.value === longPSK, 'late sync overwrote a manually entered PSK');
+
+  test.planError = true;
+  change(form, aes128);
+  await settled(form);
+  assert(form.textContent.includes('协议方案读取失败，请点击“生成”重试。') &&
+    form.elements.method.value === aes128 && credential.value === longPSK && form.elements.port.value === '23460' &&
+    !submit(form).disabled && !generate(form).disabled && !regenerate(form).disabled && !credentialField(form).hasAttribute('aria-busy'),
+    'failed sync changed draft or did not restore retry controls');
+  test.planError = false;
+  generate(form).click();
+  await waitFor(() => !generate(form).disabled && valid(credential.value, 16), 'manual generation could not retry failed sync');
+  assert(!form.textContent.includes('请点击“生成”重试'), 'successful manual retry retained failure text');
+
+  release = holdPlan();
+  change(form, aes256);
+  set(form.elements.protocol, 'shadowsocks', 'change');
+  assert(!syncing(form) && submit(form).disabled, 'protocol switch did not transfer submit lock to protocol loading');
+  release();
+  await settled(form);
+  await waitFor(() => form.elements.protocol.value === 'shadowsocks' && !submit(form).disabled, 'protocol switch did not finish');
+  assert(!credentialField(form).hasAttribute('aria-busy') && !form.elements.method.value.startsWith('2022-'), 'late SS2022 response modified Shadowsocks AEAD');
+  test.dispose();
+
+  const offline = await open('xray', 'modify', {offline:true});
+  const offlineForm = editor();
+  change(offlineForm, aes128);
+  await settled(offlineForm);
+  assert(valid(offlineForm.elements.credential.value, 16) && submit(offlineForm).disabled && !generate(offlineForm).disabled,
+    'offline node lost local generation or enabled deployment');
+  offline.dispose();
+
+  for (const [engine, protocol] of [['ss-rust','shadowsocks'], ['sing-box','shadowsocks'], ['mihomo','sudoku']]) {
+    const unchanged = await open(engine, 'modify', {protocol, plan:{}});
+    const form = editor(), oldCredential = form.elements.credential.value, oldClientKey = form.elements.sudoku_client_key?.value;
+    change(form, [...form.elements.method.options].find(option => option.value !== form.elements.method.value).value);
+    assert(!syncing(form) && !requestCount(unchanged) && form.elements.credential.value === oldCredential &&
+      form.elements.sudoku_client_key?.value === oldClientKey, `${engine}/${protocol}: unrelated method change replaced credentials`);
+    unchanged.dispose();
+  }
 }
 
 async function testNodeConfigHistory(){

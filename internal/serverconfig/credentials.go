@@ -6,12 +6,24 @@ import (
 	"fmt"
 )
 
+const (
+	ss2022AES128   = "2022-blake3-aes-128-gcm"
+	ss2022AES256   = "2022-blake3-aes-256-gcm"
+	ss2022ChaCha20 = "2022-blake3-chacha20-poly1305"
+)
+
+var ss2022MethodCredentialBytes = map[string]int{
+	ss2022AES128:   16,
+	ss2022AES256:   32,
+	ss2022ChaCha20: 32,
+}
+
 func NewCredential(protocol, method string) (string, error) {
 	protocol = nativeProtocol(protocol)
 	if protocol == ProtocolSS2022 {
-		size := 32
-		if method == "2022-blake3-aes-128-gcm" {
-			size = 16
+		size := ss2022MethodCredentialBytes[method]
+		if size == 0 {
+			size = ss2022MethodCredentialBytes[ss2022AES256]
 		}
 		value := make([]byte, size)
 		if _, err := rand.Read(value); err != nil {

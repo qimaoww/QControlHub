@@ -3,6 +3,7 @@ package serverconfig
 import (
 	"encoding/base64"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -67,34 +68,44 @@ func TestRegeneratePlanPreservesCurrentSelections(t *testing.T) {
 
 func TestRegeneratePlanUsesCurrentEncryptionMethod(t *testing.T) {
 	t.Parallel()
-	protocol, ok := FindProtocol(core.EngineShadowsocksRust, ProtocolSS2022)
-	if !ok {
-		t.Fatal("SS2022 protocol not found")
+	expected := map[string]int{
+		"2022-blake3-aes-128-gcm":       16,
+		"2022-blake3-aes-256-gcm":       32,
+		"2022-blake3-chacha20-poly1305": 32,
 	}
-	current := Input{
-		Protocol: ProtocolSS2022, Listen: "127.0.0.1", Username: "unsaved-user",
-		Transport: "raw",
-	}
-	for method, keyBytes := range map[string]int{
-		"2022-blake3-aes-128-gcm": 16,
-		"2022-blake3-aes-256-gcm": 32,
-	} {
-		current.Method = method
-		regenerated, err := RegeneratePlan(protocol, current)
-		if err != nil {
-			t.Fatal(err)
-		}
-		decoded, err := base64.StdEncoding.DecodeString(regenerated.Credential)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if regenerated.Method != method || len(decoded) != keyBytes {
-			t.Fatalf("regeneration ignored current method %q: %+v", method, regenerated)
-		}
-	}
-	current.Method = "not-a-method"
-	if _, err := RegeneratePlan(protocol, current); !errors.Is(err, ErrInvalidPlanInput) {
-		t.Fatalf("invalid current method error = %v", err)
+	for _, engine := range []core.Engine{core.EngineMihomo, core.EngineXray, core.EngineSingBox, core.EngineShadowsocksRust} {
+		t.Run(string(engine), func(t *testing.T) {
+			protocol, ok := FindProtocol(engine, ProtocolSS2022)
+			if !ok || !maps.Equal(protocol.MethodCredentialBytes, expected) {
+				t.Fatalf("SS2022 method credential bytes = %v, want %v", protocol.MethodCredentialBytes, expected)
+			}
+			for _, other := range Protocols(engine) {
+				if other.Key != ProtocolSS2022 && other.MethodCredentialBytes != nil {
+					t.Errorf("%s unexpectedly declares method credential bytes: %v", other.Key, other.MethodCredentialBytes)
+				}
+			}
+			current := Input{Protocol: ProtocolSS2022, Listen: "127.0.0.1", Username: "unsaved-user", Transport: "raw"}
+			for method, keyBytes := range expected {
+				t.Run(method, func(t *testing.T) {
+					current.Method = method
+					regenerated, err := RegeneratePlan(protocol, current)
+					if err != nil {
+						t.Fatal(err)
+					}
+					decoded, err := base64.StdEncoding.Strict().DecodeString(regenerated.Credential)
+					if err != nil || regenerated.Method != method || len(decoded) != keyBytes {
+						t.Fatalf("regeneration produced method %q with %d key bytes, want %s with %d: %v", regenerated.Method, len(decoded), method, keyBytes, err)
+					}
+					if _, err := Generate(engine, regenerated); err != nil {
+						t.Fatalf("regenerated plan is invalid: %v", err)
+					}
+				})
+			}
+			current.Method = "not-a-method"
+			if _, err := RegeneratePlan(protocol, current); !errors.Is(err, ErrInvalidPlanInput) {
+				t.Fatalf("invalid current method error = %v", err)
+			}
+		})
 	}
 }
 
