@@ -7484,7 +7484,7 @@
           "key": {
             "type": "string"
           },
-          "method_credential_bytes": {
+          "method_key_bytes": {
             "additionalProperties": {
               "type": "integer"
             },
@@ -13957,7 +13957,7 @@
                       "group": "example",
                       "ignores_username": false,
                       "key": "example",
-                      "method_credential_bytes": {},
+                      "method_key_bytes": {},
                       "methods": [
                         null
                       ],
@@ -14406,7 +14406,7 @@
                       "group": "example",
                       "ignores_username": false,
                       "key": "example",
-                      "method_credential_bytes": {},
+                      "method_key_bytes": {},
                       "methods": [
                         "example"
                       ],
@@ -20124,7 +20124,7 @@
                       "group": "example",
                       "ignores_username": false,
                       "key": "example",
-                      "method_credential_bytes": {},
+                      "method_key_bytes": {},
                       "methods": [
                         "example"
                       ],

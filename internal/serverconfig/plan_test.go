@@ -1,7 +1,9 @@
 package serverconfig
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"maps"
 	"strings"
@@ -66,22 +68,63 @@ func TestRegeneratePlanPreservesCurrentSelections(t *testing.T) {
 	}
 }
 
-func TestRegeneratePlanUsesCurrentEncryptionMethod(t *testing.T) {
-	t.Parallel()
-	expected := map[string]int{
+func expectedSS2022MethodKeyBytes() map[string]int {
+	return map[string]int{
 		"2022-blake3-aes-128-gcm":       16,
 		"2022-blake3-aes-256-gcm":       32,
 		"2022-blake3-chacha20-poly1305": 32,
 	}
+}
+
+func TestSS2022MethodKeyBytesSurviveRedaction(t *testing.T) {
+	t.Parallel()
+	expected := expectedSS2022MethodKeyBytes()
+	for _, engine := range []core.Engine{core.EngineMihomo, core.EngineXray, core.EngineSingBox, core.EngineShadowsocksRust} {
+		t.Run(string(engine), func(t *testing.T) {
+			data, err := json.Marshal(Protocols(engine))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Match the JSON representation used by the API key response writer.
+			decoder := json.NewDecoder(bytes.NewReader(data))
+			decoder.UseNumber()
+			var value any
+			if err := decoder.Decode(&value); err != nil {
+				t.Fatal(err)
+			}
+			redacted, err := json.Marshal(core.RedactDiagnosticValue(value))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var protocols []Protocol
+			if err := json.Unmarshal(redacted, &protocols); err != nil {
+				t.Fatal(err)
+			}
+			for _, protocol := range protocols {
+				if protocol.Key == ProtocolSS2022 {
+					if !maps.Equal(protocol.MethodKeyBytes, expected) {
+						t.Fatalf("redacted SS2022 method key bytes = %v, want %v", protocol.MethodKeyBytes, expected)
+					}
+					return
+				}
+			}
+			t.Fatal("SS2022 protocol missing after redaction")
+		})
+	}
+}
+
+func TestRegeneratePlanUsesCurrentEncryptionMethod(t *testing.T) {
+	t.Parallel()
+	expected := expectedSS2022MethodKeyBytes()
 	for _, engine := range []core.Engine{core.EngineMihomo, core.EngineXray, core.EngineSingBox, core.EngineShadowsocksRust} {
 		t.Run(string(engine), func(t *testing.T) {
 			protocol, ok := FindProtocol(engine, ProtocolSS2022)
-			if !ok || !maps.Equal(protocol.MethodCredentialBytes, expected) {
-				t.Fatalf("SS2022 method credential bytes = %v, want %v", protocol.MethodCredentialBytes, expected)
+			if !ok || !maps.Equal(protocol.MethodKeyBytes, expected) {
+				t.Fatalf("SS2022 method key bytes = %v, want %v", protocol.MethodKeyBytes, expected)
 			}
 			for _, other := range Protocols(engine) {
-				if other.Key != ProtocolSS2022 && other.MethodCredentialBytes != nil {
-					t.Errorf("%s unexpectedly declares method credential bytes: %v", other.Key, other.MethodCredentialBytes)
+				if other.Key != ProtocolSS2022 && other.MethodKeyBytes != nil {
+					t.Errorf("%s unexpectedly declares method key bytes: %v", other.Key, other.MethodKeyBytes)
 				}
 			}
 			current := Input{Protocol: ProtocolSS2022, Listen: "127.0.0.1", Username: "unsaved-user", Transport: "raw"}

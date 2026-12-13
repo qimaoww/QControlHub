@@ -76,7 +76,7 @@ type Protocol struct {
 	UsesWireGuard        bool         `json:"uses_wireguard,omitempty"`
 	UsesEndpoint         bool         `json:"uses_endpoint,omitempty"`
 
-	MethodCredentialBytes map[string]int `json:"method_credential_bytes,omitempty"`
+	MethodKeyBytes map[string]int `json:"method_key_bytes,omitempty"`
 }
 
 type WireGuardClient struct {
@@ -226,9 +226,9 @@ func Protocols(engine core.Engine) []Protocol {
 				Key: ProtocolSS2022, Group: "Shadowsocks", Name: "Shadowsocks 2022", Badge: "SS2022",
 				Description: "Shadowsocks Rust 的 AEAD-2022 服务端，使用标准 Base64 PSK。",
 				Docs:        "https://shadowsocks.org/doc/configs.html", DefaultPort: 8388, Credential: "Base64 PSK",
-				Methods:               []string{ss2022AES128, ss2022AES256, ss2022ChaCha20},
-				MethodCredentialBytes: maps.Clone(ss2022MethodCredentialBytes),
-				Transports:            []string{"raw"}, IgnoresUsername: true, DefaultListen: "::",
+				Methods:        []string{ss2022AES128, ss2022AES256, ss2022ChaCha20},
+				MethodKeyBytes: maps.Clone(ss2022MethodKeyBytes),
+				Transports:     []string{"raw"}, IgnoresUsername: true, DefaultListen: "::",
 			},
 		}
 		return []Protocol{protocols[1], protocols[0]}
@@ -269,9 +269,9 @@ func Protocols(engine core.Engine) []Protocol {
 			Key: ProtocolSS2022, Group: "SS 2022", Name: "Shadowsocks 2022", Badge: "SS2022",
 			Description: "基于 BLAKE3 的现代 Shadowsocks 服务端，默认同时监听 TCP 与 UDP。",
 			Docs:        base + ssPath, DefaultPort: 8388, Credential: "Base64 PSK",
-			Methods:               []string{ss2022AES256, ss2022AES128, ss2022ChaCha20},
-			MethodCredentialBytes: maps.Clone(ss2022MethodCredentialBytes),
-			Transports:            []string{"raw"}, IgnoresUsername: true,
+			Methods:        []string{ss2022AES256, ss2022AES128, ss2022ChaCha20},
+			MethodKeyBytes: maps.Clone(ss2022MethodKeyBytes),
+			Transports:     []string{"raw"}, IgnoresUsername: true,
 		},
 		{
 			Key: ProtocolVLESS, Name: "VLESS-Vision-uTLS-REALITY", Badge: "VLESS",

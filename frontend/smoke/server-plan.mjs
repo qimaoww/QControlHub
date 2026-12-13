@@ -4,7 +4,7 @@ import { readServerPlanInput, methodCredentialBytes, isCompatibleMethodCredentia
 
 // Inert on import. The runner owns ordering and the few shared read-only fixtures.
 export async function run() {
-const constrained = { method_credential_bytes: { short:16, long:32, anotherLong:32, bad:-1, fraction:1.5, text:"16" } };
+const constrained = { method_key_bytes: { short:16, long:32, anotherLong:32, bad:-1, fraction:1.5, text:"16" } };
 const shortPSK = btoa("\xff".repeat(16));
 const longPSK = btoa("\xff".repeat(32));
 assert.equal(methodCredentialBytes(constrained, "short"), 16);

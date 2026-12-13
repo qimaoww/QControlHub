@@ -12,7 +12,7 @@ const (
 	ss2022ChaCha20 = "2022-blake3-chacha20-poly1305"
 )
 
-var ss2022MethodCredentialBytes = map[string]int{
+var ss2022MethodKeyBytes = map[string]int{
 	ss2022AES128:   16,
 	ss2022AES256:   32,
 	ss2022ChaCha20: 32,
@@ -21,9 +21,9 @@ var ss2022MethodCredentialBytes = map[string]int{
 func NewCredential(protocol, method string) (string, error) {
 	protocol = nativeProtocol(protocol)
 	if protocol == ProtocolSS2022 {
-		size := ss2022MethodCredentialBytes[method]
+		size := ss2022MethodKeyBytes[method]
 		if size == 0 {
-			size = ss2022MethodCredentialBytes[ss2022AES256]
+			size = ss2022MethodKeyBytes[ss2022AES256]
 		}
 		value := make([]byte, size)
 		if _, err := rand.Read(value); err != nil {

@@ -263,7 +263,7 @@ func validateCredential(input Input) error {
 		}
 	}
 	if input.Protocol == ProtocolSS2022 {
-		expected := ss2022MethodCredentialBytes[input.Method]
+		expected := ss2022MethodKeyBytes[input.Method]
 		if expected == 0 {
 			return errors.New("不支持的 Shadowsocks 2022 加密方法")
 		}

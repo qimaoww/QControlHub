@@ -238,7 +238,7 @@ export async function createConfigFixture(engine, options = {}) {
         return {...structuredClone(body.input), wireguard_additional_clients:[...(body.input.wireguard_additional_clients || []), structuredClone(entry.additional_client)]};
       }
       const generated = body.input && entry.regenerated_plan || entry.plan;
-      const keyBytes = entry.protocol.method_credential_bytes?.[body.input?.method || entry.plan.method];
+      const keyBytes = entry.protocol.method_key_bytes?.[body.input?.method || entry.plan.method];
       const credential = keyBytes ? btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(keyBytes)))) : undefined;
       return {...structuredClone(entry.plan), ...body.input,
         ...Object.fromEntries(generatedPlanFields.filter(key=>Object.hasOwn(generated,key)).map(key=>[key,generated[key]])),

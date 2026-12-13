@@ -75,7 +75,7 @@ export const generatedPlanFields = Object.freeze([
 ]);
 
 export function methodCredentialBytes(protocol, method) {
-  const bytes = protocol?.method_credential_bytes?.[method];
+  const bytes = protocol?.method_key_bytes?.[method];
   return Number.isInteger(bytes) && bytes > 0 ? bytes : 0;
 }
 
