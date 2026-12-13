@@ -263,11 +263,8 @@ func validateCredential(input Input) error {
 		}
 	}
 	if input.Protocol == ProtocolSS2022 {
-		expected := 32
-		if input.Method == "2022-blake3-aes-128-gcm" {
-			expected = 16
-		}
-		if input.Method != "2022-blake3-aes-128-gcm" && input.Method != "2022-blake3-aes-256-gcm" && input.Method != "2022-blake3-chacha20-poly1305" {
+		expected := ss2022MethodKeyBytes[input.Method]
+		if expected == 0 {
 			return errors.New("不支持的 Shadowsocks 2022 加密方法")
 		}
 		decoded, err := base64.StdEncoding.DecodeString(input.Credential)

@@ -1,9 +1,29 @@
 import assert from "node:assert/strict";
 
-import { readServerPlanInput } from "../modules/inbound-options-model.js";
+import { readServerPlanInput, methodCredentialBytes, isCompatibleMethodCredential } from "../modules/inbound-options-model.js";
 
 // Inert on import. The runner owns ordering and the few shared read-only fixtures.
 export async function run() {
+const constrained = { method_key_bytes: { short:16, long:32, anotherLong:32, bad:-1, fraction:1.5, text:"16" } };
+const shortPSK = btoa("\xff".repeat(16));
+const longPSK = btoa("\xff".repeat(32));
+assert.equal(methodCredentialBytes(constrained, "short"), 16);
+assert.equal(methodCredentialBytes(constrained, "long"), 32);
+for (const method of ["missing", "bad", "fraction", "text", "toString"]) {
+  assert.equal(methodCredentialBytes(constrained, method), 0);
+}
+assert.equal(methodCredentialBytes({}, "short"), 0);
+assert.equal(methodCredentialBytes(null, "short"), 0);
+assert.equal(isCompatibleMethodCredential(constrained, "short", shortPSK), true);
+assert.equal(isCompatibleMethodCredential(constrained, "long", longPSK), true);
+assert.equal(isCompatibleMethodCredential(constrained, "anotherLong", longPSK), true);
+for (const invalid of [longPSK, "", null, shortPSK.replaceAll("/", "_"), shortPSK.slice(0, -2),
+  shortPSK.replace(/w==$/, "x=="), shortPSK + "\n", shortPSK.replace(/\//, " ")]) {
+  assert.equal(isCompatibleMethodCredential(constrained, "short", invalid), false);
+}
+assert.equal(isCompatibleMethodCredential(constrained, "long", shortPSK), false);
+assert.equal(isCompatibleMethodCredential({}, "short", "unchanged password"), true);
+
 const previousFormData = globalThis.FormData;
 const planControls = Object.fromEntries(
   Object.entries({

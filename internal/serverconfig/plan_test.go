@@ -1,8 +1,11 @@
 package serverconfig
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -65,36 +68,87 @@ func TestRegeneratePlanPreservesCurrentSelections(t *testing.T) {
 	}
 }
 
+func expectedSS2022MethodKeyBytes() map[string]int {
+	return map[string]int{
+		"2022-blake3-aes-128-gcm":       16,
+		"2022-blake3-aes-256-gcm":       32,
+		"2022-blake3-chacha20-poly1305": 32,
+	}
+}
+
+func TestSS2022MethodKeyBytesSurviveRedaction(t *testing.T) {
+	t.Parallel()
+	expected := expectedSS2022MethodKeyBytes()
+	for _, engine := range []core.Engine{core.EngineMihomo, core.EngineXray, core.EngineSingBox, core.EngineShadowsocksRust} {
+		t.Run(string(engine), func(t *testing.T) {
+			data, err := json.Marshal(Protocols(engine))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Match the JSON representation used by the API key response writer.
+			decoder := json.NewDecoder(bytes.NewReader(data))
+			decoder.UseNumber()
+			var value any
+			if err := decoder.Decode(&value); err != nil {
+				t.Fatal(err)
+			}
+			redacted, err := json.Marshal(core.RedactDiagnosticValue(value))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var protocols []Protocol
+			if err := json.Unmarshal(redacted, &protocols); err != nil {
+				t.Fatal(err)
+			}
+			for _, protocol := range protocols {
+				if protocol.Key == ProtocolSS2022 {
+					if !maps.Equal(protocol.MethodKeyBytes, expected) {
+						t.Fatalf("redacted SS2022 method key bytes = %v, want %v", protocol.MethodKeyBytes, expected)
+					}
+					return
+				}
+			}
+			t.Fatal("SS2022 protocol missing after redaction")
+		})
+	}
+}
+
 func TestRegeneratePlanUsesCurrentEncryptionMethod(t *testing.T) {
 	t.Parallel()
-	protocol, ok := FindProtocol(core.EngineShadowsocksRust, ProtocolSS2022)
-	if !ok {
-		t.Fatal("SS2022 protocol not found")
-	}
-	current := Input{
-		Protocol: ProtocolSS2022, Listen: "127.0.0.1", Username: "unsaved-user",
-		Transport: "raw",
-	}
-	for method, keyBytes := range map[string]int{
-		"2022-blake3-aes-128-gcm": 16,
-		"2022-blake3-aes-256-gcm": 32,
-	} {
-		current.Method = method
-		regenerated, err := RegeneratePlan(protocol, current)
-		if err != nil {
-			t.Fatal(err)
-		}
-		decoded, err := base64.StdEncoding.DecodeString(regenerated.Credential)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if regenerated.Method != method || len(decoded) != keyBytes {
-			t.Fatalf("regeneration ignored current method %q: %+v", method, regenerated)
-		}
-	}
-	current.Method = "not-a-method"
-	if _, err := RegeneratePlan(protocol, current); !errors.Is(err, ErrInvalidPlanInput) {
-		t.Fatalf("invalid current method error = %v", err)
+	expected := expectedSS2022MethodKeyBytes()
+	for _, engine := range []core.Engine{core.EngineMihomo, core.EngineXray, core.EngineSingBox, core.EngineShadowsocksRust} {
+		t.Run(string(engine), func(t *testing.T) {
+			protocol, ok := FindProtocol(engine, ProtocolSS2022)
+			if !ok || !maps.Equal(protocol.MethodKeyBytes, expected) {
+				t.Fatalf("SS2022 method key bytes = %v, want %v", protocol.MethodKeyBytes, expected)
+			}
+			for _, other := range Protocols(engine) {
+				if other.Key != ProtocolSS2022 && other.MethodKeyBytes != nil {
+					t.Errorf("%s unexpectedly declares method key bytes: %v", other.Key, other.MethodKeyBytes)
+				}
+			}
+			current := Input{Protocol: ProtocolSS2022, Listen: "127.0.0.1", Username: "unsaved-user", Transport: "raw"}
+			for method, keyBytes := range expected {
+				t.Run(method, func(t *testing.T) {
+					current.Method = method
+					regenerated, err := RegeneratePlan(protocol, current)
+					if err != nil {
+						t.Fatal(err)
+					}
+					decoded, err := base64.StdEncoding.Strict().DecodeString(regenerated.Credential)
+					if err != nil || regenerated.Method != method || len(decoded) != keyBytes {
+						t.Fatalf("regeneration produced method %q with %d key bytes, want %s with %d: %v", regenerated.Method, len(decoded), method, keyBytes, err)
+					}
+					if _, err := Generate(engine, regenerated); err != nil {
+						t.Fatalf("regenerated plan is invalid: %v", err)
+					}
+				})
+			}
+			current.Method = "not-a-method"
+			if _, err := RegeneratePlan(protocol, current); !errors.Is(err, ErrInvalidPlanInput) {
+				t.Fatalf("invalid current method error = %v", err)
+			}
+		})
 	}
 }
 

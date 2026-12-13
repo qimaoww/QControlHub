@@ -9,7 +9,7 @@ import { recoverConfigInstance } from "./config-status-recovery.js";
 import { labels, numeric, booleans, multiline } from "./inbound-fields.js";
 import { bindAnalyticsCertificateSelector } from "./certificate-selector.js";
 import { bindInboundTransport } from "./inbound-tls.js";
-import { readServerPlanInput, generatedFieldActions, isXHTTPGroup } from "../modules/inbound-options-model.js";
+import { readServerPlanInput, generatedFieldActions, isXHTTPGroup, isCompatibleMethodCredential } from "../modules/inbound-options-model.js";
 import { actionMenu } from './action-menu.js';
 import { inboundPresetPicker, segmentedField } from "./preset-picker.js";
 import { protocolOptions, outboundPresetFields } from "./inbound-options.js";
@@ -52,8 +52,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         if (hint.textContent !== reason) hint.textContent = reason;
         hint.toggleAttribute('hidden', !reason);
       }
-      if (form.getAttribute("aria-busy") !== "true" && !box.conflictPending && !box.submissionPending && form.dataset.configReady !== "false")
-        form.querySelector("button[type=submit]")?.toggleAttribute("disabled", !execute);
+      syncSubmit(form, box);
     }
   } });
   const workspacePath = () => current.snapshot_task_id ? `${base}/workspace/snapshots/${pathID(current.snapshot_task_id)}` : `${base}/workspace`;
@@ -86,6 +85,11 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   const editable = !readOnly && ctx.can('agent-config.write');
   let execute = !configDeployBlockReason(agent, engine, ctx.can);
   const writable = editable && ctx.can('tasks.execute') && !managedCoreBlockReason(agent, engine);
+  function syncSubmit(form, box) {
+    form.querySelector('button[type=submit]')?.toggleAttribute('disabled',
+      !execute || box.conflictPending || box.submissionPending || form.dataset.configReady === 'false' ||
+      form.dataset.credentialSyncing === 'true' || form.getAttribute('aria-busy') === 'true');
+  }
   async function latest(readCtx = ctx, selection) {
     if (dirty() && !await ctx.confirm('打开编辑工具会替换尚未保存的源码修改，确定继续？','打开编辑工具')) return false;
     if (selection) requireSelection(selection);
@@ -169,7 +173,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
           const adopt = button('在最新配置上继续编辑', () => {
             if (!fresh || !ctx.current() || !box.isConnected) return;
             box.mutationVersion = fresh.config?.version || 0;
-            box.conflictPending = false; submit.disabled = !execute;
+            box.conflictPending = false; syncSubmit(form, box);
             feedback.textContent = '已更新保存目标，当前草稿已保留，可修正后提交。';
             adopt.disabled = true;
           }, {disabled:true});
@@ -321,10 +325,12 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const area = node('fieldset',{className:'a-form-fields a-stack'}), feedback=notice('');
     const protocolHint = muted('保存后将切换协议，客户端需更新接入配置。'); protocolHint.hidden = true;
     let protocol, baseline, request=0, revision=0, box, initialInput=input;
+    let credentialSyncEpoch = 0, credentialSyncError = '', credentialGenerate;
     const protocolDrafts = new Map();
     if (!ctx.current()) return;
     const regenerate=button('重新生成凭据',async event=>{
       const control=event.currentTarget;
+      cancelCredentialSync();
       if(!baseline||!await ctx.confirm('重新生成当前入站的凭据与密钥？保存后旧凭据将失效。','重新生成凭据',{tone:'danger',facts:[['入站',form.elements.tag?.value || input?.tag || '—'],['协议',protocol.name]]})||!ctx.current())return;
       await ctx.mutate(control,async()=>{
         const draft=JSON.stringify(read()),selected=protocol, requestedRevision=revision;
@@ -336,7 +342,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
           const rotateMLDSA = Boolean(updated.reality_mldsa65_seed || updated.reality_mldsa65_verify);
           for (const key of ['credential','secondary_credential','reality_private_key','reality_public_key','reality_short_id','reality_mldsa65_seed','reality_mldsa65_verify','wireguard_server_private_key','wireguard_server_public_key','wireguard_client_private_key','wireguard_client_public_key','wireguard_preshared_key','vless_decryption','vless_encryption','sudoku_client_key','snell_shadow_tls_password'])
             if (Object.hasOwn(generated,key) && (rotateMLDSA || !key.startsWith('reality_mldsa65_'))) updated[key] = generated[key];
-          render(updated);ctx.setDirty(true);
+          render(updated);clearCredentialSyncError();ctx.setDirty(true);
         }
       });
     });
@@ -351,6 +357,29 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       const result=await write(`${base}/server-inbounds`,{operation,original_tag:row?.target_tag||'',expected_version:chosen.config?.version||0,name:chosen.config?.name||`${agent.name} ${engine}`,description:chosen.config?.description||'',intent:values.intent,input:payload,snapshot_task_id:chosen.snapshot_task_id,preserve_ss_rust_globals:engine==='ss-rust'},box);
       await committed(result,box);
     });
+    function syncCredentialControls() {
+      const syncing = form.dataset.credentialSyncing === 'true';
+      const field = form.elements.namedItem('credential')?.closest('.a-field');
+      if (syncing) field?.setAttribute('aria-busy', 'true');
+      else field?.removeAttribute('aria-busy');
+      for (const control of [regenerate, credentialGenerate]) {
+        if (control) control.disabled = syncing || area.disabled || control.getAttribute('aria-busy') === 'true';
+      }
+      syncSubmit(form, box);
+    }
+    function setCredentialSyncing(syncing) {
+      if (syncing) form.dataset.credentialSyncing = 'true';
+      else delete form.dataset.credentialSyncing;
+      syncCredentialControls();
+    }
+    function cancelCredentialSync() {
+      credentialSyncEpoch++;
+      if (form.dataset.credentialSyncing === 'true') setCredentialSyncing(false);
+    }
+    function clearCredentialSyncError() {
+      if (credentialSyncError && feedback.textContent === credentialSyncError) feedback.textContent = '';
+      credentialSyncError = '';
+    }
     function read() {
       const values = new Map(Object.entries(baseline || {}).filter(([key]) => !form.elements.namedItem(key)).map(([key,value]) =>
         [key, typeof value === 'boolean' ? value ? '1' : '0' : typeof value === 'object' ? JSON.stringify(value) : String(value ?? '')]));
@@ -429,6 +458,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         form.elements.tag.required = false;
       }
       area.append(...protocolOptions(form, protocol, plan));
+      credentialGenerate = null;
       const minimum = form.elements.namedItem('reality_min_client_ver');
       if (minimum) {
         minimum.required = true;
@@ -446,25 +476,69 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         const input = form.elements.namedItem(name);
         if (!input || input.type === 'hidden') continue;
         const requested = (name === 'credential' && protocol.key === 'sudoku' ? 'credential,sudoku_client_key' : fields).split(',');
-        const generate = button(requested.length > 1 ? '生成密钥对' : '生成', event => void ctx.mutate(event.currentTarget, async () => {
-          const draft = JSON.stringify(read()), selected = protocol, requestedRevision = revision;
-          const generated = await ctx.api(`${base}/plans`, { method: 'POST', body: { protocol: selected.key, input: read(), ...(name === 'port' ? {generate_port:true} : {}) } });
-          if (!ctx.current() || !box.isConnected || selected !== protocol) return;
-          if (requestedRevision !== revision || draft !== JSON.stringify(read())) throw new Error('参数已修改，未应用过期生成结果');
-          for (const key of requested) {
-            const control = form.elements.namedItem(key);
-            if (control && Object.hasOwn(generated, key)) {
-              control.value = generated[key] ?? '';
-              control.dispatchEvent(new Event('input', { bubbles: true }));
+        const generate = button(requested.length > 1 ? '生成密钥对' : '生成', event => {
+          if (name === 'credential') cancelCredentialSync();
+          void ctx.mutate(event.currentTarget, async () => {
+            const draft = JSON.stringify(read()), selected = protocol, requestedRevision = revision;
+            const generated = await ctx.api(`${base}/plans`, { method: 'POST', body: { protocol: selected.key, input: read(), ...(name === 'port' ? {generate_port:true} : {}) } });
+            if (!ctx.current() || !box.isConnected || selected !== protocol) return;
+            if (requestedRevision !== revision || draft !== JSON.stringify(read())) throw new Error('参数已修改，未应用过期生成结果');
+            for (const key of requested) {
+              const control = form.elements.namedItem(key);
+              if (control && Object.hasOwn(generated, key)) {
+                control.value = generated[key] ?? '';
+                control.dispatchEvent(new Event('input', { bubbles: true }));
+              }
             }
-          }
-          form.dispatchEvent(new Event('input', { bubbles: true }));
-          ctx.announce(`${label.replace(/^生成/, '')}已生成`);
-        }), { 'aria-label': label });
+            form.dispatchEvent(new Event('input', { bubbles: true }));
+            ctx.announce(`${label.replace(/^生成/, '')}已生成`);
+          });
+        }, { 'aria-label': label });
+        if (name === 'credential') {
+          credentialGenerate = generate;
+          generate.addEventListener('mutationend', syncCredentialControls);
+        }
         const field = input.closest('.a-field');
         if (field) (field.querySelector('.a-actions') || field.appendChild(actions())).append(generate);
       }
       bindAnalyticsCertificateSelector(ctx, { form: area, protocol, plan, requireManagedCertificate: operation === 'add', identifyFromPath: false });
+      const methodControl = form.elements.namedItem('method');
+      const credentialControl = form.elements.namedItem('credential');
+      let syncedInput;
+      credentialControl?.addEventListener('input', event => {
+        if (event === syncedInput) return;
+        cancelCredentialSync();
+        if (isCompatibleMethodCredential(protocol, methodControl?.value, credentialControl.value)) clearCredentialSyncError();
+      });
+      methodControl?.addEventListener('change', async () => {
+        if (!credentialControl) return;
+        const syncId = ++credentialSyncEpoch;
+        const selected = protocol, targetMethod = methodControl.value, originalCredential = credentialControl.value;
+        if (isCompatibleMethodCredential(selected, targetMethod, originalCredential)) {
+          clearCredentialSyncError();
+          setCredentialSyncing(false);
+          return;
+        }
+        const currentSync = () => ctx.current() && box.isConnected && protocol === selected &&
+          syncId === credentialSyncEpoch && form.elements.namedItem('method')?.value === targetMethod;
+        setCredentialSyncing(true);
+        try {
+          const generated = await ctx.api(`${base}/plans`, { method: 'POST', body: { protocol: selected.key, input: read() } });
+          if (!currentSync() || credentialControl.value !== originalCredential) return;
+          credentialControl.value = generated.credential;
+          syncedInput = new Event('input', { bubbles: true });
+          credentialControl.dispatchEvent(syncedInput);
+          clearCredentialSyncError();
+          ctx.announce(`已按 ${targetMethod} 重新生成${selected.credential_label || '密码'}`);
+        } catch (error) {
+          if (currentSync()) {
+            credentialSyncError = `${error.message}，请点击“生成”重试。`;
+            feedback.textContent = credentialSyncError;
+          }
+        } finally {
+          if (syncId === credentialSyncEpoch) setCredentialSyncing(false);
+        }
+      });
       const tlsMode = form.elements.namedItem('tls_mode');
       if (tlsMode) segmentedField(tlsMode.closest('.a-field'), 'TLS 终止方式');
       bindInboundTransport(form, protocol, { requireManagedCertificate: operation === 'add' });
@@ -486,9 +560,10 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       if (!selected) return;
       const previous = baseline || protocolDrafts.get(protocol?.key);
       baseline = null;
-      const submit = form.querySelector('button[type=submit]');
       form.dataset.configReady = "false";
-      submit.disabled = area.disabled = regenerate.disabled = true;
+      area.disabled = true;
+      cancelCredentialSync();
+      syncCredentialControls();
       if (native) native.disabled = true;
       feedback.textContent = '正在读取协议方案…';
       try {
@@ -504,19 +579,19 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         }
         if (epoch !== request || !ctx.current() || !box.isConnected) return;
         initialInput = null;
-        area.disabled = regenerate.disabled = false;
+        area.disabled = false;
         if (native) native.disabled = false;
         protocol = selected; render(generated);
         protocolHint.hidden = operation !== 'modify' || selected.key === input.protocol;
-        feedback.textContent = ''; form.dataset.configReady = "true"; submit.disabled = !execute;
+        feedback.textContent = ''; form.dataset.configReady = "true"; syncCredentialControls();
       } catch (error) {
         if (epoch !== request || !ctx.current() || !box.isConnected || error.name === 'AbortError') return;
         baseline = previous;
         if (protocol && baseline) {
           form.elements.protocol.value = protocol.key; syncPicker();
-          area.disabled = regenerate.disabled = false;
+          area.disabled = false;
           if (native) native.disabled = false;
-          form.dataset.configReady = "true"; submit.disabled = !execute;
+          form.dataset.configReady = "true"; syncCredentialControls();
         }
         feedback.textContent = error.message;
       }
@@ -530,6 +605,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     });
     box=ctx.dialog(title,form,{wide:true});
     box.classList.add('a-inbound-dialog');
+    form.querySelector('button[type=submit]').addEventListener('mutationend', () => syncSubmit(form, box));
+    regenerate.addEventListener('mutationend', syncCredentialControls);
     const head = box.querySelector('.a-dialog-head');
     const version = agent.runtime?.[engine]?.instance?.version || formatCoreVersion(agent.runtime?.[engine]?.version, engine);
     head?.lastElementChild?.before(badge([engine, version].filter(Boolean).join(' ')), docs);

@@ -74,6 +74,24 @@ export const generatedPlanFields = Object.freeze([
   "wireguard_preshared_key",
 ]);
 
+export function methodCredentialBytes(protocol, method) {
+  const bytes = protocol?.method_key_bytes?.[method];
+  return Number.isInteger(bytes) && bytes > 0 ? bytes : 0;
+}
+
+export function isCompatibleMethodCredential(protocol, method, credential) {
+  const expected = methodCredentialBytes(protocol, method);
+  if (!expected) return true;
+  if (typeof credential !== "string" || credential.length % 4 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(credential)) return false;
+  try {
+    const decoded = atob(credential);
+    return decoded.length === expected && btoa(decoded) === credential;
+  } catch {
+    return false;
+  }
+}
+
 export const generatedFieldActions = Object.freeze([
   ["tag", "tag", "生成入站标签"],
   ["port", "port", "生成监听端口"],
