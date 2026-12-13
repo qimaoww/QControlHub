@@ -21,7 +21,7 @@ type dashboardProbeHop struct {
 func dashboardHopOf(c core.DiagnosticCommand, d core.DiagnosticSession) dashboardProbeHop {
 	c.Source.Name, c.Target.Name = "", ""
 	c.Source.UseNodeIP, c.Target.UseNodeIP = false, false
-	return dashboardProbeHop{source: c.Source, target: c.Target, bind: d.BindAddresses[c.Source.AgentID]}
+	return dashboardProbeHop{source: c.Source, target: c.Target, bind: diagnosticBindAddress(d, c.Source)}
 }
 
 // Reuse fresh physical receipts from another monitoring group. A direction

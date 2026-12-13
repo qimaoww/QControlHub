@@ -836,6 +836,9 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       const instanceID = ext ? "" : String(ep?.instance_id || meta?.instance_id || "").trim();
       const liveAgent = agentID ? agentByID.get(agentID) || null : null;
       const address = String(ep?.use_node_ip && meta ? meta.address || "" : ep?.address || meta?.address || "").trim();
+      const nextAddress = ep?.next_use_node_ip && meta
+        ? meta.next_address || ""
+        : meta?.next_address || ep?.next_address || address;
       const name = ext
         ? (address || ep?.name || "公网目标")
         : String(meta?.name || ep?.name || liveAgent?.name || agentID || address || `节点 ${idx + 1}`);
@@ -879,7 +882,8 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
         agentID,
         instanceID,
         shared: Boolean(!ext && instanceID && instanceID !== "main"),
-        publicIP: ext || ep?.use_node_ip ? address : liveAgent?.node_ips?.[0]?.address || address,
+        publicIP: ext || ep?.use_node_ip ? address : liveAgent?.node_ips?.find(ip => ip.address.includes(":") === address.includes(":"))?.address || address,
+        nextAddress,
         name,
         region,
         geo,
@@ -902,15 +906,17 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
 
     const hops = [];
     for (let i = 0; i < Math.max(0, nodes.length - 1); i += 1) {
-      const from = nodes[i];
+      const current = nodes[i];
+      const from = current.nextAddress === current.address ? current : { ...current, address: current.nextAddress };
       const to = nodes[i + 1];
       const hopBidir = bidirectional && to.kind !== "ext";
       const hopSample = rawHops.find((h) => h?.hop_index === i) || rawHops[i] || null;
+      const segmentIssue = chainMeta[i]?.next_address_error || "";
       const hopAvail = {
-        ready: (nodes.length > 2 || availability.ready)
+        ready: !segmentIssue && (nodes.length > 2 || availability.ready)
           && from.online && from.granted && from.ping
           && (to.kind === "ext" || (to.online && to.granted && to.ping)),
-        reason: from.issue || to.issue || (nodes.length === 2 ? availability.reason : ""),
+        reason: from.issue || to.issue || segmentIssue || (nodes.length === 2 ? availability.reason : ""),
         running,
       };
       const fwd = normalizeDirectionMetrics(hopSample?.forward || null, hopAvail, pair?.active_state);

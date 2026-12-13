@@ -74,6 +74,9 @@ func loadProbeEndpointMeta(ctx context.Context, ex storeExecutor, agentID, insta
 	if agentID == "" {
 		return probeEndpointMeta{}, nil
 	}
+	if err := diagnosticEndpointAccess(ctx, ex, core.DiagnosticEndpoint{AgentID: agentID, InstanceID: instanceID}); err != nil {
+		return probeEndpointMeta{}, err
+	}
 	var meta probeEndpointMeta
 	var labelsJSON, featuresJSON, capsJSON, metricsJSON []byte
 	var observed string
@@ -88,7 +91,7 @@ func loadProbeEndpointMeta(ctx context.Context, ex storeExecutor, agentID, insta
 		&meta.name, &meta.ownerID, &labelsJSON, &featuresJSON, &lastSeen, &offlineThreshold, &capsJSON, &metricsJSON, &observed,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return meta, nil
+		return meta, ErrNotFound
 	}
 	if err != nil {
 		return meta, err
@@ -119,11 +122,7 @@ func loadProbeEndpointMeta(ctx context.Context, ex storeExecutor, agentID, insta
 			meta.pingError = pingTool.Error
 		}
 	}
-	if accessErr := diagnosticEndpointAccess(ctx, ex, core.DiagnosticEndpoint{AgentID: agentID, InstanceID: instanceID}); accessErr == nil {
-		meta.granted = true
-	} else if !errors.Is(accessErr, ErrForbidden) && !errors.Is(accessErr, ErrNotFound) {
-		return meta, accessErr
-	}
+	meta.granted = true
 	return meta, nil
 }
 
@@ -135,6 +134,7 @@ func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []p
 	chain := make([]core.DashboardProbeNodeStatus, len(eps))
 	isMultiHop := len(eps) > 2
 
+	snapshot, addressErr := resolveProbePath(eps, metas, pair.Bidirectional, pair.TargetMode == "ip")
 	var reason string
 	for i := range eps {
 		ep := &eps[i]
@@ -156,17 +156,18 @@ func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []p
 		if m.exists && m.name != "" {
 			ep.Name = m.name
 		}
-		address := currentProbeAddress(*ep, m.nodeIPs)
 		pingReady := m.hasDiagFeat && m.hasPing
 		chain[i] = core.DashboardProbeNodeStatus{
-			AgentID:    ep.AgentID,
-			InstanceID: ep.InstanceID,
-			Name:       ep.Name,
-			Region:     m.region,
-			Address:    address,
-			Online:     m.online,
-			Granted:    m.granted,
-			Ping:       pingReady,
+			AgentID:          ep.AgentID,
+			InstanceID:       ep.InstanceID,
+			Name:             ep.Name,
+			Region:           m.region,
+			Address:          snapshot.nodes[i].Address,
+			NextAddress:      snapshot.nodes[i].NextAddress,
+			NextAddressError: snapshot.segmentIssues[i],
+			Online:           m.online,
+			Granted:          m.granted,
+			Ping:             pingReady,
 		}
 		if reason != "" {
 			continue
@@ -200,17 +201,10 @@ func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []p
 			} else {
 				reason = hopLabel + "缺少 ping 检测能力"
 			}
-		default:
-			if pair.TargetMode == "ip" {
-				if !slices.Contains(m.addresses, ep.Address) {
-					reason = hopLabel + "探测地址已变更或未分配"
-				}
-			} else if err := validateTopologyAddress(*ep, m.addresses, m.nodeIPs, m.metrics, pair.Bidirectional || i < len(eps)-1); err != nil {
-				reason = hopLabel + "：" + strings.TrimPrefix(err.Error(), ErrInvalid.Error()+": ")
-			} else if i > 0 && probeHopSharesAddress(eps[i-1], *ep, chain[i-1].Address, address) {
-				reason = hopLabel + "：" + sharedProbeAddressReason
-			}
 		}
+	}
+	if reason == "" && addressErr != nil {
+		reason = strings.TrimPrefix(addressErr.Error(), ErrInvalid.Error()+": ")
 	}
 
 	pair.Nodes = eps
@@ -246,27 +240,35 @@ func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []p
 	pair.Availability = avail
 }
 
-func validateDashboardProbeEndpointWritableTx(ctx context.Context, ex storeExecutor, ep core.DiagnosticEndpoint, checkAddress, managed, needsBind bool) error {
-	if err := diagnosticEndpointAccess(ctx, ex, ep); err != nil {
-		return err
-	}
-	m, err := loadProbeEndpointMeta(ctx, ex, ep.AgentID, ep.InstanceID, time.Now())
-	if err != nil {
-		return err
-	}
-	if !m.hasDiagFeat {
-		return fmt.Errorf("%w: 所选节点 Agent 需升级后支持网络诊断", ErrConflict)
-	}
-	if !checkAddress {
-		return nil
-	}
-	if !managed {
-		if !slices.Contains(m.addresses, ep.Address) {
+func validateDashboardProbePathTx(ctx context.Context, tx pgx.Tx, req core.DashboardProbePairRequest, checkAddresses bool) error {
+	metas := make([]probeEndpointMeta, len(req.Nodes))
+	for i, ep := range req.Nodes {
+		if req.TargetMode == "ip" && i > 0 {
+			break
+		}
+		if !checkAddresses {
+			if err := diagnosticEndpointAccess(ctx, tx, ep); err != nil {
+				return err
+			}
+			continue
+		}
+		m, err := loadProbeEndpointMeta(ctx, tx, ep.AgentID, ep.InstanceID, time.Now())
+		if err != nil {
+			return err
+		}
+		if !m.hasDiagFeat {
+			return fmt.Errorf("%w: 所选节点 Agent 需升级后支持网络诊断", ErrConflict)
+		}
+		if req.TargetMode == "ip" && !ep.UseNodeIP && !slices.Contains(m.addresses, ep.Address) {
 			return fmt.Errorf("%w: 所选源地址未分配给该节点", ErrInvalid)
 		}
+		metas[i] = m
+	}
+	if !checkAddresses {
 		return nil
 	}
-	return validateTopologyAddress(ep, m.addresses, m.nodeIPs, m.metrics, needsBind)
+	_, err := resolveProbePath(req.Nodes, metas, req.Bidirectional, req.TargetMode == "ip")
+	return err
 }
 
 // CreateDashboardProbePair creates a persistent dashboard A/B probe pair for the caller.
@@ -302,13 +304,8 @@ func (s *Store) CreateDashboardProbePair(ctx context.Context, req core.Dashboard
 	if count >= core.DashboardProbeMaxPairsPerOwner {
 		return core.DashboardProbePair{}, fmt.Errorf("%w: 每个账号最多配置 %d 个监测分组", ErrConflict, core.DashboardProbeMaxPairsPerOwner)
 	}
-	for i, ep := range req.Nodes {
-		if req.TargetMode == "ip" && i == len(req.Nodes)-1 {
-			continue
-		}
-		if err := validateDashboardProbeEndpointWritableTx(ctx, tx, ep, true, req.TargetMode != "ip", req.Bidirectional || i < len(req.Nodes)-1); err != nil {
-			return core.DashboardProbePair{}, err
-		}
+	if err := validateDashboardProbePathTx(ctx, tx, req, true); err != nil {
+		return core.DashboardProbePair{}, err
 	}
 	id, err := core.NewID("dpb")
 	if err != nil {
@@ -405,26 +402,10 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 			{AgentID: curN2ID, InstanceID: curN2Inst, Address: curN2Addr},
 		}
 	}
-	curByKey := map[string]core.DiagnosticEndpoint{}
-	for _, ep := range curNodes {
-		if ep.AgentID != "" {
-			curByKey[ep.AgentID+"\x00"+ep.InstanceID] = ep
-		}
-	}
 	nodesChanged := req.TargetMode != curTargetMode || !endpointsEqual(curNodes, req.Nodes)
-	for i, ep := range req.Nodes {
-		if req.TargetMode == "ip" && i == len(req.Nodes)-1 {
-			continue
-		}
-		prev, existed := curByKey[ep.AgentID+"\x00"+ep.InstanceID]
-		epChanged := !existed || !sameProbeEndpointSetting(prev, ep)
-		if req.AutoEnabled || epChanged {
-			if err := validateDashboardProbeEndpointWritableTx(ctx, tx, ep, epChanged || req.AutoEnabled, req.TargetMode != "ip", req.Bidirectional || i < len(req.Nodes)-1); err != nil {
-				return core.DashboardProbePair{}, err
-			}
-		} else if err := diagnosticEndpointAccess(ctx, tx, ep); err != nil {
-			return core.DashboardProbePair{}, err
-		}
+	topologyChanged := nodesChanged || req.Bidirectional != curBidirectional
+	if err := validateDashboardProbePathTx(ctx, tx, req, req.AutoEnabled || topologyChanged); err != nil {
+		return core.DashboardProbePair{}, err
 	}
 
 	now := time.Now().UTC()
@@ -444,7 +425,6 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 		next := now
 		nextRunAt = &next
 	}
-	topologyChanged := nodesChanged || req.Bidirectional != curBidirectional
 	nextLastSessionID := curLastSessionID
 	var stopOldReq *core.DiagnosticRequest
 	if topologyChanged && curLastSessionID != "" {
@@ -791,7 +771,11 @@ func (s *Store) listDashboardProbePairs(ctx context.Context, filterID string) ([
 			return cached, nil
 		}
 		meta, metaErr := loadProbeEndpointMeta(ctx, s.pool, agentID, instanceID, now)
-		if metaErr != nil {
+		// Keep the saved group visible, but do not disclose current IPs or
+		// metrics after access to a shared endpoint has been withdrawn.
+		if errors.Is(metaErr, ErrForbidden) {
+			meta = probeEndpointMeta{exists: true}
+		} else if metaErr != nil && !errors.Is(metaErr, ErrNotFound) {
 			return meta, metaErr
 		}
 		metaCache[key] = meta

@@ -136,7 +136,8 @@ export function bindResourcePickers(signal) {
       highlight(selected >= 0 ? selected : visible.findIndex(o=>!o.matches(':disabled')));
     }
     render();
-    panel.style.setProperty('--picker-width', Math.max(240,anchor.getBoundingClientRect().width)+'px');
+    const width = anchor.getBoundingClientRect().width;
+    panel.style.setProperty('--picker-width', (select.dataset.resourceKind === 'address' ? width : Math.max(240, width)) + 'px');
     const close = anchoredPopover(anchor,panel);
     open = {select,panel};
     function choose(index) {

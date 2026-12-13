@@ -1,3 +1,4 @@
+import { diagnosticAddresses, matchDiagnosticAddresses } from "../modules/agent-address-model.js";
 import { panelClockTime } from "./appearance.js";
 import { resourceField } from './resource-picker.js';
 import { segmentedField } from './preset-picker.js';
@@ -351,19 +352,52 @@ export function networkToolsPage(ctx) {
         content.replaceChildren(fresh);
     }
   }
+  const addressChoices = new Map();
+  function addressText(address) {
+    const text = measurementText(address, maskAddresses && !recordPicker.hidden);
+    // Prefer a break between IPv6 groups without changing the copied value.
+    return node("code", { dir: "ltr" }, text.split(/(?<=:)(?!:)/).map((part, i) => i ? [node("wbr"), part] : part));
+  }
   function addresses(i) {
-    const n = selected(i),
-      select = controls.get(`address${i}`),
-      old = select.value,
-      ips = n?.capabilities?.addresses || [];
+    const n = selected(i);
+    const select = controls.get(`address${i}`);
+    const previous = addressChoices.get(i);
+    const old = previous?.key === value(`node${i}`) && previous.choices.find(item => item.address === select.value);
+    const choices = diagnosticAddresses(n, regionAgents.find(agent => agent.id === n?.agent_id));
+    addressChoices.set(i, { key: value(`node${i}`), choices });
+    const current = choices.find(item => old?.useNodeIP
+      ? item.useNodeIP && item.address.includes(":") === old.address.includes(":")
+      : item.address === old?.address);
     options(select, [
-      ["", n && !ips.length ? "暂无地址" : "选择地址"],
-      ...ips.map(ip => [ip, node("span", {className:"a-tools-ip"}, badge(ip.includes(":") ? "IPv6" : "IPv4"), node("code", {}, measurementText(ip, maskAddresses && !recordPicker.hidden)))]),
+      ["", n && !choices.length ? "暂无地址" : "选择地址"],
+      ...choices.map(({ address, manualOnly }) => [address, node("span", { className: "a-tools-ip" },
+        badge(address.includes(":") ? "IPv6" : "IPv4"),
+        addressText(address),
+        manualOnly && muted("网卡"))]),
     ]);
-    select.value = old && ips.includes(old)
-      ? old
-      : ips.find((ip) => !ip.includes(":")) || ips[0] || "";
-    select.disabled = !ips.length;
+    select.options[0].hidden = choices.length > 0;
+    select.value = current?.address || choices.find(item => !item.manualOnly)?.address || "";
+    select.disabled = !choices.length;
+  }
+  function matchAddresses(preferred = "", explicit = false) {
+    const side = i => ({ address: value(`address${i}`), choices: addressChoices.get(i)?.choices || [] });
+    const custom = value("target_mode") === "ip";
+    const target = value("target_ip").trim();
+    if (custom && !validMeasurementIP(target)) return;
+    const right = custom ? { address: target, choices: [{ address: target }] } : side(2);
+    const [a, b] = matchDiagnosticAddresses(side(1), right, preferred);
+    // Preserve an explicit choice when the other node cannot match it.
+    // The readiness message explains the mismatch instead of undoing the click.
+    if (explicit && preferred !== a?.address && preferred !== b?.address) return;
+    if (a) controls.get("address1").value = a.address;
+    if (b && !custom) controls.get("address2").value = b.address;
+  }
+  function syncAddressFamily(preferred, explicit = false) {
+    matchAddresses(preferred, explicit);
+    update();
+    if (["traceroute", "mtr"].includes(value("tool"))) {
+      controls.get("size").value = Math.max(Number(value("size")), Number(controls.get("size").min));
+    }
   }
   function update(event) {
     toolSegments.sync();
@@ -456,7 +490,7 @@ export function networkToolsPage(ctx) {
     const sourceAddress = value("address1");
     const addressIssue = !invalidIP && sourceAddress && targetAddress &&
       (sourceAddress.includes(":") !== targetAddress.includes(":") ? "两端必须使用同一地址族" :
-        custom && sourceAddress === targetAddress ? "目标 IP 不能与来源地址相同" : "");
+        !sameNode && sourceAddress === targetAddress ? "两端探测 IP 相同，请选择不同地址" : "");
     const notes = [...reports.values()].filter(item => item.reasons.size).map(({node:n,reasons}) =>
       node("div", {className:"a-tools-readiness-row"}, nodeName(ctx,{id:n.agent_id,name:measurementText(n.name,maskAddresses),region_code:regionOf(n.agent_id)}),
         node("span", {}, measurementText([...reasons].join("、"),maskAddresses))));
@@ -506,20 +540,16 @@ export function networkToolsPage(ctx) {
   });
   for (const name of ["provider","target_mode","node1","node2"])
     controls.get(name).addEventListener("change", () => remember(name,value(name)));
-  for (const i of [1, 2])
+  for (const i of [1, 2]) {
     controls.get(`node${i}`).addEventListener("change", () => {
       addresses(i);
-      update();
-      if (value("tool") === "traceroute")
-        controls.get("size").value = Math.max(Number(value("size")), Number(controls.get("size").min));
+      syncAddressFamily(value(`address${3 - i}`));
     });
-  controls.get("address1").addEventListener("change", () => {
-    update();
-    if (value("tool") === "traceroute")
-      controls.get("size").value = Math.max(Number(value("size")), Number(controls.get("size").min));
-  });
+    controls.get(`address${i}`).addEventListener("change", () => syncAddressFamily(value(`address${i}`), true));
+  }
+  controls.get("target_mode").addEventListener("change", () => syncAddressFamily(value("address1")));
   form.addEventListener("change", update);
-  customIP.addEventListener("input", update);
+  customIP.addEventListener("input", () => syncAddressFamily());
   controls.get("target_ip").addEventListener("focus", () => { controls.get("target_ip").type = "text"; });
   function syncTargetVisibility() {
     const input = controls.get("target_ip");
@@ -542,7 +572,7 @@ export function networkToolsPage(ctx) {
       if (old && !select.value) remember("node"+i, "");
       addresses(i);
     }
-    update();
+    syncAddressFamily();
   }
   async function loadNodes() {
     if (readingNodes || denied) return;
@@ -579,6 +609,8 @@ export function networkToolsPage(ctx) {
       instance_id: selected(i)?.instance_id || "",
       name: selected(i)?.name,
       address: value(`address${i}`),
+      ...(addressChoices.get(i)?.choices.some(item => item.useNodeIP && item.address === value(`address${i}`))
+        ? { use_node_ip: true } : {}),
     });
     const parameters = Object.fromEntries(
       [

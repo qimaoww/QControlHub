@@ -87,7 +87,12 @@ func (g *generator) annotateModel(name string, schema object) {
 		fields["independent_topology_ping"].(object)["description"] = "此轮拓扑 Ping 使用独立于工具测量和部署任务的执行队列；只有实际执行节点均支持时启用。"
 		fields["reserved_agents"].(object)["description"] = "拓扑测量实际需要执行未复用跳段的节点标识。"
 	case "core.DiagnosticEndpoint":
-		fields["use_node_ip"].(object)["description"] = "仅托管节点拓扑链路支持。为 true 时 address 只确定 IPv4/IPv6，执行时使用节点设置解析出的当前公网 IP。省略或 false 固定该地址。"
+		fields["use_node_ip"].(object)["description"] = "托管端点使用节点页公网 IP。工具测量须提供当前 node_ips 中的 address，变更后需刷新；拓扑按该地址族跟随节点 IP。省略或 false 固定地址。自定义 IP 目标不可启用。"
+		fields["next_address"].(object)["description"] = "仅拓扑 nodes 中间节点：连接下一节点使用的本端 IP。省略时沿用 address 和 use_node_ip。每段两端地址族须一致，前后两段可不同。"
+		fields["next_use_node_ip"].(object)["description"] = "仅指定 next_address 时有效：跟随节点页同族公网地址，否则固定使用 next_address。"
+	case "core.DashboardProbeNodeStatus":
+		fields["next_address_error"].(object)["description"] = "从当前节点到下一节点的选址错误；不影响其他段的地址解析。"
+		fields["next_address"].(object)["description"] = "中继连接下一节点的实际地址；两侧共用同一地址时可省略。"
 	case "core.Agent", "core.DiagnosticNode":
 		fields["node_ips"].(object)["description"] = "节点设置解析出的当前公网 IP，每个地址族最多一个；未获得对应地址时不返回该地址族。"
 	case "core.DashboardProbeDirectionMetrics":
@@ -271,10 +276,31 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			fields["ip_source"] = object{"enum": []any{"auto", "interface", "probe", nil}, "description": "节点级取址方式，不能与 profile 或非空 address 同传。null 或省略不单独更改来源；显式 address 保留原手动/自动行为。"}
 			fields["ip_interface"] = object{"type": "string", "maxLength": 64, "description": "仅 ip_source=interface 时必填；使用 Agent 上报的网卡名称。"}
 			media["example"] = object{"ip_source": "interface", "ip_interface": "eth0"}
-		case "createDashboardProbePair":
+		case "createDiagnostic":
+			media["example"] = object{
+				"request_id": "ping-001",
+				"node1":      object{"agent_id": "agt_0000000000000001", "address": "192.0.2.1", "use_node_ip": true},
+				"node2":      object{"agent_id": "agt_0000000000000002", "address": "192.0.2.2", "use_node_ip": true},
+				"parameters": object{"tool": "ping", "protocol": "icmp", "provider": "disable-geoip",
+					"count": 5, "interval_ms": 200, "timeout_ms": 1000, "max_hops": 30, "size": 56,
+					"port": 5201, "duration": 5, "streams": 1, "bandwidth": 0},
+			}
+		case "createDashboardProbePair", "updateDashboardProbePair":
 			required = []string{"group_name"}
-		case "updateDashboardProbePair":
-			required = []string{"group_name", "revision"}
+			example := object{
+				"group_name": "双栈中继", "bidirectional": true, "auto_interval_seconds": 60,
+				"nodes": []any{
+					object{"agent_id": "agt_0000000000000001", "address": "192.0.2.1", "use_node_ip": true},
+					object{"agent_id": "agt_0000000000000002", "address": "192.0.2.2", "use_node_ip": true,
+						"next_address": "2001:db8::2", "next_use_node_ip": true},
+					object{"agent_id": "agt_0000000000000003", "address": "2001:db8::3", "use_node_ip": true},
+				},
+			}
+			if handler == "updateDashboardProbePair" {
+				required = append(required, "revision")
+				example["revision"] = 1
+			}
+			media["example"] = example
 		}
 		if len(required) > 0 {
 			copySchema["required"] = required
@@ -326,13 +352,15 @@ func (g *generator) annotate(op object, handler, method, path string) {
 	case "listTasks", "listDiagnostics":
 		op["description"] = "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。"
 	case "diagnosticNodes":
-		op["description"] = "node_ips 与节点页一致，用作托管拓扑链路的公网地址；capabilities.addresses 是 Agent 本地可绑定地址。"
+		op["description"] = "node_ips 与节点页一致，用于拓扑和工具测量；capabilities.addresses 是 Agent 本地可绑定地址。"
+	case "createDiagnostic":
+		op["description"] = "托管端点可用 use_node_ip 选择节点页当前公网 IP，或指定本地网卡地址。NAT 出站自动绑定同族本地地址，不建立端口映射。两端地址族须一致。重复 request_id 仅可用于同一请求。"
 	case "dashboardProbeHistory":
 		op["summary"] = "查询链路延迟与丢包历史"
 		op["x-resource-scope"] = "仅可读取当前认证所有者的监测链路；其他所有者的链路返回 404。"
 		op["description"] = "UTC 时间桶按时间升序。空桶计数为 0 且无方向统计。延迟仅统计已到达样本；丢包为各样本的平均值，不可达样本按 100% 计算。"
 	case "createDashboardProbePair", "updateDashboardProbePair":
-		op["description"] = "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。"
+		op["description"] = "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。"
 	}
 	response := op["responses"].(object)
 	// Both routes return arrays outside the generator's usual writeJSON inference.

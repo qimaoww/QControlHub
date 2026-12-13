@@ -3010,6 +3010,14 @@
           "name": {
             "type": "string"
           },
+          "next_address": {
+            "description": "中继连接下一节点的实际地址；两侧共用同一地址时可省略。",
+            "type": "string"
+          },
+          "next_address_error": {
+            "description": "从当前节点到下一节点的选址错误；不影响其他段的地址解析。",
+            "type": "string"
+          },
           "online": {
             "type": "boolean"
           },
@@ -3345,8 +3353,16 @@
           "name": {
             "type": "string"
           },
+          "next_address": {
+            "description": "仅拓扑 nodes 中间节点：连接下一节点使用的本端 IP。省略时沿用 address 和 use_node_ip。每段两端地址族须一致，前后两段可不同。",
+            "type": "string"
+          },
+          "next_use_node_ip": {
+            "description": "仅指定 next_address 时有效：跟随节点页同族公网地址，否则固定使用 next_address。",
+            "type": "boolean"
+          },
           "use_node_ip": {
-            "description": "仅托管节点拓扑链路支持。为 true 时 address 只确定 IPv4/IPv6，执行时使用节点设置解析出的当前公网 IP。省略或 false 固定该地址。",
+            "description": "托管端点使用节点页公网 IP。工具测量须提供当前 node_ips 中的 address，变更后需刷新；拓扑按该地址族跟随节点 IP。省略或 false 固定地址。自定义 IP 目标不可启用。",
             "type": "boolean"
           }
         },
@@ -21729,6 +21745,8 @@
                         "agent_id": null,
                         "instance_id": null,
                         "name": "example",
+                        "next_address": null,
+                        "next_use_node_ip": null,
                         "use_node_ip": null
                       },
                       "node1_name": "example",
@@ -21738,6 +21756,8 @@
                         "agent_id": null,
                         "instance_id": null,
                         "name": "example",
+                        "next_address": null,
+                        "next_use_node_ip": null,
                         "use_node_ip": null
                       },
                       "node2_name": "example",
@@ -21825,57 +21845,34 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "post": {
-        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。",
+        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。",
         "operationId": "createDashboardProbePair_api_v1_dashboard_probes",
         "requestBody": {
           "content": {
             "application/json": {
               "example": {
-                "auto_enabled": false,
-                "auto_interval_seconds": 1,
-                "bidirectional": false,
-                "group_name": "example",
-                "name": "example",
-                "node1": {
-                  "address": "example",
-                  "agent_id": "example",
-                  "instance_id": "example",
-                  "name": "example",
-                  "use_node_ip": false
-                },
-                "node2": {
-                  "address": "example",
-                  "agent_id": "example",
-                  "instance_id": "example",
-                  "name": "example",
-                  "use_node_ip": false
-                },
+                "auto_interval_seconds": 60,
+                "bidirectional": true,
+                "group_name": "双栈中继",
                 "nodes": [
                   {
-                    "address": "example",
-                    "agent_id": "example",
-                    "instance_id": "example",
-                    "name": "example",
-                    "use_node_ip": false
+                    "address": "192.0.2.1",
+                    "agent_id": "agt_0000000000000001",
+                    "use_node_ip": true
+                  },
+                  {
+                    "address": "192.0.2.2",
+                    "agent_id": "agt_0000000000000002",
+                    "next_address": "2001:db8::2",
+                    "next_use_node_ip": true,
+                    "use_node_ip": true
+                  },
+                  {
+                    "address": "2001:db8::3",
+                    "agent_id": "agt_0000000000000003",
+                    "use_node_ip": true
                   }
-                ],
-                "parameters": {
-                  "bandwidth": 1,
-                  "count": 1,
-                  "duration": 1,
-                  "interval_ms": 1,
-                  "max_hops": 1,
-                  "port": 1,
-                  "protocol": "example",
-                  "provider": "example",
-                  "reverse": false,
-                  "size": 1,
-                  "streams": 1,
-                  "timeout_ms": 1,
-                  "tool": "example"
-                },
-                "revision": 1,
-                "target_mode": "example"
+                ]
               },
               "schema": {
                 "additionalProperties": false,
@@ -21955,6 +21952,8 @@
                       "granted": false,
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_address_error": "example",
                       "online": false,
                       "ping": false,
                       "region": "example"
@@ -21998,6 +21997,8 @@
                     "agent_id": "example",
                     "instance_id": "example",
                     "name": "example",
+                    "next_address": "example",
+                    "next_use_node_ip": false,
                     "use_node_ip": false
                   },
                   "node1_name": "example",
@@ -22007,6 +22008,8 @@
                     "agent_id": "example",
                     "instance_id": "example",
                     "name": "example",
+                    "next_address": "example",
+                    "next_use_node_ip": false,
                     "use_node_ip": false
                   },
                   "node2_name": "example",
@@ -22017,6 +22020,8 @@
                       "agent_id": "example",
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
                       "use_node_ip": false
                     }
                   ],
@@ -22171,7 +22176,7 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "put": {
-        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。",
+        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。",
         "operationId": "updateDashboardProbePair_api_v1_dashboard_probes_{id}",
         "parameters": [
           {
@@ -22189,51 +22194,29 @@
           "content": {
             "application/json": {
               "example": {
-                "auto_enabled": false,
-                "auto_interval_seconds": 1,
-                "bidirectional": false,
-                "group_name": "example",
-                "name": "example",
-                "node1": {
-                  "address": "example",
-                  "agent_id": "example",
-                  "instance_id": "example",
-                  "name": "example",
-                  "use_node_ip": false
-                },
-                "node2": {
-                  "address": "example",
-                  "agent_id": "example",
-                  "instance_id": "example",
-                  "name": "example",
-                  "use_node_ip": false
-                },
+                "auto_interval_seconds": 60,
+                "bidirectional": true,
+                "group_name": "双栈中继",
                 "nodes": [
                   {
-                    "address": "example",
-                    "agent_id": "example",
-                    "instance_id": "example",
-                    "name": "example",
-                    "use_node_ip": false
+                    "address": "192.0.2.1",
+                    "agent_id": "agt_0000000000000001",
+                    "use_node_ip": true
+                  },
+                  {
+                    "address": "192.0.2.2",
+                    "agent_id": "agt_0000000000000002",
+                    "next_address": "2001:db8::2",
+                    "next_use_node_ip": true,
+                    "use_node_ip": true
+                  },
+                  {
+                    "address": "2001:db8::3",
+                    "agent_id": "agt_0000000000000003",
+                    "use_node_ip": true
                   }
                 ],
-                "parameters": {
-                  "bandwidth": 1,
-                  "count": 1,
-                  "duration": 1,
-                  "interval_ms": 1,
-                  "max_hops": 1,
-                  "port": 1,
-                  "protocol": "example",
-                  "provider": "example",
-                  "reverse": false,
-                  "size": 1,
-                  "streams": 1,
-                  "timeout_ms": 1,
-                  "tool": "example"
-                },
-                "revision": 1,
-                "target_mode": "example"
+                "revision": 1
               },
               "schema": {
                 "additionalProperties": false,
@@ -22314,6 +22297,8 @@
                       "granted": false,
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_address_error": "example",
                       "online": false,
                       "ping": false,
                       "region": "example"
@@ -22357,6 +22342,8 @@
                     "agent_id": "example",
                     "instance_id": "example",
                     "name": "example",
+                    "next_address": "example",
+                    "next_use_node_ip": false,
                     "use_node_ip": false
                   },
                   "node1_name": "example",
@@ -22366,6 +22353,8 @@
                     "agent_id": "example",
                     "instance_id": "example",
                     "name": "example",
+                    "next_address": "example",
+                    "next_use_node_ip": false,
                     "use_node_ip": false
                   },
                   "node2_name": "example",
@@ -22376,6 +22365,8 @@
                       "agent_id": "example",
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
                       "use_node_ip": false
                     }
                   ],
@@ -22785,6 +22776,8 @@
                       "granted": false,
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_address_error": "example",
                       "online": false,
                       "ping": false,
                       "region": "example"
@@ -22828,6 +22821,8 @@
                     "agent_id": "example",
                     "instance_id": "example",
                     "name": "example",
+                    "next_address": "example",
+                    "next_use_node_ip": false,
                     "use_node_ip": false
                   },
                   "node1_name": "example",
@@ -22837,6 +22832,8 @@
                     "agent_id": "example",
                     "instance_id": "example",
                     "name": "example",
+                    "next_address": "example",
+                    "next_use_node_ip": false,
                     "use_node_ip": false
                   },
                   "node2_name": "example",
@@ -22847,6 +22844,8 @@
                       "agent_id": "example",
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
                       "use_node_ip": false
                     }
                   ],
@@ -22971,6 +22970,8 @@
                       "granted": false,
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_address_error": "example",
                       "online": false,
                       "ping": false,
                       "region": "example"
@@ -23014,6 +23015,8 @@
                     "agent_id": "example",
                     "instance_id": "example",
                     "name": "example",
+                    "next_address": "example",
+                    "next_use_node_ip": false,
                     "use_node_ip": false
                   },
                   "node1_name": "example",
@@ -23023,6 +23026,8 @@
                     "agent_id": "example",
                     "instance_id": "example",
                     "name": "example",
+                    "next_address": "example",
+                    "next_use_node_ip": false,
                     "use_node_ip": false
                   },
                   "node2_name": "example",
@@ -23033,6 +23038,8 @@
                       "agent_id": "example",
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
                       "use_node_ip": false
                     }
                   ],
@@ -24165,6 +24172,8 @@
                         "agent_id": null,
                         "instance_id": null,
                         "name": "example",
+                        "next_address": null,
+                        "next_use_node_ip": null,
                         "use_node_ip": null
                       },
                       "node2": {
@@ -24172,6 +24181,8 @@
                         "agent_id": null,
                         "instance_id": null,
                         "name": "example",
+                        "next_address": null,
+                        "next_use_node_ip": null,
                         "use_node_ip": null
                       },
                       "nodes": [
@@ -24273,52 +24284,37 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "post": {
+        "description": "托管端点可用 use_node_ip 选择节点页当前公网 IP，或指定本地网卡地址。NAT 出站自动绑定同族本地地址，不建立端口映射。两端地址族须一致。重复 request_id 仅可用于同一请求。",
         "operationId": "createDiagnostic_api_v1_network-diagnostics",
         "requestBody": {
           "content": {
             "application/json": {
               "example": {
-                "bidirectional": false,
                 "node1": {
-                  "address": "example",
-                  "agent_id": "example",
-                  "instance_id": "example",
-                  "name": "example",
-                  "use_node_ip": false
+                  "address": "192.0.2.1",
+                  "agent_id": "agt_0000000000000001",
+                  "use_node_ip": true
                 },
                 "node2": {
-                  "address": "example",
-                  "agent_id": "example",
-                  "instance_id": "example",
-                  "name": "example",
-                  "use_node_ip": false
+                  "address": "192.0.2.2",
+                  "agent_id": "agt_0000000000000002",
+                  "use_node_ip": true
                 },
-                "nodes": [
-                  {
-                    "address": "example",
-                    "agent_id": "example",
-                    "instance_id": "example",
-                    "name": "example",
-                    "use_node_ip": false
-                  }
-                ],
                 "parameters": {
-                  "bandwidth": 1,
-                  "count": 1,
-                  "duration": 1,
-                  "interval_ms": 1,
-                  "max_hops": 1,
-                  "port": 1,
-                  "protocol": "example",
-                  "provider": "example",
-                  "reverse": false,
-                  "size": 1,
+                  "bandwidth": 0,
+                  "count": 5,
+                  "duration": 5,
+                  "interval_ms": 200,
+                  "max_hops": 30,
+                  "port": 5201,
+                  "protocol": "icmp",
+                  "provider": "disable-geoip",
+                  "size": 56,
                   "streams": 1,
-                  "timeout_ms": 1,
-                  "tool": "example"
+                  "timeout_ms": 1000,
+                  "tool": "ping"
                 },
-                "request_id": "example",
-                "target_mode": "example"
+                "request_id": "ping-001"
               },
               "schema": {
                 "additionalProperties": false,
@@ -24376,6 +24372,8 @@
                       "agent_id": "example",
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
                       "use_node_ip": false
                     },
                     "node2": {
@@ -24383,6 +24381,8 @@
                       "agent_id": "example",
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
                       "use_node_ip": false
                     },
                     "nodes": [
@@ -24391,6 +24391,8 @@
                         "agent_id": null,
                         "instance_id": null,
                         "name": "example",
+                        "next_address": null,
+                        "next_use_node_ip": null,
                         "use_node_ip": null
                       }
                     ],
@@ -24488,7 +24490,7 @@
     },
     "/api/v1/network-diagnostics/nodes": {
       "get": {
-        "description": "node_ips 与节点页一致，用作托管拓扑链路的公网地址；capabilities.addresses 是 Agent 本地可绑定地址。",
+        "description": "node_ips 与节点页一致，用于拓扑和工具测量；capabilities.addresses 是 Agent 本地可绑定地址。",
         "operationId": "diagnosticNodes_api_v1_network-diagnostics_nodes",
         "responses": {
           "200": {
@@ -24621,6 +24623,8 @@
                       "agent_id": "example",
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
                       "use_node_ip": false
                     },
                     "node2": {
@@ -24628,6 +24632,8 @@
                       "agent_id": "example",
                       "instance_id": "example",
                       "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
                       "use_node_ip": false
                     },
                     "nodes": [
@@ -24636,6 +24642,8 @@
                         "agent_id": null,
                         "instance_id": null,
                         "name": "example",
+                        "next_address": null,
+                        "next_use_node_ip": null,
                         "use_node_ip": null
                       }
                     ],

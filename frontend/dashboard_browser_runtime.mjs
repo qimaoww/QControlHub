@@ -87,8 +87,11 @@ export async function testDashboardRuntime(mode, preview = false) {
 
   const diagNodes = [
     { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region_code: "JP", online: true, node_ips: [{ address: "192.0.2.30", source: "probe" }], capabilities: { tools: { ping: {} }, addresses: ["172.26.76.13"] } },
-    { agent_id: "hongkong", instance_id: "main", name: "香港 · HK-01", region_code: "HK", online: true, capabilities: { tools: { ping: {} }, addresses: ["203.0.113.10"] } },
-    { agent_id: "singapore", instance_id: "main", name: "新加坡 · SG-02", region_code: "SG", online: true, capabilities: { tools: { ping: {} }, addresses: ["198.51.100.20", "2001:db8::20"] } },
+    { agent_id: "hongkong", instance_id: "main", name: "香港 · HK-01", region_code: "HK", online: true,
+      node_ips: [{ address: "203.0.113.10", source: "probe" }, { address: "2001:db8::10", source: "interface" }],
+      capabilities: { tools: { ping: {} }, addresses: ["203.0.113.10", "2001:db8::10"] } },
+    { agent_id: "singapore", instance_id: "main", name: "新加坡 · SG-02", region_code: "SG", online: true,
+      node_ips: [{ address: "198.51.100.20", source: "probe" }, { address: "2001:db8::20", source: "interface" }], capabilities: { tools: { ping: {} }, addresses: ["198.51.100.20", "2001:db8::20"] } },
   ];
   if (hasPanel) {
     for (const [index, name, region, address] of [
@@ -246,6 +249,9 @@ export async function testDashboardRuntime(mode, preview = false) {
   }
   if (preview && doublePreview) {
     const active = fixture.probes.find(pair => pair.id === "prb_long");
+    active.nodes[0].address = "2001:db8::20";
+    active.nodes[1].next_address = active.nodes[1].address;
+    active.nodes[1].address = "2001:db8::10";
     active.active_state = "running";
     active.availability.running = true;
     active.latest.reverse = { state: "failed", outcome: "inconclusive", error: "探测超时或节点离线", reached: false, loss_percent: 0 };
@@ -370,6 +376,7 @@ export async function testDashboardRuntime(mode, preview = false) {
             instance_id: ep.instance_id || "main",
             name: ep.name,
             address: ep.address,
+            next_address: ep.next_address,
             online: true,
             granted: true,
             ping: true,
@@ -1416,7 +1423,16 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => stageTitle()?.textContent.includes(otherGroup), "standalone topology did not open a one-way chain");
   assertDetailLayout(false);
   assertInspectorSubtitle("Cloudflare IP");
-  fixture.probes.find(pair => pair.id === "prb_2").name = "";
+  const customPair = fixture.probes.find(pair => pair.id === "prb_2");
+  find('[data-refresh-key="edit-prb_2"]', topology()).click();
+  await waitFor(() => find('button[type="submit"]:enabled', dialog()), "custom IP edit did not load");
+  const savedSource = customPair.node1.address;
+  assert(find('[name="ip_src_addr"]', dialog()).value === savedSource, "edit lost the fixed source");
+  fill(find('[name="name"]', dialog()), "");
+  find("form", dialog()).requestSubmit();
+  await waitFor(() => !dialog() && !customPair.name, "custom IP edit did not save");
+  assert(customPair.node1.address === savedSource && !customPair.node1.use_node_ip,
+    "a remark-only edit converted a fixed interface to a following node IP");
   await refresh("/dashboard/probes");
   await waitFor(() => find(".a-topo-route-stop", topology()), "inspector route did not appear after removing the remark");
   assertInspectorSubtitle(null);
@@ -1447,11 +1463,21 @@ export async function testDashboardRuntime(mode, preview = false) {
   find('[data-hop-row="2"] [data-hop-action="up"]', dialog()).click();
   assert(hopValues()[1] === hops[2], "moving a node did not update the chain order");
   find('[data-hop-row="1"] [data-hop-action="down"]', dialog()).click();
+  const hopAddr = (idx, side = "addr") => find(`[name="hop_${side}_${idx}"]`, dialog());
+  const relayAddresses = all('[data-hop-row="1"] .a-probe-hop-address select', dialog());
+  assert(relayAddresses.length === 2 && new Set(relayAddresses.map(field => field.getAttribute("aria-label")).filter(Boolean)).size === 2,
+    "relay addresses must have distinct accessible names");
+  assert(all("[data-hop-row]", dialog()).every(row => !/前段|后段|起点|终点/.test(row.innerText)), "redundant address labels in probe rows");
+  assert(hopAddr(1).value === "203.0.113.10" && hopAddr(0).value === "192.0.2.30", "NAT side must default to the node page IPv4");
+  change(hopAddr(1, "next"), "2001:db8::10");
+  assert(hopAddr(1).value === "203.0.113.10" && hopAddr(2).value === "2001:db8::20", "selecting relay IPv6 modified the IPv4-only segment");
   const modeButton = value => find(`.a-probe-form-mode [data-choice="${value}"]`, dialog());
   modeButton("ip").click();
   assert(modeButton("ip").getAttribute("aria-pressed") === "true" && find('[name="node2_ip"]', dialog()).required, "segmented mode did not activate the custom IP fields");
   change(find('[name="ip_src_key"]', dialog()), "singapore/main");
   assert(all('[name="ip_src_addr"] option', dialog()).some(option => option.value === "2001:db8::20"), "IP mode lost the authorized IPv6 source");
+  fill(find('[name="node2_ip"]', dialog()), "2001:db8::99");
+  assert(find('[name="ip_src_addr"]', dialog()).value === "2001:db8::20", "custom IPv6 target did not select a matching source");
   const draft = dialog();
   groupField.focus({ preventScroll: true });
   await refresh("/dashboard/probes");
@@ -1462,6 +1488,16 @@ export async function testDashboardRuntime(mode, preview = false) {
   find("form", dialog()).requestSubmit();
   await waitFor(() => !dialog() && fixture.probes.some(pair => pair.group_name === group && pair.nodes.length === 3), "creating a multi-hop group failed");
   const created = fixture.probes.find(pair => pair.group_name === group);
+  assert(created.nodes[1].next_address === "2001:db8::10" && created.nodes[1].next_use_node_ip, "relay IPv6 preference missing in POST");
+  const route = buildProbeGroupModels({ pairs: [created], agents })[0];
+  assert(route.hops[0].to.address === "203.0.113.10" && route.hops[1].from.address === "2001:db8::10", "two relay legs share the wrong address");
+  const missingV6 = structuredClone(created);
+  missingV6.chain = missingV6.nodes.map(({ address }) => ({ address, online: true, granted: true, ping: true }));
+  missingV6.chain[1].next_address_error = "第 2 段：节点没有 IPv6";
+  missingV6.availability = { ready: false, reason: missingV6.chain[1].next_address_error };
+  const missingRoute = buildProbeGroupModels({ pairs: [missingV6], agents })[0];
+  assert(missingRoute.hops[0].ready && !missingRoute.hops[1].ready && !missingRoute.hops[1].from.address,
+    "an unavailable IPv6 segment must not reuse the incoming IPv4 address or disable the other leg");
   const tokyo = created.nodes.find(endpoint => endpoint.agent_id === "tokyo");
   assert(tokyo?.address === "192.0.2.30" && tokyo.use_node_ip === true, "managed topology defaulted to a NAT interface instead of the node IP");
   await waitFor(() => find(`[data-refresh-key="edit-${created.id}"]`, topology()), "new group could not be edited");
@@ -1472,6 +1508,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   fixture.nodeGate = null;
   release();
   await waitFor(() => find('[name="hop_addr_2"]', dialog())?.value && !find('button[type="submit"]', dialog()).disabled, "edit did not restore the chain");
+  assert(hopAddr(1, "next").value === "2001:db8::10" && hopAddr(1).value === "203.0.113.10", "editing collapsed the relay addresses");
   fill(find('[name="name"]', dialog()), "验收备注");
   const editForm = find("form", dialog());
   const invalidFields = all(":invalid", editForm).map(el => el.name).filter(Boolean);

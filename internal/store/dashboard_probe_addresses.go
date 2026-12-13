@@ -10,12 +10,13 @@ import (
 
 const sharedProbeAddressReason = "相邻节点使用同一探测 IP，无法区分两端；请选择不同地址"
 
-func probeHopSharesAddress(a, b core.DiagnosticEndpoint, left, right string) bool {
-	return (a.UseNodeIP || b.UseNodeIP) && left != "" && left == right
+func sameProbeEndpointSetting(a, b core.DiagnosticEndpoint) bool {
+	return a.AgentID == b.AgentID && a.InstanceID == b.InstanceID &&
+		sameProbeAddressSetting(a, b) && sameProbeAddressSetting(a.SegmentEndpoint(true), b.SegmentEndpoint(true))
 }
 
-func sameProbeEndpointSetting(a, b core.DiagnosticEndpoint) bool {
-	if a.AgentID != b.AgentID || a.InstanceID != b.InstanceID || a.UseNodeIP != b.UseNodeIP {
+func sameProbeAddressSetting(a, b core.DiagnosticEndpoint) bool {
+	if a.UseNodeIP != b.UseNodeIP {
 		return false
 	}
 	if !a.UseNodeIP {
@@ -85,26 +86,86 @@ func probeBindAddress(ep core.DiagnosticEndpoint, locals []string, metrics core.
 	return ""
 }
 
-func validateTopologyAddress(ep core.DiagnosticEndpoint, locals []string, nodeIPs []core.NodeIP, metrics core.HostMetrics, needsBind bool) error {
-	_, err := topologyEndpointBinding(ep, locals, nodeIPs, metrics, needsBind)
-	return err
+// A dual-stack relay can have two different local bindings in one session.
+// Keep reading the agent-only keys used by sessions created before this change.
+func diagnosticBindKey(ep core.DiagnosticEndpoint) string {
+	return ep.AgentID + "/" + ep.Address
 }
 
-func topologyEndpointBinding(ep core.DiagnosticEndpoint, locals []string, nodeIPs []core.NodeIP, metrics core.HostMetrics, needsBind bool) (string, error) {
-	ep.Address = currentProbeAddress(ep, nodeIPs)
-	if ep.Address == "" {
-		return "", fmt.Errorf("%w: 节点当前没有所选协议族的公网 IP，请检查节点地址设置", ErrInvalid)
+func diagnosticBindAddress(d core.DiagnosticSession, ep core.DiagnosticEndpoint) string {
+	if bind := d.BindAddresses[diagnosticBindKey(ep)]; bind != "" {
+		return bind
 	}
-	if !slices.Contains(locals, ep.Address) &&
-		!slices.ContainsFunc(nodeIPs, func(nodeIP core.NodeIP) bool { return nodeIP.Address == ep.Address }) {
-		return "", fmt.Errorf("%w: 地址未分配给该节点，也不是节点当前的公网 IP", ErrInvalid)
+	return d.BindAddresses[ep.AgentID]
+}
+
+func bindProbeEndpoint(ep core.DiagnosticEndpoint, meta probeEndpointMeta, needsBind bool, bindings map[string]string) string {
+	if ep.Address == "" {
+		return "节点当前没有所选协议族的公网 IP，请检查节点地址设置"
+	}
+	if !slices.Contains(meta.addresses, ep.Address) &&
+		!slices.ContainsFunc(meta.nodeIPs, func(nodeIP core.NodeIP) bool { return nodeIP.Address == ep.Address }) {
+		return "地址未分配给该节点，也不是节点当前的公网 IP"
 	}
 	if !needsBind {
-		return "", nil
+		return ""
 	}
-	bind := probeBindAddress(ep, locals, metrics)
+	bind := probeBindAddress(ep, meta.addresses, meta.metrics)
 	if bind == "" {
-		return "", fmt.Errorf("%w: 节点没有可用于该协议族的本地探测网卡地址", ErrInvalid)
+		return "节点没有可用于该协议族的本地探测网卡地址"
 	}
-	return bind, nil
+	if bind != ep.Address {
+		bindings[diagnosticBindKey(ep)] = bind
+	}
+	return ""
+}
+
+type probePathSnapshot struct {
+	nodes         []core.DiagnosticEndpoint
+	bindings      map[string]string
+	segmentIssues []string
+}
+
+// Resolve a snapshot without changing the caller's saved family preferences.
+// Only two following endpoints can negotiate a different family. Never infer
+// a private destination from an Agent's local bind addresses.
+func resolveProbePath(path []core.DiagnosticEndpoint, metas []probeEndpointMeta, bidirectional, custom bool) (probePathSnapshot, error) {
+	snapshot := probePathSnapshot{nodes: slices.Clone(path), bindings: make(map[string]string), segmentIssues: make([]string, len(path))}
+	resolved, bindings := snapshot.nodes, snapshot.bindings
+	var firstErr error
+	for i := 0; i+1 < len(path); i++ {
+		left, right := path[i].SegmentEndpoint(true), path[i+1].SegmentEndpoint(false)
+		left.Address = currentProbeAddress(left, metas[i].nodeIPs)
+		right.Address = currentProbeAddress(right, metas[i+1].nodeIPs)
+		if left.UseNodeIP && right.UseNodeIP && (left.Address == "" || right.Address == "") {
+			for _, candidate := range metas[i].nodeIPs {
+				other := right
+				other.Address = candidate.Address
+				if address := currentProbeAddress(other, metas[i+1].nodeIPs); address != "" {
+					left.Address, right.Address = candidate.Address, address
+					break
+				}
+			}
+		}
+		if i == 0 {
+			resolved[i].Address = left.Address
+		} else if left.Address != resolved[i].Address || path[i].NextAddress != "" {
+			resolved[i].NextAddress, resolved[i].NextUseNodeIP = left.Address, left.UseNodeIP
+		}
+		resolved[i+1].Address = right.Address
+		reason := bindProbeEndpoint(left, metas[i], true, bindings)
+		if reason == "" && !custom {
+			reason = bindProbeEndpoint(right, metas[i+1], bidirectional, bindings)
+		}
+		if reason == "" && (left.Address == right.Address || bindings[diagnosticBindKey(left)] == right.Address || bindings[diagnosticBindKey(right)] == left.Address) {
+			reason = sharedProbeAddressReason
+		}
+		if reason != "" {
+			snapshot.segmentIssues[i] = fmt.Sprintf("第 %d 段：%s", i+1, reason)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("%w: %s", ErrInvalid, snapshot.segmentIssues[i])
+			}
+		}
+	}
+	return snapshot, firstErr
 }

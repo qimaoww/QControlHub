@@ -381,3 +381,39 @@ export function publicAddressRows(metrics = {}, labels = {}, features = [], reso
   });
 }
 
+
+// The node page owns public IP discovery. Locally assigned addresses remain
+// available for explicit private links, never as a substitute for a missing
+// public address on a NAT host.
+export function diagnosticAddresses(diagnostic, agent) {
+  if (!diagnostic) return [];
+  const resolved = diagnostic.node_ips ?? agent?.node_ips;
+  const rows = publicAddressRows(agent?.metrics, agent?.labels, agent?.features, resolved);
+  const choices = rows.filter(row => row.ok).map(row => ({ address: row.value, useNodeIP: true }));
+  const manualOnly = Array.isArray(resolved) || choices.length > 0;
+  for (const address of diagnostic.capabilities?.addresses || []) {
+    if (!choices.some(choice => choice.address === address)) {
+      choices.push({ address, useNodeIP: false, manualOnly });
+    }
+  }
+  return choices;
+}
+
+// Match a single physical segment. Changing one end must not change the
+// family of another segment on the same relay.
+export function matchDiagnosticAddresses(left, right, preferred = '') {
+  const sameFamily = (a, b) => a.includes(':') === b.includes(':');
+  const candidates = (side) => {
+    const choices = side.choices.filter(item => !item.manualOnly || side.address === item.address);
+    const saved = choices.find(item => item.address === side.address);
+    if (saved) return [saved, ...choices.filter(item => item !== saved)];
+    return choices;
+  };
+  const a = candidates(left), b = candidates(right);
+  const matches = a.flatMap(source => {
+    const target = b.find(item => sameFamily(source.address, item.address) && item.address !== source.address);
+    return target ? [[source, target]] : [];
+  });
+  const preferredPair = preferred && matches.find(([source]) => sameFamily(source.address, preferred));
+  return preferredPair || matches[0] || [a[0], b[0]];
+}
