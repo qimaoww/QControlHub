@@ -1423,7 +1423,16 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => stageTitle()?.textContent.includes(otherGroup), "standalone topology did not open a one-way chain");
   assertDetailLayout(false);
   assertInspectorSubtitle("Cloudflare IP");
-  fixture.probes.find(pair => pair.id === "prb_2").name = "";
+  const customPair = fixture.probes.find(pair => pair.id === "prb_2");
+  find('[data-refresh-key="edit-prb_2"]', topology()).click();
+  await waitFor(() => find('button[type="submit"]:enabled', dialog()), "custom IP edit did not load");
+  const savedSource = customPair.node1.address;
+  assert(find('[name="ip_src_addr"]', dialog()).value === savedSource, "edit lost the fixed source");
+  fill(find('[name="name"]', dialog()), "");
+  find("form", dialog()).requestSubmit();
+  await waitFor(() => !dialog() && !customPair.name, "custom IP edit did not save");
+  assert(customPair.node1.address === savedSource && !customPair.node1.use_node_ip,
+    "a remark-only edit converted a fixed interface to a following node IP");
   await refresh("/dashboard/probes");
   await waitFor(() => find(".a-topo-route-stop", topology()), "inspector route did not appear after removing the remark");
   assertInspectorSubtitle(null);
@@ -1467,6 +1476,8 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(modeButton("ip").getAttribute("aria-pressed") === "true" && find('[name="node2_ip"]', dialog()).required, "segmented mode did not activate the custom IP fields");
   change(find('[name="ip_src_key"]', dialog()), "singapore/main");
   assert(all('[name="ip_src_addr"] option', dialog()).some(option => option.value === "2001:db8::20"), "IP mode lost the authorized IPv6 source");
+  fill(find('[name="node2_ip"]', dialog()), "2001:db8::99");
+  assert(find('[name="ip_src_addr"]', dialog()).value === "2001:db8::20", "custom IPv6 target did not select a matching source");
   const draft = dialog();
   groupField.focus({ preventScroll: true });
   await refresh("/dashboard/probes");

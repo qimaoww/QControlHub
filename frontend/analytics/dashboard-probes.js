@@ -7,7 +7,10 @@ import { badge, button, field, list, muted, node, pathID } from "./ui.js";
 
 const nodeKey = (endpoint) => `${endpoint?.agent_id || ""}/${endpoint?.instance_id || ""}`;
 const isIPv6 = (addr) => String(addr || "").includes(":");
-const addressLabel = (address) => `${isIPv6(address) ? "IPv6" : "IPv4"} · ${address}`;
+function addressLabel({ address, unavailable, manualOnly }) {
+  const suffix = unavailable ? " · 首选暂不可用" : manualOnly ? " · 网卡" : "";
+  return `${isIPv6(address) ? "IPv6" : "IPv4"} · ${address}${suffix}`;
+}
 
 export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, getProbes, applyProbeReceipt, reloadProbes, onSaved, onDeleted }) {
   const canExecute = () => ctx.can("tasks.execute");
@@ -32,20 +35,15 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       : pair
         ? [pair.node1, pair.node2].filter(Boolean)
         : [];
-    const hopsState = initialMode !== "ip" && existingNodes.length >= 2
-      ? existingNodes.map((ep) => ({
-          key: ep?.agent_id ? nodeKey(ep) : "",
-          name: ep?.name || "",
-          address: ep?.address || "",
-          useNodeIP: Boolean(ep?.use_node_ip),
-          next: ep?.next_address ? { address: ep.next_address, useNodeIP: Boolean(ep.next_use_node_ip) } : null,
-        }))
-      : [
-          existingNodes[0]?.agent_id
-            ? { key: nodeKey(existingNodes[0]), name: existingNodes[0].name || "", address: existingNodes[0].address || "" }
-            : { key: "", name: "", address: "" },
-          { key: "", name: "", address: "" },
-        ];
+    const managedNodes = initialMode === "ip" ? existingNodes.slice(0, 1) : existingNodes;
+    const hopsState = managedNodes.map(ep => ({
+      key: ep?.agent_id ? nodeKey(ep) : "",
+      name: ep?.name || "",
+      address: ep?.address || "",
+      useNodeIP: Boolean(ep?.use_node_ip),
+      next: ep?.next_address ? { address: ep.next_address, useNodeIP: Boolean(ep.next_use_node_ip) } : null,
+    }));
+    while (hopsState.length < 2) hopsState.push({ key: "", name: "", address: "" });
 
     const occupiedGroupNames = () => new Set(
       (getProbes()?.pairs || [])
@@ -109,7 +107,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       options: hopsState[0]?.key ? [[hopsState[0].key, hopsState[0].name || hopsState[0].key]] : [["", "读取中…"]],
     });
     const ipSrcAddrField = field("源地址", "ip_src_addr", hopsState[0]?.address || "", {
-      options: hopsState[0]?.address ? [[hopsState[0].address, addressLabel(hopsState[0].address)]] : [["", "请选择"]],
+      options: hopsState[0].address ? [[hopsState[0].address, addressLabel(hopsState[0])]] : [["", "请选择"]],
     });
     const customIPField = field("目标 IP", "node2_ip", pair && initialMode === "ip" ? pair?.node2?.address || "" : "", {
       placeholder: "IPv4 / IPv6 单播地址",
@@ -209,6 +207,27 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       side.address = choice?.address || "";
       side.useNodeIP = Boolean(choice?.useNodeIP);
     };
+    const restoreAddress = (side, choices) => {
+      side.choices = choices;
+      if (!side.address) return;
+      // A fixed interface can also be the current public IP. Editing the
+      // group must not silently opt it into following future IP changes.
+      const current = choices.find(item => side.useNodeIP
+        ? item.useNodeIP && isIPv6(item.address) === isIPv6(side.address)
+        : item.address === side.address);
+      if (current) {
+        side.address = current.address;
+        if (!side.useNodeIP && current.useNodeIP) {
+          side.choices = choices.map(item => item === current ? { ...item, useNodeIP: false } : item);
+        }
+        return;
+      }
+      // A temporary fallback must not overwrite the saved preference.
+      if (isEdit) {
+        const saved = { address: side.address, useNodeIP: side.useNodeIP, unavailable: true };
+        side.choices = [saved, ...choices.filter(item => item.address !== side.address)];
+      }
+    };
     const outgoing = index => index === 0 ? hopsState[index] : hopsState[index].next;
     const prepareChain = (changed) => {
       const used = new Set(hopsState.map(hop => hop.key.split("/")[0]));
@@ -227,23 +246,8 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
           hop.next = null;
         }
         const choices = addressChoices(nodeByKey.get(hop.key));
-        for (const side of [hop, hop.next].filter(Boolean)) {
-          side.choices = choices;
-          if (!side.address) continue;
-          // A fixed address stays fixed even if the node page now lists it.
-          if (!side.useNodeIP) {
-            side.choices = choices.map(item => item.address === side.address ? { ...item, useNodeIP: false } : item);
-          } else {
-            const fresh = choices.find(item => item.useNodeIP && isIPv6(item.address) === isIPv6(side.address));
-            if (fresh) side.address = fresh.address;
-            else if (isEdit) {
-              // A temporary fallback during probing must not overwrite the
-              // saved family when the user only edits the name or interval.
-              const saved = { address: side.address, useNodeIP: true, unavailable: true };
-              side.choices = [saved, ...choices.filter(item => item.address !== side.address)];
-            }
-          }
-        }
+        restoreAddress(hop, choices);
+        if (hop.next) restoreAddress(hop.next, choices);
       }
       for (let i = 1; i < hopsState.length; i++) {
         const left = outgoing(i - 1), right = hopsState[i];
@@ -304,12 +308,12 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
             required: modeSelect.value !== "ip", disabled: !nodesLoaded,
           });
           select.prepend(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")));
-          const items = (side.choices || []).map(({ address, manualOnly, unavailable }) => {
+          const items = (side.choices || []).map(choice => {
+            const { address } = choice;
             const incompatible = neighbor?.choices?.length && !neighbor.choices.some(item => isIPv6(item.address) === isIPv6(address));
-            const suffix = unavailable ? " · 首选暂不可用" : manualOnly ? " · 网卡" : "";
-            return [address, addressLabel(address) + suffix, incompatible && address !== side.address];
+            return [address, addressLabel(choice), incompatible && address !== side.address];
           });
-          if (!side.address || !items.length) items.unshift([side.address, side.address ? addressLabel(side.address) :
+          if (!side.address || !items.length) items.unshift([side.address, side.address ? addressLabel(side) :
             !nodesLoaded ? "读取中…" : items.length ? "请选择探测地址" : "节点无可用地址", false]);
           syncOptions(select, items, side.address);
           select.addEventListener("change", () => {
@@ -359,24 +363,30 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       updatePreviewText();
     };
 
-    const syncCustomIPSrcAddrs = () => {
-      const n1 = nodeByKey.get(ipSrcNodeSelect.value);
-      const choices = addressChoices(n1);
-      const items = choices.map(({address, manualOnly}) => [address, `${addressLabel(address)}${manualOnly ? " · 网卡" : ""}`]);
+    let customChoices = [];
+    const syncCustomIPSrcAddrs = (preferredAddress = ipSrcAddrSelect.value) => {
+      if (!nodesLoaded) return;
+      const items = customChoices.map(choice => [choice.address, addressLabel(choice)]);
       const target = ipInput.value.trim();
-      const preferred = choices.find(item => item.address === ipSrcAddrSelect.value);
-      const matching = choices.find(item => !item.manualOnly && (!isValidProbeIPAddress(target) || isIPv6(item.address) === isIPv6(target)));
-      const selected = preferred && (!isValidProbeIPAddress(target) || isIPv6(preferred.address) === isIPv6(target))
-        ? preferred : matching || preferred;
-      if (!items.length) items.push(["", nodesLoaded ? "节点无可用地址" : "读取中…", true]);
+      const validTarget = isValidProbeIPAddress(target);
+      const matches = item => !validTarget || isIPv6(item.address) === isIPv6(target);
+      const preferred = customChoices.find(item => item.address === preferredAddress);
+      const selected = preferred && matches(preferred) ? preferred
+        : customChoices.find(item => !item.manualOnly && matches(item)) || preferred;
+      if (!items.length) items.push(["", "节点无可用地址", true]);
       else if (!selected) items.unshift(["", "请选择探测地址"]);
       syncOptions(ipSrcAddrSelect, items, selected?.address || "");
     };
-    ipSrcNodeSelect.addEventListener("change", () => {
-      ipSrcAddrSelect.value = "";
-      syncCustomIPSrcAddrs();
-    });
-    ipInput.addEventListener("input", syncCustomIPSrcAddrs);
+    const loadCustomSource = () => {
+      const source = existingNodes[0];
+      const saved = source && nodeKey(source) === ipSrcNodeSelect.value
+        ? { address: source.address, useNodeIP: Boolean(source.use_node_ip) } : {};
+      restoreAddress(saved, addressChoices(nodeByKey.get(ipSrcNodeSelect.value)));
+      customChoices = saved.choices;
+      syncCustomIPSrcAddrs(saved.address || "");
+    };
+    ipSrcNodeSelect.addEventListener("change", loadCustomSource);
+    ipInput.addEventListener("input", () => syncCustomIPSrcAddrs());
 
     let savedBidir = pair ? Boolean(pair.bidirectional) : true;
     const syncMode = (isToggle = false) => {
@@ -449,7 +459,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
             instance_id: n1.instance_id || "",
             name: n1.name,
             address: values.ip_src_addr,
-            ...(addressChoices(n1).some(item => item.address === values.ip_src_addr && item.useNodeIP) ? { use_node_ip: true } : {}),
+            ...(customChoices.some(item => item.address === values.ip_src_addr && item.useNodeIP) ? { use_node_ip: true } : {}),
           },
           node2: { address: ip, name: ip },
           bidirectional: false,
@@ -552,7 +562,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       orderedNodes.forEach((item) => nodeByKey.set(nodeKey(item), item));
       const srcItems = nodeOptionItems(new Set(), hopsState[0]);
       syncOptions(ipSrcNodeSelect, srcItems.length ? srcItems : [["", "暂无可用诊断节点", true]], hopsState[0]?.key || "");
-      syncCustomIPSrcAddrs();
+      loadCustomSource();
       renderChainRows();
       readHint.hidden = true;
       submit.disabled = false;
