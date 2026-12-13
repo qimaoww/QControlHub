@@ -46,7 +46,7 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
     await waitFor(() => testAPI.allocationWrites.length === before + 1 && !form(), '分配未保存并返回列表');
     await idle(); return testAPI.allocationWrites.at(-1);
   };
-  await waitFor(() => document.querySelector('.a-main tbody tr'), '新主题用户页面未载入');
+  await waitFor(() => document.querySelector('.a-main tbody tr[data-refresh-key]'), '新主题用户页面未载入');
   const usersTable = document.querySelector('.a-users-page .a-table-scroll');
   assert.ok(usersTable.scrollWidth <= usersTable.clientWidth + 1, '用户列表需要横向滚动');
   assert.equal(getComputedStyle(usersTable.querySelector('th[data-column="操作"]')).textAlign, 'right', '用户操作表头未靠右');

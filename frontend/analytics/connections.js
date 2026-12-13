@@ -1,3 +1,4 @@
+import { beginRead } from './loading.js';
 import { resourceField } from './resource-picker.js';
 import { allEngines } from "../modules/runtime-defaults.js";
 import { bindPreferenceFields } from "./preferences.js";
@@ -69,7 +70,7 @@ export async function connectionsPage(ctx) {
   // later refreshes continue to read the current authenticated preference.
 
   let sources = [], result = null, loading = true, reading = false, failures = 0, forcePending = false, controller, serial = 0, cursor = "", cursors = [], nextCursor = "", nodeOrder = savedNodeOrder();
-  const status = muted("正在读取…"), error = notice(""), summary = summaryStrip([["ips","独立 IP"],["flows","观测连接"],["sources","采集节点"],["warnings","需关注"]]);
+  const status = muted(""), error = notice(""), summary = summaryStrip([["ips","独立 IP"],["flows","观测连接"],["sources","采集节点"],["warnings","需关注"]]);
   const collection = connectionSources(ctx);
   const view = observationTable(["客户端来源 IP", "国家 / 地区", "节点", "内核", "入站端口", "观测时间"], "客户端来源 IP 明细", "data-connection-row", { keepHeader: true, onOpen:showDetails });
   const previous = button("上一页", () => { const target = cursors.at(-1); if (target !== undefined) void load({ target, history: cursors.slice(0, -1) }); });
@@ -206,7 +207,6 @@ export async function connectionsPage(ctx) {
     summary.update(confirmed ? {ips:result.ips, flows:result.flows, sources:reportSources.length, warnings} : {});
     for (const segment of segments.children) segment.setAttribute("aria-pressed", String(segment.dataset.period === period.value && controls.elements.date.value === currentFilters().date));
     if (result?.preview) status.textContent = "结果待更新";
-    view.root.setAttribute("aria-busy", String(loading));
     if (detailBox?.open && !records.some(record => connectionKey(record) === detailKey)) detailBox.close();
     if (!result || paintedRecords !== records || paintedSettings !== data.settings || globalThis.getSelection?.()?.isCollapsed === false) {
       paintedRecords = globalThis.getSelection?.()?.isCollapsed === false ? null : records; paintedSettings = data.settings;
@@ -214,12 +214,12 @@ export async function connectionsPage(ctx) {
         const agent = sourceAgent(record.agent_id, record.agent_name);
         return [address(record.client_ip), locationCell(record), nodeName(ctx, agent), badge(engineName(record.engine)),
           node("code", {}, observedPorts(record)), recentObservation(record)];
-      }, result ? "暂无记录" : loading ? "正在读取…" : "读取失败，请重试", connectionKey);
+      }, result ? "暂无记录" : "读取失败，请重试", connectionKey, undefined, false, !result && loading);
     }
     page.textContent = result ? `第 ${cursors.length + 1} 页 · 本页 ${records.length} 条` : "";
     previous.disabled = !cursors.length; next.disabled = !nextCursor;
   }
-  async function load({ target = "", history = [], force = false, changedScope = false, verifiedRestore = false } = {}) {
+  async function load({ target = "", history = [], force = false, changedScope = false, verifiedRestore = false, background = false } = {}) {
     void readDirectory();
     if (force && forcePending || reading && !changedScope && target === cursor) return;
     reading = true;
@@ -228,8 +228,8 @@ export async function connectionsPage(ctx) {
     const signal = controller.signal, revision = ++serial;
     const current = () => ctx.current() && !signal.aborted && serial === revision;
     loading = true;
-    view.root.setAttribute("aria-busy", "true");
-    status.textContent = "正在读取…";
+    if (force && result && !result.preview) status.textContent = "上次结果 · 待更新";
+    const finish = beginRead(ctx, '客户端连接', view.root, {signal, background});
     try {
       if (!current()) return;
       // Refresh the same account preference used by the node page; the API
@@ -244,9 +244,10 @@ export async function connectionsPage(ctx) {
       const params = connectionQuery(filters, target, nodeOrder, timeZone), key = params.toString();
       const observedAt = performance.timeOrigin + performance.now();
       const entry = scopeReady && cache.get(key), cached = Array.isArray(entry?.result?.country_codes) ? entry : null;
-      if (changedScope || target !== cursor) { result = cached?.result || (scopeReady ? cache.preview(params) : null); cursor = target; cursors = history; nextCursor = result?.next_cursor || ""; }
+      const restoring = changedScope || target !== cursor;
+      if (restoring) { result = cached?.result || (scopeReady ? cache.preview(params) : null); cursor = target; cursors = history; nextCursor = result?.next_cursor || ""; }
 
-      status.textContent = result ? "上次结果 · 正在更新…" : "正在读取…";
+      if (!result) status.textContent = "";
       error.textContent = "";
       paint();
       if (verifiedRestore && cached?.historical && cached.fresh && result === cached.result) {
@@ -255,6 +256,9 @@ export async function connectionsPage(ctx) {
         status.textContent = "已读取 · " + scopeLabel();
         return;
       }
+      // A restored page is authorized, but not yet confirmed current. Keep
+      // this distinction in the existing status slot, not a loading banner.
+      if (restoring && result && !result.preview) status.textContent = "上次结果 · 待更新";
       const sync = new URLSearchParams(params);
       sync.set("sync", "true");
       if (cached?.result.sync_token) sync.set("sync_token", cached.result.sync_token);
@@ -388,6 +392,7 @@ export async function connectionsPage(ctx) {
       error.textContent = redactDiagnostic(failure.message);
       status.textContent = result && !result.preview ? "更新失败，保留上次结果" : "读取失败，请重试";
     } finally {
+      finish();
       if (force) forcePending = false;
       if (current()) {
         reading = false; loading = false; updateSources(); paint();
@@ -412,7 +417,7 @@ export async function connectionsPage(ctx) {
   const scopeWatch = createPoller({
     isActive: () => ctx.current() && !document.hidden && !initializing && !coldReadTimedOut,
     delay: () => Math.min(120_000, connectionPollDelay * 2 ** Math.min(failures, 4)),
-    run: () => load({ target: cursor, history: cursors }),
+    run: () => load({ target: cursor, history: cursors, background:true }),
   });
   const visibility = () => document.hidden ? scopeWatch.stop() : void scopeWatch.trigger();
   document.addEventListener("visibilitychange", visibility, { signal: ctx.signal });
@@ -452,7 +457,8 @@ export async function connectionsPage(ctx) {
     if (!queryTouched && position?.timeZoneKey === timeZoneKey && sameConnectionValue(position.nodeOrder, nodeOrder) && ['date', 'period', 'agent_id', 'engine', 'client_ip', 'country_code', 'include_non_public'].every(name => (position.filters[name] || '') === (filters[name] || ''))) {
       cursor = position.cursor; cursors = position.cursors; sources = position.sources;
     }
-    void load({ target: cursor, history: cursors, changedScope: true, verifiedRestore: scopeReady });
+    await load({ target: cursor, history: cursors, changedScope: true, verifiedRestore: scopeReady, background:true });
+    if (!ctx.current()) return;
     scopeWatch.start();
   }
   const preferenceFields = bindPreferenceFields(ctx, 'connections', [controls], {
@@ -469,7 +475,8 @@ export async function connectionsPage(ctx) {
     const mode = ctx.preferences?.get('connections').time_mode;
     if (mode && mode !== 'absolute') preferenceFields.save({ time_mode: controls.elements.period.value === 'month' ? 'month' : 'today' });
   });
-  void initialize();
+  const initialized = beginRead(ctx, '客户端连接', view.root);
+  void initialize().finally(initialized);
   view.root.classList.add("nm-list", "a-connection-list");
   view.root.append(node("div", { className: "a-connection-pagination" }, page, actions(previous, next)));
   return node("div", { className: "a-stack a-connection-page" }, controls, error, view.root);

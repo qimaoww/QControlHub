@@ -1,6 +1,6 @@
 import { resourceField } from './resource-picker.js';
 import { bindPreferenceFields } from "./preferences.js";
-import { readRegion, loadingTable } from "./loading.js";
+import { beginRead, readRegion, loadingTable, skeletonBlock } from "./loading.js";
 import { trafficBatch } from './traffic-batch.js';
 import { trafficSync } from './traffic-sync.js';
 import { trafficMonth } from "./traffic-month.js";
@@ -32,6 +32,7 @@ export async function trafficPage(ctx) {
   const policies = [], results = trafficTable(['节点 / 归属', '端口 / 协议', '状态', '累计流量', '累计接收', '累计发送', '操作'], {
     view: savedView, canSwitch: () => !dragging.active(), onViewChange: (view, restoring) => {
       pageSize.element.hidden = view !== 'list';
+      if (firstRegion.isConnected) showPlaceholder(view);
       if (!restoring) ctx.preferences?.patch('traffic', { view });
     },
   });
@@ -282,7 +283,10 @@ export async function trafficPage(ctx) {
       ] };
     }), reset, all.length ? '没有符合筛选条件的端口' : '暂无已部署端口，成功部署配置后显示流量监控');
   }
-  const initialRead = readRegion(ctx, "端口流量", () => reload({ initial: true }), () => {}, {view:()=>firstTable});
+  // Partial results replace the placeholder before the node and policy reads settle.
+  const initialRead = readRegion(ctx, '端口流量', () => reload({ initial: true }), () => {}, {
+    view: () => [firstRegion, results.root],
+  });
   const advanced = node('div', { className: 'a-filter-fields a-traffic-filters a-compact-filters', hidden: true }, scope, engineFilter, statusFilter);
   const manage = actions();
   manage.hidden = true;
@@ -325,9 +329,18 @@ export async function trafficPage(ctx) {
     if (!manageTouched && Object.hasOwn(saved, 'manage')) { manage.hidden = !saved.manage; manageToggle.setAttribute('aria-expanded', String(saved.manage)); }
     if (saved.view) results.restoreView(saved.view);
   });
-  ctx.onRefresh(() => Promise.all([reload({quiet:true}),monthly.load()]));
+  ctx.onRefresh(() => {
+    const finish = beginRead(ctx, '端口流量', results.root);
+    return Promise.all([reload({quiet:true}).finally(finish), monthly.load()]);
+  });
   const firstTable = loadingTable(['节点 / 归属', '端口 / 协议', '状态', '累计流量', '累计接收', '累计发送', '操作'], '端口流量');
-  const firstRegion = section('端口流量', firstTable);
+  const firstRegion = node('div', {className:'a-traffic-results'});
+  function showPlaceholder(view) {
+    if (view === 'list') firstRegion.replaceChildren(section(null, firstTable));
+    else firstRegion.replaceChildren(node('div', {className:'a-probe-grid', 'data-read-placeholder':''},
+      Array.from({length:4}, () => section(null, skeletonBlock(5)))));
+  }
+  showPlaceholder(savedView);
   results.root.hidden = true;
   const content = stack(monthly.page, toolbar, advanced, manage, initialRead.element, pageSize.status, refreshStatus, firstRegion, results.root);
   void monthly.load();

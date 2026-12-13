@@ -4,7 +4,7 @@ import { recordPages } from './page-size.js';
 import { summaryStrip } from './summary-strip.js';
 import { nodeName } from './node-region.js';
 import { patch } from './live-dom.js';
-import { readRegion, loadingTable, loadingForm } from "./loading.js";
+import { readRegion, loadingTable, skeletonBlock } from "./loading.js";
 import { node, button, actions, stack, grid, section, table, badge, field, muted, notice } from "./ui.js";
 import { date } from "./operations.js";
 import { requestID as id } from "./request-id.js";
@@ -25,10 +25,11 @@ export function notificationsPage(ctx) {
   let agents = [], policies = [], resource, ready = false, agentsReady = !ctx.can('agents.read'), policiesReady = !ctx.can('traffic.read');
   const targetsReady = () => agentsReady && policiesReady;
   let updateRuleTargets = () => {};
-  const channelHost = node('div', { className: 'a-stack' }, loadingTable(['名称', '类型', '状态', '操作'], '通知渠道'));
+  const channelHost = stack(node('div', {className:'a-channel-grid','data-read-placeholder':''},
+    Array.from({length:4}, () => section(null, skeletonBlock()))));
   const ruleHost = node('div', { className: 'a-stack' }, loadingTable(['名称', '事件 / 范围', '接收渠道', '状态', '操作'], '通知规则'));
-  const templateHost = node('div', { className: 'a-card-body' }, loadingForm(['事件', '格式', '标题', '正文'], '保存模板'));
-  const serviceHost = node('div', {}, loadingTable(['项目', '状态'], '通知服务状态'));
+  const templateHost = node('div', { className: 'a-card-body' }, node('details', {'data-read-placeholder':'', inert:true}, node('summary', {}, '编辑模板')));
+  const serviceHost = node('div', {}, loadingTable(['项目', '状态'], '通知服务状态', {skeletonRows:2}));
   let openChannel = () => {}, openRule = () => {}, refreshRecords = () => deliveriesRead.load(), refreshTargets = () => {}, acceptRecords;
   let deliverySnapshot, deliveryError, configDenied = false, acceptConfiguration = value => { resource = value; initialize(); }, approveConfiguration = async () => true, clearConfiguration = () => {};
   const addChannel = ctx.can('settings.manage') && button('添加渠道', () => openChannel(), { disabled: true });
@@ -63,7 +64,7 @@ export function notificationsPage(ctx) {
       ctx.can('agents.read') && request('/agents', { signal }).then(value => { if (ctx.current()) { agents = value; agentsReady = true; refreshTargets(); updateRuleTargets(); } }),
       ctx.can('traffic.read') && request('/traffic-policies', { signal }).then(value => { if (ctx.current()) { policies = value; policiesReady = true; refreshTargets(); updateRuleTargets(); } }),
     ]);
-  }, () => { refreshTargets(); updateRuleTargets(); }, { clear() {
+  }, () => { refreshTargets(); updateRuleTargets(); }, { view:addRule || ruleHost.parentElement.querySelector('.a-card-head'), blocking:false, clear() {
     agentsReady = !ctx.can('agents.read'); policiesReady = !ctx.can('traffic.read'); agents = []; policies = []; refreshTargets(); updateRuleTargets();
   } });
   const configRead = readRegion(ctx, '通知配置', async signal => {
@@ -74,7 +75,7 @@ export function notificationsPage(ctx) {
   }, value => { if (value) { configDenied = false; acceptConfiguration(value); } }, { clear() {
     configDenied = true; ready = false; if (addChannel) addChannel.disabled = true; if (addRule) addRule.disabled = true;
     stats.update({}); channelHost.replaceChildren(); ruleHost.replaceChildren(); templateHost.replaceChildren(); serviceHost.replaceChildren(); clearConfiguration();
-  }, view: page });
+  }, view:[channelHost, ruleHost, templateHost, serviceHost] });
   page.prepend(configRead.element, targetRead.element);
   void targetRead.load();
   void configRead.load();
@@ -343,15 +344,15 @@ export function notificationsPage(ctx) {
         if (!["pending", "sending"].includes(test.status)) { activeTestID = null; ctx.announce(feedback.textContent, test.status === "accepted" ? "ok" : "error"); }
       }
       hasPending = result.some(d => ["pending", "sending"].includes(d.status));
-      if (hasPending) pollTimer = setTimeout(() => void loadRecords(), 3000);
+      if (hasPending) pollTimer = setTimeout(() => void loadRecords(true), 3000);
   }
   acceptRecords = renderRecords;
   if (deliverySnapshot) renderRecords(deliverySnapshot); else void loadRecords();
-  async function loadRecords() {
+  async function loadRecords(background = false) {
     clearTimeout(pollTimer);
     const sequence = ++recordSequence;
     try {
-      await deliveriesRead.load();
+      await deliveriesRead.load({background});
       if (!ctx.current() || sequence !== recordSequence) return;
       // Region errors remain visible locally; the existing poll also needs the
       // failure to keep following a pending delivery until it can be queried.
@@ -359,7 +360,7 @@ export function notificationsPage(ctx) {
     } catch (error) {
       if (!ctx.current() || sequence !== recordSequence) return;
       if ([401, 403, 404].includes(error.status)) { records.updateRows([]); hasPending = false; activeTestID = null; feedback.textContent = ''; }
-      else if (hasPending && ++pollFailures <= 5) pollTimer = setTimeout(() => void loadRecords(), Math.min(30000, pollFailures * 10000));
+      else if (hasPending && ++pollFailures <= 5) pollTimer = setTimeout(() => void loadRecords(true), Math.min(30000, pollFailures * 10000));
       else if (hasPending) feedback.textContent = "连续读取失败，已暂停自动刷新。请刷新记录以核实投递结果。";
     }
   }

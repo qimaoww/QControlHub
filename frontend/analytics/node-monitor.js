@@ -114,7 +114,7 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
   const columns=[['grip',''],['identity','节点'],['ip','公网 IP'],['status','状态'],['cpu','CPU'],['mem','内存'],['disk','磁盘'],['rx','接收 MiB/s'],['tx','发送 MiB/s'],['commands','操作']];
   const cell=(key,content,attrs={})=>node('td',{className:'nm-'+key,...attrs},content);
   function table(shown,loading=false){
-    const rows=loading?Array.from({length:5},()=>node('tr',{},columns.map(([key])=>cell(key,node('i',{className:'nm-skeleton'}))))):shown.flatMap(a=>{
+    const rows=loading?Array.from({length:5},()=>node('tr',{className:'nm-row a-skeleton-row','aria-hidden':'true'},columns.map(([key])=>cell(key,node('i',{className:'a-skeleton'}))))):shown.flatMap(a=>{
       const p=snapshot(a), on=a.status==='online', open=expanded()===a.id;
       const address=addresses(a),net={dual:'双栈',v4:'仅 IPv4',v6:'仅 IPv6',none:'无公网地址'}[address.dataset.ipStack];
       const meter=(k,val)=>cell(k,node('div',{className:'nm-meter'},node('b',{},percent(val)),bar(val)));

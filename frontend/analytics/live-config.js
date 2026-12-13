@@ -2,7 +2,7 @@ import { resourceField, selectMenuOpen } from './resource-picker.js';
 import { segmentedField } from './preset-picker.js';
 import { allEngines as engineIDs } from "../modules/runtime-defaults.js";
 import { submitConfigImport } from "../modules/config-import.js";
-import { loadingForm, loadingTable, readRegion, dialogContext, preparedDialog } from "./loading.js";
+import { skeletonBlock, loadingTable, readRegion, dialogContext, preparedDialog } from "./loading.js";
 import { prepareConfigDeployment, configDeployBlockReason } from "../modules/core-install-state.js";
 import { recoverConfigInstance } from "./config-status-recovery.js";
 import { orderNodesBySavedOrder, savedNodeOrder } from "../modules/node-order.js";
@@ -90,10 +90,19 @@ export async function liveConfigPage(ctx) {
   const sharedScope = actions();
   const inboundColumns = ['端口', '入站标签', '监听', '协议', '状态', '操作'];
   const outboundColumns = ['名称', '类型', '绑定入站', '目标状态', '操作'];
-  const pendingInbounds = section('入站配置', loadingTable(inboundColumns, '入站配置'));
+  const canEdit = ctx.can('agent-config.write');
+  const actionWidth = canEdit && ctx.can('tasks.execute') ? '300px' : '165px';
+  const pendingInbounds = section('入站配置', loadingTable(inboundColumns, '入站配置', {
+    portList:true, inlineActions:true, columnWidths:['7%','17%','13%','auto','17%',actionWidth],
+  }));
   pendingInbounds.classList.add('a-inbound-inventory');
-  const studioHost = stack(pendingInbounds, section('出站配置', loadingTable(outboundColumns, '出站配置')));
-  const sourceBody = node('div', { className: 'a-card-body' }, loadingForm(['名称', '说明', '配置正文']));
+  const pendingOutbounds = section('出站配置', loadingTable(outboundColumns, '出站配置', {
+    inlineActions:true, columnWidths:['16%','12%','auto','17%',actionWidth],
+  }));
+  pendingOutbounds.classList.add('a-outbound-inventory');
+  const studioHost = stack(pendingInbounds, pendingOutbounds);
+  const sourceBody = node('div', { className:'a-card-body' },
+    node('div', {className:'a-live-source-preview', 'data-read-placeholder':''}, node('div', {className:'a-code'}, skeletonBlock(12))));
   let renderSource;
   const historySlot=actions(), savedSlot=node('div',{className:'a-live-saved'});
   const sourceActions=actions();
@@ -131,20 +140,20 @@ export async function liveConfigPage(ctx) {
     if (!sourceSection.hidden) renderSource?.();
     objectTab.setAttribute('aria-pressed',String(view==='objects'));sourceTab.setAttribute('aria-pressed',String(view==='source'));
   }
-  showPane(params.get('source')==='import' || params.get('source')==='managed'?'source':'objects');
+  showPane(params.get('view')==='source' || params.get('source')==='import' || params.get('source')==='managed'?'source':'objects');
   ctx.mount?.(page);
   const setOptions = (root, options, value, disabled = false) => {
     const input = root.querySelector('select'); input.replaceChildren(input.querySelector('button'), ...options.map(([id, label]) => node('option', { value: id }, label))); input.value = value; input.disabled = disabled;
   };
   const engineChoices = segmentedField(engineField,'内核');
-  const initialRead = readRegion(ctx, '节点配置', initialize, () => ctx.restoreTargetFocus?.(), {view:studioHost, showInitial:false});
+  const initialRead = readRegion(ctx, '节点配置', initialize, () => ctx.restoreTargetFocus?.(), {view:[studioHost, sourceBody]});
   let agents = [];
   const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => {
     agents = orderNodesBySavedOrder(agents, value.ids);
     if (!selectMenuOpen(targetInput)) {
       setOptions(targetField, agents.filter(agent => agent.capabilities?.length).map(agentOption), selectedAgentID);
     }
-  }, {showInitial:false});
+  }, {blocking:false});
   page.prepend(initialRead.element, orderRead.element);
   // The shell confirms unsaved edits and disposes the old route before rebuilding it.
   void initialRead.load();
@@ -155,7 +164,7 @@ export async function liveConfigPage(ctx) {
   await preferenceRead;
   if (!ctx.current()) return page;
   const choices = ctx.preferences?.get('live-config') || {};
-  if (!paneTouched && !params.has('source') && params.get('view') !== 'objects' && choices.view) showPane(choices.view);
+  if (!paneTouched && !params.has('source') && !params.has('view') && choices.view) showPane(choices.view);
   const remembered = choices.agent || '';
   const preferred = requested || remembered;
   let workspace;
@@ -584,7 +593,14 @@ export async function liveConfigPage(ctx) {
       }
       box.close();
     };
-    box.addEventListener('close',()=>{if(ctx.current()){editor.hidden=true;sourceBody.append(editor);savedSlot.replaceChildren(liveNotice);showSource();}},{once:true});
+    box.addEventListener('close', () => {
+      // A queued close event must not take the editor back from a reopened dialog.
+      if (!ctx.current() || !box.contains(editor)) return;
+      editor.hidden = true;
+      sourceBody.append(editor);
+      savedSlot.replaceChildren(liveNotice);
+      showSource();
+    }, {once:true});
   };
   renderSource = showSource;
   sourceBody.replaceChildren(sourcePreviewHost, editor);

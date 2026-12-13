@@ -37,7 +37,6 @@ export function settingsProxyPanel(ctx) {
     box.addEventListener('close', manager.dispose, { once: true });
   }
   const rows = table(['节点', '状态', '代理组件', '操作'], [], { label: '代理入口', rowKey: row => row.id });
-  rows.setLoading(true);
   const read = readRegion(ctx, '代理入口', signal => ctx.api('/agents', { signal }), agents => {
     rows.updateRows(list(agents).filter(agent => agent.can_manage !== false).map(agent => Object.assign([
       nodeName(ctx, agent), badge(agent.status === 'online' ? '在线' : agent.status === 'offline' ? '离线' : '未知', agent.status === 'online' ? 'ok' : ''),
@@ -45,5 +44,5 @@ export function settingsProxyPanel(ctx) {
       button('管理组件', () => open(agent)),
     ], { id: agent.id })));
   }, { view: rows, clear: () => rows.updateRows([]) });
-  return { element: section('代理入口', stack(read.element, rows)), load: read.load };
+  return { element: section('代理入口', stack(read.element, rows)), load() { if (!read.ready) rows.setLoading(true); return read.load(); } };
 }

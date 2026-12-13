@@ -1,5 +1,5 @@
 import { bindPreferenceFields } from "./preferences.js";
-import { readRegion } from './loading.js';
+import { readRegion, skeletonBlock } from './loading.js';
 import { panelNavigation } from './panel-layout.js';
 import { node, stack, section, table, field, code, muted, badge, button } from './ui.js';
 
@@ -16,7 +16,9 @@ const groupOf = path => groups.find(([, pattern]) => pattern.test(path))?.[0] ||
 const authentication = { public: '公开', session: '会话 / 环境令牌', session_or_api_key: '会话 / API 密钥', agent_signature: 'Agent 签名' };
 
 export function apiDocsPage(ctx) {
-  const results = stack();
+  const skeleton = skeletonBlock(5);
+  skeleton.dataset.readPlaceholder = '';
+  const results = stack(skeleton);
   const search = field('搜索', 'api-filter', '', { placeholder: '用途、路径或方法' });
   const category = field('业务', 'api-group', '', { options: [['', '全部业务'], ...groups.map(([name]) => [name, name]), ['认证与接入', '认证与接入']] });
   let specification;
@@ -113,7 +115,7 @@ export function apiDocsPage(ctx) {
   }
   for (const control of [search, category]) control.addEventListener(control === search ? 'input' : 'change', draw);
   bindPreferenceFields(ctx, 'api', [search, category], { restore: draw });
-  const read = readRegion(ctx, '接口', signal => ctx.api('/openapi.json', { signal }), value => { specification = value; draw(); }, { clear() { specification = null; results.replaceChildren(); } });
+  const read = readRegion(ctx, '接口', signal => ctx.api('/openapi.json', { signal }), value => { specification = value; draw(); }, { view:results, clear() { specification = null; results.replaceChildren(); } });
   ctx.onRefresh(read.load); void read.load();
   navigation.select('');
   return node('div', { className: 'a-panel-split a-api-document' }, navigation.element,

@@ -29,7 +29,10 @@ const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, "http://127.0.0.1");
     const path = url.pathname;
-    response.setHeader("Cache-Control", "no-store");
+    // Each smoke server has a fresh origin. Reuse the same theme and fonts
+    // across successive mount/unmount cycles inside a single test document.
+    const themeAsset = path === '/assets/analytics/theme.css' || path.startsWith('/assets/analytics/fonts/');
+    response.setHeader("Cache-Control", themeAsset ? "private, max-age=600" : "no-store");
     if (process.env.QCH_BROWSER_SMOKE_DEBUG) process.stderr.write(`${path}\n`);
     if (path === "/" || path === "/agents-browser-smoke.html") {
       response.setHeader("Content-Security-Policy", productionCSP);

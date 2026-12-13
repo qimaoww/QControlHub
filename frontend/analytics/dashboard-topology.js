@@ -1,3 +1,4 @@
+import { skeletonBlock } from './loading.js';
 import {
   buildProbeGroupModels,
   buildProbeTopologyModel,
@@ -549,7 +550,7 @@ export function createDashboardTopologySection(ctx, {
     }
   };
 
-  const statusNode = muted("读取中…");
+  const statusNode = muted("");
   statusNode.setAttribute("role", "status");
   const headerBadges = node("div", { className: "a-topo-head-badges" });
   const headerActions = node("div", { className: "a-actions a-topo-head-actions" });
@@ -1862,14 +1863,13 @@ export function createDashboardTopologySection(ctx, {
 
     let nextStatus = "";
     if (denied) nextStatus = "无诊断读取权限";
-    else if (waiting) nextStatus = "读取中…";
     else if (failed) nextStatus = rawPairs.length ? "刷新失败 · 保留上次记录" : "探测链路读取失败";
 
     const sig = JSON.stringify([
       isStandalonePage,
       renderWidth,
       layout,
-      nextStatus,
+      nextStatus, waiting,
       probesState,
       dashGroupName,
       topoMapShowAll,
@@ -1936,9 +1936,12 @@ export function createDashboardTopologySection(ctx, {
     }
 
     if (!groups.length) {
-      const msg = waiting
-        ? "正在读取监测分组…"
-        : failed
+      if (waiting) {
+        bodyChildren.push(keyed('pending-groups', skeletonBlock(5)));
+        patchBody(bodyChildren);
+        return;
+      }
+      const msg = failed
           ? "监测分组读取失败，请点击右上角刷新重试。"
           : canExecuteProbes()
             ? "暂无监测分组，点击右上角「+ 新建监测组」创建一条监测链路。"

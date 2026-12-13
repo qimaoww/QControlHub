@@ -25,10 +25,12 @@ export async function tcpPage(ctx) {
   results.append(resultTable);
   const paging = recordPages(() => draw());
   const pageSize = pageSizePreference(ctx, 'tcp', size => paging.setSize(size));
-  const pageCount = muted('');
+  // Keep the summary line on narrow screens without claiming an empty result.
+  const pageCount = muted('共 — 条 · 第 — / — 页');
   const previous = button('上一页', () => paging.setPage(paging.page - 1));
   const next = button('下一页', () => paging.setPage(paging.page + 1));
-  const pages = node('div', { className: 'a-pagination', hidden: true }, pageCount, actions(pageSize.element, previous, next));
+  previous.disabled = next.disabled = true;
+  const pages = node('div', { className: 'a-pagination' }, pageCount, actions(pageSize.element, previous, next));
   let serial = 0, viewRefresh, actionRefresh;
   const dialogs = new Set(), confirmations = new Map();
   const observe = refresh => { dialogs.add(refresh); };
@@ -393,13 +395,13 @@ export async function tcpPage(ctx) {
   }
   const agentRead = readRegion(ctx, '节点状态', signal => ctx.api('/agents', {signal}), value => {
     agents = value; agentsReady = true; normalizeSelection(); draw(); syncDialogs();
-  }, {view:resultTable, showInitial:false, clear() { agents = []; agentsReady = true; drafts.clear(); draw(); syncDialogs(); }});
-  const rulesRead = readRegion(ctx, 'TCP 参数选项', signal => ctx.api('/system-tcp/parameters', { signal }), value => { rules = value; rulesReady = true; draw(); }, {showInitial:false, clear() { rulesReady = false; draw(); }});
-  const taskRead = readRegion(ctx, 'TCP 任务状态', signal => ctx.can('tasks.read') ? ctx.api('/system-tcp/tasks', { signal }) : [], value => { tasks = value; tasksReady = true; setTasks(tasks); draw(); syncDialogs(); }, {showInitial:false, clear() { tasksReady = false; latest.clear(); draw(); syncDialogs(); }});
-  const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => { order = value; draw(); }, {showInitial:false});
-  function refreshView() {
+  }, {view:resultTable, clear() { agents = []; agentsReady = true; drafts.clear(); draw(); syncDialogs(); }});
+  const rulesRead = readRegion(ctx, 'TCP 参数选项', signal => ctx.api('/system-tcp/parameters', { signal }), value => { rules = value; rulesReady = true; draw(); }, {clear() { rulesReady = false; draw(); }});
+  const taskRead = readRegion(ctx, 'TCP 任务状态', signal => ctx.can('tasks.read') ? ctx.api('/system-tcp/tasks', { signal }) : [], value => { tasks = value; tasksReady = true; setTasks(tasks); draw(); syncDialogs(); }, {clear() { tasksReady = false; latest.clear(); draw(); syncDialogs(); }});
+  const orderRead = readRegion(ctx, '节点排序', signal => ctx.api('/preferences/node-order', { signal }), value => { order = value; draw(); }, {blocking:false});
+  function refreshView(options) {
     if (actionRefresh) return actionRefresh.catch(() => {});
-    viewRefresh ||= Promise.all([agentRead.load(), taskRead.load(), !rulesReady && rulesRead.load(), orderRead.load()])
+    viewRefresh ||= Promise.all([agentRead.load(options), taskRead.load(options), !rulesReady && rulesRead.load(options), orderRead.load(options)])
       .finally(() => { viewRefresh = null; });
     return viewRefresh;
   }
@@ -407,7 +409,7 @@ export async function tcpPage(ctx) {
   const toolbar = node('div', {className:'a-summary-toolbar'}, stats.element, filters);
   if (batch) ctx.pageActions(batch);
   ctx.onRefresh(refreshView);
-  poll(ctx, refreshView, 5000);
+  poll(ctx, () => refreshView({background:true}), 5000);
   void refreshView();
   const feedback = node('div', {className:'a-refresh-feedback'}, agentRead.element, taskRead.element, rulesRead.element, orderRead.element);
   return stack(toolbar, feedback, pageSize.status, node('div',{className:'a-tcp-table'},results,pages));

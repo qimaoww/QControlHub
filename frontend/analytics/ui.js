@@ -186,7 +186,14 @@ export function autoFilter(ctx, fields, load, resetValues = {}) {
 }
 export const notice = (message, tone = "error") => node("p", { className: `a-notice ${tone}`, role: tone === "error" ? "alert" : "status" }, message);
 
-export function table(columns, rows, { emptyText, paginate = 12, label = "记录", rowKey, afterRow, motion = true, columnWidths, loading = false, portList = false, inlineActions = false } = {}) {
+// Presentation only: these rows never participate in pagination, keys or events.
+export function skeletonRowsFor(columns, count = 5, portList = false) {
+  return Array.from({length:count}, () => node('tr', {className:'a-skeleton-row', 'aria-hidden':'true'},
+    columns.map(title => node('td', {'data-column':title, 'data-label':portList ? title : null},
+      node('i', {className:'a-skeleton'})))));
+}
+
+export function table(columns, rows, { emptyText, paginate = 12, label = "记录", rowKey, afterRow, motion = true, columnWidths, loading = false, keepHeader = loading, skeletonRows = columns.length === 2 ? 3 : 5, portList = false, inlineActions = false } = {}) {
   const groupRole = portList ? "rowgroup" : undefined;
   const body = node("tbody", {role:groupRole});
   const scroll = node("div", { className: "a-table-scroll", tabindex: "0", role: "region", "aria-label": label },
@@ -229,33 +236,47 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
     next.toggleAttribute('disabled', page === last);
     if (animate) currentTheme("analytics")?.motion?.list(body);
   }
-  show(1);
-  const noRows = empty(loading ? '正在读取…' : emptyText);
-  noRows.hidden = rows.length > 0;
-  scroll.hidden = !rows.length && !loading;
-  const pagination = node("div", { className: "a-pagination" }, count, actions(previous, next));
-  pagination.hidden = last <= 1;
-  const result = node("div", {className:portList ? "a-port-list" : undefined}, noRows, scroll, pagination);
-  if (loading) result.dataset.readingTable = '';
-  result.setReadError = () => { noRows.textContent = '尚未读取到数据'; noRows.hidden = rows.length > 0; scroll.hidden = false; };
-  result.tableState = { signature: JSON.stringify([columns, paginate, label, columnWidths, emptyText, portList, inlineActions]), rows, rowKey, afterRow };
-  result.setLoading = value => {
-    loading = value;
-    result.toggleAttribute('data-reading-table', loading);
-    const text = loading ? '正在读取…' : emptyText || '暂无记录';
+  const noRows = empty(emptyText);
+  const pagination = node('div', { className:'a-pagination' }, count, actions(previous, next));
+  const result = node('div', {className:portList ? 'a-port-list' : undefined}, scroll, noRows, pagination);
+  const signature = JSON.stringify([columns, paginate, label, columnWidths, emptyText, portList, inlineActions]);
+  const state = result.tableState = { signature, rows, rowKey, afterRow, loading, skeletonRows, keepHeader };
+  function present(waiting, failed = false) {
+    state.loading = waiting;
+    state.failed = failed;
+    result.toggleAttribute('data-read-failed', failed);
+    const pending = waiting && !rows.length;
+    result.toggleAttribute('data-reading-table', pending);
+    if (pending && !body.firstChild) body.append(...skeletonRowsFor(columns, state.skeletonRows, portList));
+    if (!pending && body.firstElementChild?.matches('.a-skeleton-row')) body.replaceChildren();
+    const text = failed ? '尚未读取到数据' : emptyText || '暂无记录';
     if (noRows.textContent !== text) noRows.textContent = text;
-    noRows.toggleAttribute('hidden', rows.length > 0);
-    scroll.toggleAttribute('hidden', !rows.length && !loading);
+    noRows.toggleAttribute('hidden', pending || rows.length > 0);
+    scroll.toggleAttribute('hidden', !state.keepHeader && !failed && !rows.length && !pending);
+    pagination.toggleAttribute('hidden', last <= 1);
+  }
+  result.setReadError = () => present(false, true);
+  result.setLoading = value => present(value);
+  result.updateRows = (value, waiting = false, failed = false) => {
+    rows = state.rows = value;
+    if (!paginate) size = Math.max(1, rows.length);
+    last = Math.max(1, Math.ceil(rows.length / size));
+    if (result.hasAttribute('data-reading-table')) body.replaceChildren();
+    show(page, false);
+    present(waiting, failed);
   };
-  result.updateRows = value => { rows = value; result.tableState.rows = value; if (!paginate) size = Math.max(1, rows.length); last = Math.max(1, Math.ceil(rows.length / size)); show(page, false); pagination.toggleAttribute('hidden', last <= 1); result.setLoading(false); };
   result.reconcileTable = fresh => {
-    if (result.tableState.signature !== fresh.tableState?.signature) return false;
-    rowKey = fresh.tableState.rowKey;
-    afterRow = fresh.tableState.afterRow;
-    result.tableState.rowKey = rowKey;
-    result.tableState.afterRow = afterRow;
-    result.updateRows(fresh.tableState.rows); return true;
+    const next = fresh.tableState;
+    if (state.signature !== next?.signature) return false;
+    rowKey = state.rowKey = next.rowKey;
+    afterRow = state.afterRow = next.afterRow;
+    state.keepHeader ||= next.keepHeader;
+    state.skeletonRows = next.skeletonRows;
+    result.updateRows(next.rows, next.loading, next.failed);
+    return true;
   };
+  show(1, false);
+  present(loading);
   return result;
 }
 

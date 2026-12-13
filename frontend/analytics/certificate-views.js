@@ -1,3 +1,4 @@
+import { beginRead, skeletonBlock } from './loading.js';
 import { actions, button, field, list, muted, node, notice, pathID, stack, table } from './ui.js';
 import { date } from './operations.js';
 
@@ -38,7 +39,8 @@ export function certificateViews(ctx, { nameFor, certStatus, detail }) {
     const host = accountTab ? accountCards : output;
     const cert = items.find(item => item.id === input.value);
     if (!accountTab && !cert) { host.replaceChildren(muted(tab === 'orders' ? '暂无 ACME 证书' : '暂无可查看的证书')); return; }
-    host.replaceChildren(muted('正在读取…'));
+    const finish = beginRead(ctx, accountTab ? '证书账号' : '证书详情', host, {signal});
+    host.replaceChildren(skeletonBlock());
     try {
       const result = await ctx.api(accountTab ? '/certificate-accounts' : '/certificates/' + pathID(cert.id), {signal});
       if (signal.aborted || !ctx.current()) return;
@@ -62,7 +64,7 @@ export function certificateViews(ctx, { nameFor, certStatus, detail }) {
       }
     } catch (error) {
       if (!signal.aborted && ctx.current()) host.replaceChildren(notice(error.message), actions(button('重试', () => void read())));
-    }
+    } finally { finish(); }
   }
   input.addEventListener('change', () => void read());
   return { view, accountCards, select };

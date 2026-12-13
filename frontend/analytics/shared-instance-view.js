@@ -63,7 +63,7 @@ export function sharedInstanceLogs(ctx, agentID, getAgent) {
   async function load() {
     if (!ctx.current() || !getAgent()?.shared_allocation.id || loading) return;
     loading = true;
-    try { await read.load(); } finally { loading = false; }
+    try { await read.load({background:read.ready}); } finally { loading = false; }
   }
   return {element, load, reset() {read.stop(); clear(); loading = false;}};
 }

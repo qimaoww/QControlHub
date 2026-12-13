@@ -15,7 +15,7 @@ func TestTaskPollingKeepsTheScrollContainerStable(t *testing.T) {
 		`patch(context, taskContext(ctx, task, targetAgent, date(task.created_at, {now:observedAt})))`,
 		`selection.setBaseAndExtent`,
 		`if(follow)output.scrollTop=output.scrollHeight`,
-		`poll(ctx, initialRead.load, pollDelay)`,
+		`poll(ctx, () => initialRead.load({background:true}), pollDelay)`,
 		`initialRead.element.classList.add('a-refresh-feedback')`,
 		`node('time', {className:'a-task-time a-record-line'`,
 		`if (Date.now() - agentsLoadedAt < 30000) return;`,

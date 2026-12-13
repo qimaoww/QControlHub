@@ -15,7 +15,7 @@ import {
   table,
 } from "./ui.js";
 import { patch, poll } from "./live-dom.js";
-import { loadingTable, readRegion } from "./loading.js";
+import { beginRead, loadingTable, readRegion } from "./loading.js";
 import { accountStorage } from "../modules/account-storage.js";
 import { createNodeOrderSync, orderNodesBySavedOrder } from "../modules/node-order.js";
 import { redactDiagnostic } from "../modules/errors.js";
@@ -688,7 +688,7 @@ export function networkToolsPage(ctx) {
     if (!d) {
       recordState.replaceChildren();
       recordActions.replaceChildren();
-      results.replaceChildren(historyNotice || (historyTool === value("tool") ? muted("暂无测量记录") : loadingTable(["测量记录"], "正在读取测量记录")));
+      results.replaceChildren(historyNotice || (historyTool === value("tool") ? muted("暂无测量记录") : loadingTable(["测量记录"], "测量记录")));
       return;
     }
     const req = d.request, params = req.parameters, tool = params.tool;
@@ -770,11 +770,12 @@ export function networkToolsPage(ctx) {
         !server?.error && notice("接收端已结束，客户端未完成连接。","error"), views,
       !selectedResult && stack(muted(terminal(d.state) ? "未产生探测结果" : "等待 Agent 执行")))));
   }
-  async function loadResults() {
+  async function loadResults(background = false) {
     if (denied || reading) return;
     const epoch = accessEpoch;
     reading = true;
     const requestedTool = value("tool");
+    const finish = beginRead(ctx, '测量记录', results, {background});
     try {
       const data = await ctx.api(`/network-diagnostics?tool=${encodeURIComponent(requestedTool)}&exclude_topology_probes=true`);
       if (!ctx.current() || epoch !== accessEpoch || requestedTool !== value("tool")) return;
@@ -791,6 +792,7 @@ export function networkToolsPage(ctx) {
         renderSnapshot();
       }
     } finally {
+      finish();
       reading = false;
       if (ctx.current() && requestedTool !== value("tool")) void loadResults();
     }
@@ -939,8 +941,8 @@ export function networkToolsPage(ctx) {
   });
   ctx.onRefresh(refresh);
   void refresh();
-  poll(ctx, loadResults, 2000);
-  poll(ctx, () => !denied && Promise.allSettled([loadNodes(), orderRead.load()]), 10000);
+  poll(ctx, () => loadResults(true), 2000);
+  poll(ctx, () => !denied && Promise.allSettled([loadNodes(), orderRead.load({background:true})]), 10000);
   poll(ctx, loadRegions, 10000);
   if (requestedID) poll(ctx, loadPinned, 2000);
   function openGrants() {

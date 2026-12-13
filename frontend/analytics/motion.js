@@ -52,7 +52,7 @@ export function createAnalyticsMotion(scope) {
   };
   const reveal = (element, name = "component") => {
     if (!element?.isConnected || element.closest('[hidden],dialog:not([open])') || movingAncestor(element)) return;
-    play(element, [{ opacity: 0, translate: "0 6px" }, { opacity: 1, translate: "0 0" }], { name, duration: name === "page" ? 300 : 220 });
+    play(element, [{ opacity: 0, translate: "0 6px" }, { opacity: 1, translate: "0 0" }], { name, duration: 220 });
   };
   function stopTail(tail) { [...active.keys()].filter(target => tail.contains(target)).forEach(stop); }
   function clearTails() { tails.forEach(tail => { stopTail(tail); tail.remove(); }); tails.clear(); }
@@ -345,15 +345,8 @@ export function createAnalyticsMotion(scope) {
   scope.onSuspend(cancel);
   scope.own(() => { observer.disconnect(); cancel(); [...invalid.keys()].forEach(clearValidation); });
   return {
-    page: element => {
+    resetPage: element => {
       clearTails(); seenMessages.delete(element.closest(".a-main") || element);
-      // Animate two visual groups at most, never every row or polling update.
-      const content = element.children.length === 1 && element.firstElementChild.classList.contains("a-stack") ? element.firstElementChild : element;
-      const groups = [...content.children].filter(child => !child.hidden && child.getBoundingClientRect().top < innerHeight);
-      if (groups.length < 2) { reveal(element, "page"); return; }
-      groups.slice(0, 2).forEach((group, index) => play(group,
-        [{ opacity: 0, translate: "0 10px" }, { opacity: 1, translate: "0 0" }],
-        { name: index ? "page-follow" : "page", duration: 320, delay: index * 40 }));
     }, visible, tooltip: showTip, lift, reorder,
     notificationExit: element => retire(element),
     navigation: layout => {

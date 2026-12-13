@@ -402,8 +402,14 @@ export async function createConfigFixture(engine, options = {}) {
       return new Response(JSON.stringify({error:error.message,code:error.code,field:error.field,recovery_engine:error.recovery_engine}),{status:error.status,headers:{'Content-Type':'application/json'}});
     }
   };
-  const styles = document.createElement('link');styles.rel='stylesheet';styles.href='/assets/analytics/theme.css';document.head.append(styles);
-  await new Promise((resolve,reject)=>{styles.onload=resolve;styles.onerror=()=>reject(new Error('analytics styles failed'));});
+  // The smoke document already loads the production sheet. pagehide disables
+  // it between fixtures; reuse it instead of installing a duplicate per case.
+  const styles = document.querySelector('link[href="/assets/analytics/theme.css"]');
+  styles.disabled = false;
+  if (!styles.sheet) await new Promise((resolve, reject) => {
+    styles.onload = resolve;
+    styles.onerror = () => reject(new Error('analytics styles failed'));
+  });
   history.replaceState(null,'',`#live-config?agent=node&engine=${engine}${options.import?'&source=import':''}`);
   document.body.replaceChildren(Object.assign(document.createElement('div'),{id:'analytics-config-test'}));
   const appRoot = document.querySelector('#analytics-config-test');
@@ -463,7 +469,7 @@ export async function createConfigFixture(engine, options = {}) {
   };
   const submit = intent => {const form=topDialog()?.querySelector('form');assert(form,'expected actual analytics form');if(form.elements.intent)form.elements.intent.value=intent||'deploy';form.requestSubmit();};
   const reenter = async () => {const before=test.calls.filter(call=>call.path.endsWith('/workspace')).length;clickButton('刷新',appRoot);await waitFor(()=>test.calls.filter(call=>call.path.endsWith('/workspace')).length>before&&!appRoot.querySelector('[aria-busy=true]'),'workspace refresh failed');};
-  const dispose = () => {window.dispatchEvent(new Event('pagehide'));controller.abort();observer.disconnect();document.querySelectorAll('dialog.a-dialog').forEach(box=>box.close());styles.remove();globalThis.fetch=nativeFetch;state.data={};};
+  const dispose = () => {window.dispatchEvent(new Event('pagehide'));controller.abort();observer.disconnect();document.querySelectorAll('dialog.a-dialog').forEach(box=>box.close());globalThis.fetch=nativeFetch;state.data={};};
   Object.assign(test,{state,agent,root:appRoot,row,rowMenu,rowLabels,topDialog,clickButton,click,select:tag=>{selected=tag;},selectCommon:()=>{},common:()=>click('advanced'),reenter,dispose,settle,submit,
     setAgentContent:value=>{agentContent=value;},workspace,primaryField,secondaryField,extraField,saved:()=>saved,revisions,restores:[]});
   return test;

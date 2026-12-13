@@ -1,5 +1,5 @@
 import { patch } from "./live-dom.js";
-import { node, empty, button } from "./ui.js";
+import { node, empty, button, skeletonRowsFor } from "./ui.js";
 
 // Retain the scroll region, rows and unchanged cells across observations.
 export function observationTable(columns, label, rowAttribute = '', { keepHeader = false, onOpen } = {}) {
@@ -42,7 +42,12 @@ export function observationTable(columns, label, rowAttribute = '', { keepHeader
   }
   return {
     root,
-    update(records, project, emptyText = "暂无记录", key = record => record.id, signatureFor, preserveScroll = false) {
+    update(records, project, emptyText = "暂无记录", key = record => record.id, signatureFor, preserveScroll = false, loading = false) {
+      if (loading && !records.length && root.hasAttribute('data-reading-table')) return;
+      if (root.hasAttribute('data-reading-table')) {
+        delete root.dataset.readingTable;
+        body.replaceChildren();
+      }
       const order = records.map(record => String(key(record)));
       const ids = new Set(order);
       let readingRow, readingTop;
@@ -106,8 +111,12 @@ export function observationTable(columns, label, rowAttribute = '', { keepHeader
         if (distance) scroll.scrollTop += distance;
       }
       // The connection and source lists keep their column headers in empty states.
-      scroll.toggleAttribute("hidden", !records.length && !keepHeader);
-      placeholder.toggleAttribute("hidden", Boolean(records.length));
+      if (loading && !records.length) {
+        root.dataset.readingTable = '';
+        body.append(...skeletonRowsFor(columns));
+      }
+      scroll.toggleAttribute("hidden", !loading && !records.length && !keepHeader);
+      placeholder.toggleAttribute("hidden", loading || Boolean(records.length));
       if (placeholder.textContent !== emptyText) placeholder.textContent = emptyText;
     },
   };

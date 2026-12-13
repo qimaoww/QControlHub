@@ -1,6 +1,6 @@
 import { nodeName } from './node-region.js';
 import { bindPreferenceFields } from './preferences.js';
-import { dialogContext, loadingTable } from "./loading.js";
+import { beginRead, dialogContext, loadingTable } from "./loading.js";
 import { badge, node, button, actions, stack, field, query, list, muted, notice } from './ui.js';
 import { binaryBytes as bytes } from './node-telemetry.js';
 import { formatDate } from './appearance.js';
@@ -65,7 +65,7 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
     if (changed && input.value === new Date().toISOString().slice(0, 7)) {
       awaitingPeak = false;
       if (request) pending = true;
-      else void read();
+      else void read(true);
     }
   }
   const month = field('月份（UTC）', 'month', new Date().toISOString().slice(0, 7), { type: 'month', required: true });
@@ -95,17 +95,16 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
   function changeMonth() {
     request?.abort(); request = null; pending = false; awaitingPeak = false;
     days.hidden = false;
-    days.updateRows([]); days.setLoading(input.checkValidity());
+    days.updateRows([], input.checkValidity());
     feedback.hidden = true;
-    days.removeAttribute('aria-busy');
     void read();
   }
-  async function read() {
+  async function read(background = false) {
     if (!local.current() || !input.checkValidity() || !input.value) return;
     const active = new AbortController();
     request = active;
     const signal = AbortSignal.any([local.signal, active.signal]);
-    days.setAttribute('aria-busy', 'true');
+    const finish = beginRead(local, '每日流量', days, {signal, background});
     try {
       const result = await local.api(query('/traffic-usage', { policy_id: policy.id, agent_id: policy.agent_id, month: input.value }), { signal });
       if (signal.aborted || !local.current()) return;
@@ -121,7 +120,7 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
       if (signal.aborted || !local.current()) return;
       if ([401, 403, 404].includes(error.status)) days.updateRows([]);
       days.setReadError();
-      days.hidden = !days.tableState.rows.length;
+      days.hidden = false;
       feedback.replaceChildren(notice(error.message), button('重试', () => {
         if (request) return;
         feedback.hidden = true;
@@ -131,10 +130,10 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
       }));
       feedback.hidden = false;
     } finally {
+      finish();
       if (request === active) {
-        days.removeAttribute('aria-busy');
         request = null;
-        if (pending) { pending = false; void read(); }
+        if (pending) { pending = false; void read(true); }
       }
     }
   }

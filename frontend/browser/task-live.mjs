@@ -158,10 +158,12 @@ export async function testLiveTaskRuntime(preview = false) {
     filter.value='beta';filter.dispatchEvent(new Event('change',{bubbles:true}));
     await waitFor(()=>row('live-25')&&!row('live-13'),'空状态测试未选择节点');
     tasks=tasks.filter(task=>task.agent_id!=='beta');
-    await refresh(()=>table().hidden);
+    const empty = () => table().nextElementSibling;
+    await refresh(() => !table().querySelector('tbody tr') && !document.querySelector('[data-task-id]') &&
+      table().querySelector('thead')?.checkVisibility() && empty()?.matches('.a-empty') && empty().checkVisibility());
     assert.equal(filter.value,'beta','节点没有任务后筛选被重置');
     filter.value='';filter.dispatchEvent(new Event('change',{bubbles:true}));
-    await waitFor(()=>!table().hidden,'清除筛选没有恢复任务');
+    await waitFor(() => row('live-24')?.checkVisibility() && !row('live-25') && !empty().checkVisibility(), '清除筛选没有恢复任务');
     denied=true;await refresh(()=>!document.querySelector('[data-task-id]'));
     assert.ok(document.querySelector('.a-main .a-refresh-feedback [role=alert]')?.textContent.includes('访问权限已变化'),'权限撤销没有说明');
     assert.ok(document.documentElement.scrollWidth<=innerWidth+1,'任务页面横向溢出');

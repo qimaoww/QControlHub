@@ -32,7 +32,14 @@ export async function clientAccessPage(ctx) {
   const formatSelect = format.querySelector('select');
   const agentFor = entry => groupAgent({agent_id:entry.agent_id,entries:[entry]});
   const dialogFor = entry => nodeDialogContext(ctx, agentFor(entry)).dialog;
-  const result = node('div', { className: 'a-access-results' }, section(null, loadingTable(columns, '客户端接入')));
+  const result = node('div', {className:'a-access-results'}, [3, 3, 2, 2].map(skeletonRows => {
+    const records = loadingTable(columns, '客户端接入', {skeletonRows, columnWidths:['auto', 108]});
+    records.classList.add('a-access-records');
+    const card = section(node('i', {className:'a-skeleton'}), records, node('i', {className:'a-skeleton'}));
+    card.dataset.readPlaceholder = '';
+    card.setAttribute('aria-hidden', 'true');
+    return card;
+  }));
   function positionCards() {
     const cards = [...result.children].filter(card => card.hasAttribute('data-client-agent'));
     const style = getComputedStyle(result);
@@ -346,7 +353,7 @@ export async function clientAccessPage(ctx) {
     cardResize.disconnect(); cardResize.observe(result);
   } });
   const nodeRead = readRegion(ctx, '节点名称', signal => ctx.api('/agents', { signal }), value => { agents = orderNodesBySavedOrder(list(value), ordering.ids()); draw(); }, { clear() { agents = []; draw(); } });
-  const orderRead = readRegion(ctx, '节点排序', () => ordering.load(), () => { agents = orderNodesBySavedOrder(agents, ordering.ids()); draw(); });
+  const orderRead = readRegion(ctx, '节点排序', () => ordering.load(), () => { agents = orderNodesBySavedOrder(agents, ordering.ids()); draw(); }, {blocking:false});
   const batchCopy = button('复制全部节点', event => void copyBatch('', event.currentTarget), { disabled: true });
   batchCopy.addEventListener('mutationend', () => { batchCopy.disabled = !copyableNodes(linkedEntries(entries)).size; });
   const resetFields = node("div", {}, search, agentFilter, format);

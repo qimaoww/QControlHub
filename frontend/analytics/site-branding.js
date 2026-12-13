@@ -31,13 +31,14 @@ export function siteBrandingSettings(ctx, setDirty) {
   form.id = "site-branding-form";
   const save = form.querySelector('button[type="submit"]');
   function sync() {
+    form.classList.toggle('a-loading-form', !ready);
     const changed = ready && draft !== (saved.logo || "");
     setDirty(changed);
     choose.disabled = !ready; file.disabled = !ready;
     save.disabled = !ready || !changed || phase === "saving" || phase === "reading";
     reset.disabled = !ready || phase === "saving" || (!draft && phase !== "reading");
     filename.textContent = file.files[0]?.name || "未选择图片";
-    status.textContent = !ready ? "正在读取全站 Logo…" : phase === "saving" ? "正在保存…" : phase === "reading" ? "正在读取图片…" : phase === "failed" ? "保存失败 · 预览尚未生效" : changed ? "未保存预览" : "";
+    status.textContent = !ready ? "" : phase === "saving" ? "正在保存…" : phase === "reading" ? "正在读取图片…" : phase === "failed" ? "保存失败 · 预览尚未生效" : changed ? "未保存预览" : "";
     status.hidden = !status.textContent;
     renderSiteLogo(mark, draft);
   }
@@ -71,7 +72,7 @@ export function siteBrandingSettings(ctx, setDirty) {
     ready = true; saved = latest; draft = latest.logo || ""; applySiteBranding(latest); feedback.textContent = ""; phase = "idle"; sync();
   };
   sync();
-  const loading = readRegion(ctx, '全站 Logo', refresh, () => {}, { clear() { ready = false; saved = {}; draft = ''; sync(); } });
+  const loading = readRegion(ctx, '全站 Logo', refresh, () => {}, { view:form.querySelector('fieldset'), clear() { ready = false; saved = {}; draft = ''; sync(); } });
   void loading.load();
   return { element: section('全站 Logo', node('div', { className: 'a-card-body a-stack' }, loading.element, form)), refresh: loading.load };
 }

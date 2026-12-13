@@ -547,7 +547,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     child?.addEventListener('close',()=>{if(parent?.isConnected&&parent.open)restoreDirty?.();},{once:true});
   }
   function files(selection) {
-    return preparedDialog(ctx, '编辑配置源码', ['完整配置'], local => filesLoaded(local, selection));
+    return preparedDialog(ctx, '编辑配置源码', ['完整配置'], local => filesLoaded(local, selection), {submit:editable ? '保存并部署' : null, surface:'a-full-source-dialog'});
   }
   async function filesLoaded(ctx, selection) {
     if(!await latest(ctx, selection)||!current.config)return;

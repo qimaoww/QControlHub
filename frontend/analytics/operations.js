@@ -5,7 +5,7 @@ import { nodeName, nodeDialogContext } from './node-region.js';
 import { panelDefaults, panelSettingOptions, taskFilterActions } from "../modules/runtime-defaults.js";
 import { createPoller } from "../modules/poller.js";
 import { bindPreferenceFields } from "./preferences.js";
-import { readRegion, loadingTable, dialogContext, preparedDialog } from "./loading.js";
+import { beginRead, readRegion, loadingTable, dialogContext, preparedDialog } from "./loading.js";
 import { quotaInvitations } from "./invitations.js";
 import { patch, poll } from "./live-dom.js";
 import { captureReadTimes, formatDate } from "./appearance.js";
@@ -385,7 +385,8 @@ export async function dashboardPage(ctx) {
       if (can("certificates.read") && shouldPoll("certificates", manual)) sources.push(["certificates", "/certificates"]);
       if (can("agents.read") && shouldPoll("ipQuality", manual)) sources.push(["ipQuality", "/ip-quality"]);
     }
-    return Promise.all(sources.map(([key, path]) => read(key, path)));
+    const finish = beginRead(ctx, '仪表盘', [liveCells.element, topologySection.element], {background:!manual});
+    return Promise.all(sources.map(([key, path]) => read(key, path))).finally(finish);
   }
 
   ctx.onRefresh(() => refresh(true));
@@ -457,7 +458,8 @@ export async function topologyPage(ctx) {
       ...(can("agents.read") ? [["agents", "/agents"], ["order", "/preferences/node-order"]] : []),
       ...(can("agents.read") && can("tasks.read") && shouldPoll("probes", manual) ? [["probes", "/dashboard/probes"]] : []),
     ];
-    return Promise.all(sources.map(([key, path]) => read(key, path)));
+    const finish = beginRead(ctx, '网络拓扑', topologySection.element, {background:!manual});
+    return Promise.all(sources.map(([key, path]) => read(key, path))).finally(finish);
   }
 
   ctx.onRefresh(() => refresh(true));
@@ -523,7 +525,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
   let diagnosticSignature = "";
   const captureTaskTimes = captureReadTimes();
   if (!ctx.current()) return;
-  const state = muted("正在读取任务…"), failure = notice(diagnosticError(task.error || ""));
+  const state = muted(""), failure = notice(diagnosticError(task.error || ""));
   const output = code("");
   output.hidden = !output.textContent;
   const diagnosis = stack();
@@ -540,7 +542,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
   }
   paintDiagnosis();
   const timing = muted(taskTiming(task));
-  const context = stack(table(['项目', '内容'], [['节点', '正在读取…'], ['执行对象', '正在读取…'], ['创建时间', '正在读取…']], { label: '任务信息', paginate: 0 }));
+  const context = stack(loadingTable(['项目', '内容'], '任务信息', {paginate:0}));
   const engineLabel = badge(taskEngine(task)), actionLabel = badge(actionName(task.action));
   const heading = actions(state, engineLabel, actionLabel);
   const errorSummary = () => {
@@ -673,7 +675,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
   });
   box.addEventListener("close", () => { stop(); ctx.signal.removeEventListener("abort", stop); }, {once:true});
   ctx.signal.addEventListener("abort", stop, {once:true});
-  const initialRead = readRegion(dialogContext(ctx, box), '任务详情', () => read(), () => {});
+  const initialRead = readRegion(dialogContext(ctx, box), '任务详情', () => read(), () => {}, {view:context});
   content.prepend(initialRead.element);
   void initialRead.load().finally(() => detailPoller.start());
 }
@@ -760,7 +762,7 @@ export async function tasksPage(ctx) {
   };
   const results = node("div");
   const taskTable = table(["任务", "节点", "执行对象", "状态", "创建时间", "操作"], [], {
-    label: "任务", rowKey: row => row.taskID, afterRow:failureRow, paginate:12,
+    label: "任务", keepHeader:true, rowKey: row => row.taskID, afterRow:failureRow, paginate:12,
     columnWidths:['14%','20%','12%','20%','21%','13%'],
   });
   taskTable.classList.add('a-task-table');
@@ -889,18 +891,18 @@ export async function tasksPage(ctx) {
     }
   }
   taskTable.setLoading(true);
-  const initialRead = readRegion(ctx, '任务', refresh, () => {}, {view:taskTable, showInitial:false, clear:() => draw([])});
+  const initialRead = readRegion(ctx, '任务', refresh, () => {}, {view:taskTable, clear:() => draw([])});
   initialRead.element.classList.add('a-refresh-feedback');
   void initialRead.load();
   ctx.onRefresh(() => { captureTaskTimes([]); return initialRead.load(); });
-  poll(ctx, initialRead.load, pollDelay);
+  poll(ctx, () => initialRead.load({background:true}), pollDelay);
   return stack(filter, initialRead.element, section(null, results));
 }
 
 export async function quotaPage(ctx) {
 
   const managedTable = table(["节点", "状态", "已授权用户", "已分配内核", "已用共享流量", "操作"], [], {
-    label: "可管理的共享 Agent", rowKey: row => row.at(-1).dataset.sharingAgent, paginate:12,
+    label: "可管理的共享 Agent", keepHeader:true, rowKey: row => row.at(-1).dataset.sharingAgent, paginate:12,
   });
   const management = section("我管理的共享", managedTable);
   let receivedCount = null;

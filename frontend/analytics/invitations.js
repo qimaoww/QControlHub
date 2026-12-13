@@ -1,3 +1,4 @@
+import { beginRead } from './loading.js';
 import { nodeAddressSetting, publicAddressRows } from '../modules/agent-address-model.js';
 import { summaryStrip } from './summary-strip.js';
 import { nodeName } from './node-region.js';
@@ -16,7 +17,7 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
   const search = field('搜索本人共享', 'quota-search', '', { type:'search', placeholder:'节点名称、ID 或所有者', maxlength:200 });
   const query = search.querySelector('input');
   const view = table(['授权节点', '权限与端口范围', '接入地址', '已用 / 总额度', '状态', '操作'], [], {
-    label: '本人共享分配', emptyText: '暂无共享记录', rowKey: row => row.id,
+    label: '本人共享分配', keepHeader:true, emptyText: '暂无共享记录', rowKey: row => row.id,
   });
   view.setLoading(true);
   const accessible = new Map();
@@ -89,6 +90,11 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
     const limits = active.reduce((sum, share) => sum + (share.limit_bytes || 0), 0);
     stats.update(model.access ? { used: `${bytes(used)} / ${active.some(share => !share.limit_bytes) ? '不限量' : bytes(limits)}`,
       nodes: new Set(active.map(share => share.agent_id)).size, instances: active.length } : {});
+    if (!model.access) {
+      if (loading) view.setLoading(true);
+      else if (feedback.textContent) { view.updateRows([]); view.setReadError(); }
+      return;
+    }
     const term = query.value.trim().toLowerCase();
     const visible = shares.filter(share => [accessible.get(share.agent_id)?.name, share.agent_name, share.agent_id, share.owner_username]
       .some(value => String(value || '').toLowerCase().includes(term)));
@@ -99,7 +105,6 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
       badge(agentShareStatus(share), share.enabled && share.status === 'accepted' ? 'ok' : share.enabled && share.status === 'pending' ? 'warn' : ''),
       actionable(share) ? button(share.status === 'pending' ? '查看邀请' : '共享详情', () => open(share), { disabled: model.pending || loading }) : '—',
     ], { id: share.id })));
-    if (!model.access && loading) view.setLoading(true);
   }
   const update = () => { drawCards(); drawDetails(); };
   model.listeners.add(update);
@@ -107,6 +112,7 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
   const notify = () => model.listeners.forEach(listener => listener());
   async function read(redraw) {
     if (!current() || model.pending || loading) return;
+    const finish = beginRead(ctx, '共享与额度', view);
     loading = true; const serial = ++model.serial;
     drawCards(); redraw?.();
     try {
@@ -118,6 +124,7 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
       if (current() && error.name !== 'AbortError') feedback.textContent = error.message;
     }
     finally {
+      finish();
       loading = false;
       if (current()) { drawCards(); redraw?.(); }
     }

@@ -1,3 +1,4 @@
+import { beginRead } from './loading.js';
 import { dashboardMonthBytes, utcMonth } from '../modules/dashboard-model.js';
 import { bytes } from './operations.js';
 import { summaryStrip } from './summary-strip.js';
@@ -30,16 +31,18 @@ export function trafficMonth(ctx) {
     stats.update({});
   }
   async function load() {
+    read?.abort();
     const validMonth = /^[0-9]{4}-(0[1-9]|1[0-2])$/.test(input.value) && input.value <= utcMonth();
     input.setCustomValidity(validMonth ? '' : '请输入有效且不晚于当前月份的 UTC 月份。');
     if (!input.checkValidity()) return;
-    read?.abort();
     const current = new AbortController(), month = input.value;
     read = current;
     if (loaded?.month !== month) clear();
-    message.textContent = loaded ? '' : '正在读取月度流量…';
+    message.textContent = '';
+    const signal = AbortSignal.any([ctx.signal,current.signal]);
+    const finish = beginRead(ctx, '月度流量', stats.element, {signal});
     try {
-      const value = await ctx.api(query('/traffic-usage', {month}), {signal:AbortSignal.any([ctx.signal,current.signal])});
+      const value = await ctx.api(query('/traffic-usage', {month}), {signal});
       if (!ctx.current() || current.signal.aborted) return;
       if (value.month !== month) throw new Error('流量月份不匹配');
       loaded = value; message.textContent = ''; paint();
@@ -47,7 +50,7 @@ export function trafficMonth(ctx) {
       if (!ctx.current() || current.signal.aborted) return;
       if ([401,403,404].includes(error.status)) clear();
       message.replaceChildren(error.message, actions(button('重新读取', load)));
-    }
+    } finally { finish(); }
   }
   input.addEventListener('input', () => input.setCustomValidity(''));
   input.addEventListener('change', () => { void load(); input.reportValidity(); });

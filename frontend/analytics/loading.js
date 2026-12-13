@@ -1,72 +1,151 @@
 import { node, notice, actions, button, table, stack, field } from './ui.js';
 
-// A read owns only its region. Navigation and dialog closing never acquire the
-// write lock, and a superseded or closed view cannot accept a late response.
-export function readRegion(ctx, label, read, apply, { active = () => true, clear = () => {}, view, retry: allowRetry = true, showInitial = true, showRefresh = false } = {}) {
-  const message = notice('', '');
-  message.removeAttribute('role');
+// One live announcement and one rail per route or dialog. The live region is
+// outside busy content and survives replacement of the dialog title/actions.
+const headers = new WeakMap();
+function readHeader(header) {
+  if (headers.has(header)) return headers.get(header);
+  const dialog = header.closest('dialog');
+  const host = dialog || header.parentElement;
+  const status = node('span', { className:'a-read-status', role:'status', 'aria-live':'polite' });
+  const hint = node('span', { className:'a-read-hint', 'aria-hidden':'true', hidden:true });
+  (dialog || header).append(status);
+  if (!dialog) header.append(hint);
+  const reads = new Set();
+  const actions = header.querySelector('.a-top-inner > .a-actions');
+  const title = header.querySelector('h1');
+  const extras = header.querySelector('.a-top-title-extras');
+  function update() {
+    const visible = [...reads].filter(read => read.visible && read.regions.some(region =>
+      region.isConnected && !(region.classList.contains('a-read-error') ? region.parentElement : region).closest('[hidden],dialog:not([open])')));
+    header.toggleAttribute('data-loading-visible', visible.length > 0);
+    const text = visible.length ? '正在读取…' : '';
+    if (status.textContent !== text) status.textContent = text;
+    if (!actions) return;
+    const slow = visible.find(read => read.slow && read.label);
+    hint.hidden = true;
+    if (!slow || innerWidth < 768) return;
+    const left = Math.max(title.getBoundingClientRect().right, extras.getBoundingClientRect().right);
+    const right = actions.getBoundingClientRect().left - 12;
+    hint.textContent = `正在读取${slow.label}…`;
+    hint.style.right = `${header.getBoundingClientRect().right - right}px`;
+    hint.hidden = false;
+    if (right - left < hint.offsetWidth + 12) hint.hidden = true;
+  }
+  const tabs = new MutationObserver(changes => {
+    if (changes.some(change => change.target !== hint)) update();
+  });
+  const resize = new ResizeObserver(update);
+  const group = { reads, update, tabs, resize, watch() {
+    tabs.observe(host, { subtree:true, attributes:true, attributeFilter:['hidden','open'] });
+    for (const part of [header, actions, title, extras]) if (part) resize.observe(part);
+  } };
+  headers.set(header, group);
+  return group;
+}
+
+// A read can cross its deadline before an async page attaches its regions.
+export function refreshReadHeader(header) {
+  headers.get(header)?.update();
+}
+
+// Only foreground reads own progress. Deadlines are independent of animation
+// preferences; synchronous page reads inherit time already spent importing.
+export function beginRead(ctx, label, view, { signal = ctx.signal, background = false } = {}) {
+  if (signal.aborted || background) return () => {};
+  const regions = [view].flat().filter(Boolean);
+  const group = ctx.readHeader && readHeader(ctx.readHeader);
+  const read = { label, regions, visible:false, slow:false };
+  regions.forEach(region => region.setAttribute('aria-busy', 'true'));
+  if (group && !group.reads.size) group.watch();
+  group?.reads.add(read);
+  const start = ctx.entry?.start ?? performance.now();
+  let finished = false;
+  const timers = [];
+  function at(ms, callback) {
+    if (finished) return;
+    const remaining = start + ms - performance.now();
+    if (remaining <= 0) callback();
+    else timers.push(setTimeout(() => at(ms, callback), Math.ceil(remaining)));
+  }
+  at(150, () => {
+    read.visible = true;
+    regions.forEach(region => region.dataset.loadingVisible = '');
+    if (regions.some(region => !region.isConnected)) queueMicrotask(() => group?.update());
+    group?.update();
+  });
+  at(800, () => { read.slow = true; group?.update(); });
+  function finish() {
+    if (finished) return;
+    finished = true;
+    timers.forEach(clearTimeout);
+    signal.removeEventListener('abort', finish);
+    group?.reads.delete(read);
+    for (const region of regions) {
+      const others = group && [...group.reads].filter(other => other.regions.includes(region));
+      if (!others?.length) region.removeAttribute('aria-busy');
+      if (!others?.some(other => other.visible)) delete region.dataset.loadingVisible;
+    }
+    if (group && !group.reads.size) { group.tabs.disconnect(); group.resize.disconnect(); }
+    group?.update();
+  }
+  signal.addEventListener('abort', finish, {once:true});
+  return finish;
+}
+
+export function skeletonBlock(lines = 3) {
+  return node('div', {className:'a-skeleton-block', 'aria-hidden':'true'},
+    Array.from({length:lines}, () => node('i', {className:'a-skeleton'})));
+}
+
+export function readRegion(ctx, label, read, apply, { active = () => true, clear = () => {}, view, retry: allowRetry = true, blocking = true } = {}) {
+  const message = notice('');
   const retry = button('重新读取', () => void load());
-  const recovery = actions();
-  const element = node('div', { hidden: true }, recovery);
+  const element = node('div', {hidden:true, className:'a-read-error'});
   let controller, generation = 0, ready = false, pending;
   const current = expected => ctx.current() && active() && expected === generation;
-  function load() {
+  function load({ background = false } = {}) {
     if (pending) return pending;
-    pending = run().finally(() => { pending = null; });
-    return pending;
-  }
-  async function run() {
-    controller?.abort();
     controller = new AbortController();
     const expected = ++generation;
+    pending = run(expected, background).finally(() => { if (generation === expected) pending = null; });
+    return pending;
+  }
+  async function run(expected, background) {
     const signal = AbortSignal.any([ctx.signal, controller.signal]);
-    const progress = ready ? showRefresh : showInitial;
-    if (progress) {
-      retry.remove();
-      element.hidden = false;
-      element.setAttribute('aria-busy', 'true');
-      if (message.parentNode !== element) element.prepend(message);
-      message.className = 'a-notice';
-      message.removeAttribute('role');
-      message.textContent = ready ? '正在更新…' : `正在读取${label}…`;
+    const regions = [typeof view === 'function' ? view() : view].flat().filter(Boolean);
+    if (!element.hidden) {
+      element.hidden = true;
+      element.replaceChildren();
     }
+    if (!ready) for (const region of regions) {
+      if (region.tableState?.failed) region.setLoading(true);
+      region.querySelectorAll('[data-read-failed]').forEach(item => item.setLoading?.(true));
+    }
+    const finish = beginRead(ctx, blocking ? label : '', regions.length ? regions : element, {signal, background});
     try {
       const value = await read(signal);
       if (!current(expected) || signal.aborted) return;
       apply(value);
       ready = true;
-      element.toggleAttribute('hidden', true);
-      if (message.textContent) message.textContent = '';
-      message.removeAttribute('role');
-      message.remove();
-      retry.remove();
       return value;
     } catch (error) {
-      if (!current(expected) || signal.aborted || error.intentionalCancellation === true) {
-        if (progress && expected === generation) { element.hidden = true; message.textContent = ''; }
-        return;
-      }
-      await ctx.recordFailure?.(error, label, "region_loading");
-      if (!current(expected)) return;
+      if (!current(expected) || signal.aborted || error.intentionalCancellation) return;
+      await ctx.recordFailure?.(error, label, 'region_loading');
+      if (!current(expected) || signal.aborted) return;
       if ([401, 403, 404].includes(error.status)) { ready = false; clear(); }
-      if (!ready && view) {
-        const root = typeof view === 'function' ? view() : view;
-        const tables = [root, ...root.querySelectorAll('[data-reading-table]')];
-        tables.forEach(table => table.setReadError?.());
+      if (!ready) for (const root of regions) {
+        root.setReadError?.();
+        root.querySelectorAll('[data-reading-table]').forEach(table => table.setReadError?.());
+        root.querySelectorAll('[data-read-placeholder]').forEach(block => block.remove());
       }
-      if (message.parentNode !== element) element.prepend(message);
-      element.toggleAttribute('hidden', false);
-      if (message.className !== 'a-notice error') message.className = 'a-notice error';
-      if (message.getAttribute('role') !== 'alert') message.setAttribute('role', 'alert');
-      const text = `${error.message}${ready ? '（保留上次数据）' : ''}`;
-      if (message.textContent !== text) message.textContent = text;
-      if (allowRetry && retry.parentNode !== recovery) recovery.append(retry);
-    } finally {
-      if (progress && expected === generation) element.removeAttribute('aria-busy');
-    }
+      message.textContent = `${error.message}${ready ? '（保留上次数据）' : ''}`;
+      element.replaceChildren(message, allowRetry && actions(retry));
+      element.hidden = false;
+    } finally { finish(); }
   }
   return { element, load, get ready() { return ready; }, stop() {
-    generation++; controller?.abort(); element.hidden = true; message.textContent = ''; element.removeAttribute('aria-busy');
+    generation++; controller?.abort(); pending = null; element.hidden = true; element.replaceChildren();
   } };
 }
 
@@ -76,14 +155,19 @@ export function dialogContext(ctx, box) {
   const controller = new AbortController();
   const signal = AbortSignal.any([ctx.signal, controller.signal]);
   box.addEventListener('close', () => controller.abort(), { once: true });
-  return { ...ctx, signal, current: () => ctx.current() && box.open && !signal.aborted,
+  return { ...ctx, signal, entry:null, readHeader:box.querySelector('.a-dialog-head'), current: () => ctx.current() && box.open && !signal.aborted,
     api: (path, options = {}) => ctx.api(path, { ...options, signal: options.signal || signal }) };
 }
 
 export function loadingForm(labels, submit = '保存') {
-  return stack(node('fieldset', { className: 'a-form-fields a-stack', disabled: true },
-    labels.map(label => field(label, '', '', { disabled: true, ...(/正文|源码|输出|出站配置/.test(label) ? {multiline: 8} : {}) }))),
-  actions(button(submit, () => {}, { disabled: true })));
+  const form = stack(node('fieldset', { className: 'a-form-fields a-stack', disabled: true },
+    labels.map(label => {
+      const multiline = {'完整配置':24, '配置正文':20, '当前配置':18}[label] || (/正文|源码|输出|出站配置|字段片段/.test(label) ? 12 : 0);
+      const control = field(label, '', '', { disabled:true, multiline });
+      return multiline ? node('div', {className:'a-editor'}, control) : control;
+    })), actions(submit && button(submit, () => {}, { disabled:true })));
+  form.classList.add('a-loading-form');
+  return form;
 }
 
 // Keep a single business dialog alive while its required baseline is read.
@@ -95,6 +179,9 @@ export function preparedDialog(ctx, title, labels, build, { wide = true, submit 
   body.classList.add("a-prepared-dialog");
   content.classList.add("a-prepared-content");
   const box = ctx.dialog(title, body, { wide, closeWhilePending, ...presentation });
+  const placeholder = content.firstElementChild;
+  placeholder.lastElementChild.prepend(button('取消', () => box.querySelector('[aria-label=关闭]').click()));
+  box.prepareActions?.(placeholder);
   box.setContent = element => { content.replaceChildren(element); box.prepareActions?.(element); };
   const local = dialogContext(ctx, box);
   let filled = false;
@@ -109,7 +196,7 @@ export function preparedDialog(ctx, title, labels, build, { wide = true, submit 
     box.setContent(element);
     return box;
   };
-  const read = readRegion(local, title, () => { filled = false; return build(local); }, () => { if (!filled && box.open) box.close(); });
+  const read = readRegion(local, title, () => { filled = false; return build(local); }, () => { if (!filled && box.open) box.close(); }, {view:content});
   body.prepend(read.element);
   void read.load();
   return box;

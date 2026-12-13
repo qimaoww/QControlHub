@@ -56,7 +56,7 @@ export async function themePage(ctx) {
   }
   const sizeRead = canRead && readRegion(ctx, "界面字号", signal => ctx.api("/settings", { signal }), value => {
     if (!saving) { settings = value; showSize(); }
-  }, { clear() { settings = null; showSize(); } });
+  }, { view:sizeControls, clear() { settings = null; showSize(); } });
   async function saveSize(value) {
     if (saving || !settings || !authorized || value === Number(settings.ui_font_scale)) return;
     saving = true; showSize();
@@ -91,7 +91,7 @@ export async function themePage(ctx) {
   const unsubscribe = ctx.preferences?.subscribe(restore);
   if (unsubscribe) ctx.signal.addEventListener("abort", unsubscribe, { once: true });
   const motionCard = section("过渡动效", node("div", { className: "a-card-body" }, toggle));
-  const loading = readRegion(ctx, '主题偏好', () => model.read(), () => {});
+  const loading = readRegion(ctx, '主题偏好', () => model.read(), () => {}, {view:cards});
   ctx.onRefresh(() => Promise.all([loading.load(), sizeRead && sizeRead.load()]));
   void loading.load(); if (sizeRead) void sizeRead.load();
   return stack(node('div', { className: 'a-appearance-grid' }, cards, sizeCard, motionCard), loading.element, status);

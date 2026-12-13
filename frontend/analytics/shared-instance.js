@@ -9,12 +9,15 @@ import { nodeName } from './node-region.js';
 import { proxyIngressLabel } from './proxy-ingresses.js';
 import { binaryBytes as bytes } from './node-telemetry.js';
 import { status, actionName, taskDetail } from './operations.js';
-import { readRegion } from './loading.js';
+import { readRegion, skeletonBlock } from './loading.js';
 import { patch, poll } from './live-dom.js';
 import { actions, badge, button, icon, link, list, muted, node, notice, pathID, section, stack } from './ui.js';
 
 export function sharedInstancePage(ctx, id) {
-  const host = stack(node('p', {className:'a-muted',role:'status'}, '正在读取本人共享实例…'));
+  const overview = section('本人共享实例', node('div', {className:'a-card-body a-instance-facts'},
+    skeletonBlock(), skeletonBlock(), skeletonBlock()));
+  overview.dataset.readPlaceholder = '';
+  const host = stack(overview);
   const page = stack(host);
   page.classList.add('a-shared-page');
   const guard = createServiceActionGuard(ctx.can);
@@ -269,6 +272,6 @@ export function sharedInstancePage(ctx, id) {
   if (logs) { logs.element.hidden = true; page.append(logs.element); }
   void read.load();
   ctx.onRefresh(read.load);
-  poll(ctx, read.load, 5000);
+  poll(ctx, () => read.load({background:true}), 5000);
   return page;
 }

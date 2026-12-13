@@ -82,10 +82,10 @@ func TestRouteModulesLoadOnDemandAndWarmFromNavigationIntent(t *testing.T) {
 		`window.requestIdleCallback(warm, { timeout: 1500 })`,
 		`connection?.saveData`,
 		`connection?.effectiveType?.includes("2g")`,
-		`const module = await routeModules.load(descriptor[0]);`,
+		`let module = routeModules.peek(descriptor[0]);`, `module = await routeModules.load(descriptor[0]);`, `finishImport?.();`,
 		`void context.api('/settings').catch(error => {`,
 		`routeModules.load(descriptor[0])`,
-		`if (!context.current()) return;`,
+		`if (!context.current() || location.hash !== hash) return;`,
 		`signal?.addEventListener('abort', stopRouteWarmup`,
 	} {
 		if !strings.Contains(app+warmup, required) {

@@ -123,7 +123,7 @@ export async function substorePage(ctx) {
 
   const root = stack(toolbar, scopeCard, nodeCard);
   root.classList.add("a-substore-page");
-  bindSelectionSurface(nodes, { selector: "tbody tr", preserveControls: true, signal: ctx.signal });
+  bindSelectionSurface(nodes, { selector: "tbody tr[data-refresh-key]", preserveControls: true, signal: ctx.signal });
   bindPreferenceFields(ctx, "substore", [search, agentFilter], { restore: drawRows });
   searchInput.addEventListener("input", drawRows);
   selectAgent.addEventListener("change", drawRows);
@@ -203,7 +203,7 @@ export async function substorePage(ctx) {
 
   function syncRowControls() {
     const byKey = new Map(visibleProfiles.map(profile => [profileKey(profile), profile]));
-    for (const row of nodes.querySelectorAll("tbody tr")) {
+    for (const row of nodes.querySelectorAll("tbody tr[data-refresh-key]")) {
       const profile = byKey.get(row.dataset.refreshKey);
       const pick = row.querySelector('input[name="selected"]');
       if (pick.checked !== Boolean(profile.selected)) pick.checked = Boolean(profile.selected);
@@ -433,7 +433,7 @@ export async function substorePage(ctx) {
     await ctx.preferences?.ready();
     if (!ctx.current() || !canRefresh()) return;
     await reload(resource?.target_id ?? ctx.preferences?.get("substore").target, false, { signal, quiet: true });
-  }, () => {}, { showInitial: false, view: root, clear() {
+  }, () => {}, { view: [scopes, nodes], clear() {
     resource = target = resourceSignature = undefined;
     accessDenied = true;
     profiles = [];
@@ -449,11 +449,11 @@ export async function substorePage(ctx) {
   const agentRead = readRegion(ctx, "节点信息", signal => ctx.api("/agents", { signal }), value => {
     agents = list(value);
     if (resource) drawAgentOptions();
-  }, { showInitial: false, clear() { agents = []; if (resource) drawAgentOptions(); } });
+  }, { blocking: false, clear() { agents = []; if (resource) drawAgentOptions(); } });
   const orderRead = readRegion(ctx, "节点排序", signal => ctx.api("/preferences/node-order", { signal }), value => {
     order = list(value.ids);
     if (resource) drawAgentOptions();
-  }, { showInitial: false });
+  }, { blocking: false });
   for (const read of [resourceRead, agentRead, orderRead]) read.element.classList.add("a-refresh-feedback");
   root.append(resourceRead.element);
   if (canReadAgents) root.append(agentRead.element);
@@ -467,6 +467,6 @@ export async function substorePage(ctx) {
     if (dirty) { ctx.announce("当前同步选择尚未保存。", "error"); return; }
     await Promise.all([resourceRead.load(), refreshMetadata()]);
   });
-  poll(ctx, () => !accessDenied && canRefresh() && resourceRead.load(), 15_000);
+  poll(ctx, () => !accessDenied && canRefresh() && resourceRead.load({background:true}), 15_000);
   return root;
 }

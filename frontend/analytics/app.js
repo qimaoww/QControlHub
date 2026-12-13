@@ -1,6 +1,7 @@
 import { createReadCoordinator, readsAffectedByWrite } from "../modules/read-coordinator.js";
 import { requestCoreLogJSON as boundedRead } from "../modules/core-log-read.js";
 import { mountTheme } from "../modules/theme-lifecycle.js";
+import { beginRead, refreshReadHeader, skeletonBlock } from "./loading.js";
 import { createAnalyticsMotion } from "./motion.js";
 import { applyAppearance } from "./appearance.js";
 import { bindSiteLogo, refreshSiteBranding } from "./site-brand.js";
@@ -13,7 +14,7 @@ import { effectiveTheme } from "../modules/theme-registry.js";
 import { createPermissionChecker } from "../modules/permissions.js";
 import { canonicalRouteHash, routeForHash } from "../modules/routes.js";
 import { createSessionWatch } from "../modules/session-watch.js";
-import { node, icon, button, actions, stack, section, notice, empty, field, formData, openDialog, code, copyText } from "./ui.js";
+import { node, icon, button, actions, stack, section, notice, field, formData, openDialog, code, copyText } from "./ui.js";
 import { bindResourcePickers } from "./resource-picker.js";
 import { createNotifications } from "./notifications.js";
 import { createRouteModuleLoader } from "../modules/route-loader.js";
@@ -554,7 +555,7 @@ export function startAnalytics({ app, session }) {
         message && notice(message), loginForm)));
     document.title = "登录 · QControlHub";
     app.querySelector("input")?.focus();
-    motion?.page(app);
+    motion?.resetPage(app);
   }
   function focusTargetControl(name) {
     const select = main.querySelector(`.a-target-form select[name="${CSS.escape(name)}"]`);
@@ -567,7 +568,7 @@ export function startAnalytics({ app, session }) {
     routeAbort = new AbortController();
     const signal = routeAbort.signal, epoch = ++routeEpoch;
     pageRefresh = null;
-    const previousRoute = route;
+    const entryTime = {start:performance.now()};
     const hash = canonicalRouteHash(location.hash);
     if (hash !== location.hash) {
       history.replaceState(history.state, '', hash);
@@ -584,14 +585,21 @@ export function startAnalytics({ app, session }) {
     if (instanceRoute) shellTitle.replaceChildren(node('a', {href:'#node-settings'},title), icon('chevron'), '本人共享实例');
     refreshButton.hidden = false; refreshButton.disabled = false;
     document.title = `${instanceRoute ? "本人共享实例" : title} · QControlHub`;
-    const stage = node("div", { className: "a-stack", "aria-busy": "true" }, empty("正在加载…"));
+    const stage = stack();
+    let finishImport;
     main.append(stage);
     let mounted = false;
     const context = {
+      readHeader:shellTitle.closest(".a-top"), entry:entryTime,
       pageActions(...items) { if (!signal.aborted && epoch === routeEpoch) pageActions.replaceChildren(...items); },
       pageHeadingExtras(...items) { if (!signal.aborted && epoch === routeEpoch) pageHeadingExtras.replaceChildren(...items); },
       mount(content) {
-        if (!signal.aborted && epoch === routeEpoch) { stage.replaceChildren(content); stage.removeAttribute('aria-busy'); mounted = true; }
+        if (!signal.aborted && epoch === routeEpoch) {
+          stage.replaceChildren(content);
+          finishImport?.();
+          refreshReadHeader(context.readHeader);
+          mounted = true;
+        }
         return content;
       },
       restoreTargetFocus() {
@@ -638,16 +646,25 @@ export function startAnalytics({ app, session }) {
         context.connectionScope = boundedRead(context.api, "/client-connections?scope_only=true", { signal: context.signal });
         void context.connectionScope.catch(() => {});
       }
-      const module = await routeModules.load(descriptor[0]);
-      if (!context.current()) return;
+      let module = routeModules.peek(descriptor[0]);
+      if (!module) {
+        const placeholder = skeletonBlock();
+        stage.append(placeholder);
+        finishImport = beginRead(context, '页面', placeholder);
+        module = await routeModules.load(descriptor[0]);
+      }
+      // The URL changes before hashchange dispatch. A late module must not
+      // mount or normalize its tab URL over the user's next navigation.
+      if (!context.current() || location.hash !== hash) return;
       if (route !== 'settings' && can('settings.read') && !state.data.settings)
         void context.api('/settings').catch(error => { if (context.current() && !error.intentionalCancellation) showFailure(error); });
       const page = module[descriptor[1]];
-      const content = await page(context);
+      const result = page(context);
+      const content = result instanceof Node ? result : await result;
       if (context.current()) {
         if (stage.firstChild !== content) context.mount(content);
         warmup.scheduleRouteWarmup(route);
-        if (previousRoute !== route) motion?.page(stage);
+        motion?.resetPage(stage);
       }
     } catch (error) {
       if(context.current() && error.name!=="AbortError")await recordFailure(error,`页面 ${route}`,"page_loading");
@@ -656,7 +673,8 @@ export function startAnalytics({ app, session }) {
         if (mounted) stage.append(failure); else stage.replaceChildren(failure);
       }
     } finally {
-      if (context.current()) stage.removeAttribute("aria-busy");
+      delete entryTime.start;
+      finishImport?.();
     }
     watch.start();
   }
