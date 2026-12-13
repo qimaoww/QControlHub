@@ -34,6 +34,10 @@ export async function testDiagnosticNodeFlags(preview = false) {
   let regionGate = new Promise(resolve => { releaseRegions = resolve; });
   let agents = [{id:'host-a',name:'节点 A',region_code:'HK'}, {id:'host-b',name:'节点 B',region_code:'TW'}, {id:'host-denied',name:'禁止管理',can_manage:false}];
   let nodes = ['host-a','host-b'].map((agent_id,index) => ({agent_id,instance_id:`share-${index}`,name:`同名节点 ${'长名称'.repeat(12)}`,online:true,capabilities:{tools:{ping:{version:'ICMP'},nexttrace:{version:'NextTrace v1.7.6 (built-in)'},iperf3:{version:'iperf3',reverse:true}},providers:{'disable-geoip':'','NextTrace-API':''},addresses:[`192.0.2.${index+1}`,`2001:db8:1234:5678:abcd:ef01:2345:678${index}`]}}));
+  for (const item of nodes) {
+    item.node_ips = item.capabilities.addresses.map(address => ({address, source:'probe'}));
+  }
+  nodes[0].capabilities.addresses[0] = '100.64.19.34';
   const records = [0,1].map(index => ({id:`record-${index}`,created_at:`2026-11-12T12:0${1-index}:00Z`,state:'succeeded',results:{},request:{parameters:{tool:'ping',protocol:'icmp',count:3,interval_ms:1000,timeout_ms:1000,size:56},bidirectional:index===0,node1:{agent_id:'host-a',instance_id:'share-0',name:'历史来源节点',address:'2001:db8::1'},node2:index===0?{agent_id:'host-b',instance_id:'share-1',name:'历史目标节点',address:'2001:db8::2'}:{name:'192.0.2.99',address:'192.0.2.99'}}}));
   for (const record of records) for (const id of [record.id,...(record.request.bidirectional?[record.id+'-reverse']:[])]) record.results[id]={id,state:'succeeded',output:{sent:3,received:3,loss_percent:0,avg_ms:20.3,min_ms:18.1,max_ms:22.3,stdev_ms:0.1,reached:true}};
   const geo = {whois:'CTG-CN',asnumber:'4809',country:'中国',city:'香港',domain:'provider.example.test'};
@@ -99,6 +103,12 @@ export async function testDiagnosticNodeFlags(preview = false) {
     const start = [...host.querySelectorAll('button')].find(button=>button.textContent==='开始测试');
     assert.ok(!start.disabled,'未加载地区阻塞可用诊断');
     const address = control('address1').value;
+    assert.equal(address, nodes[0].node_ips[0].address, '工具页使用了共享网卡 IP 而非节点页公网 IP');
+    assert.ok([...control('address1').options].some(option => option.value === '100.64.19.34' && option.textContent.includes('网卡')), '未保留手动网卡地址');
+    choose('address2', nodes[1].node_ips[1].address);
+    assert.equal(control('address1').value, nodes[0].node_ips[1].address, '未自动匹配 IPv6 来源');
+    choose('address1', address);
+    assert.equal(control('address2').value, nodes[1].node_ips[0].address, '未自动匹配 IPv4 目标');
     const nodeOption = control('node1').querySelector(`option[value="${key(nodes[0])}"]`);
     trigger(1).focus();
     releaseOrder();
@@ -381,9 +391,20 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(selectedLabel('address1').querySelector('code').textContent,nodes[1].capabilities.addresses[1],'IPv6 地址未完整显示');
     control('address1').nextElementSibling.click();
     const addressMenu = await waitFor(()=>document.querySelector('.a-resource-picker[data-resource-kind=address]:popover-open'),'地址下拉未打开');
+    const anchorRect = control('address1').nextElementSibling.getBoundingClientRect();
+    const menuRect = addressMenu.getBoundingClientRect();
+    assert.ok(Math.abs(anchorRect.left - menuRect.left) <= 1 && Math.abs(anchorRect.right - menuRect.right) <= 1, '地址菜单与触发框边缘未对齐');
+    assert.ok(!addressMenu.querySelector('[role=option]:not(:has(.a-tools-ip))'), '地址菜单包含空选项');
     const ipOption = addressMenu.querySelector('[aria-selected=true] code');
     assert.equal(ipOption.textContent,nodes[1].capabilities.addresses[1]);
     assert.ok(ipOption.getBoundingClientRect().right<=addressMenu.getBoundingClientRect().right,'完整 IPv6 超出地址选项');
+    const addressRows = [...addressMenu.querySelectorAll('.a-tools-ip')];
+    for (const row of addressRows) {
+      const tag = row.querySelector('.a-badge').getBoundingClientRect();
+      const text = row.querySelector('code').getBoundingClientRect();
+      assert.ok(Math.abs(tag.y + tag.height / 2 - text.y - text.height / 2) <= 1, '地址标签和 IP 未居中');
+      assert.ok(Math.abs(text.left - addressRows[0].querySelector('code').getBoundingClientRect().left) <= 1, 'IPv4 / IPv6 地址列未对齐');
+    }
     addressMenu.hidePopover();
     choose('target_mode','');
     assert.equal(code(2),'US','切换目标类型丢失旗帜');

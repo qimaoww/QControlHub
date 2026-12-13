@@ -178,6 +178,7 @@ func (s *Store) CreateDiagnostic(ctx context.Context, in core.DiagnosticRequest)
 		return core.DiagnosticSession{}, err
 	}
 	s.signalDiagnosticRequestParticipantsAfterCommit(ctx, session.Request)
+	session.BindAddresses = nil
 	return session, nil
 }
 
@@ -209,8 +210,13 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		return fail(ErrInvalid)
 	}
 	path := slices.Clone(in.PathEndpoints())
+	if dashboardPairID == "" && slices.ContainsFunc(path, func(ep core.DiagnosticEndpoint) bool {
+		return ep.NextAddress != "" || ep.NextUseNodeIP
+	}) {
+		return fail(fmt.Errorf("%w: 仅拓扑中继节点可指定后段地址", ErrInvalid))
+	}
 	if in.TargetMode == "ip" {
-		if len(path) != 2 || path[1].AgentID != "" || path[1].InstanceID != "" || in.Bidirectional {
+		if len(path) != 2 || path[1].AgentID != "" || path[1].InstanceID != "" || path[1].UseNodeIP || in.Bidirectional {
 			return fail(fmt.Errorf("%w: 自定义 IP 不支持多跳、双向执行或关联节点", ErrInvalid))
 		}
 		ip, e := core.DiagnosticAddress(path[1].Address)
@@ -296,7 +302,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return fail(err)
 	}
-	bindAddresses := map[string]string{}
+	metas := make([]probeEndpointMeta, len(path))
 	independentPingAgents := map[string]bool{}
 	var firstIs6 bool
 	for idx, ep := range endpoints {
@@ -322,25 +328,24 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		if err = json.Unmarshal(caps, &c); err != nil {
 			return fail(err)
 		}
-		if dashboardPairID != "" && in.TargetMode != "ip" {
+		metas[idx].addresses = c.Addresses
+		if dashboardPairID != "" || ep.UseNodeIP {
 			labels, metrics, e := probeNodeAddressData(labelsRaw, metricsRaw, observed)
 			if e != nil {
 				return fail(e)
 			}
-			nodeIPs := netpolicy.ResolveNodeIPs(metrics, labels)
-			bind, e := topologyEndpointBinding(*ep, c.Addresses, nodeIPs, metrics, in.Bidirectional || idx < len(endpoints)-1)
-			if e != nil {
-				return fail(fmt.Errorf("%s：%w", ep.Name, e))
+			metas[idx].metrics = metrics
+			metas[idx].nodeIPs = netpolicy.ResolveNodeIPs(metrics, labels)
+		}
+		// A one-off request must run against the literal the caller saw. Only
+		// saved monitoring groups follow a changed address between executions.
+		if dashboardPairID == "" || in.TargetMode == "ip" {
+			if ep.UseNodeIP && dashboardPairID == "" && currentProbeAddress(*ep, metas[idx].nodeIPs) != ep.Address {
+				return fail(fmt.Errorf("%w: 节点公网 IP 已变化，请刷新地址后重试", ErrInvalid))
 			}
-			ep.Address = currentProbeAddress(*ep, nodeIPs)
-			if idx > 0 && probeHopSharesAddress(*endpoints[idx-1], *ep, endpoints[idx-1].Address, ep.Address) {
-				return fail(fmt.Errorf("%w: %s", ErrInvalid, sharedProbeAddressReason))
+			if !ep.UseNodeIP && !slices.Contains(c.Addresses, ep.Address) {
+				return fail(fmt.Errorf("%w: 地址未分配到所选节点", ErrInvalid))
 			}
-			if bind != "" && bind != ep.Address {
-				bindAddresses[ep.AgentID] = bind
-			}
-		} else if ep.UseNodeIP || !slices.Contains(c.Addresses, ep.Address) {
-			return fail(fmt.Errorf("%w: 地址未分配到所选节点；NAT 或代理入口不能直接作为节点地址", ErrInvalid))
 		}
 		ip, e := core.DiagnosticAddress(ep.Address)
 		if e != nil {
@@ -348,8 +353,11 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		}
 		if idx == 0 {
 			firstIs6 = ip.Is6()
-		} else if ip.Is6() != firstIs6 {
-			return fail(fmt.Errorf("%w: 链路各节点必须使用同一地址族", ErrInvalid))
+		} else {
+			previous, err := core.DiagnosticAddress(endpoints[idx-1].SegmentEndpoint(true).Address)
+			if err != nil || ip.Is6() != previous.Is6() {
+				return fail(fmt.Errorf("%w: 第 %d 段两端必须使用同一地址族", ErrInvalid, idx))
+			}
 		}
 		if e = in.Parameters.Validate(ip.Is6()); e != nil {
 			return fail(fmt.Errorf("%w: %v", ErrInvalid, e))
@@ -384,9 +392,13 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 			}
 		}
 	}
+	snapshot, err := resolveProbePath(in.PathEndpoints(), metas, in.Bidirectional || in.Parameters.Tool == "iperf3", in.TargetMode == "ip")
+	if err != nil {
+		return fail(err)
+	}
+	in.Node1, in.Node2 = snapshot.nodes[0], snapshot.nodes[len(snapshot.nodes)-1]
 	if len(in.Nodes) >= 2 {
-		in.Node1 = in.Nodes[0]
-		in.Node2 = in.Nodes[len(in.Nodes)-1]
+		in.Nodes = snapshot.nodes
 	}
 	if in.TargetMode == "ip" {
 		b, _ := core.DiagnosticAddress(in.Node2.Address)
@@ -404,7 +416,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	now = now.UTC()
 	deadline = deadline.UTC()
 	topologyProbe := dashboardPairID != ""
-	session := core.DiagnosticSession{TopologyProbe: &topologyProbe, ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline, BindAddresses: bindAddresses}
+	session := core.DiagnosticSession{TopologyProbe: &topologyProbe, ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline, BindAddresses: snapshot.bindings}
 	if in.Parameters.Tool == "iperf3" && in.Parameters.Protocol == "tcp" && in.Parameters.Bandwidth == 0 {
 		for _, ep := range endpoints {
 			if ep.InstanceID != "" {
@@ -591,9 +603,10 @@ func plannedDiagnosticCommands(d core.DiagnosticSession) []core.DiagnosticComman
 		if len(path) >= 3 && d.Request.TargetMode != "ip" {
 			commands := make([]core.DiagnosticCommand, 0, (len(path)-1)*2)
 			for i := 0; i < len(path)-1; i++ {
-				commands = append(commands, makeCommand(fmt.Sprintf("-f%d", i), "probe", path[i], path[i+1]))
+				left, right := path[i].SegmentEndpoint(true), path[i+1].SegmentEndpoint(false)
+				commands = append(commands, makeCommand(fmt.Sprintf("-f%d", i), "probe", left, right))
 				if d.Request.Bidirectional && path[i+1].AgentID != "" {
-					commands = append(commands, makeCommand(fmt.Sprintf("-r%d", i), "probe", path[i+1], path[i]))
+					commands = append(commands, makeCommand(fmt.Sprintf("-r%d", i), "probe", right, left))
 				}
 			}
 			return commands
@@ -831,7 +844,7 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 				d.DispatchedHops = append(d.DispatchedHops, c.ID)
 			}
 			c.Source.UseNodeIP, c.Target.UseNodeIP = false, false
-			if bind := d.BindAddresses[c.Source.AgentID]; bind != "" {
+			if bind := diagnosticBindAddress(d, c.Source); bind != "" {
 				c.Source.Address = bind
 			}
 			result = append(result, c)

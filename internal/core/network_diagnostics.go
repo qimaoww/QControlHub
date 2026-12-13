@@ -146,12 +146,26 @@ type DiagnosticCapabilities struct {
 	Addresses []string                  `json:"addresses"`
 }
 type DiagnosticEndpoint struct {
-	UseNodeIP  bool   `json:"use_node_ip,omitempty"`
-	AgentID    string `json:"agent_id"`
-	InstanceID string `json:"instance_id"`
-	Name       string `json:"name"`
-	Address    string `json:"address"`
+	// A relay may use a different address on the segment towards the next node.
+	NextAddress   string `json:"next_address,omitempty"`
+	NextUseNodeIP bool   `json:"next_use_node_ip,omitempty"`
+	UseNodeIP     bool   `json:"use_node_ip,omitempty"`
+	AgentID       string `json:"agent_id"`
+	InstanceID    string `json:"instance_id"`
+	Name          string `json:"name"`
+	Address       string `json:"address"`
 }
+
+// SegmentEndpoint returns just the endpoint used on one physical segment.
+// An omitted next address retains the single-address behavior of older groups.
+func (ep DiagnosticEndpoint) SegmentEndpoint(towardsNext bool) DiagnosticEndpoint {
+	if towardsNext && ep.NextAddress != "" {
+		ep.Address, ep.UseNodeIP = ep.NextAddress, ep.NextUseNodeIP
+	}
+	ep.NextAddress, ep.NextUseNodeIP = "", false
+	return ep
+}
+
 type DiagnosticNode struct {
 	NodeIPs      []NodeIP               `json:"node_ips"`
 	AgentID      string                 `json:"agent_id"`

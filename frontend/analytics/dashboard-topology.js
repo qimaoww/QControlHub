@@ -1489,7 +1489,9 @@ export function createDashboardTopologySection(ctx, {
         ),
         node("div", { className: "a-topo-inspector-subject", "data-refresh-key": "subject" },
           railText("name", "a-con-link-name", title),
-          endpoint?.address ? node("code", { className: "a-dash-topo-code", "data-refresh-key": "addr" }, endpoint.address) : null,
+          endpoint?.address ? node("code", { className: "a-dash-topo-code", "data-refresh-key": "addr" },
+            endpoint.nextAddress && endpoint.nextAddress !== endpoint.address
+              ? `前段 ${endpoint.address} · 后段 ${endpoint.nextAddress}` : endpoint.address) : null,
           subtitle,
         ),
         reason ? node("div", { className: "a-con-link-alert", "data-refresh-key": "reason" }, reason) : null,

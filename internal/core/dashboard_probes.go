@@ -74,14 +74,16 @@ type DashboardProbeHopMetrics struct {
 // DashboardProbeNodeStatus carries live resolved name, region, and probe
 // readiness for each hop node in an ordered monitoring chain.
 type DashboardProbeNodeStatus struct {
-	AgentID    string `json:"agent_id,omitempty"`
-	InstanceID string `json:"instance_id,omitempty"`
-	Name       string `json:"name,omitempty"`
-	Region     string `json:"region,omitempty"`
-	Address    string `json:"address"`
-	Online     bool   `json:"online"`
-	Granted    bool   `json:"granted"`
-	Ping       bool   `json:"ping"`
+	NextAddress      string `json:"next_address,omitempty"`
+	NextAddressError string `json:"next_address_error,omitempty"`
+	AgentID          string `json:"agent_id,omitempty"`
+	InstanceID       string `json:"instance_id,omitempty"`
+	Name             string `json:"name,omitempty"`
+	Region           string `json:"region,omitempty"`
+	Address          string `json:"address"`
+	Online           bool   `json:"online"`
+	Granted          bool   `json:"granted"`
+	Ping             bool   `json:"ping"`
 }
 
 // DashboardProbeSample summarizes a single completed chain/pair probe run.
@@ -228,8 +230,11 @@ func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
 		return errors.New("目标模式无效")
 	}
 
-	if r.TargetMode == "ip" && (r.Node1.UseNodeIP || r.Node2.UseNodeIP) {
-		return errors.New("自定义 IP 探测须选择本地源地址")
+	if r.Node1.NextAddress != "" || r.Node2.NextAddress != "" || r.Node1.NextUseNodeIP || r.Node2.NextUseNodeIP {
+		return errors.New("仅中继节点可指定后段地址")
+	}
+	if r.TargetMode == "ip" && r.Node2.UseNodeIP {
+		return errors.New("自定义目标须使用固定 IP")
 	}
 	var firstIs6 bool
 	if len(r.Nodes) > 0 {
@@ -243,10 +248,11 @@ func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
 			return errors.New("自定义 IP 目标仅支持单跳探测")
 		}
 		seenAgents := map[string]bool{}
+		var previousIs6 bool
 		for i := range r.Nodes {
 			ep := &r.Nodes[i]
-			if r.TargetMode == "ip" && ep.UseNodeIP {
-				return errors.New("自定义 IP 探测须选择本地源地址")
+			if r.TargetMode == "ip" && i > 0 && ep.UseNodeIP {
+				return errors.New("自定义目标须使用固定 IP")
 			}
 			ep.AgentID = strings.TrimSpace(ep.AgentID)
 			ep.InstanceID = strings.TrimSpace(ep.InstanceID)
@@ -259,8 +265,20 @@ func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
 			ep.Address = ip.String()
 			if i == 0 {
 				firstIs6 = ip.Is6()
-			} else if ip.Is6() != firstIs6 {
-				return errors.New("全链路节点必须使用相同 IP 地址族")
+			} else if ip.Is6() != previousIs6 {
+				return fmt.Errorf("第 %d 段两端必须使用相同 IP 地址族", i)
+			}
+			previousIs6 = ip.Is6()
+			ep.NextAddress = strings.TrimSpace(ep.NextAddress)
+			if ep.NextAddress != "" || ep.NextUseNodeIP {
+				if i == 0 || i == len(r.Nodes)-1 {
+					return errors.New("仅中继节点可指定后段地址")
+				}
+				next, err := DiagnosticAddress(ep.NextAddress)
+				if err != nil {
+					return fmt.Errorf("中继 %d 后段地址无效: %w", i, err)
+				}
+				ep.NextAddress, previousIs6 = next.String(), next.Is6()
 			}
 			isLastCustomIP := r.TargetMode == "ip" && i == len(r.Nodes)-1
 			if isLastCustomIP {

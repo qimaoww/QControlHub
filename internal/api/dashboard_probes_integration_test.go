@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -829,5 +830,140 @@ func TestTopologyProbeReceiptReplayAcrossWSSReconnect(t *testing.T) {
 		probes.Pairs[0].Latest.Forward.Outcome != core.DashboardProbeReachable ||
 		probes.Pairs[0].Latest.Reverse.Outcome != core.DashboardProbeReachable {
 		t.Fatalf("replay did not converge to a single reachable sample: %+v", probes.Pairs)
+	}
+}
+
+func TestDashboardProbeDualStackRelayAndNATTools(t *testing.T) {
+	db, ctx, admin, alice, bob := newConfigScopeAPIFixture(t)
+	const (
+		leftIP   = "93.184.216.34"
+		relayIP  = "198.35.26.96"
+		rightIP  = "8.8.4.4"
+		relayV6  = "2001:4860:4860::8844"
+		rightV6  = "2001:4860:4860::8888"
+		relayNIC = "100.64.19.34"
+	)
+	left, _ := ownedConfigScopeAPIAgent(t, ctx, db, alice, "v4-only")
+	relay, _ := ownedConfigScopeAPIAgent(t, ctx, db, admin, "dual-stack")
+	right, _ := ownedConfigScopeAPIAgent(t, ctx, db, alice, "dual-target")
+	grantConfigScopeAPIAgent(t, ctx, db, relay, alice, 5201)
+	var instance string
+	for _, share := range acceptConfigScopeAPIInvitations(alice).Shares {
+		if share.AgentID == relay.ID {
+			instance = share.ID
+		}
+	}
+	grantPath := "/agents/" + relay.ID + "/diagnostic-grants/" + instance
+	admin.call("PUT", grantPath, map[string]bool{"enabled": true}, 204, nil)
+	report := func(agent core.Agent, public4, public6 string, locals ...string) {
+		t.Helper()
+		metrics := core.HostMetrics{PublicIPv4: public4, PublicIPv6: public6,
+			NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: locals}}}
+		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{Features: []string{core.AgentFeatureNetworkDiagnostics}, Metrics: &metrics}); err != nil {
+			t.Fatal(err)
+		}
+		caps := core.DiagnosticCapabilities{Addresses: locals, Tools: map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}, "iperf3": {Version: "3.18"}}}
+		if err := db.UpdateDiagnosticCapabilities(ctx, agent.ID, &caps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report(left, leftIP, "", leftIP)
+	report(relay, relayIP, relayV6, relayNIC, relayV6)
+	report(right, rightIP, rightV6, rightIP, rightV6)
+	key, _ := testCreateBusinessKey(t, alice, []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute})
+	input := core.DashboardProbePairRequest{GroupName: "dual stack", Bidirectional: true, Nodes: []core.DiagnosticEndpoint{
+		{AgentID: left.ID, Address: leftIP, UseNodeIP: true},
+		{AgentID: relay.ID, InstanceID: instance, Address: relayIP, UseNodeIP: true, NextAddress: relayV6, NextUseNodeIP: true},
+		{AgentID: right.ID, Address: rightV6, UseNodeIP: true},
+	}}
+	var pair core.DashboardProbePair
+	key.call("POST", "/dashboard/probes", input, 201, &pair)
+	path := "/dashboard/probes/" + pair.ID
+	if !pair.Availability.Ready || pair.Chain[1].Address != relayIP || pair.Chain[1].NextAddress != relayV6 {
+		t.Fatalf("mixed chain not ready: %+v", pair)
+	}
+	// A family disappearing on only one segment must not rewrite saved preferences.
+	report(right, rightIP, "", rightIP)
+	var list core.DashboardProbeListResponse
+	alice.call("GET", "/dashboard/probes", nil, 200, &list)
+	changed := list.Pairs[0]
+	if !changed.Availability.Ready || changed.Chain[1].NextAddress != relayIP || changed.Chain[2].Address != rightIP || changed.Nodes[1].NextAddress != relayV6 {
+		t.Fatalf("fallback changed the saved relay: %+v", changed)
+	}
+	report(relay, relayIP, "", relayNIC)
+	report(right, "", rightV6, rightV6)
+	alice.call("GET", "/dashboard/probes", nil, 200, &list)
+	if unavailable := list.Pairs[0].Availability; unavailable.Ready || !strings.HasPrefix(unavailable.Reason, "第 2 段") ||
+		list.Pairs[0].Chain[1].NextAddressError != unavailable.Reason || list.Pairs[0].Chain[0].NextAddressError != "" {
+		t.Fatalf("missing family not attributed to its segment: %+v", unavailable)
+	}
+	key.call("POST", path+"/run", nil, 400, nil)
+	report(relay, relayIP, relayV6, relayNIC, relayV6)
+	report(right, rightIP, rightV6, rightIP, rightV6)
+	key.call("POST", path+"/run", nil, 201, &pair)
+	complete := func(agentID, source, target string) {
+		t.Helper()
+		commands, err := db.AgentDiagnosticCommands(ctx, agentID)
+		if err != nil || len(commands) != 1 {
+			t.Fatalf("commands: %+v %v", commands, err)
+		}
+		cmd := commands[0]
+		if cmd.Source.Address != source || cmd.Target.Address != target || cmd.Source.NextAddress != "" || cmd.Target.NextAddress != "" || cmd.Source.UseNodeIP || cmd.Target.UseNodeIP {
+			t.Fatalf("expected %s to %s: %+v", source, target, cmd)
+		}
+		if err := db.CompleteDiagnosticCommand(ctx, agentID, core.DiagnosticResult{ID: cmd.ID, State: "succeeded", Cleaned: true, At: time.Now().UTC(), Output: json.RawMessage(`{"sent":5,"received":5,"avg_ms":2}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	complete(left.ID, leftIP, relayIP)
+	complete(relay.ID, relayNIC, leftIP)
+	complete(relay.ID, relayV6, rightV6)
+	complete(right.ID, rightV6, relayV6)
+	var history core.DashboardProbeHistoryResponse
+	key.call("GET", path+"/history?range=1h&hop=1", nil, 200, &history)
+	if history.Summary.Forward == nil || history.Summary.Reverse == nil || history.Summary.SampleCount != 1 {
+		t.Fatalf("missing relay measurements: %+v", history.Summary)
+	}
+	params := diagnosticTestParameters()
+	params.Tool = "ping"
+	request := core.DiagnosticRequest{RequestID: "nat-tools", Node1: input.Nodes[0], Node2: input.Nodes[1].SegmentEndpoint(false), Parameters: params, Bidirectional: true}
+	bad := request
+	bad.Node2.Address = "8.8.8.8"
+	key.call("POST", "/network-diagnostics", bad, 400, nil)
+	bad = request
+	bad.Node2.InstanceID = ""
+	key.call("POST", "/network-diagnostics", bad, 403, nil)
+	var session core.DiagnosticSession
+	key.call("POST", "/network-diagnostics", request, 201, &session)
+	if len(session.BindAddresses) != 0 || session.Request.Node2.Address != relayIP {
+		t.Fatal("public diagnostic response exposed the NAT binding")
+	}
+	key.call("POST", "/network-diagnostics", request, 201, nil)
+	bob.call("GET", "/network-diagnostics/"+session.ID, nil, 404, nil)
+	complete(left.ID, leftIP, relayIP)
+	complete(relay.ID, relayNIC, leftIP)
+	request.RequestID = "custom-nat"
+	request.TargetMode = "ip"
+	request.Node1 = request.Node2
+	request.Node2 = core.DiagnosticEndpoint{Address: rightIP}
+	request.Bidirectional = false
+	key.call("POST", "/network-diagnostics", request, 201, nil)
+	complete(relay.ID, relayNIC, rightIP)
+	request.RequestID = "nat-self"
+	request.Node2.Address = relayNIC
+	key.call("POST", "/network-diagnostics", request, 400, nil)
+
+	request = core.DiagnosticRequest{RequestID: "nat-server", Node1: input.Nodes[0], Node2: input.Nodes[1].SegmentEndpoint(false), Parameters: params}
+	request.Parameters.Tool, request.Parameters.Protocol = "iperf3", "tcp"
+	key.call("POST", "/network-diagnostics", request, 201, nil)
+	commands, err := db.AgentDiagnosticCommands(ctx, relay.ID)
+	if err != nil || len(commands) != 1 || commands[0].Role != "server" || commands[0].Source.Address != relayNIC {
+		t.Fatalf("iperf3 server must bind locally: %+v %v", commands, err)
+	}
+	admin.call("PUT", grantPath, map[string]any{"enabled": false, "revision": 1}, 204, nil)
+	list = core.DashboardProbeListResponse{}
+	alice.call("GET", "/dashboard/probes", nil, 200, &list)
+	if revoked := list.Pairs[0].Chain[1]; revoked.Granted || revoked.Address != "" || revoked.NextAddress != "" {
+		t.Fatalf("revoked relay exposed current addresses: %+v", revoked)
 	}
 }
