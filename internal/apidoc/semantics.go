@@ -89,10 +89,10 @@ func (g *generator) annotateModel(name string, schema object) {
 	case "core.DiagnosticEndpoint":
 		fields["use_node_ip"].(object)["description"] = "托管端点使用节点页公网 IP。工具测量须提供当前 node_ips 中的 address，变更后需刷新；拓扑按该地址族跟随节点 IP。省略或 false 固定地址。自定义 IP 目标不可启用。"
 		fields["next_address"].(object)["description"] = "仅拓扑 nodes 中间节点：连接下一节点使用的本端 IP。省略时沿用 address 和 use_node_ip。每段两端地址族须一致，前后两段可不同。"
-		fields["next_use_node_ip"].(object)["description"] = "仅指定 next_address 时有效：跟随节点页同族公网地址，否则固定后段地址。"
+		fields["next_use_node_ip"].(object)["description"] = "仅指定 next_address 时有效：跟随节点页同族公网地址，否则固定使用 next_address。"
 	case "core.DashboardProbeNodeStatus":
 		fields["next_address_error"].(object)["description"] = "从当前节点到下一节点的选址错误；不影响其他段的地址解析。"
-		fields["next_address"].(object)["description"] = "中继连接下一节点的实际地址；未单独指定且前后段相同时省略。"
+		fields["next_address"].(object)["description"] = "中继连接下一节点的实际地址；两侧共用同一地址时可省略。"
 	case "core.Agent", "core.DiagnosticNode":
 		fields["node_ips"].(object)["description"] = "节点设置解析出的当前公网 IP，每个地址族最多一个；未获得对应地址时不返回该地址族。"
 	case "core.DashboardProbeDirectionMetrics":
@@ -360,7 +360,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["x-resource-scope"] = "仅可读取当前认证所有者的监测链路；其他所有者的链路返回 404。"
 		op["description"] = "UTC 时间桶按时间升序。空桶计数为 0 且无方向统计。延迟仅统计已到达样本；丢包为各样本的平均值，不可达样本按 100% 计算。"
 	case "createDashboardProbePair", "updateDashboardProbePair":
-		op["description"] = "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 为后段单独选址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。"
+		op["description"] = "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。"
 	}
 	response := op["responses"].(object)
 	// Both routes return arrays outside the generator's usual writeJSON inference.

@@ -213,7 +213,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	if dashboardPairID == "" && slices.ContainsFunc(path, func(ep core.DiagnosticEndpoint) bool {
 		return ep.NextAddress != "" || ep.NextUseNodeIP
 	}) {
-		return fail(fmt.Errorf("%w: 仅拓扑中继节点可指定后段地址", ErrInvalid))
+		return fail(fmt.Errorf("%w: 仅拓扑中继节点可指定第二个探测地址", ErrInvalid))
 	}
 	if in.TargetMode == "ip" {
 		if len(path) != 2 || path[1].AgentID != "" || path[1].InstanceID != "" || path[1].UseNodeIP || in.Bidirectional {

@@ -231,7 +231,7 @@ func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
 	}
 
 	if r.Node1.NextAddress != "" || r.Node2.NextAddress != "" || r.Node1.NextUseNodeIP || r.Node2.NextUseNodeIP {
-		return errors.New("仅中继节点可指定后段地址")
+		return errors.New("仅中继节点可指定第二个探测地址")
 	}
 	if r.TargetMode == "ip" && r.Node2.UseNodeIP {
 		return errors.New("自定义目标须使用固定 IP")
@@ -272,11 +272,11 @@ func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
 			ep.NextAddress = strings.TrimSpace(ep.NextAddress)
 			if ep.NextAddress != "" || ep.NextUseNodeIP {
 				if i == 0 || i == len(r.Nodes)-1 {
-					return errors.New("仅中继节点可指定后段地址")
+					return errors.New("仅中继节点可指定第二个探测地址")
 				}
 				next, err := DiagnosticAddress(ep.NextAddress)
 				if err != nil {
-					return fmt.Errorf("中继 %d 后段地址无效: %w", i, err)
+					return fmt.Errorf("中继 %d 的第二个探测地址无效: %w", i, err)
 				}
 				ep.NextAddress, previousIs6 = next.String(), next.Is6()
 			}

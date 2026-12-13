@@ -1455,6 +1455,10 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(hopValues()[1] === hops[2], "moving a node did not update the chain order");
   find('[data-hop-row="1"] [data-hop-action="down"]', dialog()).click();
   const hopAddr = (idx, side = "addr") => find(`[name="hop_${side}_${idx}"]`, dialog());
+  const relayAddresses = all('[data-hop-row="1"] .a-probe-hop-address select', dialog());
+  assert(relayAddresses.length === 2 && new Set(relayAddresses.map(field => field.getAttribute("aria-label")).filter(Boolean)).size === 2,
+    "relay addresses must have distinct accessible names");
+  assert(all("[data-hop-row]", dialog()).every(row => !/前段|后段|起点|终点/.test(row.innerText)), "redundant address labels in probe rows");
   assert(hopAddr(1).value === "203.0.113.10" && hopAddr(0).value === "192.0.2.30", "NAT side must default to the node page IPv4");
   change(hopAddr(1, "next"), "2001:db8::10");
   assert(hopAddr(1).value === "203.0.113.10" && hopAddr(2).value === "2001:db8::20", "selecting relay IPv6 modified the IPv4-only segment");

@@ -3011,7 +3011,7 @@
             "type": "string"
           },
           "next_address": {
-            "description": "中继连接下一节点的实际地址；未单独指定且前后段相同时省略。",
+            "description": "中继连接下一节点的实际地址；两侧共用同一地址时可省略。",
             "type": "string"
           },
           "next_address_error": {
@@ -3358,7 +3358,7 @@
             "type": "string"
           },
           "next_use_node_ip": {
-            "description": "仅指定 next_address 时有效：跟随节点页同族公网地址，否则固定后段地址。",
+            "description": "仅指定 next_address 时有效：跟随节点页同族公网地址，否则固定使用 next_address。",
             "type": "boolean"
           },
           "use_node_ip": {
@@ -21845,7 +21845,7 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "post": {
-        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 为后段单独选址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。",
+        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。",
         "operationId": "createDashboardProbePair_api_v1_dashboard_probes",
         "requestBody": {
           "content": {
@@ -22176,7 +22176,7 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "put": {
-        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 为后段单独选址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。",
+        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。",
         "operationId": "updateDashboardProbePair_api_v1_dashboard_probes_{id}",
         "parameters": [
           {

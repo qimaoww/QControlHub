@@ -264,7 +264,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       const distinctAgentCount = new Set(orderedNodes.map((item) => item.agent_id).filter(Boolean)).size;
       const limitReached = hopsState.length >= Math.min(MAX_HOPS, distinctAgentCount);
       addHopBtn.disabled = !nodesLoaded || limitReached;
-      addHopBtn.title = !nodesLoaded ? "诊断节点读取中" : limitReached ? "已达到可用节点数或 10 节点上限" : "添加中继节点";
+      addHopBtn.title = !nodesLoaded ? "诊断节点读取中" : limitReached ? "已达到可用节点数或 10 节点上限" : "";
     };
 
     const renderChainRows = (focusRow, focusControl, changed) => {
@@ -296,10 +296,11 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
         const relay = idx > 0 && idx < hopsState.length - 1 && (hop.choices?.length > 1 || hop.next?.address !== hop.address);
         const addressSelect = (side, next) => {
           const part = next ? "next" : "addr";
-          const label = relay ? (next ? "后段" : "前段") : "";
-          const neighbor = next || !idx ? hopsState[idx + 1] : outgoing(idx - 1);
+          const peerIndex = next || !idx ? idx + 1 : idx - 1;
+          const neighbor = peerIndex > idx ? hopsState[peerIndex] : outgoing(peerIndex);
+          const label = relay ? `${roleLabel}连接第 ${peerIndex + 1} 个节点的探测地址` : `${roleLabel}探测地址`;
           const select = node("select", {
-            id: `a-probe-hop-${part}-${idx}`, name: `hop_${part}_${idx}`, "aria-label": `${roleLabel}${label}探测地址`,
+            id: `a-probe-hop-${part}-${idx}`, name: `hop_${part}_${idx}`, "aria-label": label,
             required: modeSelect.value !== "ip", disabled: !nodesLoaded,
           });
           select.prepend(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")));
@@ -311,13 +312,12 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
           if (!side.address || !items.length) items.unshift([side.address, side.address ? addressLabel(side.address) :
             !nodesLoaded ? "读取中…" : items.length ? "请选择探测地址" : "节点无可用地址", false]);
           syncOptions(select, items, side.address);
-          select.title = select.selectedOptions[0]?.textContent || "";
           select.addEventListener("change", () => {
             setAddress(side, side.choices.find(item => item.address === select.value));
             if (!relay && hop.next) setAddress(hop.next, side);
             renderChainRows(idx, `#${select.id}`, side);
           });
-          return node("div", { className: "a-probe-hop-address" }, label && muted(label), select);
+          return select;
         };
         nodeSelect.addEventListener("change", () => {
           hop.key = nodeSelect.value;
@@ -328,10 +328,9 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
         });
 
         return node("div", { className: "a-dash-probe-hop-row", "data-hop-row": String(idx) },
-          node("span", { className: "a-badge a-dash-probe-hop-idx" }, roleLabel),
           node("div", { className: "a-dash-probe-hop-fields" },
             node("div", { className: "a-field" }, nodeSelect),
-            node("div", { className: "a-field" }, addressSelect(hop, false), relay && addressSelect(hop.next || hop, true)),
+            node("div", { className: "a-field a-probe-hop-address" }, addressSelect(hop, false), relay && addressSelect(hop.next || hop, true)),
           ),
           node("div", { className: "a-actions a-dash-probe-hop-ops" },
             button("↑", () => {
