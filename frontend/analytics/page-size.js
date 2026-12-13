@@ -14,7 +14,7 @@ export function pageSizePreference(ctx, page, onChange) {
     const size = pageSizes.includes(value.page_size) ? value.page_size : 30;
     select.value = String(size); onChange(size);
   }
-  const read = readRegion(ctx, '每页条数', signal => ctx.api(endpoint, { signal }), value => { accept(value); select.disabled = false; });
+  const read = readRegion(ctx, '每页条数', signal => ctx.api(endpoint, { signal }), value => { accept(value); select.disabled = false; }, {view:select, blocking:false});
   select.addEventListener('change', () => {
     if (!preference || saving) return;
     const size = Number(select.value);

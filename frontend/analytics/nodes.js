@@ -2,7 +2,7 @@ import { nodeProxyManager } from './node-proxies.js';
 import { bindPreferenceFields } from "./preferences.js";
 import { pageSizePreference, recordPages } from './page-size.js';
 import { managedCoreBlockReason } from "../modules/managed-core-state.js";
-import { readRegion, loadingTable, dialogContext } from "./loading.js";
+import { skeletonBlock, readRegion, loadingTable, dialogContext } from "./loading.js";
 import { createNodeOrderSync, orderNodesBySavedOrder } from "../modules/node-order.js";
 import { accountStorage } from "../modules/account-storage.js";
 import { nodeTimeZone } from "./node-time-zone.js";
@@ -221,7 +221,7 @@ export async function nodesPage(context) {
       received = list(received);
     }
     catch (error) {
-      if (error.status === 403 && ctx.current() && sequence === loadSequence) {
+      if ([401,403,404].includes(error.status) && ctx.current() && sequence === loadSequence) {
         agents = []; history.observe([]); draw(true);
         dialogUpdates.forEach(update => update());
       }
@@ -817,13 +817,20 @@ export async function nodesPage(context) {
 
   const failedRefresh = error => { refreshState.hidden = false; refreshState.textContent = error?.status === 403 ? '节点访问权限已变化' : loaded ? '更新失败，保留上次数据' : '节点读取失败，请重试'; };
   poll({ ...ctx, onRefreshError: failedRefresh }, async () => { if (loaded) await load(); });
-  results.append(monitor.table([],true));
+  function pendingNodes() {
+    if (loaded) return;
+    const placeholder = preference && view === 'list' ? monitor.table([], true)
+      : node('div', {className:'nm-grid'}, Array.from({length:4}, () => section(null, skeletonBlock())));
+    placeholder.dataset.readPlaceholder = '';
+    results.replaceChildren(placeholder);
+  }
+  pendingNodes();
   refreshState.hidden=true;
   search.querySelector('input').addEventListener('input', draw);
   const deepID = location.hash.match(/^#(?:settings-node-|node-(?!settings(?:\?|$)))([^?]+)/)?.[1]
     || new URLSearchParams(location.hash.split('?')[1] || '').get('agent');
   let openedDeep = false;
-  const nodeRead = readRegion(ctx, '节点', async () => { try { await load(); } catch (error) { if (ctx.current()) failedRefresh(error); throw error; } }, () => {
+  const nodeRead = readRegion(ctx, '节点', load, () => {
     if (deepID && !openedDeep) {
       openedDeep = true;
       const agent = agents.find(agent => agent.id === deepID);
@@ -833,7 +840,9 @@ export async function nodesPage(context) {
   }, {view:results});
   const preferenceRead = readRegion(ctx, '视图偏好', signal => ctx.api('/preferences/node-view', { signal }), value => {
     preference = value; view = value.view === 'list' ? 'list' : 'cards';
-    cardToggle.disabled = listToggle.disabled = false; draw();
+    cardToggle.disabled = listToggle.disabled = false;
+    if (nodeRead.element.hidden) pendingNodes();
+    draw();
   });
   cardToggle.disabled = listToggle.disabled = true;
   const orderRead = readRegion(ctx, '节点排序', () => ordering.load(), () => draw(true));

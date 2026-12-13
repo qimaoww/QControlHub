@@ -21,12 +21,15 @@ func TestMotionSystemCoversWorkspaceInteractions(t *testing.T) {
 	motion := frontendSources(t, "analytics/motion.js", "modules/theme-lifecycle.js")
 	for _, required := range []string{
 		"!scope.enabled()", "scope.onSuspend(cancel)", "observer.disconnect(); cancel()",
-		"seenMessages", "messages.get(element)", "groups.slice(0, 2)",
+		"seenMessages", "messages.get(element)", "clearTails(); seenMessages.delete",
 		"beforetoggle", "validationMessage", "active.get(element)",
 	} {
 		if !strings.Contains(motion, required) {
 			t.Errorf("native motion lifecycle missing %q", required)
 		}
+	}
+	if strings.Contains(motion, `"page-follow"`) || strings.Contains(motion, `reveal(element, "page")`) {
+		t.Error("route entrance must not fade or translate mounted page content")
 	}
 	live := frontendSources(t, "analytics/live-dom.js", "analytics/config-studio.js")
 	for _, required := range []string{
@@ -55,7 +58,7 @@ func TestMotionSystemCoversWorkspaceInteractions(t *testing.T) {
 func TestNativeConsoleStylesRemainExact(t *testing.T) {
 	styles := mustReadFrontendFile(t, "analytics/theme.css")
 	// Pin the generated surface after browser review of the desktop and mobile workspaces.
-	const expected = "9a468d887d1f3d62dfeaaac64a8711834dc98640c82aa93001b470d81dd96f77"
+	const expected = "7f16c2cce07c48a75092fa3ee73c79051432acdafef02ae0aac868ce8332d64a"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(styles)); actual != expected {
 		t.Fatalf("native theme hash = %s, want approved surface %s", actual, expected)
 	}

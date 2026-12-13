@@ -30,6 +30,8 @@ export function patch(current, fresh) {
   if (current.nodeType === 3) { if (current.data !== fresh.data) current.data = fresh.data; return current; }
   if (current.nodeType !== 1) return current;
   if (current.reconcileTable?.(fresh)) return current;
+  // Incompatible tables carry closures bound to their own body and controls.
+  if (current.tableState || fresh.tableState) { current.replaceWith(fresh); return fresh; }
   const bindings = events.get(fresh);
   bindings?.forEach((binding, type) => listen(current, type, binding.handler));
   // Edits, focus and disclosure state belong to the reader.

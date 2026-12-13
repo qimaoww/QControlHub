@@ -1,5 +1,5 @@
 import { nodeName } from './node-region.js';
-import { loadingTable } from "./loading.js";
+import { beginRead, dialogContext, loadingTable } from "./loading.js";
 import { node, button, actions, stack, table, field, badge, muted, notice, list } from './ui.js';
 import { protocolName } from '../modules/traffic-model.js';
 
@@ -37,13 +37,16 @@ export function trafficSync(ctx, { agentByID, matches, onSaved }) {
   form.querySelector('button[type=submit]').addEventListener('mutationend', selection);
   const box = ctx.dialog('同步配置端口', form, { wide: true });
   box.setAttribute('data-traffic-sync', '');
+  const local = dialogContext(ctx, box);
   async function load() {
     const expected = ++generation;
     request?.abort(); request = new AbortController();
     loading = true; choices = []; snapshot = ''; selected.clear();
     scan.disabled = true; feedback.textContent = ''; rows.replaceChildren(loadingTable(['选择', '节点 / 归属', '端口 / 协议', '内核', '变更', '部署状态'], '端口同步预览')); selection();
+    const signal = AbortSignal.any([local.signal, request.signal]);
+    const finish = beginRead(local, '端口同步预览', rows, {signal});
     try {
-      const preview = await ctx.api('/traffic-endpoints/sync', { signal: AbortSignal.any([ctx.signal, request.signal]) });
+      const preview = await local.api('/traffic-endpoints/sync', {signal});
       if (!ctx.current() || !box.open || expected !== generation) return;
       choices = list(preview.candidates).filter(matches); snapshot = preview.snapshot || '';
       rows.replaceChildren(table(['选择', '节点 / 归属', '端口 / 协议', '内核', '变更', '部署状态'], choices.map((entry, index) => {
@@ -52,8 +55,8 @@ export function trafficSync(ctx, { agentByID, matches, onSaved }) {
           stack(entry.previous_port ? `旧 ${entry.previous_port} · 新 ${entry.port}` : String(entry.port), muted(protocolName(entry.protocol))), entry.engine,
           labels[entry.kind] || entry.kind, stack(actions(badge(({ pending: '待部署', uncertain: '部署未确认', retained: '旧端口', applied: '已部署' })[entry.deployment_status] || entry.deployment_status || '已部署', entry.blocked_reason ? 'warn' : '')), entry.blocked_reason && muted(entry.blocked_reason))];
       }), { label: '端口同步预览', paginate: 0, emptyText: '当前筛选范围内暂无可同步端口' }));
-    } catch (error) { if (ctx.current() && box.open && expected === generation && error.name !== 'AbortError') { rows.replaceChildren(muted('无法读取端口')); feedback.textContent = error.message; } }
-    finally { if (expected === generation) { loading = false; scan.disabled = false; selection(); } }
+    } catch (error) { if (ctx.current() && box.open && expected === generation && error.name !== 'AbortError') { rows.firstElementChild.setReadError(); feedback.textContent = error.message; } }
+    finally { finish(); if (expected === generation) { loading = false; scan.disabled = false; selection(); } }
   }
   const stop = () => { request?.abort(); box.close(); };
   ctx.signal.addEventListener('abort', stop, { once: true });

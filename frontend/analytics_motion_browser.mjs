@@ -36,6 +36,7 @@ export async function checkAnalyticsMotion({ page, base, mode, call, evaluate, w
   await navigate("archive-config");
   await evaluate(page, "[...document.querySelectorAll('.a-top button')].find(item=>item.textContent.includes('刷新')).click()");
   await wait(page, "!document.querySelector('[aria-busy=true]')");
+  assert.equal(await evaluate(page, "window.__analyticsMotion.filter(a=>a.id.startsWith('analytics-page')).length"), 0, "navigation never fades the mounted page");
   const mainWidth = await evaluate(page, "document.querySelector('.a-main').getBoundingClientRect().width");
   await evaluate(page, "[...document.querySelectorAll('button')].find(item=>item.textContent==='新建配置').click()");
   await wait(page, "document.getAnimations().some(a=>a.id==='analytics-dialog')");

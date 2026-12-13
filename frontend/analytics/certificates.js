@@ -6,7 +6,7 @@ import { certificateViews } from './certificate-views.js';
 import { nodeName } from './node-region.js';
 import { summaryStrip } from './summary-strip.js';
 import { bindPreferenceFields } from "./preferences.js";
-import { readRegion, loadingTable, dialogContext } from "./loading.js";
+import { beginRead, readRegion, loadingTable, dialogContext, skeletonBlock } from "./loading.js";
 import { patch } from "./live-dom.js";
 import { certificateOrderPresentation, certificateOrderDiagnostic } from "../modules/certificate-order.js";
 import { filterbar, node, button, actions, stack, grid, section, table, badge, statusBadge, field, muted, list, pathID, notice, code } from "./ui.js";
@@ -42,19 +42,24 @@ export async function certificatesPage(ctx) {
     if (cert.status === 'revoked' || !Number.isFinite(expiry) || expiry <= Date.now()) return '';
     return expiry - Date.now() <= 30*86400_000 ? 'expiring' : 'valid';
   }
+  let bindingsController;
   async function expandBindings(id) {
+    bindingsController?.abort();
     expanded = expanded === id ? '' : id;
     const sequence = ++bindingRead;
     bindingRows = null; bindingError = ''; draw();
     if (!expanded) return;
+    bindingsController = new AbortController();
+    const signal = AbortSignal.any([ctx.signal, bindingsController.signal]);
+    const finish = beginRead(ctx, '部署绑定', results.querySelector('.a-expanded-detail'), {signal});
     try {
-      const detail = await ctx.api('/certificates/'+pathID(id));
+      const detail = await ctx.api('/certificates/'+pathID(id), {signal});
       if (!ctx.current() || bindingRead !== sequence) return;
       bindingRows = list(detail.bindings);
     } catch (error) {
       if (!ctx.current() || bindingRead !== sequence) return;
       bindingError = error.message;
-    }
+    } finally { finish(); }
     draw();
   }
   let modalRead = 0, accountManager;
@@ -149,7 +154,9 @@ export async function certificatesPage(ctx) {
   }
   function detail(id) {
     let data, active = 'orders';
-    const detailView = stack();
+    const placeholder = skeletonBlock(5);
+    placeholder.dataset.readPlaceholder = '';
+    const detailView = stack(placeholder);
     const body = stack(detailView);
     const box = ctx.dialog('证书详情', body, { wide:true, surface:'a-cert-detail' });
     box.dataset.certificateId = id;
@@ -455,7 +462,7 @@ export async function certificatesPage(ctx) {
         const body = bindingError ? actions(notice(bindingError),button('重试',()=>{expanded='';void expandBindings(row.id);}))
           : bindingRows ? table(['部署节点','配置','内核','状态'],bindingRows.map(item=>[
             nameFor(item.agent_id,item.agent_name),item.config_name || item.config_id,item.engine,certStatus(item.status),
-          ]),{label:'部署绑定',emptyText:'暂无部署绑定'}) : muted('正在读取部署绑定…');
+          ]),{label:'部署绑定',emptyText:'暂无部署绑定'}) : skeletonBlock();
         return node('tr',{className:'a-expanded-detail','data-refresh-key':row.id+'-bindings'},node('td',{colspan:7},body));
       },
     })));

@@ -1,4 +1,5 @@
 import {nodeName} from './node-region.js';
+import { beginRead, dialogContext } from "./loading.js";
 import { observationTable } from "./observability-table.js";
 import { connectionSourceLabel, connectionSourceDetail } from "../modules/client-connection-model.js";
 import { redactDiagnostic } from "../modules/errors.js";
@@ -13,7 +14,7 @@ export function sourceStatus(ctx) {
   view.root.classList.add("nm-list", "a-log-source-list");
   const trigger = button("来源采集状态", open, { "aria-haspopup": "dialog", "data-source-status": "", "data-log-source-status": "" });
   const content = stack(node("div", {className:"a-log-dialog-content"}, view.root), actions(policy, button("关闭", () => dialog.close(), {tone:"primary"})));
-  let dialog, rows = [], placeholder = "正在读取来源状态…", signature;
+  let dialog, rows = [], placeholder = "", signature, finish;
   function updateContext(context) {
     if (scope.textContent !== context.scope) scope.textContent = context.scope;
     if (policy.textContent !== context.policy) policy.textContent = context.policy;
@@ -23,13 +24,14 @@ export function sourceStatus(ctx) {
       stack(nodeName(ctx, {id:row.agentID, name:row.agentName}), muted(row.engine + " · " + row.instance)),
       badge(row.state, row.tone), row.lastSeen === "—" ? "尚无日志" : row.lastSeen,
       stack(row.transport || (!row.detail && "—"), row.detail && muted(row.detail)),
-    ], placeholder, row => JSON.stringify([row.agentID, row.instanceID, row.engine]));
+    ], placeholder, row => JSON.stringify([row.agentID, row.instanceID, row.engine]), undefined, false, !placeholder);
   }
   function open() {
     if (dialog?.open) return;
     render();
     dialog = ctx.dialog("来源采集状态", content, { subject:scope, surface:"a-log-source-dialog", wide:true });
     dialog.dataset.logSources = "";
+    if (!placeholder) finish = beginRead(dialogContext(ctx, dialog), '来源状态', view.root);
   }
   ctx.signal.addEventListener("abort", () => dialog?.close(), {once:true});
   return {
@@ -42,6 +44,7 @@ export function sourceStatus(ctx) {
       const revoked = !retain && rows.length > 0;
       if (revoked) rows = [];
       if (!revoked && trigger.textContent === "来源采集状态 · 读取失败") return;
+      finish?.();
       signature = undefined; placeholder = "来源状态读取失败，请刷新重试";
       trigger.textContent = "来源采集状态 · 读取失败"; trigger.dataset.tone = "bad";
       if (dialog?.open) render();
@@ -49,6 +52,7 @@ export function sourceStatus(ctx) {
     update(items, {scope:scopeText, policy:retention}) {
       const next = JSON.stringify([items, scopeText, retention]);
       if (signature === next) return;
+      finish?.();
       signature = next; rows = items; placeholder = "当前范围没有获授权的采集来源";
       updateContext({scope:scopeText, policy:retention});
       const instances = new Map();

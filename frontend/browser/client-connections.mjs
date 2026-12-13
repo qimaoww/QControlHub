@@ -74,7 +74,10 @@ export async function testClientConnectionsRuntime(preview = false) {
   const pageText = () => document.querySelector(".a-main").textContent;
   await waitFor(() => form() && requests.length, "first history read must not block mounting filters");
   assert.ok([...form().elements].filter(control => control.name).every(control => !control.disabled), "first history read disabled filters");
-  assert.ok(pageText().includes("正在读取") && !pageText().includes("已读取") && !pageText().includes("暂无记录"), "pending history was reported as a completed empty result");
+  const pending = document.querySelector('.a-connection-list[aria-busy=true][data-reading-table]');
+  assert.ok(pending && pending.querySelectorAll('tbody tr.a-skeleton-row[aria-hidden=true]').length === 5 &&
+    !pending.querySelector('[data-connection-row],.a-empty:not([hidden])') && !pageText().includes('已读取') && !pageText().includes('暂无记录'),
+    'pending history was reported as a completed empty result');
   assert.ok([...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '独立 IP' && item.querySelector('strong')?.textContent === '—') && ![...document.querySelectorAll('.a-panel-stats .nm-stat')].some(item => item.querySelector('.a-muted')?.textContent === '观测连接' && item.querySelector('strong')?.textContent === '0'), "pending history invented statistics");
   assert.ok(button("上一页").disabled && button("下一页").disabled, "unknown pagination must remain disabled");
   form().elements.client_ip.focus();

@@ -30,28 +30,82 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   })()`;
   const script = await call('Page.addScriptToEvaluateOnNewDocument', { source }, page);
   const routes = [
+    ['topology', '网络拓扑'], ['network-tools', '工具'], ['api', 'API'],
     ['dashboard', '仪表盘'], ['node-settings', '节点'], ['tasks', '任务'], ['my-quota', '共享与额度'],
     ['archive-config', '配置档案'], ['themes', '主题'], ['certificates', '证书'], ['ip-quality', 'IP 质量'],
     ['users', '用户管理'], ['notifications', '通知'], ['traffic', '流量'], ['settings', '面板设置'],
     ['substore-sync', '订阅同步'], ['live-config', '实时配置'], ['system-bbr', 'TCP 调优'],
     ['core-logs', '日志'], ['client-connections', '客户端连接'], ['client-access', '客户端接入'],
   ];
+  const geometry = selectors => evaluate(page, `(${JSON.stringify(selectors)}).map(selector => {
+    const el = document.querySelector(selector);
+    if (!el) throw new Error('missing anchor ' + selector);
+    const {left,top,right,bottom} = el.getBoundingClientRect();
+    return {selector,left,top,right,bottom};
+  })`);
+  function stable(before, after) {
+    before.forEach((box,index) => {
+      for (const side of ['left','top','right','bottom'])
+        assert.ok(Math.abs(box[side]-after[index][side]) <= 1, `${box.selector} ${side}: ${box[side]} -> ${after[index][side]}`);
+    });
+  }
   for (const [route, title] of routes) {
     await call('Page.navigate', { url: `${base}/?structure=${route}#${route}` }, page);
-    await wait(page, `document.querySelector('.a-top h1')?.textContent === ${JSON.stringify(title)} && window.__held?.length > 0 && !!document.querySelector('.a-main .a-card,.a-main label,.a-main table')`);
+    await wait(page, `document.querySelector('.a-top h1')?.textContent === ${JSON.stringify(title)} && window.__held?.length > 0 && !!document.querySelector('.a-main .a-card,.a-main label,.a-main table,.a-main .a-topo-console')`);
     const structure = await evaluate(page, `(() => {
       const main = document.querySelector('.a-main');
       return { text: main.innerText, labels: main.querySelectorAll('label').length, headers: main.querySelectorAll('th').length,
-        cards: main.querySelectorAll('.a-card').length, width: document.documentElement.scrollWidth, viewport: innerWidth };
+        cards: main.querySelectorAll('.a-card,.a-topo-console').length, width: document.documentElement.scrollWidth, viewport: innerWidth };
     })()`);
     assert.ok(structure.labels || structure.headers || structure.cards, `${route}: real structure while reads are held`);
     assert.ok(structure.width <= structure.viewport + 1, `${route}: pending structure fits viewport`);
     assert.notEqual(structure.text.trim(), '正在加载…');
-    if (['node-settings', 'live-config', 'settings', 'notifications'].includes(route)) await screenshot(page, `structure-${route}-pending`);
+    await wait(page, `!!document.querySelector('.a-top[data-loading-visible]')`);
+    assert.ok(await evaluate(page, `!document.querySelector('#app[aria-busy=true],main[aria-busy=true],main > [aria-busy=true],main > div > [aria-busy=true]') &&
+      ![...document.querySelectorAll('.a-main .a-notice')].some(el=>el.checkVisibility() && /^正在读/.test(el.textContent)) &&
+      !document.getAnimations().some(animation => animation.id.startsWith('analytics-page'))`), `${route}: no global lock, reading banner or page entrance`);
+    const anchors = {
+      'system-bbr':['.a-summary-toolbar', '.a-tcp-table thead', '.a-tcp-table tbody tr:first-child', '.a-tcp-table tbody tr:nth-child(2)'],
+      'client-access':['.a-access-toolbar'],
+      users:['.a-main table thead'],
+      settings:['#panel-settings-form .a-field:first-child', '#site-branding-form'],
+    }[route] || [];
+    const before = await geometry(anchors);
+    const pager = '.a-tcp-table > .a-pagination';
+    const pagerHeight = route === 'system-bbr' ? await evaluate(page, `document.querySelector('${pager}').getBoundingClientRect().height`) : null;
+    if (route === 'system-bbr') {
+      assert.ok(await evaluate(page, `(() => {
+        const table = document.querySelector('.a-tcp-table [data-reading-table]');
+        const rail = getComputedStyle(document.querySelector('.a-top'), '::after');
+        return rail.height === '2px' && rail.animationName === 'none' && table.tableState.rows.length === 0 &&
+          table.querySelectorAll('tbody .a-skeleton-row[aria-hidden=true]:not([data-refresh-key])').length === 5 &&
+          getComputedStyle(table.querySelector('.a-skeleton')).visibility === 'visible';
+      })()`), 'reduced motion retains a static rail and inert rows');
+    }
+    if (route === 'traffic') {
+      await wait(page, `window.__held.some(read => read.path.endsWith('/traffic-endpoints'))`);
+      await evaluate(page, `window.__releaseReads('/traffic-endpoints')`);
+      await wait(page, `!!document.querySelector('.a-traffic-results:not([hidden]) [data-traffic-key]')`);
+      assert.ok(await evaluate(page, `!!document.querySelector('.a-traffic-results[aria-busy=true] [data-traffic-key]')`),
+        'partial traffic results remain busy until policy and node metadata arrive');
+    }
+    if (route === 'client-access') {
+      await wait(page, `document.querySelector('.a-top .a-read-hint')?.textContent.includes('接入配置') || innerWidth < 768`);
+      assert.equal(await evaluate(page, `document.querySelector('.a-top .a-read-hint').hidden`), mode === 'mobile');
+      assert.equal(await evaluate(page, `document.querySelectorAll('.a-access-results .a-access-records').length`), 4);
+    }
+    if (route === 'node-settings') assert.ok(await evaluate(page, `!document.querySelector('.nm-list th')`));
+    if (['node-settings','live-config','settings','notifications','system-bbr','client-access','users'].includes(route)) await screenshot(page, `structure-${route}-pending`);
     // A cold page cannot submit blank server settings as loaded defaults.
     if (route === 'settings') assert.ok(await evaluate(page, `document.querySelector('.a-main button[type=submit]')?.disabled`));
     await evaluate(page, 'window.__releaseReads()');
     await wait(page, `!document.querySelector('[aria-busy=true]') && !document.querySelector('.a-main')?.innerText.includes('正在加载…')`);
+    stable(before, await geometry(anchors));
+    if (pagerHeight !== null) {
+      const height = await evaluate(page, `document.querySelector('${pager}').getBoundingClientRect().height`);
+      assert.ok(Math.abs(height - pagerHeight) <= 1, `TCP pager height: ${pagerHeight} -> ${height}`);
+    }
+    assert.ok(await evaluate(page, `!document.querySelector('.a-top[data-loading-visible]') && ![...document.querySelectorAll('.a-main .a-skeleton-row')].some(row => row.checkVisibility())`), `${route}: no stale progress`);
     await screenshot(page, `structure-${route}-ready`);
     assert.ok(await evaluate(page, `![...document.querySelectorAll('.a-main [role=alert]')].some(el => el.textContent.trim())`), `${route}: real reads finish without errors`);
     record(`${mode}: ${route}: cold structure visible with real reads pending; API data completed in place`);
@@ -89,7 +143,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   assert.equal(await evaluate(page, `document.querySelectorAll('.a-main [data-agent-id]').length`), 0, 'late node results cannot populate another route');
   record(`${mode}: independent data beats held preferences/settings; navigation remains available and stale reads cannot repaint the next route`);
   await call('Page.navigate', {url:`${base}/?structure=initial-failure#node-settings`}, page);
-  await wait(page, `window.__held?.some(read=>read.path.endsWith('/agents')) && !!document.querySelector('.a-main th')`);
+  await wait(page, `window.__held?.some(read=>read.path.endsWith('/agents')) && !!document.querySelector('.a-main [data-read-placeholder]')`);
   await evaluate(page, `window.__failRead={path:'/agents',status:503};window.__releaseReads()`);
   await wait(page, `!!document.querySelector('.a-main [role=alert]')?.textContent`);
   assert.ok(await evaluate(page, `!document.querySelector('.a-main').innerText.includes('保留上次数据') && !document.querySelector('.a-main').innerText.includes('暂无节点')`), 'failed initial read cannot claim retained or empty business data');
@@ -97,6 +151,105 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await evaluate(page, `window.__failRead=null;[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重新读取').click()`);
   await wait(page, `!!document.querySelector('.a-main [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
   record(`${mode}: initial read failure stays distinct from a successful empty list and failed refresh; retry recovers`);
+  await call('Page.navigate', {url:`${base}/?structure=users-503#users`}, page);
+  await wait(page, `window.__held?.some(read=>read.path.endsWith('/users')) && !!document.querySelector('.a-main [data-loading-visible] .a-skeleton-row')`);
+  await evaluate(page, `window.__failRead={path:'/users',status:503};window.__releaseReads()`);
+  await wait(page, `!!document.querySelector('.a-read-error:not([hidden]) [role=alert]')`);
+  assert.ok(await evaluate(page, `!!document.querySelector('.a-main thead') && document.querySelector('.a-main').innerText.includes('尚未读取到数据') &&
+    !document.querySelector('.a-main [data-reading-table],.a-skeleton-row') && !document.querySelector('.a-main').innerText.includes('保留上次数据')`));
+  await screenshot(page, 'structure-users-initial-failure');
+  await evaluate(page, `window.__failRead=null; document.querySelector('.a-read-error:not([hidden]) button').click()`);
+  await wait(page, `!!document.querySelector('.a-main tr[data-refresh-key]') && !document.querySelector('[aria-busy=true]')`);
+  // Time a real user refresh with motion explicitly disabled, independently of
+  // the reduced-motion media query used for cold navigation above.
+  await call('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'no-preference'}]}, page);
+  await evaluate(page, `(async () => (await import('/assets/modules/theme-lifecycle.js')).currentTheme().setEnabled(false))()`);
+  await evaluate(page, source);
+  await evaluate(page, `(() => {
+    window.__oldRow = document.querySelector('tr[data-refresh-key]');
+    const top = document.querySelector('.a-top');
+    const started = performance.now();
+    const observer = new MutationObserver(() => {
+      if (!top.hasAttribute('data-loading-visible')) return;
+      window.__railAt = performance.now()-started;
+      observer.disconnect();
+    });
+    observer.observe(top, {attributes:true, attributeFilter:['data-loading-visible']});
+    document.querySelector('.a-page-refresh').click();
+  })()`);
+  await wait(page, 'window.__railAt > 0');
+  assert.ok(await evaluate(page, `window.__railAt >= 150 && document.documentElement.dataset.themeMotion==='off' &&
+    getComputedStyle(document.querySelector('.a-top'),'::after').animationName==='none' && !document.querySelector('.a-skeleton-row')`), 'no early rail or refresh skeleton');
+  await evaluate(page, `window.__failRead={path:'/users',status:503};window.__releaseReads()`);
+  await wait(page, `document.querySelector('.a-main').innerText.includes('保留上次数据')`);
+  assert.ok(await evaluate(page, `window.__oldRow.isConnected && !document.querySelector('[data-reading-table],.a-skeleton-row,.a-top[data-loading-visible]')`));
+  await screenshot(page, 'structure-users-retained-failure');
+  await call('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'reduce'}]}, page);
+  // Warm the modules, then sample a cached navigation before the first paint.
+  await evaluate(page, `location.hash='#themes'`);
+  await wait(page, `!!document.querySelector('.a-main .a-preview') && !document.querySelector('[aria-busy=true]')`);
+  await evaluate(page, source);
+  await evaluate(page, `(() => {
+    const main = document.querySelector('.a-main');
+    const top = document.querySelector('.a-top');
+    const start = performance.now();
+    const observer = new MutationObserver(records => {
+      const first = main.querySelector('.a-skeleton-row i');
+      const elapsed = performance.now() - start;
+      if (first) window.__firstSample ??= [elapsed, getComputedStyle(first).visibility, top.hasAttribute('data-loading-visible')];
+      if (records.some(record => [...record.addedNodes].some(el => el.textContent.includes('正在加载…')))) window.__earlyPaint = true;
+      if (!first) return;
+      if (top.hasAttribute('data-loading-visible') || getComputedStyle(first).visibility === 'visible') {
+        window.__visibleAt ??= elapsed;
+        if (elapsed < 150) window.__earlyPaint = true;
+      } else if (elapsed < 150) {
+        window.__quietStructure = !!main.querySelector('[aria-busy=true]') && !main.querySelector('.a-preview') &&
+          !document.getAnimations().some(a => a.id.startsWith('analytics-page')) && getComputedStyle(main.firstElementChild).opacity === '1';
+      }
+      if (window.__visibleAt && getComputedStyle(first).visibility === 'visible') observer.disconnect();
+    });
+    observer.observe(main, {childList:true, subtree:true, attributes:true});
+    observer.observe(top, {attributes:true});
+    location.hash='#users';
+  })()`);
+  await wait(page, `window.__visibleAt && !!document.querySelector('.a-main [data-loading-visible] .a-skeleton-row')`);
+  const entry = await evaluate(page, `({quiet:window.__quietStructure, early:window.__earlyPaint, visibleAt:window.__visibleAt, first:window.__firstSample})`);
+  assert.ok(entry.quiet && !entry.early && entry.visibleAt >= 150, `cached route should be opaque with no busy paint before 150ms: ${JSON.stringify(entry)}`);
+  await evaluate(page, `window.__releaseReads()`);
+  await wait(page, `!document.querySelector('[aria-busy=true]')`);
+  // Simulate a timer waking early and a view attached after its 150 ms deadline.
+  // Use the real shell with a detached region, never a page-wide busy flag.
+  const late = await evaluate(page, `(async () => {
+    const {beginRead, refreshReadHeader} = await import('/assets/analytics/loading.js');
+    const header = document.querySelector('.a-top');
+    const region = document.createElement('div');
+    const controller = new AbortController();
+    const nativeTimer = window.setTimeout;
+    const start = performance.now();
+    try {
+      window.setTimeout = (callback, delay, ...args) => nativeTimer(callback, Math.max(0, delay - 8), ...args);
+      beginRead({readHeader:header, signal:controller.signal, entry:{start}}, '延迟分区', region);
+      window.setTimeout = nativeTimer;
+      const elapsed = await new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          observer.disconnect();
+          resolve(performance.now() - start);
+        });
+        observer.observe(region, {attributes:true, attributeFilter:['data-loading-visible']});
+      });
+      const detached = !header.hasAttribute('data-loading-visible');
+      document.querySelector('.a-main').append(region);
+      refreshReadHeader(header);
+      const active = header.hasAttribute('data-loading-visible');
+      controller.abort();
+      return {elapsed, detached, active, cleared:!header.hasAttribute('data-loading-visible') && !region.hasAttribute('aria-busy')};
+    } finally {
+      window.setTimeout = nativeTimer;
+      controller.abort();
+      region.remove();
+    }
+  })()`);
+  assert.ok(late.elapsed >= 150 && late.detached && late.active && late.cleared, `late mount: ${JSON.stringify(late)}`);
   await call('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier }, page);
   const navigate = async route => {
     await call('Page.navigate', {url:`${base}/?dialog=${encodeURIComponent(route)}#${route}`}, page);
@@ -129,9 +282,12 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
       await wait(page, 'window.__held.length > 0');
     }
     assert.ok(await evaluate(page, `!!document.querySelector('dialog[open] label,dialog[open] th')`), `${title}: fields or headers precede reads`);
+    const dialogAnchors = trigger === '编辑源码' ? ['dialog[open] .a-dialog-head','dialog[open] textarea','dialog[open] .a-dialog-footer'] : [];
+    const initialBox = await geometry(dialogAnchors);
     await screenshot(page, `structure-dialog-${trigger}-pending`);
     await evaluate(page, 'window.__releaseReads()');
     await wait(page, `!document.querySelector('dialog[open] [aria-busy=true]')`);
+    stable(initialBox, await geometry(dialogAnchors));
     await screenshot(page, `structure-dialog-${trigger}-ready`);
     await evaluate(page, `document.querySelector('dialog[open] [aria-label=关闭]').click()`);
     await wait(page, `!document.querySelector('dialog[open]')`);
@@ -153,6 +309,8 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await evaluate(page, source);
   await evaluate(page, `[...document.querySelectorAll('button')].find(button => button.textContent === '节点目录').click()`);
   await wait(page, `!!document.querySelector('dialog[open] th') && window.__held.length > 0`);
+  await wait(page, `!!document.querySelector('dialog[open] .a-dialog-head[data-loading-visible]')`);
+  assert.ok(await evaluate(page, `!document.querySelector('.a-top[data-loading-visible]') && !document.querySelector('dialog[open] .a-dialog-body').innerText.includes('正在读取')`));
   await screenshot(page, 'structure-directory-pending');
   await evaluate(page, `document.querySelector('dialog[open] [aria-label=关闭]').click()`);
   await wait(page, `!document.querySelector('dialog[open]')`);

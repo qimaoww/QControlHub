@@ -88,10 +88,11 @@ export async function settingsPage(ctx) {
     .map(control => [control.name, control.type === "checkbox" ? control.checked : control.value]));
   function sync() {
     if (!ctx.current()) return;
+    form.classList.toggle('a-loading-form', !ready);
     const changed = ready && writable && snapshot() !== baseline;
     ctx.setDirty(changed || brandingDirty);
     submit.disabled = !ready || !changed || phase === "saving" || form.getAttribute("aria-busy") === "true";
-    saveState.textContent = !ready ? "正在读取设置…" : phase === "saving" ? "正在保存…" : phase === "failed" ? "保存失败 · 有未保存更改" : changed ? "有未保存更改" : "";
+    saveState.textContent = !ready ? "" : phase === "saving" ? "正在保存…" : phase === "failed" ? "保存失败 · 有未保存更改" : changed ? "有未保存更改" : "";
     saveState.hidden = !saveState.textContent;
     const heartbeat = form.elements.agent_heartbeat_interval_seconds, offline = form.elements.agent_offline_threshold_seconds;
     offline.setCustomValidity(Number(offline.value) < Number(heartbeat.value) * 3 ? "离线阈值不得少于心跳间隔的 3 倍。" : "");
@@ -149,13 +150,13 @@ export async function settingsPage(ctx) {
       if (ctx.current()) updateResult.textContent = `检查失败：${error.message}`;
     }
   }));
-  const deploymentTable = loadingTable(['项目', '状态'], '部署状态');
+  const deploymentTable = loadingTable(['项目', '状态'], '部署状态', {skeletonRows:6});
   const deploymentRead = readRegion(ctx, '部署状态', signal => ctx.api('/settings/deployment', { signal }), deployment => {
     const security = [['控制面安全传输', deployment.secure_transport], ['数据库 TLS 校验', deployment.database_tls_verified], ['配置加密', deployment.config_encryption_configured]];
     deploymentTable.updateRows([...security.map(([name, enabled]) => [name, badge(enabled ? '已配置' : '未配置', enabled ? 'ok' : 'warn')]),
       ['可信代理', `${deployment.trusted_proxy_count ?? 0} 条网段`], ['控制面发行版本', deployment.control_plane_version || '尚未上报'], ['QAgent 安装包版本', deployment.agent_package_version || '尚未上报']]);
   }, { view:deploymentTable, clear: () => deploymentTable.updateRows([]) });
-  const settingsRead = readRegion(ctx, '面板设置', refreshSettings, () => {}, { clear() {
+  const settingsRead = readRegion(ctx, '面板设置', refreshSettings, () => {}, { view:content, clear() {
     ready = false; settings = {}; baseline = undefined;
     for (const control of [...form.elements].filter(control => control.name)) { control.disabled = true; if (control.type === 'checkbox') control.checked = false; else control.value = ''; }
     sync();

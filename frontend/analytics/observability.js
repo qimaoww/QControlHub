@@ -1,3 +1,4 @@
+import { beginRead } from './loading.js';
 import { resourceField, selectMenuOpen } from './resource-picker.js';
 import { allEngines as engines } from "../modules/runtime-defaults.js";
 import { bindPreferenceFields } from "./preferences.js";
@@ -211,12 +212,12 @@ export async function logsPage(ctx) {
         statusBadge(levelName(record.level), tone), nodeName(ctx,agent), node('span', {className:'a-record-line',title:`${engine} · ${instance}`}, node("strong", {}, engine), muted(instance)),
         node("pre", {className:"a-log-message", tabindex:"0", "aria-label":`${agent.name} · ${engine} · 日志正文`}, message),
       ];
-    }, !entries.length && readState === "loading" ? "正在读取日志…" : !entries.length && readState === "failed" ? "日志读取失败" :
+    }, !entries.length && readState === "failed" ? "日志读取失败" :
       entries.length ? "没有匹配日志" : sourceUnavailable ? "暂无日志" : !relevant.length ? "没有获授权的日志实例" : collectionState.emptyTitle || "暂无匹配日志", record => record.id, record => [
       record.message, record.logged_at, record.level, record.engine, record.instance_id, agentLabels.get(record.agent_id),
       sources.find(source => source.agent_id === record.agent_id && source.engine === record.engine && source.instance_id === record.instance_id)?.username,
       today, date(record.logged_at).split(" · ", 1)[0],
-    ].join('\0'), preserveScroll);
+    ].join('\0'), preserveScroll, !entries.length && readState === 'loading');
     const pagination = `第 ${page + 1} / ${Math.max(1, Math.ceil(visible.length / pageSize))} 页 · 每页 ${pageSize} 条`;
     const details = hasWindow ? `${visible.length} 条日志${visible.length !== entries.length ? ` · 已加载 ${entries.length} 条` : ""} · 信息 ${counts.level.info} · 警告 ${counts.level.warning} · 错误 ${counts.level.error}` : "—";
     if (pageLabel.textContent !== pagination) pageLabel.textContent = pagination;
@@ -225,11 +226,11 @@ export async function logsPage(ctx) {
     next.toggleAttribute("disabled", start + pageSize >= visible.length);
 
   }
-  function load() {
+  function load(background = false) {
     // Initial, manual and scheduled refreshes share the current read. A target
     // change explicitly releases it below before starting the replacement.
     if (pendingRead) return pendingRead;
-    const read = readLogs().finally(() => { if (pendingRead === read) pendingRead = null; });
+    const read = readLogs(background).finally(() => { if (pendingRead === read) pendingRead = null; });
     pendingRead = read;
     return read;
   }
@@ -250,10 +251,11 @@ export async function logsPage(ctx) {
   function reportError(message = "") {
     if (error.textContent !== message) error.textContent = message;
   }
-  async function readLogs() {
+  async function readLogs(background) {
     controller?.abort(); controller = new AbortController();
     const signal = controller.signal, revision = ++serial;
     const current = () => ctx.current() && !signal.aborted && serial === revision;
+    const finish = beginRead(ctx, '日志', view.root, {signal, background});
     const directoryController = new AbortController();
     const abortDirectory = () => directoryController.abort();
     signal.addEventListener("abort", abortDirectory, { once: true });
@@ -397,11 +399,12 @@ export async function logsPage(ctx) {
       if (!current() || failure.name === "AbortError") return;
       showReadFailure(failure);
     } finally {
+      finish();
       if (!windowComplete) abortDirectory();
     }
   }
-  const poller = createPoller({ run: load, isActive: () => ctx.current() && automatic && !document.hidden, delay: () => Math.min(60000, 10000 * 2 ** failures) });
-  ctx.onRefresh(() => automatic ? poller.trigger() : load());
+  const poller = createPoller({ run: () => load(true), isActive: () => ctx.current() && automatic && !document.hidden, delay: () => Math.min(60000, 10000 * 2 ** failures) });
+  ctx.onRefresh(() => load());
   function changed(restoring = false) {
     if (restoring !== true) initializing = false;
     const before = coreLogScopeKey(filters);
@@ -436,11 +439,12 @@ export async function logsPage(ctx) {
       if (automatic && !initializing) poller.start(); else poller.stop();
     }
   });
+  const initialized = beginRead(ctx, '日志', view.root);
   void Promise.all([preferenceFields.ready, automaticReady]).then(() => {
     if (!ctx.current()) return;
     initializing = false;
-    return load().then(() => { if (ctx.current() && automatic) poller.start(); });
-  });
+    return load(true).then(() => { if (ctx.current() && automatic) poller.start(); });
+  }).finally(initialized);
   view.root.classList.add("nm-list", "a-log-list");
   view.root.append(node("div", { className:"a-log-pagination" }, count, actions(pageLabel, previous, next)));
   draw();

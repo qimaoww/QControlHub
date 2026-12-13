@@ -59,7 +59,7 @@ async function editAgentSharingLoaded(ctx, agent) {
   }, ({ received, previous }) => {
     if (previous !== edits) throw Object.assign(new Error('共享设置已修改，当前草稿已保留。'), { readOnly: true });
     available = true; addUser.disabled = false; adopt(received);
-  }, { retry: false, showRefresh: true, clear() {
+  }, { view:rows, retry: false, clear() {
     available = false; rows.replaceChildren(); baseline = JSON.stringify(values());
     drafts.delete(agent.id); addUser.disabled = true; markChanged();
   } });

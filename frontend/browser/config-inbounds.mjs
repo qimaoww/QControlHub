@@ -187,7 +187,9 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
     if (!inbounds.length) await until("document.querySelector('.a-port-list .a-empty')?.checkVisibility()");
   }
   await saveNativeDocument('{"inbounds":{}}');
-  await until("document.querySelector('.a-main [role=alert]')?.textContent.includes('入站数组') && !document.querySelector('.a-port-list')");
+  await until(`document.querySelector('.a-main [role=alert]')?.textContent.includes('入站数组') &&
+    document.querySelector('.a-port-list[data-read-failed] .a-empty')?.textContent==='尚未读取到数据' &&
+    !document.querySelector('.a-port-list tbody tr,.a-port-list [data-refresh-key],.a-port-list button:not(:disabled),.a-live-page [data-reading-table]')`);
   const invalid = await api(page,identity,'GET',base);
   await api(page,identity,'PUT',base,{...invalid,content:portable});
   await load();
@@ -381,7 +383,28 @@ export async function testConfigInboundsRuntime(preview = false) {
     native.clickButton('读取托管配置');
     await waitFor(()=>native.snapshotReads===1&&native.row('first')?.cells[0].textContent==='23101','native reverse read did not update the port');
     assert(!native.writes.length,'reverse read silently saved');
-    native.click('modify');await waitFor(()=>editor()?.elements.content,'custom configuration editor missing');
+    const checkLoading = engine === 'xray' && !shared;
+    let pendingBounds, resume;
+    const measure = () => ['.a-dialog-head','textarea','.a-dialog-footer'].map(selector => {
+      const element = globalThis.document.querySelector(`dialog[open].a-full-source-dialog ${selector}`);
+      const {x, y, width, height} = element.getBoundingClientRect();
+      return [x, y, width, height];
+    }).flat();
+    if (checkLoading) native.workspaceGate = new Promise(resolve => { resume = resolve; });
+    native.click('modify');
+    if (checkLoading) {
+      const box = globalThis.document.querySelector('dialog[open].a-full-source-dialog');
+      await waitFor(() => box.querySelector('.a-dialog-head[data-loading-visible]'), 'missing editor progress');
+      await Promise.all(box.getAnimations().filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation=>animation.finished));
+      assert(box.querySelector('textarea:disabled').rows === 24, 'complete source reserves its full height');
+      pendingBounds = measure();
+      resume(); native.workspaceGate = null;
+    }
+    await waitFor(()=>editor()?.elements.content,'custom configuration editor missing');
+    if (checkLoading) {
+      const readyBounds = measure();
+      assert(pendingBounds.every((value,index)=>Math.abs(value-readyBounds[index]) <= 1), `editor loading shift: ${pendingBounds} -> ${readyBounds}`);
+    }
     let form=editor();assert(!form.elements.protocol && form.querySelector('[type=submit]').textContent==='保存并部署','native object was converted into a preset');
     const document=JSON.parse(form.elements.content.value), entries=document.inbounds||document.listeners||document.servers, value=entries[0];assert((value.port||value.listen_port||value.server_port)===23101,'custom editor used stale panel configuration');value.custom={options:['a','b'],nested:{enabled:true}};
     form.elements.content.value=JSON.stringify(document);form.elements.content.dispatchEvent(new Event('input',{bubbles:true}));

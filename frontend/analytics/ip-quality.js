@@ -1,3 +1,4 @@
+import { beginRead } from './loading.js';
 import { bindPreferenceFields } from "./preferences.js";
 import { patch } from "./live-dom.js";
 import { selectMenuOpen } from "./resource-picker.js";
@@ -17,7 +18,7 @@ export function ipQualityPage(ctx) {
   }).catch(() => {});
   const navigation = node("nav", { className: "a-ipq-nodes", "aria-label": "检测节点" });
   const pendingReport = () => section('检测报告', node('div', {className:'a-card-body a-stack'},
-    node('dl', {className:'a-traffic-facts'}, ['节点', '检测时间', '状态'].map(label => node('div', {}, node('dt', {}, label), node('dd', {}, '正在读取…')))),
+    node('dl', {className:'a-traffic-facts'}, ['节点', '检测时间', '状态'].map(label => node('div', {}, node('dt', {}, label), node('dd', {}, node('i', {className:'a-skeleton', 'aria-hidden':'true'}))))),
     node('div', {className:'a-report-placeholder', 'aria-hidden':'true'})),
     actions(button('立即检测', () => {}, {disabled:true}), button('启用定时检测', () => {}, {disabled:true})));
   const results = node("div", { className: "a-ipq-detail a-stack" }, pendingReport());
@@ -37,11 +38,11 @@ export function ipQualityPage(ctx) {
     ctx.preferences?.patch("ip-quality", { mask_ip: mask.checked });
     if (lastSnapshot) draw(lastSnapshot);
   });
-  const reset = button("重置", () => { select.value = ""; preferenceFields.save({ date: "" }); void controller.load(ipQualityLatest); });
+  const reset = button("重置", () => { select.value = ""; preferenceFields.save({ date: "" }); void readReport(ipQualityLatest); });
   const filter = node("form", { className: "a-stack a-filter-form a-auto-filter a-ipq-filter a-compact-filters", onsubmit(event) {
-    event.preventDefault(); void controller.load(select.value || ipQualityLatest);
+    event.preventDefault(); void readReport(select.value || ipQualityLatest);
   } }, node("fieldset", { className: "a-form-fields a-stack" }, dateField), maskField, actions(reset));
-  select.addEventListener("change", () => void controller.load(select.value || ipQualityLatest));
+  select.addEventListener("change", () => void readReport(select.value || ipQualityLatest));
   const state = {
     get data() { return ctx.state.data; },
     get route() { return ctx.current() ? "ip-quality" : ""; },
@@ -54,6 +55,10 @@ export function ipQualityPage(ctx) {
       return read;
     },
   }, draw);
+  function readReport(date) {
+    const finish = beginRead(ctx, '检测记录', results);
+    return controller.load(date).finally(finish);
+  }
   function draw(snapshot) {
     if (!ctx.current()) return;
     lastSnapshot = snapshot;
@@ -75,7 +80,8 @@ export function ipQualityPage(ctx) {
     if (!selectingDate && select.value !== dateValue) select.value = dateValue;
     select.toggleAttribute("disabled", !history && !dates.length);
     reset.toggleAttribute("disabled", !history && !dates.length);
-    filter.toggleAttribute("aria-busy", Boolean(reading));
+    if (reading) filter.setAttribute("aria-busy", "true");
+    else filter.removeAttribute("aria-busy");
     const canOperate = selectedDate === ipQualityLatest || selectedDate === ipQualityToday(new Date(), timezone);
     const records = list(history?.records), schedules = new Map(list(history?.schedules).map(schedule => [schedule.agent_id, schedule]));
     const byID = new Map(list(snapshot.agents).map(agent => [agent.id, agent]));
@@ -195,8 +201,8 @@ export function ipQualityPage(ctx) {
       shownArchives.length > 1 ? grid(shownArchives) : shownArchives));
   }
   ctx.signal.addEventListener("abort", () => { rawReport?.box.close(); controller.dispose(); archiveStates.clear(); }, { once: true });
-  ctx.onRefresh(() => { captureReportTimes([]); return controller.load(); });
-  const preferenceFields = bindPreferenceFields(ctx, 'ip-quality', [dateField], { restore: () => void controller.load(select.value || ipQualityLatest) });
+  ctx.onRefresh(() => { captureReportTimes([]); return readReport(); });
+  const preferenceFields = bindPreferenceFields(ctx, 'ip-quality', [dateField], { restore: () => void readReport(select.value || ipQualityLatest) });
   void ctx.preferences?.ready().then(loaded => {
     if (!ctx.current()) return;
     const saved = ctx.preferences.get('ip-quality');
@@ -205,7 +211,7 @@ export function ipQualityPage(ctx) {
     if (!nodeTouched && Object.hasOwn(saved, 'agent')) state.data.ipQualityAgent = saved.agent;
     if (lastSnapshot) draw(lastSnapshot);
   });
-  void controller.load();
+  void readReport();
   return stack(filter, feedback, node("div", { className: "a-ipq-layout" }, navigation, results),
     node("p", { className: "a-muted" }, node("a", { href: "https://github.com/xykt/IPQuality", target: "_blank", rel: "noopener noreferrer" }, "xykt/IPQuality"), " · AGPL-3.0"));
 }

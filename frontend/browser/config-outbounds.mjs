@@ -31,7 +31,9 @@ export async function testConfigOutboundsRuntime() {
     assert([...chooser.querySelectorAll('button')].filter(button=>button.disabled).length===2,'unbound inbound allows modifying another exit');
     chooser.querySelector('[aria-label=关闭]').click();
     let release;test.workspaceGate=new Promise(resolve=>{release=resolve;});await openOutbound(test,'add',false);
-    assert(outboundDialog().textContent.includes('正在读取'),'outbound read has no immediate feedback');
+    assert(outboundDialog().querySelector('.a-prepared-content[aria-busy=true]'),'outbound read has no immediate busy state');
+    await waitFor(()=>outboundDialog().querySelector('.a-dialog-head[data-loading-visible]'),'slow outbound read lacks progress rail');
+    assert(![...outboundDialog().querySelectorAll('.a-notice')].some(el=>el.checkVisibility() && el.innerText.includes('正在读取')),'reading banner displaced outbound fields');
     outboundDialog().querySelector('[aria-label=关闭]').click();release();test.workspaceGate=null;await pause();
     assert(!outboundDialog(),'late read reopened canceled editor');
     await openOutbound(test,'add');let form=outboundForm();

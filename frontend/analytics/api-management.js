@@ -2,7 +2,7 @@ import { panelNavigation } from './panel-layout.js';
 import { actionMenu } from './action-menu.js';
 import { summaryStrip } from "./summary-strip.js";
 import { apiDocsPage } from "./api-docs.js";
-import { loadingTable } from "./loading.js";
+import { beginRead, loadingTable } from "./loading.js";
 import { userPermissions } from "../modules/user-model.js";
 import { node, icon, button, actions, stack, section, table, badge, statusBadge, field, filterbar, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
 import { date } from "./operations.js";
@@ -32,10 +32,10 @@ function apiKeysPanel(ctx) {
     if (!create.disabled) draw(); else stats.update({}, statusFilter);
   });
   const results = node("div", {}, loadingTable(keyColumns, "API 密钥"));
-  const feedback = notice("正在读取 API 密钥…", "");
+  const feedback = notice("");
   const create = button("创建密钥", () => edit(), { tone: "primary", disabled: true });
   const retry = button("重新读取", () => void load());
-  const recovery = node("div", { className: "a-card-body a-stack" }, feedback, actions(retry)); recovery.hidden = false;
+  const recovery = node("div", { className: "a-card-body a-stack" }, feedback, actions(retry)); recovery.hidden = true;
   const labels = { ...Object.fromEntries(userPermissions),
     'agents.grant': '节点转授权', 'certificates.read': '证书查看', 'certificates.manage': '证书管理',
     'certificates.grant': '证书转授权', 'preferences.read': '个人偏好查看', 'preferences.write': '个人偏好编辑',
@@ -43,7 +43,13 @@ function apiKeysPanel(ctx) {
   };
   async function load() {
     const request = ++sequence;
-    results.setAttribute("aria-busy", "true");
+    recovery.hidden = true;
+    results.hidden = false;
+    if (create.disabled) {
+      if (!results.firstChild) results.append(loadingTable(keyColumns, 'API 密钥'));
+      results.firstChild.setLoading(true);
+    }
+    const finish = beginRead(ctx, 'API 密钥', results);
     try {
       const latest = await ctx.api("/settings/api-keys");
       if (!ctx.current() || request !== sequence) return;
@@ -54,7 +60,7 @@ function apiKeysPanel(ctx) {
       feedback.textContent = `无法读取 API 密钥：${error.message}`; recovery.hidden = false;
       results.firstElementChild?.setReadError?.();
       if ([401, 403, 404].includes(error.status)) { scopeView?.box.close(); results.replaceChildren(); results.hidden = true; resource = { items: [], read_permissions: [], permissions: [] }; create.disabled = true; stats.update({}, statusFilter); }
-    } finally { if (request === sequence) results.removeAttribute("aria-busy"); }
+    } finally { finish(); }
   }
   const body = key => ({ name: key.name, permissions: key.permissions, ip_allowlist: key.ip_allowlist,
     mode: key.mode || "read_only", expires_at: key.expires_at, revision: key.revision, disabled: key.disabled });
@@ -224,8 +230,9 @@ export function apiPage(ctx) {
   content.addEventListener('input', () => { tabTouched = true; }, { signal: ctx.signal });
   ctx.onRefresh(() => refreshes.get(selected)?.());
   select(selected);
+  const initialHash = location.hash;
   void ctx.preferences?.ready().then(() => {
-    if (!ctx.current() || tabTouched || requestedDocs) return;
+    if (!ctx.current() || location.hash !== initialHash || tabTouched || requestedDocs) return;
     const saved = ctx.preferences.get('api').tab;
     if (choices.some(([id]) => id === saved)) select(saved);
   });

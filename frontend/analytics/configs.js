@@ -52,6 +52,7 @@ export async function archivePage(ctx) {
   const results = node("div", {className:'a-archive-table'}, loadingTable(["所属节点", "配置档案名称", "内核", "保存时间", "操作"], "配置档案"));
   const templateResults = node("div", {className:'a-template-inventory'}, loadingTable(templateColumns, "配置模板", {inlineActions:true}));
   function draw() {
+    if (!configsReady) return;
     const q = search.querySelector('input').value.trim().toLowerCase();
     const scope = items.filter(config => (!options.value || config.agent_id === options.value) &&
       [config.name,config.description,agentFor(config).name].some(value => value?.toLowerCase().includes(q)));
@@ -345,7 +346,7 @@ export async function archivePage(ctx) {
   const templatesOnly = location.hash.split('?')[0] === '#templates' && ctx.can('templates.read');
   ctx.pageActions(...(!templatesOnly && ctx.can("configs.write") ? [button("新建配置", () => edit(), { tone: "primary" })] : []));
   let configsReady = false, templatesReady = false;
-  const configRead = readRegion(ctx, '配置档案', signal => ctx.api('/configs', { signal }), value => { items = list(value); configsReady = true; updateNodeOptions(); draw(); }, { view: results, clear: () => { configsReady = false; items = []; updateNodeOptions(); draw(); } });
+  const configRead = readRegion(ctx, '配置档案', signal => ctx.api('/configs', { signal }), value => { items = list(value); configsReady = true; updateNodeOptions(); draw(); }, { view: results, clear: () => { configsReady = false; items = []; updateNodeOptions(); stats.update({}); results.firstElementChild.updateRows([]); results.firstElementChild.setReadError(); } });
   const templateRead = readRegion(ctx, '配置模板', signal => ctx.api('/templates', { signal }), value => { templates = list(value); templatesReady = true; drawTemplates(); }, { view: templateResults, clear: () => { templates = []; drawTemplates(); } });
   const agentRead = readRegion(ctx, '节点选项', () => readOrderedNodes(ctx.api), value => {
     agentsByID = new Map(list(value).map(agent => [agent.id,agent])); agentsReady = true;
