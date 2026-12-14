@@ -70,6 +70,7 @@ var apiKeyPolicies = map[string]apiKeyPolicy{
 	"GET /api/v1/certificates/{id}":                                           {Write: false, Any: false, Permissions: []core.Permission{core.PermissionCertificatesRead}},
 	"GET /api/v1/certificates/{id}/public-chain":                              {Write: false, Any: false, Permissions: []core.Permission{core.PermissionCertificatesRead}},
 	"GET /api/v1/client-access":                                               {Write: false, Any: false, Permissions: []core.Permission{core.PermissionClientAccessRead, core.PermissionSecretsRead}},
+	"GET /api/v1/port-forward-targets":                                        {Write: false, Any: false, Permissions: []core.Permission{core.PermissionAgentConfigRead}},
 	"GET /api/v1/client-connections":                                          {Write: false, Any: false, Permissions: []core.Permission{core.PermissionCoreLogsRead}},
 	"GET /api/v1/config-catalogs/{engine}":                                    {Write: false, Any: false, Permissions: []core.Permission{core.PermissionCatalogsRead}},
 	"GET /api/v1/configs":                                                     {Write: false, Any: false, Permissions: []core.Permission{core.PermissionConfigsRead}},

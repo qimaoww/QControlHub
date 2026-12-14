@@ -16,6 +16,7 @@ func TestPortForwardPlansGenerateNativeSyntaxAndRoundTrip(t *testing.T) {
 			input := Input{
 				Protocol: ProtocolPortForward, Tag: "forward-in", Listen: "0.0.0.0", Port: 28080,
 				Transport: "raw", TargetAddress: "10.20.30.40", TargetPort: 8080, Network: "tcp,udp",
+				ForwardTarget: &ForwardTarget{AgentID: "peer", Engine: core.EngineXray, ConfigID: "destination", Tag: "relay", Port: 8080, Protocol: ProtocolPortForward},
 			}
 			content, err := Generate(engine, input)
 			if err != nil {
@@ -28,6 +29,18 @@ func TestPortForwardPlansGenerateNativeSyntaxAndRoundTrip(t *testing.T) {
 			if !ok || parsed.Protocol != ProtocolPortForward || parsed.Tag != input.Tag || parsed.Listen != input.Listen ||
 				parsed.Port != input.Port || parsed.TargetAddress != input.TargetAddress || parsed.TargetPort != input.TargetPort || parsed.Network != input.Network {
 				t.Fatalf("Parse(%s) = %+v, %v\n%s", engine, parsed, ok, content)
+			}
+			private, form, err := MarshalPresetMetadata(engine, input, "")
+			if err != nil || private != "" || strings.Contains(content, "forward_target") {
+				t.Fatalf("reference should only live in form metadata: %v", err)
+			}
+			updated := parsed
+			updated.TargetPort++
+			if err := ApplyClientMetadata(&updated, form.String()); err != nil || updated.ForwardTarget != nil {
+				t.Fatalf("raw retarget retained a stale reference: %v", err)
+			}
+			if err := ApplyClientMetadata(&parsed, form.String()); err != nil || parsed.ForwardTarget == nil || *parsed.ForwardTarget != *input.ForwardTarget {
+				t.Fatalf("reference lost on hydration: %v", err)
 			}
 			switch engine {
 			case core.EngineMihomo:
@@ -73,6 +86,7 @@ func TestPortForwardPlanDefaultsRegenerateAndValidate(t *testing.T) {
 	current.TargetAddress = "backend.example.com"
 	current.TargetPort = 9443
 	current.Network = "udp"
+	current.ForwardTarget = &ForwardTarget{AgentID: "peer", Port: 9443, Protocol: ProtocolPortForward}
 	regenerated, err := RegeneratePlan(protocol, current)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +94,8 @@ func TestPortForwardPlanDefaultsRegenerateAndValidate(t *testing.T) {
 	if regenerated.Tag == current.Tag || regenerated.Port == current.Port {
 		t.Fatalf("regeneration did not replace generated values: current=%+v regenerated=%+v", current, regenerated)
 	}
-	if regenerated.TargetAddress != current.TargetAddress || regenerated.TargetPort != current.TargetPort || regenerated.Network != current.Network {
+	if regenerated.TargetAddress != current.TargetAddress || regenerated.TargetPort != current.TargetPort || regenerated.Network != current.Network ||
+		regenerated.ForwardTarget == nil || *regenerated.ForwardTarget != *current.ForwardTarget {
 		t.Fatalf("regeneration discarded the selected target: current=%+v regenerated=%+v", current, regenerated)
 	}
 

@@ -31,7 +31,7 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	db, ctx, admin, _, other := newConfigScopeAPIFixture(t)
 	key, created := testCreateBusinessKey(t, admin, []core.Permission{
 		core.PermissionConfigsRead, core.PermissionConfigsWrite, core.PermissionPreferencesRead, core.PermissionPreferencesWrite,
-		core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute, core.PermissionPanelMetricsRead, core.PermissionMetricsRead,
+		core.PermissionAgentsRead, core.PermissionAgentConfigRead, core.PermissionTasksRead, core.PermissionTasksExecute, core.PermissionPanelMetricsRead, core.PermissionMetricsRead,
 	})
 	root := installReleaseSkill(t, ctx, key)
 	checkReleaseCatalog(t, ctx, python, root)
@@ -170,6 +170,21 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 			t.Fatal(err)
 		}
 		endpoints = append(endpoints, core.DiagnosticEndpoint{AgentID: agent.ID, Name: injection, Address: node.addr})
+	}
+	if err := db.SetAgentClientAddress(ctx, endpoints[0].AgentID, "target.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	admin.call("PUT", "/agents/"+endpoints[0].AgentID+"/configs/mihomo", configScopeAPIConfig(t, 21001), http.StatusOK, nil)
+	raw = run(base, "GET", "/port-forward-targets", nil, true)
+	rejectText(raw, "target.example.test", "same-tag", "skill-node-a")
+	var targets []forwardOption
+	if json.Unmarshal(raw, &targets) != nil || len(targets) != 1 || targets[0].Port != 21001 || targets[0].Target.AgentID != endpoints[0].AgentID || !bytes.Contains(raw, []byte(`"tag_sha256"`)) {
+		t.Fatal("release client lost the scoped forwarding target")
+	}
+	tagFile := filepath.Join(t.TempDir(), "listener-tag")
+	run(base, "GET", "/port-forward-targets", nil, true, "--field", "/0/target/tag", "--download", tagFile)
+	if tag, err := os.ReadFile(tagFile); err != nil || string(tag) != "same-tag" {
+		t.Fatal("release client cannot read the selected listener tag")
 	}
 	if err := db.UpdateAgentMetrics(ctx, endpoints[0].AgentID, core.HostMetrics{CPUCores: 4, CPUAvailable: true, CPUPercent: 12.5}); err != nil {
 		t.Fatal(err)

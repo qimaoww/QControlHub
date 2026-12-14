@@ -63,24 +63,30 @@ func validateClientConnection(input Input) error {
 	return nil
 }
 
+// ClientDialPort is the next hop seen by both clients and port forwards.
+func (input Input) ClientDialPort() int {
+	if input.ClientPort > 0 {
+		return input.ClientPort
+	}
+	if proxiedTLS(input) {
+		return input.TLSPublicPort
+	}
+	return input.Port
+}
+
 // Resolve once before constructing either a share profile or a native outbound.
 // Clear detached values in the copy to keep nested JSON exports idempotent.
 func clientConnectionInput(input Input, address string) (Input, string) {
 	if input.Transport == "xhttp" {
 		return input, address
 	}
-	if proxiedTLS(input) {
-		input.Port = input.TLSPublicPort
-	}
+	input.Port = input.ClientDialPort()
 	if input.ClientAddress != "" {
 		address = input.ClientAddress
 	}
-	if input.ClientPort > 0 {
-		input.Port = input.ClientPort
+	if proxiedTLS(input) {
 		// A nested export must retain the resolved public port.
-		if proxiedTLS(input) {
-			input.TLSPublicPort = input.ClientPort
-		}
+		input.TLSPublicPort = input.Port
 	}
 	if input.ClientHost != "" {
 		input.TransportHost = input.ClientHost

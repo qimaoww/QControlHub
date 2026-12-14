@@ -843,6 +843,44 @@
         },
         "type": "object"
       },
+      "api_forwardOption": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "agent_name": {
+            "type": "string"
+          },
+          "agent_status": {
+            "type": "string"
+          },
+          "network": {
+            "enum": [
+              "tcp",
+              "udp",
+              "tcp,udp"
+            ],
+            "type": "string"
+          },
+          "port": {
+            "description": "下一跳接入端口，含客户端或 TLS 公网端口覆盖。",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "protocol_name": {
+            "type": "string"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/serverconfig_ForwardTarget"
+          }
+        },
+        "type": "object"
+      },
       "api_nodeProxyReport": {
         "additionalProperties": false,
         "properties": {
@@ -7107,6 +7145,45 @@
         },
         "type": "object"
       },
+      "serverconfig_ForwardTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "config_id": {
+            "type": "string"
+          },
+          "engine": {
+            "$ref": "#/components/schemas/core_Engine"
+          },
+          "instance_id": {
+            "description": "主实例为空或省略，共享实例须与目标的实际分配 ID 一致。",
+            "type": "string"
+          },
+          "port": {
+            "description": "入站监听端口，可能不同于实际接入端口。",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "config_id",
+          "engine",
+          "tag",
+          "protocol",
+          "port"
+        ],
+        "type": "object"
+      },
       "serverconfig_Input": {
         "additionalProperties": false,
         "properties": {
@@ -7143,6 +7220,16 @@
           },
           "flow": {
             "type": "string"
+          },
+          "forward_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/serverconfig_ForwardTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "listen": {
             "type": "string"
@@ -12092,6 +12179,15 @@
                   "client_port": 1,
                   "credential": "example",
                   "flow": "example",
+                  "forward_target": {
+                    "agent_id": null,
+                    "config_id": null,
+                    "engine": null,
+                    "instance_id": null,
+                    "port": null,
+                    "protocol": null,
+                    "tag": null
+                  },
                   "listen": "example",
                   "listener_proxy": "example",
                   "listener_routing_mark": 1,
@@ -12262,6 +12358,15 @@
                   "client_port": 1,
                   "credential": "example",
                   "flow": "example",
+                  "forward_target": {
+                    "agent_id": "example",
+                    "config_id": "example",
+                    "engine": "mihomo",
+                    "instance_id": "example",
+                    "port": 1,
+                    "protocol": "example",
+                    "tag": "example"
+                  },
                   "listen": "example",
                   "listener_proxy": "example",
                   "listener_routing_mark": 1,
@@ -12523,7 +12628,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "add 或结构化 modify 使用完整预设输入；凭据必须通过协议校验。"
+                    "description": "add 或结构化 modify 使用完整预设输入。port-forward 手填时省略 forward_target 或设为 null；选择已有入站时需 agent-config.read，原样传入 /port-forward-targets 的 target 及对应 address、port 作为 target_address、target_port。network 为 tcp、udp 或 tcp,udp，须与链路兼容。目标变化或不可用返回 409；循环或网络不兼容返回 400。"
                   },
                   "install_if_missing": {
                     "default": false,
@@ -13970,6 +14075,7 @@
                       "client_port": 1,
                       "credential": "example",
                       "flow": "example",
+                      "forward_target": null,
                       "listen": "example",
                       "listener_proxy": "example",
                       "listener_routing_mark": 1,
@@ -14416,6 +14522,7 @@
                       "client_port": 1,
                       "credential": "example",
                       "flow": "example",
+                      "forward_target": null,
                       "listen": "example",
                       "listener_proxy": "example",
                       "listener_routing_mark": 1,
@@ -25589,6 +25696,97 @@
           "any": false,
           "permissions": [
             "panel-metrics.read"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
+    "/api/v1/port-forward-targets": {
+      "get": {
+        "description": "仅当前工作区已保存且启用、有接入地址和唯一固定端口标识的入站，不代表已经部署。target.instance_id 主实例为空，target.port 为监听端口，外层 port 为实际接入端口。target.protocol 为 port-forward 时可继续转发；每层引用下一跳，不限制层数。保存后地址和端口不会自动跟随变更。",
+        "operationId": "listPortForwardTargets_api_v1_port-forward-targets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "address": "example",
+                    "agent_name": "example",
+                    "agent_status": "example",
+                    "network": "tcp",
+                    "port": 1,
+                    "protocol_name": "example",
+                    "region_code": "example",
+                    "target": {
+                      "agent_id": "example",
+                      "config_id": "example",
+                      "engine": "mihomo",
+                      "instance_id": "example",
+                      "port": 1,
+                      "protocol": "example",
+                      "tag": "example"
+                    }
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/api_forwardOption"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "列出端口转发可选入站",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agent-config.read"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "agent-config.read"
           ]
         },
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"

@@ -79,6 +79,13 @@ func (g *generator) annotateModel(name string, schema object) {
 	}
 	states := []string{"succeeded", "failed", "rolled_back", "recovery_incomplete"}
 	switch name {
+	case "serverconfig.ForwardTarget":
+		schema["required"] = []string{"agent_id", "config_id", "engine", "tag", "protocol", "port"}
+		fields["instance_id"].(object)["description"] = "主实例为空或省略，共享实例须与目标的实际分配 ID 一致。"
+		fields["port"] = object{"type": "integer", "minimum": 1, "maximum": 65535, "description": "入站监听端口，可能不同于实际接入端口。"}
+	case "api.forwardOption":
+		fields["network"] = object{"type": "string", "enum": []string{"tcp", "udp", "tcp,udp"}}
+		fields["port"] = object{"type": "integer", "minimum": 1, "maximum": 65535, "description": "下一跳接入端口，含客户端或 TLS 公网端口覆盖。"}
 	case "api.sessionInfo":
 		fields["expires_at"].(object)["description"] = "浏览器会话到期时间（RFC3339）。"
 		fields["permissions"].(object)["description"] = "登录账号当前有效的业务权限。"
@@ -234,7 +241,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			fields["expected_instance_id"] = object{"type": []string{"string", "null"}, "description": "空字符串校验主实例，shr_ ID 校验共享实例。旧接口省略或 null 时按授权隐式选择。显式 ID 不匹配返回 409。"}
 			fields["original_tag"].(object)["description"] = "modify 和 delete 提供当前唯一的目标标识；add 省略或为空。"
 			fields["fragment"].(object)["description"] = "仅 modify 允许。原生片段替换，要求 original_tag，不与预设 input 同时提交。"
-			fields["input"].(object)["description"] = "add 或结构化 modify 使用完整预设输入；凭据必须通过协议校验。"
+			fields["input"].(object)["description"] = "add 或结构化 modify 使用完整预设输入。port-forward 手填时省略 forward_target 或设为 null；选择已有入站时需 agent-config.read，原样传入 /port-forward-targets 的 target 及对应 address、port 作为 target_address、target_port。network 为 tcp、udp 或 tcp,udp，须与链路兼容。目标变化或不可用返回 409；循环或网络不兼容返回 400。"
 			media["example"] = object{"operation": "delete", "expected_instance_id": "", "expected_version": 1, "original_tag": "retired-listener", "intent": "validate"}
 			required = []string{"operation", "intent", "expected_version"}
 		case "putPageSize":
@@ -350,6 +357,9 @@ func (g *generator) annotate(op object, handler, method, path string) {
 	case "previewTLSFrontend":
 		op["summary"] = "预览同一节点公网端口的 TLS 前端变更"
 		op["description"] = "按唯一入站定位公网端口。只读返回可见成员的当前及目标模式、保存与部署版本、阻碍和待执行阶段核验项。无保存、签发、安装或服务变更。"
+	case "listPortForwardTargets":
+		op["summary"] = "列出端口转发可选入站"
+		op["description"] = "仅当前工作区已保存且启用、有接入地址和唯一固定端口标识的入站，不代表已经部署。target.instance_id 主实例为空，target.port 为监听端口，外层 port 为实际接入端口。target.protocol 为 port-forward 时可继续转发；每层引用下一跳，不限制层数。保存后地址和端口不会自动跟随变更。"
 	case "saveServerInbound":
 		op["description"] = "add 创建入站，modify 编辑现有入站，delete 删除入站。validate 和 deploy 均保存配置并受理异步任务。按 task.id 查询 /tasks/{id}，终态与已部署版本需分别核对。"
 	case "saveManagedOutbound", "saveConfigField", "savePresetSource":

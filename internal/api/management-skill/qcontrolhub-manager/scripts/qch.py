@@ -290,6 +290,19 @@ def project_rows(rows, projection):
     return [projection(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
+def forward_option(row):
+    target = row.get("target")
+    if not isinstance(target, dict):
+        return {}
+    result = {"target": route_identity(target), "relay": target.get("protocol") == "port-forward"}
+    for source, output in ((target, result["target"]), (row, result)):
+        if type(source.get("port")) is int and 1 <= source["port"] <= 65535:
+            output["port"] = source["port"]
+    if allowed(row.get("network"), {"tcp", "udp", "tcp,udp"}):
+        result["network"] = row["network"]
+    return result
+
+
 def probe_endpoint(item):
     result = {}
     if matches(item.get("agent_id"), r"agt_[0-9a-f]{16}"):
@@ -426,6 +439,8 @@ def project(path, value, contract):
             return dashboard_probe_history(value) if probe[1] == "history" else dashboard_probe_pair(value)
         if path == "/panel-metrics":
             return panel_metrics(value)
+    if path == "/port-forward-targets":
+        return project_rows(value, forward_option)
     if re.fullmatch(r"/metrics/agt_[0-9a-f]{16}", path):
         return project_rows(value, node_metric_sample)
     if path == "/preferences/ui" and isinstance(value, dict):

@@ -312,6 +312,7 @@ func RegeneratePlan(protocol Protocol, current Input) (Input, error) {
 		normalizeMieruInput(&plan)
 	}
 	if protocol.PortForward {
+		plan.ForwardTarget = current.ForwardTarget
 		plan.TargetAddress = current.TargetAddress
 		plan.TargetPort = current.TargetPort
 		plan.Network = current.Network

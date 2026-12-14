@@ -12,6 +12,7 @@ import (
 )
 
 type clientMetadata struct {
+	Forward                    *forwardMetadata                  `json:"forward,omitempty"`
 	RealityFormDefaults        *realityFormDefaults              `json:"reality_form_defaults,omitempty"`
 	Connection                 *clientConnectionMetadata         `json:"client_connection,omitempty"`
 	WebSocket                  *webSocketClientMetadata          `json:"websocket_client,omitempty"`
@@ -42,6 +43,14 @@ type clientMetadata struct {
 	WireGuardClientPrivateKeys map[string]string                 `json:"wireguard_client_private_keys,omitempty"`
 	WireGuardAllowedIPs        string                            `json:"wireguard_allowed_ips,omitempty"`
 	WireGuardKeepalive         *int                              `json:"wireguard_keepalive,omitempty"`
+}
+
+// Raw source edits may retarget a listener without changing its tag or port.
+type forwardMetadata struct {
+	Target  ForwardTarget `json:"target"`
+	Address string        `json:"address"`
+	Port    int           `json:"port"`
+	Network string        `json:"network"`
 }
 
 // Native listeners carry the effective values even when the user left the
@@ -97,16 +106,9 @@ func (m PublicPresetMetadata) String() string { return m.encoded }
 // form-only record can also be stored on panels without an encryption key.
 func MarshalPresetMetadata(engine core.Engine, input Input, previous string) (string, PublicPresetMetadata, error) {
 	private, err := MarshalClientMetadataWithPrevious(input, previous)
-	if err != nil || engine != core.EngineMihomo || input.Protocol != ProtocolVLESS || !input.RealityEnabled {
+	forward := input.Protocol == ProtocolPortForward && input.ForwardTarget != nil
+	if err != nil || !forward && (engine != core.EngineMihomo || input.Protocol != ProtocolVLESS || !input.RealityEnabled) {
 		return private, PublicPresetMetadata{}, err
-	}
-	defaults := realityFormDefaults{Target: input.RealityTarget == "", ServerNames: input.RealityServerNames == ""}
-	if !defaults.Target && !defaults.ServerNames {
-		return private, PublicPresetMetadata{}, nil
-	}
-	defaults.SNI, err = normalizeRealityServerName(input.RealityServerName)
-	if err != nil {
-		return "", PublicPresetMetadata{}, err
 	}
 	metadata := clientMetadata{Version: 1, Protocol: input.Protocol, NativeBinding: clientConnectionBinding(input)}
 	if private != "" {
@@ -114,7 +116,19 @@ func MarshalPresetMetadata(engine core.Engine, input Input, previous string) (st
 			return "", PublicPresetMetadata{}, err
 		}
 	}
-	metadata.RealityFormDefaults = &defaults
+	if forward {
+		metadata.Forward = &forwardMetadata{Target: *input.ForwardTarget, Address: input.TargetAddress, Port: input.TargetPort, Network: input.Network}
+	} else {
+		defaults := realityFormDefaults{Target: input.RealityTarget == "", ServerNames: input.RealityServerNames == ""}
+		if !defaults.Target && !defaults.ServerNames {
+			return private, PublicPresetMetadata{}, nil
+		}
+		defaults.SNI, err = normalizeRealityServerName(input.RealityServerName)
+		if err != nil {
+			return "", PublicPresetMetadata{}, err
+		}
+		metadata.RealityFormDefaults = &defaults
+	}
 	encoded, err := json.Marshal(metadata)
 	if private != "" {
 		return string(encoded), PublicPresetMetadata{}, err
@@ -239,6 +253,10 @@ func ApplyClientMetadata(input *Input, encoded string) error {
 	}
 	if nativeProtocol(metadata.Protocol) != nativeProtocol(input.Protocol) {
 		return nil
+	}
+	if ref := metadata.Forward; ref != nil && input.Protocol == ProtocolPortForward && metadata.NativeBinding == binding &&
+		ref.Address == input.TargetAddress && ref.Port == input.TargetPort && ref.Network == input.Network {
+		input.ForwardTarget = &ref.Target
 	}
 	if connection := metadata.Connection; connection != nil && connection.Binding == binding {
 		input.ClientAddress, input.ClientPort, input.ClientHost, input.TLSClientALPN = connection.Address, connection.Port, connection.Host, connection.ALPN

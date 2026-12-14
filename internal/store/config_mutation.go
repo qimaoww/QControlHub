@@ -14,6 +14,7 @@ var configMutationTaskID = regexp.MustCompile(`^tsk_[a-f0-9]{16}$`)
 type unchangedBindingTaskKey struct{}
 
 type ConfigMutationOptions struct {
+	ForwardVersions       map[string]int
 	ReuseUnchangedBinding bool
 	ManagementState       *serverconfig.ManagedState
 	TaskID                string
@@ -97,6 +98,11 @@ func (s *Store) SaveAgentConfigAndTask(ctx context.Context, input core.Config, e
 		}
 	} else {
 		ctx = context.WithValue(ctx, unchangedBindingTaskKey{}, true)
+	}
+	if len(options.ForwardVersions) != 0 {
+		if err := checkForwardVersions(ctx, tx, options.ForwardVersions, saved); err != nil {
+			return core.Config{}, core.Task{}, err
+		}
 	}
 	if options.MainlandPolicies != nil {
 		if err := s.replaceMainlandAccessPoliciesTx(ctx, tx, input.AgentID, saved.Version, options.MainlandPolicies); err != nil {

@@ -158,6 +158,31 @@ func TestCrossCoreCatalogConnectionsLive(t *testing.T) {
 	}
 }
 
+func TestPortForwardChainLive(t *testing.T) {
+	directory := os.Getenv("QCH_TEST_MANAGED_CORE_DIR")
+	if directory == "" {
+		t.Skip("requires pinned native core fixture")
+	}
+	for _, network := range []string{"tcp", "udp"} {
+		t.Run(network, func(t *testing.T) {
+			port := singBoxEcho(t, network)
+			for _, engine := range []core.Engine{core.EngineMihomo, core.EngineSingBox, core.EngineXray} {
+				input := Input{Protocol: ProtocolPortForward, Tag: "relay", Listen: "127.0.0.1", Port: singBoxFreePort(t),
+					TargetAddress: "127.0.0.1", TargetPort: port, Network: "tcp,udp"}
+				source, err := Generate(engine, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				nativeWSOriginRun(t, engine, filepath.Join(directory, string(engine)), source, input.Port, "")
+				port = input.Port
+			}
+			if err := catalogEchoRoundTrip(network, port); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestPortForwardCatalogConnectionsLive(t *testing.T) {
 	directory := os.Getenv("QCH_TEST_MANAGED_CORE_DIR")
 	if directory == "" {
