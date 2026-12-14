@@ -1,3 +1,4 @@
+import { toast } from './assertions.mjs';
 import { assert, pause, waitFor, createConfigFixture as fixture } from './config-fixture.mjs';
 import { testOutboundPresetsRuntime } from './config-outbound-presets.mjs';
 
@@ -10,7 +11,7 @@ export async function openOutbound(test, operation, wait = true) {
   test.clickButton(label,chooser);
   if(wait)await waitFor(outboundInput, `${operation} outbound editor missing`);
 }
-const alert = () => [...document.querySelectorAll('[role=alert],.a-notice')].filter(item=>item.checkVisibility()).map(item=>item.textContent).join(' ');
+const alert = () => [...document.querySelectorAll('.a-toast.error,.a-validation,.a-field-error')].filter(item=>item.checkVisibility()).map(item=>item.textContent).join(' ');
 export async function testConfigOutboundsRuntime() {
   const separated = await fixture('xray');
   const workspace = separated.workspace(), source = JSON.parse(workspace.config.content);
@@ -72,7 +73,7 @@ export async function testConfigOutboundsRuntime() {
   for(const status of [200,400,408,409,503,undefined]){
     const test=await fixture('xray');await openOutbound(test,'add');const form=outboundForm(),mode=form.querySelector('[data-outbound-mode]');mode.value='json';mode.dispatchEvent(new Event('change',{bubbles:true}));
     if(status===200){
-      outboundInput().value='{"tag":';test.confirm=true;test.submit('deploy');await waitFor(()=>form.textContent.includes('JSON 格式无效'),'invalid JSON has no Chinese correction feedback');
+      outboundInput().value='{"tag":';test.confirm=true;test.submit('deploy');await waitFor(()=>toast('JSON 格式无效'),'invalid JSON has no Chinese correction feedback');
       assert(!test.writes.length&&outboundInput().value==='{"tag":','invalid JSON was submitted or discarded');
       outboundInput().value='{"tag":"exit-21001","protocol":"freedom"}';
     }

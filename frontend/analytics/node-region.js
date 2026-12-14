@@ -1,6 +1,6 @@
 import { bindPreferenceFields } from "./preferences.js";
 import { geoRegionDetails } from '../modules/region-model.js';
-import { node, button, actions, field, muted, notice, list, pathID } from './ui.js';
+import { node, button, actions, field, muted, list, pathID } from './ui.js';
 
 // Avoid requesting a failed public flag asset on every telemetry refresh.
 const flagRetryAfter = new Map();
@@ -93,8 +93,7 @@ export function nodeRegionFields(ctx,agent,available,signal) {
   const current=node('div',{className:'ns-region-current'});
   const change=button('更改地区',()=>setPicker(manual.hidden),{'aria-controls':'ns-region-picker'});
   const retry=button('重新读取地区',()=>void load());
-  const feedback=notice('');
-  const manual=node('div',{id:'ns-region-picker',className:'ns-region-picker'},search,choices,feedback,retry);
+  const manual=node('div',{id:'ns-region-picker',className:'ns-region-picker'},search,choices,retry);
   const view=node('div',{className:'ns-region'},mode,node('div',{className:'ns-region-selection'},current,change),manual);
   let baseline,selected,regions,loading=false;
   const dirty=()=>select.value!==(baseline?'manual':'auto') || select.value==='manual' && selected!==baseline;
@@ -120,14 +119,14 @@ export function nodeRegionFields(ctx,agent,available,signal) {
   }
   async function load() {
     if(regions || loading || !available())return;
-    loading=true;retry.hidden=true;feedback.textContent='正在读取地区…';
+    loading=true;retry.hidden=true;choices.setAttribute('aria-busy','true');
     try{
       const codes=list(await ctx.api('/regions',{signal}));
       if(!available())return;
-      regions=regionOptions(codes);feedback.textContent='';drawOptions();
+      regions=regionOptions(codes);drawOptions();
     } catch(error){
-      if(!signal.aborted && available()){feedback.textContent=error.message;retry.hidden=false;}
-    } finally{loading=false;}
+      if(!signal.aborted && available()){ctx.announce(error.message,'error');retry.hidden=false;}
+    } finally{loading=false;choices.removeAttribute('aria-busy');}
   }
   function setPicker(open) {
     manual.hidden = !open;
@@ -174,14 +173,14 @@ export function nodeRegionFields(ctx,agent,available,signal) {
 export function nodeRegion(ctx, agent, onSaved) {
   const search = field('搜索国家／地区', 'region_search', '', { type: 'search', placeholder: '中文、英文名称或代码', autocomplete: 'off' });
   const choices = node('div', { className: 'a-region-options', role: 'group', 'aria-label': '国家／地区' });
-  const feedback = notice(''), selectedText = node('div', { className: 'a-actions a-muted' });
+  const selectedText = node('div', { className: 'a-actions a-muted' });
   const automatic = button('恢复自动识别', () => select(''), { 'aria-pressed': 'false' });
   const retry = button('重试加载', () => void load()); retry.hidden = true;
   const initial = geoRegionDetails(agent.labels?.region_code)?.code || '';
   let selected = initial, regions = [], loading = true, changed = false;
   const controller = new AbortController();
   const signal = AbortSignal.any([ctx.signal, controller.signal]);
-  const form = ctx.form([actions(automatic, selectedText), search, choices, feedback, actions(retry)], '保存国家／地区', async () => {
+  const form = ctx.form([actions(automatic, selectedText), search, choices, actions(retry)], '保存国家／地区', async () => {
     if (loading || (selected && !regions.some(region => region.code === selected))) throw new Error('请选择可用的国家／地区。');
     const saved = await saveRegion(ctx,agent,selected,signal);
     if (!ctx.current() || !box.open) return;
@@ -210,7 +209,7 @@ export function nodeRegion(ctx, agent, onSaved) {
     if (!matches.length) choices.append(muted(query ? '没有匹配的国家／地区' : '暂无可用国家／地区'));
   }
   async function load() {
-    loading = true; submit.disabled = true; retry.hidden = true; feedback.textContent = '';
+    loading = true; submit.disabled = true; retry.hidden = true;
     choices.replaceChildren(muted('正在加载国家／地区…'));
     try {
       const codes = list(await ctx.api('/regions', { signal }));
@@ -219,7 +218,7 @@ export function nodeRegion(ctx, agent, onSaved) {
       loading = false; draw(); select(selected); submit.disabled = !regions.length;
     } catch (error) {
       if (!ctx.current() || !box.open || error.name === 'AbortError') return;
-      choices.replaceChildren(); feedback.textContent = error.message; retry.hidden = false;
+      choices.replaceChildren(); ctx.announce(error.message, 'error'); retry.hidden = false;
     }
   }
   search.addEventListener('input', () => { if (!loading) draw(); });

@@ -13,7 +13,7 @@ import { createCoreLogCache } from "../modules/core-log-cache.js";
 import { filterCoreLogEntries, coreLogFilterCounts, levelName, coreLogStoragePolicy } from "../modules/core-log-model.js";
 import { coreLogInstanceName, coreLogSourceState, coreLogSourceStatus } from "../modules/core-log-source-status.js";
 import { createPoller } from "../modules/poller.js";
-import { node, button, actions, stack, copyText, field, muted, notice, formData, badge, statusBadge } from "./ui.js";
+import { node, button, actions, stack, copyText, field, muted, formData, badge, statusBadge } from "./ui.js";
 import { summaryStrip } from "./summary-strip.js";
 import { observationStream, observationFilters } from "./observability-table.js";
 import { nodeName } from "./node-region.js";
@@ -38,9 +38,7 @@ export async function logsPage(ctx) {
   let signature = data.analyticsLogAccessSignature || "", scope = "", queryFrame, cache = data.analyticsLogCache ||= createCoreLogCache();
   let nodeOrder = savedNodeOrder(), sourceUnavailable = false;
   let agentLabels = new Map(), sourcesKnown = false;
-  const error = notice("");
-  error.classList.add("a-refresh-feedback");
-  error.dataset.logError = "";
+  let lastError = "", dismissError;
   const collection = sourceStatus(ctx);
   const view = observationStream("内核日志", showDetails);
   const count = muted(""), pageLabel = muted("");
@@ -166,8 +164,8 @@ export async function logsPage(ctx) {
     const copy = button(copyLabel, async () => {
       try {
         await copyText(message, () => ctx.current() && box.open);
-        if (box.open) copyLabel.textContent = "已复制";
-      } catch (failure) { if (box.open) { copyLabel.textContent = "复制失败，重试"; copy.title = failure.message; } }
+        if (box.open) ctx.announce("已复制", "ok");
+      } catch (failure) { if (box.open) ctx.announce(`复制失败：${failure.message}`, "error"); }
     }, { glyph:"copy" });
     const box = ctx.dialog("日志详情", stack(node("div", {className:"a-log-dialog-content"},
       node("dl", { className:"a-log-meta" }, meta.map(([key,value]) => node("div", {}, node("dt", {}, key), node("dd", {}, value)))),
@@ -249,7 +247,10 @@ export async function logsPage(ctx) {
     draw();
   }
   function reportError(message = "") {
-    if (error.textContent !== message) error.textContent = message;
+    if (message === lastError) return;
+    dismissError?.();
+    dismissError = message ? ctx.announce(message, "error") : undefined;
+    lastError = message;
   }
   async function readLogs(background) {
     controller?.abort(); controller = new AbortController();
@@ -450,5 +451,5 @@ export async function logsPage(ctx) {
   draw();
   return node("div", {className:"a-stack a-log-page"},
     node("div", {className:"a-log-overview"}, summary.element, actions(collection.trigger, live, exportLogs)),
-    controls, error, view.root);
+    controls, view.root);
 }

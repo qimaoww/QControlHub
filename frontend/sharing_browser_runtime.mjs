@@ -69,7 +69,7 @@ export async function testAgentSharingRuntime() {
   const button = (text, root = dialog()) => [...root.querySelectorAll('button')].find(control=>control.textContent===text);
   const input = (control,value) => {control.value=value;control.dispatchEvent(new Event('input',{bubbles:true}));};
   const submit = () => form().requestSubmit();
-  const errors = () => [...document.querySelectorAll('.a-dialog .a-notice,.a-toast.error')].filter(el=>el.checkVisibility()).map(el=>el.textContent).join(' ');
+  const errors = () => [...document.querySelectorAll('.a-dialog .a-notice:not(.a-toast),.a-toast.error')].filter(el=>el.checkVisibility()).map(el=>el.textContent).join(' ');
   const idle = () => !document.querySelector('#native-sharing-test[aria-busy=true],dialog[open] [aria-busy=true]');
   const loading = () => !!dialog()?.querySelector('[aria-busy=true],.a-dialog-head[data-loading-visible]');
   const getCount = () => reads.filter(call => call.path.endsWith('/sharing') && call.method === 'GET').length;
@@ -194,7 +194,7 @@ export async function testAgentSharingRuntime() {
     await close();holdRead=true;document.querySelector('[data-sharing-agent=own]').click();await waitFor(()=>pendingReads.length,'慢首次读取未开始');
     assert.ok(loading()&&!dialog().querySelector('[aria-label=关闭]').disabled,'慢读取不能关闭或无提示');
     await waitFor(() => dialog().querySelector('.a-dialog-head[data-loading-visible]'), '慢读取没有弹窗进度轨');
-    assert.ok(![...dialog().querySelectorAll('.a-notice')].some(el => el.checkVisibility()), '慢读取挤压弹窗内容');
+    assert.ok(![...dialog().querySelectorAll('.a-notice:not(.a-toast)')].some(el => el.checkVisibility()), '慢读取挤压弹窗内容');
     await close();holdRead=false;document.querySelector('[data-sharing-agent=own]').click();await waitFor(()=>button('添加用户')&&idle(),'快速重开未完成');
     pendingReads.shift()();await delay(30);assert.equal(document.querySelectorAll('dialog[open]').length,1,'旧读取重新打开弹窗');assert.ok(!loading());
     await close();sharing.shares=[{username:'bob',user_id:'bob-id',enabled:true,engines:['mihomo'],ports:[21003],limit_bytes:1024**3}];await boot();await open();

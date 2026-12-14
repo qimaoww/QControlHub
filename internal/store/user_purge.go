@@ -196,6 +196,7 @@ func (s *Store) PurgeUser(ctx context.Context, id string) (PurgedUser, error) {
 		`DELETE FROM config_binding_receipts WHERE owner_id=$1`,
 		`DELETE FROM tasks WHERE owner_id=$1 AND action='panel-failure'`,
 		`UPDATE tasks SET owner_id='' WHERE owner_id=$1`,
+		`UPDATE ip_quality_history SET owner_id='' WHERE owner_id=$1`,
 		`UPDATE agent_engine_ownership SET owner_id='' WHERE owner_id=$1`,
 	} {
 		if _, err := tx.Exec(ctx, statement, id); err != nil {

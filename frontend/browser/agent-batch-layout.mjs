@@ -1,4 +1,4 @@
-import { assert, delay, waitFor } from './assertions.mjs';
+import { assert, delay, waitFor, toast } from './assertions.mjs';
 import { nativeBatchButton, openNativeBatch, selectBatch } from './agent-batch-actions.mjs';
 
 export async function testAgentBatchLayout(fixture) {
@@ -87,7 +87,7 @@ export async function testAgentBatchLayout(fixture) {
   try {
     await delay(2200);
     assert.equal(count(), selectedBefore, '刷新失败清除有效选择'); assert.equal(draft.value, 'draft-version');
-    assert.ok(form.textContent.includes('暂时无法核实'), '刷新失败没有明确状态');
+    assert.ok(toast('暂时无法核实', 'warn'), '刷新失败没有明确状态');
   } finally { window.fetch = originalFetch; }
   testAPI.agents = testAPI.agents.filter(agent => agent.id !== 'alpha');
   await delay(2200);

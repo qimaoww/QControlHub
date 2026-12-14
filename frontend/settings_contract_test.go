@@ -16,7 +16,7 @@ func TestSettingsDoesNotRepeatTheContextNavigation(t *testing.T) {
 		`ctx.form(content, "保存设置"`, `form.id = "panel-settings-form"`,
 		`submit.setAttribute("form", form.id)`, `ctx.pageActions(submit)`,
 		`saveState.setAttribute("role", "status")`, `baseline = submitted`,
-		`保存失败 · 有未保存更改`, `snapshot() !== baseline`, `sequence !== refreshSequence`,
+		`有未保存更改`, `ctx.announce('设置已由其他会话修改，当前草稿已保留。', 'warn')`, `snapshot() !== baseline`, `sequence !== refreshSequence`,
 	} {
 		if !strings.Contains(content, required) {
 			t.Errorf("native settings save contract missing %q", required)

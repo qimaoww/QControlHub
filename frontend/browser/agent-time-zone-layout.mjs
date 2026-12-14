@@ -12,7 +12,7 @@ export async function testAgentTimeZoneLayout({ testAPI, mode }) {
   assert.ok(!section.closest('[data-settings-panel]').hidden, '基本资料分组未打开');
   const input = form.elements.time_zone, modeInput = form.elements.mode, submit = dialog.querySelector('.ns-footer button.primary');
   const status = () => section.querySelector('[data-timezone-status]').textContent;
-  const error = () => form.querySelector(':scope > .a-notice').textContent;
+  const error = () => form.closest('dialog').querySelector('.a-toast.error')?.dataset.message || '';
   const clock = () => [section.querySelector('[data-clock-sync-status]').textContent, section.querySelector('[data-clock-sync-offset]').textContent];
   const agent = testAPI.agents.find(item => item.id === 'alpha');
   const refresh = async () => {
@@ -55,7 +55,7 @@ export async function testAgentTimeZoneLayout({ testAPI, mode }) {
   let finishSave; testAPI.timeZoneSaveGate = new Promise(resolve => { finishSave = resolve; });
   form.requestSubmit(); await waitFor(() => testAPI.timeZoneSaves.length === 1, '时区请求未提交');
   agent.capabilities = [...agent.capabilities, 'xray']; await refresh();
-  assert.ok(dialog.querySelector('[data-engine-capability="xray"]').checked); assert.ok(modeInput.disabled && input.disabled && submit.disabled, '刷新解除提交锁'); assert.equal(status(), '保存中');
+  assert.ok(dialog.querySelector('[data-engine-capability="xray"]').checked); assert.ok(modeInput.disabled && input.disabled && submit.disabled, '刷新解除提交锁'); assert.ok(form.matches('[aria-busy=true]') && !form.textContent.includes('保存中'));
   form.requestSubmit(); assert.equal(applies(), 1, '重复写入时区');
   agent.time_zone = { ...agent.time_zone, time_zone: 'Europe/Oslo', applied_time_zone: 'Europe/Oslo', status: 'applied', revision: agent.time_zone.revision + 1 };
   agent.capabilities = agent.capabilities.filter(engine => engine !== 'ss-rust'); agent.metrics.clock_sync = { status: 'synchronized', offset_milliseconds: -1.375 }; await refresh();
@@ -68,7 +68,7 @@ export async function testAgentTimeZoneLayout({ testAPI, mode }) {
   agent.time_zone = { ...agent.time_zone, status: 'applied', applied_time_zone: agent.time_zone.time_zone }; agent.capabilities.push('ss-rust'); await refresh();
   finishAcknowledged(); testAPI.timeZoneSaveGate = null; await settle(); assert.equal(status(), '已生效', '迟到保存响应覆盖同修订生效回执'); assert.equal(document.activeElement, modeInput, '提交完成丢失键盘焦点');
   testAPI.timeZoneSaveFailure = true; change(input, 'Asia/Tokyo'); input.focus(); form.requestSubmit(); await settle();
-  assert.match(status(), /服务暂不可用/); assert.equal(input.value, 'Asia/Tokyo'); assert.equal(document.activeElement, input); assert.ok(!submit.disabled);
+  assert.match(error(), /服务暂不可用/); assert.equal(input.value, 'Asia/Tokyo'); assert.equal(document.activeElement, input); assert.ok(!submit.disabled);
   testAPI.timeZoneSaveFailure = false; change(modeInput, 'auto'); form.requestSubmit(); await waitFor(() => testAPI.timeZoneSaves.length === 3, '自动时区未提交'); await settle();
   assert.equal(testAPI.timeZoneSaves[2].mode, 'auto'); assert.equal(testAPI.timeZoneSaves[2].time_zone, ''); assert.equal(testAPI.timeZoneSaves[2].retry, true);
   const previous = { ...agent.time_zone }; agent.time_zone = { ...previous, time_zone: 'Asia/Tokyo', applied_time_zone: 'Asia/Tokyo', status: 'applied', revision: previous.revision + 1 }; await refresh();
@@ -78,8 +78,8 @@ export async function testAgentTimeZoneLayout({ testAPI, mode }) {
   agent.time_zone = { ...latest, time_zone: 'Europe/London', applied_time_zone: 'Europe/London', revision: latest.revision + 1 };
   const draftRevision = form.dataset.timezoneRevision; agent.capabilities = agent.capabilities.filter(engine => engine !== 'xray'); await refresh();
   assert.equal(document.querySelector('[data-agent-timezone-form="alpha"]'), form); assert.equal(modeInput.value, 'custom'); assert.equal(input.value, 'Australia/Sydney'); assert.equal(document.activeElement, input); assert.equal(input.selectionStart, 2); assert.equal(input.selectionEnd, 8); assert.equal(form.dataset.timezoneRevision, draftRevision, '轮询升级草稿修订');
-  form.requestSubmit(); await settle(); assert.match(status(), /冲突/); assert.match(error(), /冲突/); assert.equal(input.value, 'Australia/Sydney'); assert.equal(document.activeElement, input); assert.equal(testAPI.timeZoneSaves.length, 3);
-  agent.capabilities.push('xray'); await refresh(); assert.match(status(), /冲突/, '刷新清除冲突反馈'); assert.equal(form.dataset.timezoneRevision, draftRevision);
+  form.requestSubmit(); await settle(); assert.ok(!status().includes('冲突')); assert.match(error(), /冲突/); assert.equal(input.value, 'Australia/Sydney'); assert.equal(document.activeElement, input); assert.equal(testAPI.timeZoneSaves.length, 3);
+  agent.capabilities.push('xray'); await refresh(); assert.match(error(), /冲突/, '刷新清除冲突反馈'); assert.equal(form.dataset.timezoneRevision, draftRevision);
 
   for (const [state, label] of [['failed', '测试时区应用失败'], ['unsupported', '请升级 Agent'], ['applying', '应用中'], ['pending', '待生效']]) {
     change(input, ''); change(input, 'Australia/Sydney'); agent.time_zone = { ...agent.time_zone, status: state, error: state === 'failed' ? label : '' }; await refresh(); assert.equal(status(), label);

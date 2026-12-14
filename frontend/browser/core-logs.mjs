@@ -160,11 +160,11 @@ async function testStableLogRuntime({ testAPI }) {
     assert.equal(search.selectionEnd, 8);
 
     testAPI.logFailure = 503;
-    await waitFor(() => document.querySelector('[data-log-error]')?.textContent.includes("刷新失败"), "failed refresh must retain the stream and show feedback");
+    await waitFor(() => document.querySelector('.a-toast.error[data-message*=刷新失败]')?.textContent.includes("刷新失败"), "failed refresh must retain the stream and show feedback");
     assert.equal(document.querySelectorAll("[data-log-entry]").length, 4);
     await waitFor(() => delays.some(delay => delay >= 20_000), "failures must back off");
     testAPI.logFailure = 0;
-    await waitFor(() => document.querySelector('[data-log-window=ready]') && !document.querySelector('[data-log-error]')?.textContent, "polling must recover");
+    await waitFor(() => document.querySelector('[data-log-window=ready]') && !document.querySelector('.a-toast.error[data-message*=刷新失败]')?.textContent, "polling must recover");
 
     Object.defineProperty(document, "hidden", { configurable: true, value: true });
     document.dispatchEvent(new Event("visibilitychange"));

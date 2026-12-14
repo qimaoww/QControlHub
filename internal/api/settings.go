@@ -26,6 +26,8 @@ func (s *Server) putSettings(w http.ResponseWriter, request *http.Request) {
 	}
 	var input struct {
 		core.PanelSettings
+		IPQualityRetentionDays        *int    `json:"ip_quality_retention_days"`
+		ToolRecordRetentionDays       *int    `json:"tool_record_retention_days"`
 		ACMEEmail                     *string `json:"acme_email"`
 		ClientConnectionRetentionDays *int    `json:"client_connection_retention_days"`
 	}
@@ -34,6 +36,14 @@ func (s *Server) putSettings(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	settings := input.PanelSettings
+	settings.IPQualityRetentionDays = previous.IPQualityRetentionDays
+	settings.ToolRecordRetentionDays = previous.ToolRecordRetentionDays
+	if input.IPQualityRetentionDays != nil {
+		settings.IPQualityRetentionDays = *input.IPQualityRetentionDays
+	}
+	if input.ToolRecordRetentionDays != nil {
+		settings.ToolRecordRetentionDays = *input.ToolRecordRetentionDays
+	}
 	settings.ACMEEmail = previous.ACMEEmail
 	if input.ACMEEmail != nil {
 		settings.ACMEEmail = *input.ACMEEmail

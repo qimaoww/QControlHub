@@ -3557,6 +3557,12 @@
             "description": "身份与资源归属由服务端决定；API Key 不得修改账户身份或指定其他所有者。",
             "type": "string"
           },
+          "regions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "request": {
             "$ref": "#/components/schemas/core_DiagnosticRequest"
           },
@@ -4225,6 +4231,119 @@
         },
         "type": "object"
       },
+      "core_MeasurementCleanup": {
+        "additionalProperties": false,
+        "properties": {
+          "ip_quality": {
+            "type": "integer"
+          },
+          "tools": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "core_MeasurementDay": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "date": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "core_MeasurementPage": {
+        "additionalProperties": false,
+        "properties": {
+          "dates": {
+            "items": {
+              "$ref": "#/components/schemas/core_MeasurementDay"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/core_MeasurementRecord"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "core_MeasurementRecord": {
+        "additionalProperties": false,
+        "properties": {
+          "bidirectional": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "family": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "node1": {
+            "$ref": "#/components/schemas/core_DiagnosticEndpoint"
+          },
+          "node2": {
+            "$ref": "#/components/schemas/core_DiagnosticEndpoint"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "regions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "reverse": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "core_MetricSample": {
         "additionalProperties": false,
         "properties": {
@@ -4732,6 +4851,20 @@
           "install_task_stale_timeout_seconds": {
             "type": "integer"
           },
+          "ip_quality_retention_days": {
+            "default": 0,
+            "description": "当前账号独立保留天数，0 永久保留。IP 质量与工具记录设置省略或 null 时保持原值。",
+            "enum": [
+              0,
+              7,
+              14,
+              30,
+              90,
+              180,
+              365
+            ],
+            "type": "integer"
+          },
           "metric_retention_days": {
             "type": "integer"
           },
@@ -4771,6 +4904,15 @@
             "type": "integer"
           },
           "task_retention_days": {
+            "default": 0,
+            "description": "当前账号独立保留天数，0 永久保留。IP 质量与工具记录设置省略或 null 时保持原值。",
+            "enum": [
+              0,
+              7,
+              30,
+              90,
+              180
+            ],
             "type": "integer"
           },
           "task_stale_timeout_seconds": {
@@ -4781,6 +4923,20 @@
           },
           "time_zone": {
             "type": "string"
+          },
+          "tool_record_retention_days": {
+            "default": 0,
+            "description": "当前账号独立保留天数，0 永久保留。IP 质量与工具记录设置省略或 null 时保持原值。",
+            "enum": [
+              0,
+              7,
+              14,
+              30,
+              90,
+              180,
+              365
+            ],
+            "type": "integer"
           },
           "ui_font_scale": {
             "type": "integer"
@@ -24174,6 +24330,7 @@
                     "id": "resource_example",
                     "independent_topology_ping": false,
                     "owner_id": "example",
+                    "regions": {},
                     "request": {
                       "bidirectional": false,
                       "node1": {
@@ -24374,6 +24531,7 @@
                   "id": "resource_example",
                   "independent_topology_ping": false,
                   "owner_id": "example",
+                  "regions": {},
                   "request": {
                     "bidirectional": false,
                     "node1": {
@@ -24595,6 +24753,349 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       }
     },
+    "/api/v1/network-diagnostics/records": {
+      "get": {
+        "description": "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。node 匹配任一参与节点 ID。hide_ip=true 脱敏。",
+        "operationId": "listMeasurementRecords_api_v1_network-diagnostics_records",
+        "parameters": [
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "date",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "pattern": "^(all|[0-9]{4}-[0-9]{2}-[0-9]{2})$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "tool",
+            "required": false,
+            "schema": {
+              "enum": [
+                "ping",
+                "traceroute",
+                "mtr",
+                "iperf3",
+                "iperf3-tcp",
+                "iperf3-udp"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "node",
+            "required": false,
+            "schema": {
+              "maxLength": 100,
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "succeeded",
+                "failed",
+                "canceled",
+                "unreached"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 1000000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "结果数量；各接口按约束限制，非页码。",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "hide_ip",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "dates": [],
+                  "records": [],
+                  "total": 0,
+                  "page": 1,
+                  "limit": 10,
+                  "timezone": "UTC"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/core_MeasurementPage"
+                }
+              }
+            },
+            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "按日期查询测量记录",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agents.read",
+            "tasks.read",
+            "tasks.execute"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "agents.read",
+            "tasks.read",
+            "tasks.execute"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
+    "/api/v1/network-diagnostics/records/{id}": {
+      "get": {
+        "description": "仅当前账号且仍持有各端点及实例授权。hide_ip=true 脱敏，复用参数先读取未脱敏记录。",
+        "operationId": "getMeasurementRecord_api_v1_network-diagnostics_records_{id}",
+        "parameters": [
+          {
+            "description": "实际资源标识，按 URL 编码；不能以名称代替 ID。",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "hide_ip",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "byte_limit": 1,
+                  "client_dispatched": false,
+                  "created_at": "2026-11-10T12:00:00Z",
+                  "deadline": "2026-11-10T12:00:00Z",
+                  "dispatched_hops": [
+                    "example"
+                  ],
+                  "id": "resource_example",
+                  "independent_topology_ping": false,
+                  "owner_id": "example",
+                  "regions": {},
+                  "request": {
+                    "bidirectional": false,
+                    "node1": {
+                      "address": "example",
+                      "agent_id": "example",
+                      "instance_id": "example",
+                      "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
+                      "use_node_ip": false
+                    },
+                    "node2": {
+                      "address": "example",
+                      "agent_id": "example",
+                      "instance_id": "example",
+                      "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
+                      "use_node_ip": false
+                    },
+                    "nodes": [
+                      {
+                        "address": null,
+                        "agent_id": null,
+                        "instance_id": null,
+                        "name": "example",
+                        "next_address": null,
+                        "next_use_node_ip": null,
+                        "use_node_ip": null
+                      }
+                    ],
+                    "parameters": {
+                      "bandwidth": 1,
+                      "count": 1,
+                      "duration": 1,
+                      "interval_ms": 1,
+                      "max_hops": 1,
+                      "port": 1,
+                      "protocol": "example",
+                      "provider": "example",
+                      "reverse": false,
+                      "size": 1,
+                      "streams": 1,
+                      "timeout_ms": 1,
+                      "tool": "example"
+                    },
+                    "request_id": "example",
+                    "target_mode": "example"
+                  },
+                  "reserved_agents": [
+                    "example"
+                  ],
+                  "results": {},
+                  "revoked_agents": [
+                    "example"
+                  ],
+                  "state": "example",
+                  "topology_probe": false
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/core_DiagnosticSession"
+                }
+              }
+            },
+            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "按记录 ID 读取完整测量结果",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agents.read",
+            "tasks.read",
+            "tasks.execute"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "agents.read",
+            "tasks.read",
+            "tasks.execute"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
     "/api/v1/network-diagnostics/{id}": {
       "get": {
         "operationId": "getDiagnostic_api_v1_network-diagnostics_{id}",
@@ -24625,6 +25126,7 @@
                   "id": "resource_example",
                   "independent_topology_ping": false,
                   "owner_id": "example",
+                  "regions": {},
                   "request": {
                     "bidirectional": false,
                     "node1": {
@@ -26134,7 +26636,13 @@
                   },
                   "network-tools": {
                     "advanced": false,
+                    "archive_date": "example",
+                    "archive_node": "example",
+                    "archive_status": "",
+                    "archive_tool": "",
+                    "family": "IPv4",
                     "mask_export": false,
+                    "mtr_view": "graph",
                     "node1": "example",
                     "node2": "example",
                     "parameters_iperf3": "example",
@@ -26153,6 +26661,7 @@
                     "reverse_mtr": "example",
                     "reverse_ping": "example",
                     "reverse_traceroute": "example",
+                    "section": "live",
                     "target_mode": "",
                     "tool": "ping"
                   },
@@ -26613,14 +27122,59 @@
                       },
                       "network-tools": {
                         "additionalProperties": false,
-                        "maxProperties": 22,
+                        "maxProperties": 29,
                         "minProperties": 1,
                         "properties": {
                           "advanced": {
                             "type": "boolean"
                           },
+                          "archive_date": {
+                            "maxLength": 10,
+                            "pattern": "^(?:\\d{4}-\\d{2}-\\d{2}|)$",
+                            "type": "string"
+                          },
+                          "archive_node": {
+                            "maxLength": 20,
+                            "pattern": "^(agt_[a-f0-9]{16}|)$",
+                            "type": "string"
+                          },
+                          "archive_status": {
+                            "enum": [
+                              "",
+                              "succeeded",
+                              "failed",
+                              "canceled",
+                              "unreached"
+                            ],
+                            "type": "string"
+                          },
+                          "archive_tool": {
+                            "enum": [
+                              "",
+                              "ping",
+                              "traceroute",
+                              "mtr",
+                              "iperf3-tcp",
+                              "iperf3-udp"
+                            ],
+                            "type": "string"
+                          },
+                          "family": {
+                            "enum": [
+                              "IPv4",
+                              "IPv6"
+                            ],
+                            "type": "string"
+                          },
                           "mask_export": {
                             "type": "boolean"
+                          },
+                          "mtr_view": {
+                            "enum": [
+                              "graph",
+                              "data"
+                            ],
+                            "type": "string"
                           },
                           "node1": {
                             "maxLength": 41,
@@ -26728,6 +27282,13 @@
                           "reverse_traceroute": {
                             "maxLength": 20,
                             "pattern": "^(?:ndg_[0-9a-f]{16}|)$",
+                            "type": "string"
+                          },
+                          "section": {
+                            "enum": [
+                              "live",
+                              "records"
+                            ],
                             "type": "string"
                           },
                           "target_mode": {
@@ -27389,46 +27950,47 @@
             "content": {
               "application/json": {
                 "example": {
-                  "acme_email": "example",
-                  "agent_core_log_max_mib": 1,
-                  "agent_core_log_rotate_count": 1,
-                  "agent_heartbeat_interval_seconds": 1,
-                  "agent_metrics_interval_seconds": 1,
-                  "agent_offline_threshold_seconds": 1,
-                  "audit_retention_days": 1,
-                  "client_connection_retention_days": 1,
-                  "cnip_source": {
-                    "format": "example",
-                    "ipv4_url": "example",
-                    "ipv6_url": "example"
-                  },
-                  "config_revision_retention": 1,
-                  "core_log_minimum_level": "example",
-                  "core_log_retention_days": 1,
+                  "cnip_source": null,
+                  "acme_email": "",
                   "default_agent_engines": [
-                    "mihomo"
+                    "mihomo",
+                    "xray",
+                    "sing-box",
+                    "ss-rust"
                   ],
-                  "default_config_editor": "example",
-                  "install_task_stale_timeout_seconds": 1,
-                  "metric_retention_days": 1,
-                  "notify_agent_offline": false,
-                  "notify_agent_online": false,
-                  "notify_task_failed": false,
-                  "notify_traffic_quota": false,
-                  "panel_description": "example",
-                  "panel_name": "example",
-                  "public_ip_probe_interval_seconds": 1,
                   "revision": 1,
-                  "task_max_attempts": 1,
-                  "task_page_size": 1,
-                  "task_poll_interval_ms": 1,
-                  "task_retention_days": 1,
-                  "task_stale_timeout_seconds": 1,
-                  "time_display": "example",
-                  "time_zone": "example",
-                  "ui_font_scale": 1,
-                  "updated_at": "2026-11-10T12:00:00Z",
-                  "webhook_url": "example"
+                  "panel_name": "QControlHub",
+                  "panel_description": "可信远程编排",
+                  "time_zone": "browser",
+                  "time_display": "absolute-relative",
+                  "ui_font_scale": 100,
+                  "default_config_editor": "structured",
+                  "task_page_size": 100,
+                  "task_poll_interval_ms": 600,
+                  "agent_heartbeat_interval_seconds": 15,
+                  "agent_metrics_interval_seconds": 1,
+                  "agent_offline_threshold_seconds": 45,
+                  "task_stale_timeout_seconds": 120,
+                  "install_task_stale_timeout_seconds": 360,
+                  "task_max_attempts": 3,
+                  "public_ip_probe_interval_seconds": 300,
+                  "core_log_minimum_level": "debug",
+                  "client_connection_retention_days": 30,
+                  "core_log_retention_days": 7,
+                  "agent_core_log_max_mib": 16,
+                  "agent_core_log_rotate_count": 1,
+                  "metric_retention_days": 7,
+                  "audit_retention_days": 90,
+                  "ip_quality_retention_days": 0,
+                  "tool_record_retention_days": 0,
+                  "task_retention_days": 0,
+                  "config_revision_retention": 0,
+                  "webhook_url": "",
+                  "notify_task_failed": true,
+                  "notify_agent_offline": true,
+                  "notify_agent_online": true,
+                  "notify_traffic_quota": true,
+                  "updated_at": "0001-01-01T00:00:00Z"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_PanelSettings"
@@ -27495,46 +28057,47 @@
           "content": {
             "application/json": {
               "example": {
-                "acme_email": "example",
-                "agent_core_log_max_mib": 1,
-                "agent_core_log_rotate_count": 1,
-                "agent_heartbeat_interval_seconds": 1,
-                "agent_metrics_interval_seconds": 1,
-                "agent_offline_threshold_seconds": 1,
-                "audit_retention_days": 1,
-                "client_connection_retention_days": 1,
-                "cnip_source": {
-                  "format": "example",
-                  "ipv4_url": "example",
-                  "ipv6_url": "example"
-                },
-                "config_revision_retention": 1,
-                "core_log_minimum_level": "example",
-                "core_log_retention_days": 1,
+                "cnip_source": null,
+                "acme_email": "",
                 "default_agent_engines": [
-                  "mihomo"
+                  "mihomo",
+                  "xray",
+                  "sing-box",
+                  "ss-rust"
                 ],
-                "default_config_editor": "example",
-                "install_task_stale_timeout_seconds": 1,
-                "metric_retention_days": 1,
-                "notify_agent_offline": false,
-                "notify_agent_online": false,
-                "notify_task_failed": false,
-                "notify_traffic_quota": false,
-                "panel_description": "example",
-                "panel_name": "example",
-                "public_ip_probe_interval_seconds": 1,
                 "revision": 1,
-                "task_max_attempts": 1,
-                "task_page_size": 1,
-                "task_poll_interval_ms": 1,
-                "task_retention_days": 1,
-                "task_stale_timeout_seconds": 1,
-                "time_display": "example",
-                "time_zone": "example",
-                "ui_font_scale": 1,
-                "updated_at": "2026-11-10T12:00:00Z",
-                "webhook_url": "example"
+                "panel_name": "QControlHub",
+                "panel_description": "可信远程编排",
+                "time_zone": "browser",
+                "time_display": "absolute-relative",
+                "ui_font_scale": 100,
+                "default_config_editor": "structured",
+                "task_page_size": 100,
+                "task_poll_interval_ms": 600,
+                "agent_heartbeat_interval_seconds": 15,
+                "agent_metrics_interval_seconds": 1,
+                "agent_offline_threshold_seconds": 45,
+                "task_stale_timeout_seconds": 120,
+                "install_task_stale_timeout_seconds": 360,
+                "task_max_attempts": 3,
+                "public_ip_probe_interval_seconds": 300,
+                "core_log_minimum_level": "debug",
+                "client_connection_retention_days": 30,
+                "core_log_retention_days": 7,
+                "agent_core_log_max_mib": 16,
+                "agent_core_log_rotate_count": 1,
+                "metric_retention_days": 7,
+                "audit_retention_days": 90,
+                "ip_quality_retention_days": 0,
+                "tool_record_retention_days": 0,
+                "task_retention_days": 0,
+                "config_revision_retention": 0,
+                "webhook_url": "",
+                "notify_task_failed": true,
+                "notify_agent_offline": true,
+                "notify_agent_online": true,
+                "notify_traffic_quota": true,
+                "updated_at": "0001-01-01T00:00:00Z"
               },
               "schema": {
                 "additionalProperties": false,
@@ -27617,6 +28180,27 @@
                   "install_task_stale_timeout_seconds": {
                     "type": "integer"
                   },
+                  "ip_quality_retention_days": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": 0,
+                    "description": "当前账号独立保留天数，0 永久保留。IP 质量与工具记录设置省略或 null 时保持原值。",
+                    "enum": [
+                      0,
+                      7,
+                      14,
+                      30,
+                      90,
+                      180,
+                      365
+                    ]
+                  },
                   "metric_retention_days": {
                     "type": "integer"
                   },
@@ -27656,6 +28240,15 @@
                     "type": "integer"
                   },
                   "task_retention_days": {
+                    "default": 0,
+                    "description": "当前账号独立保留天数，0 永久保留。IP 质量与工具记录设置省略或 null 时保持原值。",
+                    "enum": [
+                      0,
+                      7,
+                      30,
+                      90,
+                      180
+                    ],
                     "type": "integer"
                   },
                   "task_stale_timeout_seconds": {
@@ -27666,6 +28259,27 @@
                   },
                   "time_zone": {
                     "type": "string"
+                  },
+                  "tool_record_retention_days": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": 0,
+                    "description": "当前账号独立保留天数，0 永久保留。IP 质量与工具记录设置省略或 null 时保持原值。",
+                    "enum": [
+                      0,
+                      7,
+                      14,
+                      30,
+                      90,
+                      180,
+                      365
+                    ]
                   },
                   "ui_font_scale": {
                     "type": "integer"
@@ -27692,46 +28306,47 @@
             "content": {
               "application/json": {
                 "example": {
-                  "acme_email": "example",
-                  "agent_core_log_max_mib": 1,
-                  "agent_core_log_rotate_count": 1,
-                  "agent_heartbeat_interval_seconds": 1,
-                  "agent_metrics_interval_seconds": 1,
-                  "agent_offline_threshold_seconds": 1,
-                  "audit_retention_days": 1,
-                  "client_connection_retention_days": 1,
-                  "cnip_source": {
-                    "format": "example",
-                    "ipv4_url": "example",
-                    "ipv6_url": "example"
-                  },
-                  "config_revision_retention": 1,
-                  "core_log_minimum_level": "example",
-                  "core_log_retention_days": 1,
+                  "cnip_source": null,
+                  "acme_email": "",
                   "default_agent_engines": [
-                    "mihomo"
+                    "mihomo",
+                    "xray",
+                    "sing-box",
+                    "ss-rust"
                   ],
-                  "default_config_editor": "example",
-                  "install_task_stale_timeout_seconds": 1,
-                  "metric_retention_days": 1,
-                  "notify_agent_offline": false,
-                  "notify_agent_online": false,
-                  "notify_task_failed": false,
-                  "notify_traffic_quota": false,
-                  "panel_description": "example",
-                  "panel_name": "example",
-                  "public_ip_probe_interval_seconds": 1,
                   "revision": 1,
-                  "task_max_attempts": 1,
-                  "task_page_size": 1,
-                  "task_poll_interval_ms": 1,
-                  "task_retention_days": 1,
-                  "task_stale_timeout_seconds": 1,
-                  "time_display": "example",
-                  "time_zone": "example",
-                  "ui_font_scale": 1,
-                  "updated_at": "2026-11-10T12:00:00Z",
-                  "webhook_url": "example"
+                  "panel_name": "QControlHub",
+                  "panel_description": "可信远程编排",
+                  "time_zone": "browser",
+                  "time_display": "absolute-relative",
+                  "ui_font_scale": 100,
+                  "default_config_editor": "structured",
+                  "task_page_size": 100,
+                  "task_poll_interval_ms": 600,
+                  "agent_heartbeat_interval_seconds": 15,
+                  "agent_metrics_interval_seconds": 1,
+                  "agent_offline_threshold_seconds": 45,
+                  "task_stale_timeout_seconds": 120,
+                  "install_task_stale_timeout_seconds": 360,
+                  "task_max_attempts": 3,
+                  "public_ip_probe_interval_seconds": 300,
+                  "core_log_minimum_level": "debug",
+                  "client_connection_retention_days": 30,
+                  "core_log_retention_days": 7,
+                  "agent_core_log_max_mib": 16,
+                  "agent_core_log_rotate_count": 1,
+                  "metric_retention_days": 7,
+                  "audit_retention_days": 90,
+                  "ip_quality_retention_days": 0,
+                  "tool_record_retention_days": 0,
+                  "task_retention_days": 0,
+                  "config_revision_retention": 0,
+                  "webhook_url": "",
+                  "notify_task_failed": true,
+                  "notify_agent_offline": true,
+                  "notify_agent_online": true,
+                  "notify_traffic_quota": true,
+                  "updated_at": "0001-01-01T00:00:00Z"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_PanelSettings"
@@ -29240,6 +29855,102 @@
           }
         ],
         "summary": "测试通知",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "write",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "settings.manage"
+          ],
+          "write": true
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "settings.manage"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
+    "/api/v1/settings/prune-measurements": {
+      "post": {
+        "description": "按已保存的独立保留天数执行。先 GET /settings 读取 revision；冲突返回 409，成功返回分别删除的条数，不清理任务。",
+        "operationId": "pruneMeasurements_api_v1_settings_prune-measurements",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "revision": 1
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "revision": {
+                    "description": "并发校验标识；编辑时回传最新读取值；不在界面展示内部编号。",
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "revision"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "ip_quality": 1,
+                  "tools": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/core_MeasurementCleanup"
+                }
+              }
+            },
+            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "立即清理当前账号已到期的 IP 质量和工具测量记录",
         "x-api-key": true,
         "x-authentication": "session_or_api_key",
         "x-effect": "write",

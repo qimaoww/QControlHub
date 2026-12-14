@@ -1,4 +1,4 @@
-import { assert, waitFor } from "./assertions.mjs";
+import { assert, waitFor, toast } from "./assertions.mjs";
 import { testAgentOverview } from './agent-overview.mjs';
 import { testAgentRenameActions } from './agent-rename-actions.mjs';
 import { testAgentDeleteActions } from './agent-delete-actions.mjs';
@@ -250,13 +250,13 @@ export async function testNativeNodeTaskLifecycle(fixture) {
     const bar = transitionBar(engine), task = button('查看启停任务', bar);
     assert.ok(bar.hidden && !bar.checkVisibility() && bar.getBoundingClientRect().height === 0, '无任务状态条仍占高度');
     assert.ok(task.hidden && !task.checkVisibility(), '无可查看任务时仍显示任务按钮');
-    assert.equal(bar.querySelector('.a-notice').textContent, '', '残留历史启停提示');
+    assert.equal(bar.querySelector('.a-muted').textContent, '', '残留历史启停提示');
   };
   const checkVisibleTransition = async (engine, message, taskID) => {
     const bar = transitionBar(engine), task = button('查看启停任务', bar);
     const card = bar.closest('.ns-engine');
     const service = card.querySelector('.ns-service');
-    const state = bar.querySelector('.a-notice');
+    const state = bar.querySelector('.a-muted');
     assert.match(state.textContent, message);
     assert.ok(!bar.hidden && bar.checkVisibility() && !task.hidden && task.checkVisibility(), '启停状态条或任务按钮不可见');
     const bounds = bar.getBoundingClientRect(), inside = card.getBoundingClientRect();
@@ -303,7 +303,7 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   await toggle('xray');
   await waitFor(() => capability('xray').checked && settings.querySelector('[data-refresh-key=xray]'), '开启未安装内核丢失管理入口');
   testAPI.capabilityFailure = true; await toggle('xray');
-  assert.ok(capability('xray').closest('.ns-engine').textContent.includes('冲突'), '能力保存失败没有反馈');
+  assert.ok(toast('xray：')?.textContent.includes('冲突'), '能力保存失败没有反馈');
   assert.ok(testAPI.agents[0].capabilities.includes('xray'), '保存失败改变真实能力');
   testAPI.capabilityFailure = false;
   // The failed attempt retains the chosen disabled draft for retry.
@@ -319,7 +319,7 @@ export async function testNativeNodeTaskLifecycle(fixture) {
   assert.equal(capabilityWrites().length, beforeCombined + 2, '统一保存漏发或重复提交');
   assert.ok(testAPI.agents[0].capabilities.includes('xray') && !testAPI.agents[0].capabilities.includes('ss-rust'), '部分失败误报保存成功');
   assert.ok(capability('ss-rust').checked && !save.disabled, '失败内核草稿未保留或不能重试');
-  assert.ok(capability('ss-rust').closest('[data-refresh-key]').textContent.includes('冲突'), '失败未定位到对应内核');
+  assert.ok(toast('ss-rust：')?.textContent.includes('冲突'), '失败未定位到对应内核');
   testAPI.capabilityFailures.clear();
   combined.requestSubmit();
   await waitFor(() => testAPI.agents[0].capabilities.includes('ss-rust') && !document.querySelector('#app[aria-busy=true]'), '统一保存重试未成功');
@@ -387,7 +387,7 @@ async function testManagedVersionPresentation({ testAPI, onlineAgent }) {
   assert.ok(rect.left >= state.right && rect.right <= toggle.left && rect.height <= state.height, '版本挤压状态徽章或启用开关');
   box.querySelector('[aria-label=关闭]').click();
   location.hash = '#live-config?agent=runtime-parity&engine=sing-box&source=import';
-  await waitFor(() => [...document.querySelectorAll('.a-live-page [role=alert]')]
+  await waitFor(() => [...document.querySelectorAll('.a-toast.warn .a-toast-message')]
     .some(element => element.textContent === discoveryReason && element.checkVisibility()), '导入页未显示当前完整的外部发现错误');
   assert.equal(document.querySelector('.a-live-page select[name=source]').value, 'import', '导入错误未留在正确来源');
   const sourceForm = document.querySelector('.a-live-page form:has([name=content])');
@@ -397,7 +397,7 @@ async function testManagedVersionPresentation({ testAPI, onlineAgent }) {
   agent.runtime['sing-box'].existing_config_available = true;
   agent.runtime['sing-box'].existing_sources = [{id:'ready-source', service:'sing-box.service', status:'inactive', config_path:'/etc/sing-box/config.json'}];
   await waitFor(() => !read.disabled && document.querySelector('.a-live-page select[name=source_id]')?.value === 'ready-source' &&
-    ![...document.querySelectorAll('.a-live-page [role=alert]')].some(element => element.textContent === discoveryReason && element.checkVisibility()),
+    ![...document.querySelectorAll('.a-toast.warn .a-toast-message')].some(element => element.textContent === discoveryReason && element.checkVisibility()),
   '已核验来源未即时清除导入错误并恢复读取');
 }
 

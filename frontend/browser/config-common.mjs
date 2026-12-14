@@ -1,18 +1,19 @@
+import { toast } from './assertions.mjs';
 import { assert, pause, waitFor, createConfigFixture as fixture } from './config-fixture.mjs';
 const dialog=()=>[...document.querySelectorAll('dialog[open]')].at(-1);
 const form=()=>dialog()?.querySelector('form:has([name=mutation])');
-const alerts=()=>[...document.querySelectorAll('.a-toast[role=alert],.a-dialog .a-notice')].filter(item=>item.checkVisibility()).map(item=>item.textContent).join(' ');
+const alerts=()=>[...document.querySelectorAll('.a-toast[role=alert],.a-dialog .a-field-error')].filter(item=>item.checkVisibility()).map(item=>item.textContent).join(' ');
 const source=()=>document.querySelector('.a-main [name=content]');
 async function operation(test,kind){
   await waitFor(()=>!test.root.hasAttribute('aria-busy'),'previous common operation did not release its lock');
   test.common();await waitFor(form,'common editor missing');
   form().elements.mutation.value=kind;form().elements.mutation.dispatchEvent(new Event('change',{bubbles:true}));
-  await waitFor(()=>!form()?.textContent.includes('正在读取配置项'),'common operation did not load');
+  await waitFor(()=>form() && !form().querySelector('[aria-busy=true]'),'common operation did not load');
 }
 async function field(key){
   assert([...form().elements.key.options].some(option=>option.value===key),`common field ${key} unavailable`);
   form().elements.key.value=key;form().elements.key.dispatchEvent(new Event('change',{bubbles:true}));
-  await waitFor(()=>!form()?.textContent.includes('正在读取配置项'),`common field ${key} did not load`);
+  await waitFor(()=>form() && !form().querySelector('[aria-busy=true]'),`common field ${key} did not load`);
 }
 const protectedStructure=test=>{const root=JSON.parse(test.saved().content);return JSON.stringify(Object.fromEntries(['inbounds','outbounds','listeners','servers'].filter(key=>key in root).map(key=>[key,root[key]])));};
 export async function testCommonConfigRuntime(){
@@ -53,7 +54,7 @@ export async function testCommonConfigRuntime(){
   }
   for(const options of [{missing:true},{missing:true,savedMissing:true},{offline:true}]){
     const test=await fixture('ss-rust',options);test.common();await pause();
-    if(options.missing&&!options.savedMissing)assert(!form(),'missing config permits common mutation');else{await waitFor(()=>form()&&!form().textContent.includes('正在读取配置项'),'unavailable core draft did not load');assert(form().querySelector('button[type=submit]').disabled===Boolean(options.offline),'core preparation or offline boundary changed');}
+    if(options.missing&&!options.savedMissing)assert(!form(),'missing config permits common mutation');else{await waitFor(()=>form()&&!form().querySelector('[aria-busy=true]'),'unavailable core draft did not load');assert(form().querySelector('button[type=submit]').disabled===Boolean(options.offline),'core preparation or offline boundary changed');}
     assert(!test.writes.length,'opening common editor implicitly installed core');
     if(options.savedMissing){test.confirm=true;test.submit('deploy');await test.settle(1);assert(test.writes[0].install_if_missing,'saved configuration edit did not prepare missing core');}
     test.dispose();
@@ -66,10 +67,10 @@ export async function testCommonConfigRuntime(){
   }
   const malicious='测试读取失败：</textarea><img src=x onerror="bad()"><script>bad()</script>';
   const escaped=await fixture('xray');escaped.fieldError=malicious;escaped.common();
-  await waitFor(()=>form()&&form().textContent.includes(malicious),'field failure text missing');
+  await waitFor(()=>form()&&toast(malicious),'field failure text missing');
   assert(!dialog().querySelector('img:not(.a-probe-flag > img[src^="/api/v1/region-flags/"]),script,[onerror]')&&form().querySelector('[type=submit]').disabled&&!escaped.writes.length,'failed field injected markup or permits mutation');escaped.dispose();
   const isolated=await fixture('xray');await operation(isolated,'modify');const key=form().elements.key.value;form().elements.fragment.value='{"level":"draft-only"}';form().elements.fragment.dispatchEvent(new Event('input',{bubbles:true}));form().elements.mutation.value='delete';form().elements.mutation.dispatchEvent(new Event('change',{bubbles:true}));await field(key);assert(form().elements.fragment.readOnly&&!form().elements.fragment.value.includes('draft-only'),'modify draft leaked into delete preview');isolated.dispose();
-  const conflict=await fixture('xray');await operation(conflict,'modify');form().elements.fragment.value='{"level":"keep-this-draft"}';conflict.fail=true;conflict.confirm=true;conflict.submit('deploy');await waitFor(()=>form()?.textContent.includes('草稿已保留'),'common conflict lost draft feedback');assert(form().elements.fragment.value.includes('keep-this-draft')&&form().querySelector('button[type=submit]').disabled,'common conflict permits stale resubmit');conflict.dispose();
+  const conflict=await fixture('xray');await operation(conflict,'modify');form().elements.fragment.value='{"level":"keep-this-draft"}';conflict.fail=true;conflict.confirm=true;conflict.submit('deploy');await waitFor(()=>toast('草稿已保留'),'common conflict lost draft feedback');assert(form().elements.fragment.value.includes('keep-this-draft')&&form().querySelector('button[type=submit]').disabled,'common conflict permits stale resubmit');conflict.dispose();
   const late=await fixture('xray');let release;late.fieldGate=new Promise(resolve=>{release=resolve;});late.common();await waitFor(form,'deferred common form missing');late.dispose();release();await pause();assert(!dialog()&&!late.writes.length,'late common field escaped disposed session');
 }
 
@@ -96,12 +97,12 @@ async function testCommonReadRecovery(){
       assert(document.activeElement===editor&&editor.selectionStart===2&&editor.selectionEnd===7,'late read reset draft focus or selection');
       test.fieldFailure=true;
       await field(test.secondaryField);
-      assert(form().textContent.includes('配置项读取失败')&&form().querySelector('[type=submit]').disabled,'failed read hid the error or permitted a write');
+      assert(toast('配置项读取失败')&&form().querySelector('[type=submit]').disabled,'failed read hid the error or permitted a write');
       test.fieldFailure=false;
       await field(test.primaryField);
       assert(editor.value===draft&&!form().querySelector('[type=submit]').disabled,'retry discarded the cached draft or kept the editor locked');
       await field(test.secondaryField);
-      assert(!form().textContent.includes('配置项读取失败')&&!form().querySelector('[type=submit]').disabled,'failed field read was pinned instead of retried');
+      assert(!toast('配置项读取失败')&&!form().querySelector('[type=submit]').disabled,'failed field read was pinned instead of retried');
       assert(!test.writes.length,'reading or switching fields submitted configuration');
     }finally{release?.();test.fieldGate=null;test.dispose();}
     const replacement=await fixture('xray',{shared});

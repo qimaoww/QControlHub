@@ -143,6 +143,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /api/v1/enrollment-tokens/{id}", s.requirePermission(core.PermissionEnrollmentManage, http.HandlerFunc(s.deleteEnrollmentToken)))
 	mux.Handle("POST /api/v1/enrollment-tokens/{id}/command", s.requirePermission(core.PermissionEnrollmentManage, http.HandlerFunc(s.getEnrollmentCommand)))
 	mux.Handle("GET /api/v1/settings", s.requirePermission(core.PermissionSettingsRead, http.HandlerFunc(s.getSettings)))
+	mux.Handle("POST /api/v1/settings/prune-measurements", s.requirePermission(core.PermissionSettingsManage, http.HandlerFunc(s.pruneMeasurements)))
 	mux.Handle("PUT /api/v1/settings", s.requirePermission(core.PermissionSettingsManage, http.HandlerFunc(s.putSettings)))
 	mux.Handle("GET /api/v1/settings/deployment", s.requirePermission(core.PermissionSettingsRead, http.HandlerFunc(s.getDeploymentSettings)))
 	mux.Handle("POST /api/v1/settings/check-update", s.requirePermission(core.PermissionSettingsRead, http.HandlerFunc(s.checkUpdate)))

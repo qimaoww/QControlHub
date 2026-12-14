@@ -115,6 +115,7 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 		t.Fatal("effective authorization not loaded")
 	}
 	run(server.URL+"/api/v1", "GET", "/openapi.json", nil, true)
+	run(base, "GET", "/network-diagnostics/records", nil, true)
 	download := filepath.Join(t.TempDir(), "skill.zip")
 	run(server.URL+"/api/v1", "GET", "/management-skill", nil, true, "--download", download)
 	saved, err := os.ReadFile(download)

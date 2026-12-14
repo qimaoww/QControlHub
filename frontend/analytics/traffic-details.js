@@ -1,7 +1,7 @@
 import { nodeName } from './node-region.js';
 import { bindPreferenceFields } from './preferences.js';
 import { beginRead, dialogContext, loadingTable } from "./loading.js";
-import { badge, node, button, actions, stack, field, query, list, muted, notice } from './ui.js';
+import { badge, node, button, actions, stack, field, query, list, muted } from './ui.js';
 import { binaryBytes as bytes } from './node-telemetry.js';
 import { formatDate } from './appearance.js';
 import { date, trafficDayColumns, trafficDayRows } from './operations.js';
@@ -121,7 +121,8 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
       if ([401, 403, 404].includes(error.status)) days.updateRows([]);
       days.setReadError();
       days.hidden = false;
-      feedback.replaceChildren(notice(error.message), button('重试', () => {
+      ctx.announce(error.message, 'error');
+      feedback.replaceChildren(button('重试', () => {
         if (request) return;
         feedback.hidden = true;
         days.hidden = false;

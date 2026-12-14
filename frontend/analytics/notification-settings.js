@@ -5,7 +5,7 @@ import { summaryStrip } from './summary-strip.js';
 import { nodeName } from './node-region.js';
 import { patch } from './live-dom.js';
 import { readRegion, loadingTable, skeletonBlock } from "./loading.js";
-import { node, button, actions, stack, grid, section, table, badge, field, muted, notice } from "./ui.js";
+import { node, button, actions, stack, grid, section, table, badge, field, muted } from "./ui.js";
 import { date } from "./operations.js";
 import { requestID as id } from "./request-id.js";
 
@@ -87,7 +87,7 @@ export function notificationsPage(ctx) {
   ready = true; if (addChannel) addChannel.disabled = false; if (addRule) addRule.disabled = false;
   let config = resource.configuration, uncertainSave = false;
   const writable = ctx.can("settings.manage");
-  const feedback = notice("", "info");
+  let lastTestMessage, dismissTest;
   const channelList = node('div', {className:'a-channel-grid',role:'region','aria-label':'通知渠道'});
   const paging = recordPages(() => draw());
   const count = muted('');
@@ -228,7 +228,10 @@ export function notificationsPage(ctx) {
       throw error;
     }
     if (!ctx.current()) return;
-    activeTestID = result.id; hasPending = true; feedback.textContent = "测试已入队，正在等待投递结果。"; await loadRecords();
+    activeTestID = result.id; hasPending = true; lastTestMessage = "";
+    dismissTest?.();
+    dismissTest = ctx.announce("测试已入队，正在等待投递结果。", "info");
+    await loadRecords();
   }
   function policyLabel(p) {
     return node('span', {}, nodeName(ctx, agents.find(a => a.id === p.agent_id) || {id:p.agent_id, name:p.agent_id}), ` · ${p.engine} · ${p.port} · ${p.name}`);
@@ -300,11 +303,10 @@ export function notificationsPage(ctx) {
       if (control.disabled) return;
       control.disabled = true; control.setAttribute('aria-busy', 'true');
       const sequence = ++previewSequence, selected = selection.value;
-      preview.textContent = "正在生成预览…";
       try {
       const result = await request("/settings/notifications/preview", { method: "POST", body: { event: selected, template: { title: title.querySelector("input").value, body: body.querySelector("textarea").value, format: format.value } } });
       if (ctx.current() && sequence === previewSequence && selected === selection.value) showPreview(result);
-      } catch (error) { if (ctx.current() && sequence === previewSequence) preview.replaceChildren(notice(error.message)); }
+      } catch (error) { if (ctx.current() && sequence === previewSequence) ctx.announce(error.message, "error"); }
       finally { control.disabled = false; control.removeAttribute('aria-busy'); }
     }), writable && button("恢复默认", event => void ctx.mutate(event.currentTarget, async () => {
       if (templateDirty && !await ctx.confirm("恢复默认将放弃当前模板草稿。", "恢复默认模板")) return;
@@ -340,8 +342,16 @@ export function notificationsPage(ctx) {
       updateService();
       const test = result.find(d => d.id === activeTestID);
       if (test) {
-        feedback.textContent = test.status === "accepted" ? "测试消息已被平台接受。" : test.status === "failed" || test.status === "canceled" ? `测试${statusNames[test.status]}：${test.error || "请检查渠道配置"}` : test.attempts > 0 && test.status === "pending" ? `测试暂未成功，将于 ${date(test.next_at)} 重试。` : "测试正在投递，请稍候。";
-        if (!["pending", "sending"].includes(test.status)) { activeTestID = null; ctx.announce(feedback.textContent, test.status === "accepted" ? "ok" : "error"); }
+        const message = test.status === "accepted" ? "测试消息已被平台接受。" : test.status === "failed" || test.status === "canceled" ? `测试${statusNames[test.status]}：${test.error || "请检查渠道配置"}` : test.attempts > 0 && test.status === "pending" ? `测试暂未成功，将于 ${date(test.next_at)} 重试。` : "测试正在投递，请稍候。";
+        if (!["pending", "sending"].includes(test.status)) {
+          activeTestID = null;
+          dismissTest?.();
+          ctx.announce(message, test.status === "accepted" ? "ok" : "error");
+        } else if (test.attempts > 0 && message !== lastTestMessage) {
+          lastTestMessage = message;
+          dismissTest?.();
+          dismissTest = ctx.announce(message, "warn");
+        }
       }
       hasPending = result.some(d => ["pending", "sending"].includes(d.status));
       if (hasPending) pollTimer = setTimeout(() => void loadRecords(true), 3000);
@@ -354,14 +364,14 @@ export function notificationsPage(ctx) {
     try {
       await deliveriesRead.load({background});
       if (!ctx.current() || sequence !== recordSequence) return;
-      // Region errors remain visible locally; the existing poll also needs the
+      // The region announces errors; the existing poll also needs the
       // failure to keep following a pending delivery until it can be queried.
       if (deliveryError) throw deliveryError;
     } catch (error) {
       if (!ctx.current() || sequence !== recordSequence) return;
-      if ([401, 403, 404].includes(error.status)) { records.updateRows([]); hasPending = false; activeTestID = null; feedback.textContent = ''; }
+      if ([401, 403, 404].includes(error.status)) { records.updateRows([]); hasPending = false; activeTestID = null; }
       else if (hasPending && ++pollFailures <= 5) pollTimer = setTimeout(() => void loadRecords(true), Math.min(30000, pollFailures * 10000));
-      else if (hasPending) feedback.textContent = "连续读取失败，已暂停自动刷新。请刷新记录以核实投递结果。";
+      else if (hasPending) ctx.announce("连续读取失败，已暂停自动刷新。请刷新记录以核实投递结果。", "warn");
     }
   }
   approveConfiguration = async latest => {
@@ -374,7 +384,7 @@ export function notificationsPage(ctx) {
     resource = latest; config = latest.configuration; uncertainSave = false;
     draw();
     serviceTable.updateRows(serviceRows());
-    if (changed) { loadTemplate(); templateForm.querySelector(":scope > .a-notice").textContent = ""; }
+    if (changed) { templateForm.clearFailure(); loadTemplate(); }
   };
   clearConfiguration = () => {
     clearTimeout(pollTimer); hasPending = false; activeTestID = null; activeModal?.close(); templateDirty = false; syncDirty();
@@ -389,7 +399,7 @@ export function notificationsPage(ctx) {
   const serviceTable = table(["项目", "状态"], serviceRows(), {label: "通知服务状态"});
   updateService = () => serviceTable.updateRows(serviceRows());
   draw();
-  channelHost.replaceChildren(feedback, channelList, channelPages);
+  channelHost.replaceChildren(channelList, channelPages);
   paging.setSize(12);
   ruleHost.replaceChildren(ruleList);
   templateHost.replaceChildren(node("details", { className: "a-disclosure" }, node("summary", {}, "编辑事件模板"), node("div", { className: "a-disclosure-body" }, templateForm)));

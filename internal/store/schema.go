@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 113
+const currentSchemaVersion = 114
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -322,7 +322,7 @@ ALTER TABLE tasks ADD COLUMN IF NOT EXISTS tcp_settings jsonb NOT NULL DEFAULT '
 	ALTER TABLE tasks DROP CONSTRAINT IF EXISTS tasks_engine_check;
 	ALTER TABLE tasks ADD CONSTRAINT tasks_engine_check CHECK (engine IN ('mihomo','xray','sing-box','ss-rust') OR (action IN ('upgrade-agent','enable-bbr','disable-bbr','migrate-tls','check-nginx','update-nginx','check-caddy','update-caddy','configure-tcp','ip-quality','network-diagnostic','panel-failure') AND engine=''));
 
--- Reports inherit the task's durable ownership, lifecycle and retention.
+-- Large reports have their own lifetime (see ip_quality_history below).
 -- Large provider payloads stay out of ordinary task/status polling.
 CREATE TABLE IF NOT EXISTS tls_migrations (
  task_id text PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
@@ -460,6 +460,8 @@ ALTER TABLE panel_settings ADD COLUMN IF NOT EXISTS agent_core_log_max_mib integ
 ALTER TABLE panel_settings ADD COLUMN IF NOT EXISTS agent_core_log_rotate_count integer NOT NULL DEFAULT 1;
 ALTER TABLE panel_settings ADD COLUMN IF NOT EXISTS metric_retention_days integer NOT NULL DEFAULT 7;
 ALTER TABLE panel_settings ADD COLUMN IF NOT EXISTS audit_retention_days integer NOT NULL DEFAULT 90;
+ALTER TABLE panel_settings ADD COLUMN IF NOT EXISTS ip_quality_retention_days integer NOT NULL DEFAULT 0;
+ALTER TABLE panel_settings ADD COLUMN IF NOT EXISTS tool_record_retention_days integer NOT NULL DEFAULT 0;
 ALTER TABLE panel_settings ADD COLUMN IF NOT EXISTS task_retention_days integer NOT NULL DEFAULT 0;
 ALTER TABLE panel_settings ADD COLUMN IF NOT EXISTS config_revision_retention integer NOT NULL DEFAULT 0;
 ALTER TABLE panel_settings ADD COLUMN IF NOT EXISTS notify_task_failed boolean NOT NULL DEFAULT true;
@@ -479,7 +481,8 @@ ALTER TABLE panel_settings ADD CONSTRAINT panel_settings_operational_values_chec
     task_max_attempts IN (1,3,5) AND public_ip_probe_interval_seconds IN (300,900,3600) AND
     core_log_retention_days IN (1,3,7,14,30) AND agent_core_log_max_mib IN (1,2,4,8,16,32,64,128) AND
     agent_core_log_rotate_count IN (0,1,2,3,5) AND metric_retention_days IN (7,14,30) AND
-    audit_retention_days IN (0,30,90,180) AND task_retention_days IN (0,30,90,180) AND
+    audit_retention_days IN (0,30,90,180) AND task_retention_days IN (0,7,30,90,180) AND
+    ip_quality_retention_days IN (0,7,14,30,90,180,365) AND tool_record_retention_days IN (0,7,14,30,90,180,365) AND
     config_revision_retention IN (0,50,100)
 );
 
@@ -1365,7 +1368,7 @@ CREATE TABLE IF NOT EXISTS network_diagnostic_grants (
  updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE IF NOT EXISTS network_diagnostic_sessions (
- id text PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+ id text PRIMARY KEY,
  owner_id text NOT NULL,
  api_key_id text NOT NULL DEFAULT '',
  owner_admin boolean NOT NULL,
@@ -1380,6 +1383,13 @@ CREATE TABLE IF NOT EXISTS network_diagnostic_sessions (
  UNIQUE(owner_id,request_id)
 );
 ALTER TABLE network_diagnostic_sessions ADD COLUMN IF NOT EXISTS node_ids text[] NOT NULL DEFAULT '{}'::text[];
+ALTER TABLE network_diagnostic_sessions DROP CONSTRAINT IF EXISTS network_diagnostic_sessions_id_fkey;
+-- Only topology probes and authorization-only receipts expire with tasks.
+ALTER TABLE network_diagnostic_sessions ADD COLUMN IF NOT EXISTS dependent_task_id text REFERENCES tasks(id) ON DELETE CASCADE;
+CREATE INDEX IF NOT EXISTS network_diagnostic_dependent_idx ON network_diagnostic_sessions(dependent_task_id) WHERE dependent_task_id IS NOT NULL;
+UPDATE network_diagnostic_sessions ds SET dependent_task_id=id WHERE dependent_task_id IS NULL AND ` + diagnosticIsTopologyProbe + `;
+CREATE INDEX IF NOT EXISTS network_diagnostic_archive_idx ON network_diagnostic_sessions(owner_id,created_at DESC,id DESC)
+ WHERE state IN ('succeeded','failed','canceled');
 CREATE INDEX IF NOT EXISTS network_diagnostic_active_idx ON network_diagnostic_sessions(deadline)
  WHERE state IN ('preparing','running','stopping','cleanup_pending');
 
@@ -1453,4 +1463,40 @@ CREATE TABLE IF NOT EXISTS dashboard_probe_samples (
 );
 ALTER TABLE dashboard_probe_samples ADD COLUMN IF NOT EXISTS hops jsonb NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS dashboard_probe_samples_pair_idx ON dashboard_probe_samples(pair_id, sampled_at DESC, id DESC);
+
+-- A task can expire before its history or vice versa. Mirror attempt metadata
+-- in the same transaction, including failures without a provider report.
+CREATE TABLE IF NOT EXISTS ip_quality_history (
+    id text PRIMARY KEY, owner_id text NOT NULL, agent_id text NOT NULL,
+    status text NOT NULL, error text, created_at timestamptz NOT NULL,
+    started_at timestamptz, finished_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS ip_quality_history_owner_idx ON ip_quality_history(owner_id,created_at DESC,id DESC);
+DO $quality_backfill$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='ip_quality_reports'::regclass AND confrelid='tasks'::regclass) THEN
+        INSERT INTO ip_quality_history(id,owner_id,agent_id,status,error,created_at,started_at,finished_at)
+        SELECT id,owner_id,agent_id,status,error,created_at,started_at,finished_at FROM tasks WHERE action='ip-quality'
+        ON CONFLICT DO NOTHING;
+    END IF;
+END
+$quality_backfill$;
+ALTER TABLE ip_quality_reports DROP CONSTRAINT IF EXISTS ip_quality_reports_task_id_fkey;
+ALTER TABLE ip_quality_reports ADD CONSTRAINT ip_quality_reports_task_id_fkey FOREIGN KEY(task_id) REFERENCES ip_quality_history(id) ON DELETE CASCADE;
+ALTER TABLE ip_quality_archives DROP CONSTRAINT IF EXISTS ip_quality_archives_task_id_fkey;
+ALTER TABLE ip_quality_archives ADD CONSTRAINT ip_quality_archives_task_id_fkey FOREIGN KEY(task_id) REFERENCES ip_quality_history(id) ON DELETE CASCADE;
+CREATE OR REPLACE FUNCTION sync_ip_quality_history() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP='INSERT' THEN
+        INSERT INTO ip_quality_history(id,owner_id,agent_id,status,error,created_at,started_at,finished_at)
+        VALUES(NEW.id,NEW.owner_id,NEW.agent_id,NEW.status,NEW.error,NEW.created_at,NEW.started_at,NEW.finished_at);
+    ELSE
+        -- Never resurrect an independently expired record.
+        UPDATE ip_quality_history SET owner_id=NEW.owner_id,agent_id=NEW.agent_id,status=NEW.status,error=NEW.error,
+            created_at=NEW.created_at,started_at=NEW.started_at,finished_at=NEW.finished_at WHERE id=NEW.id;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE OR REPLACE TRIGGER ip_quality_history_sync AFTER INSERT OR UPDATE ON tasks
+    FOR EACH ROW WHEN (NEW.action='ip-quality') EXECUTE FUNCTION sync_ip_quality_history();
 `

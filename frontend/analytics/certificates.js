@@ -59,6 +59,7 @@ export async function certificatesPage(ctx) {
     } catch (error) {
       if (!ctx.current() || bindingRead !== sequence) return;
       bindingError = error.message;
+      ctx.announce(bindingError, 'error');
     } finally { finish(); }
     draw();
   }
@@ -459,7 +460,7 @@ export async function certificatesPage(ctx) {
     patch(results,node('div',{className:'a-certificate-inventory'},table(columns,records,{
       label:'证书', rowKey:row=>row.id, afterRow:row=>{
         if (row.id !== expanded) return null;
-        const body = bindingError ? actions(notice(bindingError),button('重试',()=>{expanded='';void expandBindings(row.id);}))
+        const body = bindingError ? actions(button('重试',()=>{expanded='';void expandBindings(row.id);}))
           : bindingRows ? table(['部署节点','配置','内核','状态'],bindingRows.map(item=>[
             nameFor(item.agent_id,item.agent_name),item.config_name || item.config_id,item.engine,certStatus(item.status),
           ]),{label:'部署绑定',emptyText:'暂无部署绑定'}) : skeletonBlock();

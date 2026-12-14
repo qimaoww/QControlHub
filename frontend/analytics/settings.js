@@ -2,7 +2,7 @@ import { allEngines as engineIDs, panelSettingOptions } from "../modules/runtime
 import { readRegion, loadingTable } from "./loading.js";
 import { panelNavigation } from "./panel-layout.js";
 import { settingsProxyPanel } from "./proxy-ingresses.js";
-import { node, button, actions, stack, grid, section, table, badge, field, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
+import { node, button, actions, stack, grid, section, table, badge, field, code, muted, list, pathID, copyText, link } from "./ui.js";
 import { date } from "./operations.js";
 import { siteBrandingSettings } from "./site-branding.js";
 
@@ -23,6 +23,8 @@ const numericFields = [
   ["audit_retention_days", "审计保留天数", panelSettingOptions.audit_retention_days.map(value => value === 0 ? [0, "不清理"] : value)],
   ["task_retention_days", "任务保留天数", panelSettingOptions.task_retention_days.map(value => value === 0 ? [0, "不清理"] : value)],
   ["config_revision_retention", "配置历史保留份数", panelSettingOptions.config_revision_retention.map(value => value === 0 ? [0, "不清理"] : value)],
+  ...[["ip_quality_retention_days", "IP 质量监测记录保留天数"], ["tool_record_retention_days", "工具测量记录保留天数"]]
+    .map(([key, label]) => [key, label, panelSettingOptions[key].map(days => days || [0, "不清理"])]),
 ];
 
 export async function settingsPage(ctx) {
@@ -30,10 +32,23 @@ export async function settingsPage(ctx) {
   const writable = ctx.can("settings.manage");
   let brandingDirty = false;
   const input = (name, label, attrs = {}) => field(label, name, settings[name] ?? "", { ...attrs, disabled: true });
-  const numeric = numericFields.map(([name, label, options]) => input(name, label, { options }));
+  const numeric = numericFields.map(([name, label, options]) => {
+    const title = ["ip_quality_retention_days", "tool_record_retention_days"].includes(name)
+      ? [label.slice(0,-4), node("span", {className:"mr-retention-label"}, "保留天数")] : label;
+    return input(name, title, { options });
+  });
   const saveState = muted("正在读取设置…");
   saveState.setAttribute("role", "status");
   let baseline, phase = "idle";
+  const prune = button("立即清理", async () => {
+    const revision = settings.revision;
+    if (!await ctx.confirm("清理已超过各自保留天数的 IP 质量和工具测量记录？此操作无法恢复。", "立即清理", {tone:"danger"}) || !ctx.current()) return;
+    await ctx.mutate(prune, async () => {
+      const result = await ctx.api("/settings/prune-measurements", {method:"POST", body:{revision}});
+      if (ctx.current()) ctx.announce(`已清理 IP 质量记录 ${result.ip_quality} 条，工具测量记录 ${result.tools} 条`);
+    });
+    sync();
+  }, {disabled:true});
   const content = [
     section("基础设置", node("div", { className: "a-card-body a-form-grid" },
       input("panel_name", "面板名称", { required: true, maxlength: 40 }),
@@ -51,7 +66,7 @@ export async function settingsPage(ctx) {
     section("日志", node("div", { className: "a-card-body a-form-grid a-settings-metrics" },
       numeric.slice(9, 12), input("core_log_minimum_level", "日志最低级别", { options: [["debug", "调试"], ["info", "信息"], ["warning", "警告"], ["error", "错误"], ["critical", "严重错误"], ["off", "关闭"]] }),
       input("client_connection_retention_days", "客户端连接保留天数", { type: "number", min: 0, max: 3650 }))),
-    section("数据清理", node("div", { className: "a-card-body a-form-grid a-settings-metrics" }, numeric.slice(12))),
+    section("数据清理", node("div", { className: "a-card-body a-form-grid a-settings-metrics" }, numeric.slice(12)), writable && prune),
     section("证书与地址库", node("div", { className: "a-card-body a-form-grid" },
       input("acme_email", "ACME 邮箱", { type: "email" }),
       field("大陆 IPv4 数据源", "cnip_ipv4_url", settings.cnip_source?.ipv4_url || "", { type: "url", disabled: !ready || !writable }),
@@ -65,6 +80,8 @@ export async function settingsPage(ctx) {
       default_agent_engines: engineIDs.filter(engine => element.elements.namedItem(`engine:${engine}`).checked),
       cnip_source: { ipv4_url: values.cnip_ipv4_url, ipv6_url: values.cnip_ipv6_url, format: "auto" },
     };
+    if (values.cnip_ipv4_url === (settings.cnip_source?.ipv4_url || "") &&
+        values.cnip_ipv6_url === (settings.cnip_source?.ipv6_url || "")) body.cnip_source = settings.cnip_source;
     delete body.cnip_ipv4_url;
     delete body.cnip_ipv6_url;
     for (const engine of engineIDs) delete body[`engine:${engine}`];
@@ -91,8 +108,10 @@ export async function settingsPage(ctx) {
     form.classList.toggle('a-loading-form', !ready);
     const changed = ready && writable && snapshot() !== baseline;
     ctx.setDirty(changed || brandingDirty);
+    prune.disabled = !ready || !writable || changed || phase === "saving" || prune.hasAttribute("aria-busy") ||
+      !(settings.ip_quality_retention_days || settings.tool_record_retention_days);
     submit.disabled = !ready || !changed || phase === "saving" || form.getAttribute("aria-busy") === "true";
-    saveState.textContent = !ready ? "" : phase === "saving" ? "正在保存…" : phase === "failed" ? "保存失败 · 有未保存更改" : changed ? "有未保存更改" : "";
+    saveState.textContent = ready && changed ? "有未保存更改" : "";
     saveState.hidden = !saveState.textContent;
     const heartbeat = form.elements.agent_heartbeat_interval_seconds, offline = form.elements.agent_offline_threshold_seconds;
     offline.setCustomValidity(Number(offline.value) < Number(heartbeat.value) * 3 ? "离线阈值不得少于心跳间隔的 3 倍。" : "");
@@ -100,13 +119,12 @@ export async function settingsPage(ctx) {
   baseline = snapshot();
   const changed = () => {
     if (phase !== "saving") phase = "idle";
-    form.querySelector(':scope > .a-notice')?.replaceChildren();
     sync();
   };
   form.addEventListener("input", changed);
   form.addEventListener("change", changed);
   submit.addEventListener("mutationend", sync);
-  const refreshState = notice('');
+  let warnedRevision;
   const branding = ctx.session.role === "admin" && writable ? siteBrandingSettings(ctx, changed => { brandingDirty = changed; sync(); }) : null;
   let refreshSequence = 0;
   const refreshSettings = async () => {
@@ -114,7 +132,10 @@ export async function settingsPage(ctx) {
     const latest = await ctx.api('/settings');
     if (!ctx.current() || sequence !== refreshSequence) return;
     if (ready && (snapshot() !== baseline || phase === 'saving')) {
-      refreshState.textContent = latest.revision !== settings.revision ? '设置已由其他会话修改，当前草稿已保留。' : '';
+      if (latest.revision !== settings.revision && latest.revision !== warnedRevision) {
+        warnedRevision = latest.revision;
+        ctx.announce('设置已由其他会话修改，当前草稿已保留。', 'warn');
+      }
       return;
     }
     settings = latest; ready = true;
@@ -127,7 +148,7 @@ export async function settingsPage(ctx) {
       if (control.type === 'checkbox') control.checked = Boolean(value);
       else if (control.value !== String(value ?? '')) control.value = value ?? '';
     }
-    baseline = snapshot(); phase = 'idle'; refreshState.textContent = ''; sync();
+    baseline = snapshot(); phase = 'idle'; warnedRevision = undefined; sync();
   };
   sync();
   if (!writable) submit.remove();
@@ -139,7 +160,6 @@ export async function settingsPage(ctx) {
   const updateResult = muted("尚未检查更新");
   updateResult.setAttribute("role", "status");
   const check = button("检查更新", event => void ctx.mutate(event.currentTarget, async () => {
-    updateResult.textContent = "正在检查更新…";
     try {
       const result = await ctx.api("/settings/check-update", { method: "POST" });
       if (ctx.current()) {
@@ -147,7 +167,7 @@ export async function settingsPage(ctx) {
         updateResult.replaceChildren(message, ...(result.release_url ? [link("查看发行版", result.release_url)] : []));
       }
     } catch (error) {
-      if (ctx.current()) updateResult.textContent = `检查失败：${error.message}`;
+      if (ctx.current()) ctx.announce(`检查失败：${error.message}`, "error");
     }
   }));
   const deploymentTable = loadingTable(['项目', '状态'], '部署状态', {skeletonRows:6});
@@ -179,14 +199,25 @@ export async function settingsPage(ctx) {
   const nav = panelNavigation("设置分区", tabs, id => {
     touched = true; ctx.preferences?.patch("settings", { tab: id }); select(id);
   });
+  function revealTab() {
+    const rail = nav.element;
+    if (rail.scrollWidth <= rail.clientWidth) return;
+    const tab = rail.querySelector('[aria-pressed=true]').getBoundingClientRect();
+    const bounds = rail.getBoundingClientRect();
+    rail.scrollLeft += tab.left - bounds.left + (tab.width - bounds.width) / 2;
+  }
+  const navSize = new ResizeObserver(revealTab);
+  navSize.observe(nav.element);
+  ctx.signal.addEventListener('abort', () => navSize.disconnect(), {once:true});
   function select(id) {
     selected = id; nav.select(id);
+    revealTab();
     for (const [group, parts] of Object.entries(groups))
       for (const part of parts) part.hidden = group !== id;
     if (id === "proxies") void proxy?.load();
   }
   const workspace = node("div", { className: "a-panel-split a-settings-sections" }, nav.element,
-    stack(settingsRead.element, form, refreshState, branding?.element, deployment, api, proxy?.element));
+    stack(settingsRead.element, form, branding?.element, deployment, api, proxy?.element));
   // Reveal invalid fields before the form's validator moves keyboard focus.
   workspace.addEventListener("invalid", event => {
     const target = Object.entries(groups).find(([,parts]) => parts.some(part => part.contains(event.target)));

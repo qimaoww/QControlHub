@@ -32,10 +32,10 @@ function apiKeysPanel(ctx) {
     if (!create.disabled) draw(); else stats.update({}, statusFilter);
   });
   const results = node("div", {}, loadingTable(keyColumns, "API 密钥"));
-  const feedback = notice("");
   const create = button("创建密钥", () => edit(), { tone: "primary", disabled: true });
   const retry = button("重新读取", () => void load());
-  const recovery = node("div", { className: "a-card-body a-stack" }, feedback, actions(retry)); recovery.hidden = true;
+  let dismissReadError;
+  const recovery = node("div", { className: "a-card-body a-stack" }, actions(retry)); recovery.hidden = true;
   const labels = { ...Object.fromEntries(userPermissions),
     'agents.grant': '节点转授权', 'certificates.read': '证书查看', 'certificates.manage': '证书管理',
     'certificates.grant': '证书转授权', 'preferences.read': '个人偏好查看', 'preferences.write': '个人偏好编辑',
@@ -54,10 +54,10 @@ function apiKeysPanel(ctx) {
       const latest = await ctx.api("/settings/api-keys");
       if (!ctx.current() || request !== sequence) return;
       resource = latest; draw();
-      feedback.textContent = ""; recovery.hidden = true; create.disabled = false;
+      dismissReadError?.(); recovery.hidden = true; create.disabled = false;
     } catch (error) {
       if (!ctx.current() || request !== sequence || error.name === "AbortError") return;
-      feedback.textContent = `无法读取 API 密钥：${error.message}`; recovery.hidden = false;
+      dismissReadError = ctx.announce(`无法读取 API 密钥：${error.message}`, "error"); recovery.hidden = false;
       results.firstElementChild?.setReadError?.();
       if ([401, 403, 404].includes(error.status)) { scopeView?.box.close(); results.replaceChildren(); results.hidden = true; resource = { items: [], read_permissions: [], permissions: [] }; create.disabled = true; stats.update({}, statusFilter); }
     } finally { finish(); }

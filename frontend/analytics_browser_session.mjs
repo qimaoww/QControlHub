@@ -11,7 +11,7 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
   assert.equal(await evaluate(anonymous, "document.querySelectorAll('.login-shell,link[href*=\"app.css\"]').length"), 0);
   await screenshot(anonymous, "analytics-login");
   await evaluate(anonymous, `(() => { const form=document.querySelector('.a-login form');form.elements.username.value='analytics-admin';form.elements.token.value='wrong-preview-password';form.requestSubmit(); })()`);
-  await wait(anonymous, "!!document.querySelector('.a-login [role=alert]')?.textContent && !document.querySelector('[aria-busy=true]')");
+  await wait(anonymous, "!!document.querySelector('.a-toast.error[role=alert]')?.textContent && !document.querySelector('[aria-busy=true]')");
   assert.equal(await evaluate(anonymous, "document.querySelector('.a-login [name=username]').value"), "analytics-admin");
   await evaluate(anonymous, `window.__sameLoginDocument=true;window.addEventListener('beforeunload', event => sessionStorage.setItem('analytics-login-unload-blocked', String(event.defaultPrevented)))`);
   await evaluate(anonymous, `(() => { const form=document.querySelector('.a-login form');form.elements.token.value='config scope password fixture';form.requestSubmit(); })()`);

@@ -295,7 +295,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		if err = json.Unmarshal(existing, &old); err != nil {
 			return fail(err)
 		}
-		if !sameDiagnosticRequest(old.Request, in) {
+		if old.ID == "" || !sameDiagnosticRequest(old.Request, in) {
 			return fail(fmt.Errorf("%w: 请求标识已用于其他参数", ErrConflict))
 		}
 		return old, nil
@@ -303,6 +303,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		return fail(err)
 	}
 	metas := make([]probeEndpointMeta, len(path))
+	regions := map[string]string{}
 	independentPingAgents := map[string]bool{}
 	var firstIs6 bool
 	for idx, ep := range endpoints {
@@ -329,6 +330,12 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 			return fail(err)
 		}
 		metas[idx].addresses = c.Addresses
+		var labels map[string]string
+		if dashboardPairID == "" && json.Unmarshal(labelsRaw, &labels) == nil {
+			if code := AgentRegionCode(core.Agent{Labels: labels}); code != "" {
+				regions[ep.AgentID] = code
+			}
+		}
 		if dashboardPairID != "" || ep.UseNodeIP {
 			labels, metrics, e := probeNodeAddressData(labelsRaw, metricsRaw, observed)
 			if e != nil {
@@ -355,6 +362,9 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 			firstIs6 = ip.Is6()
 		} else {
 			previous, err := core.DiagnosticAddress(endpoints[idx-1].SegmentEndpoint(true).Address)
+			if dashboardPairID == "" && ip == previous {
+				return fail(fmt.Errorf("%w: 两端 IP 地址不能相同", ErrInvalid))
+			}
 			if err != nil || ip.Is6() != previous.Is6() {
 				return fail(fmt.Errorf("%w: 第 %d 段两端必须使用同一地址族", ErrInvalid, idx))
 			}
@@ -416,7 +426,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	now = now.UTC()
 	deadline = deadline.UTC()
 	topologyProbe := dashboardPairID != ""
-	session := core.DiagnosticSession{TopologyProbe: &topologyProbe, ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline, BindAddresses: snapshot.bindings}
+	session := core.DiagnosticSession{Regions: regions, TopologyProbe: &topologyProbe, ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline, BindAddresses: snapshot.bindings}
 	if in.Parameters.Tool == "iperf3" && in.Parameters.Protocol == "tcp" && in.Parameters.Bandwidth == 0 {
 		for _, ep := range endpoints {
 			if ep.InstanceID != "" {
@@ -476,7 +486,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		return fail(err)
 	}
 	raw, _ := json.Marshal(session)
-	if _, err = tx.Exec(ctx, `INSERT INTO network_diagnostic_sessions(id,owner_id,owner_admin,api_key_id,request_id,node1,node2,node_ids,document,state,deadline) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, id, session.OwnerID, scopeForConfig(ctx).Admin, keyID, in.RequestID, in.Node1.AgentID, in.Node2.AgentID, ids, raw, session.State, deadline); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO network_diagnostic_sessions(id,owner_id,owner_admin,api_key_id,request_id,node1,node2,node_ids,document,state,deadline,created_at,dependent_task_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN $1 ELSE NULL END)`, id, session.OwnerID, scopeForConfig(ctx).Admin, keyID, in.RequestID, in.Node1.AgentID, in.Node2.AgentID, ids, raw, session.State, deadline, now, topologyProbe); err != nil {
 		return fail(err)
 	}
 	if err = recordAPIKeyWork(ctx, tx, "network-diagnostic", id); err != nil {
@@ -498,7 +508,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 func (s *Store) GetDiagnostic(ctx context.Context, id string) (core.DiagnosticSession, error) {
 	var b []byte
 	args := []any{id, scopeForConfig(ctx).OwnerID}
-	err := s.pool.QueryRow(ctx, `SELECT document FROM network_diagnostic_sessions WHERE id=$1 AND owner_id=$2`, args...).Scan(&b)
+	err := s.pool.QueryRow(ctx, `SELECT document FROM network_diagnostic_sessions WHERE id=$1 AND owner_id=$2 AND document ? 'id'`, args...).Scan(&b)
 	if err != nil {
 		return core.DiagnosticSession{}, mapError(err)
 	}
@@ -540,7 +550,7 @@ func (s *Store) ListDiagnostics(ctx context.Context) ([]core.DiagnosticSession, 
 	return s.ListDiagnosticsForTool(ctx, "", false)
 }
 func (s *Store) ListDiagnosticsForTool(ctx context.Context, tool string, excludeTopologyProbes bool) ([]core.DiagnosticSession, error) {
-	where := `owner_id=$1 AND ($2='' OR document->'request'->'parameters'->>'tool'=$2)
+	where := `owner_id=$1 AND document ? 'id' AND ($2='' OR document->'request'->'parameters'->>'tool'=$2)
 		AND (created_at>now()-interval '7 days' OR state IN ('preparing','running','stopping','cleanup_pending'))`
 	if excludeTopologyProbes {
 		where += " AND NOT " + diagnosticIsTopologyProbe
@@ -1038,13 +1048,17 @@ func syncDiagnosticTask(ctx context.Context, tx pgx.Tx, d core.DiagnosticSession
 }
 
 func diagnosticTaskAccessClause(ctx context.Context, args *[]any) string {
+	return `EXISTS(SELECT 1 FROM network_diagnostic_sessions ds WHERE ds.id=tasks.id AND ` + diagnosticSessionAccessClause(ctx, args) + `)`
+}
+
+func diagnosticSessionAccessClause(ctx context.Context, args *[]any) string {
 	scope := scopeForConfig(ctx)
 	if key, ok := ctx.Value(apiKeyAuthContextKey{}).(apiKeyAuth); ok && !core.HasPermission(key.Effective, core.PermissionTasksExecute) {
 		return "false"
 	}
 	*args = append(*args, scope.OwnerID)
 	owner := fmt.Sprintf("$%d", len(*args))
-	clause := `EXISTS(SELECT 1 FROM network_diagnostic_sessions ds WHERE ds.id=tasks.id AND ds.owner_id=` + owner + ` AND NOT EXISTS(SELECT 1 FROM panel_users du WHERE du.id=` + owner + ` AND (du.disabled OR (du.role<>'admin' AND NOT du.permissions @> '["tasks.execute","tasks.read","agents.read"]'::jsonb)))`
+	clause := `ds.owner_id=` + owner + ` AND NOT EXISTS(SELECT 1 FROM panel_users du WHERE du.id=` + owner + ` AND (du.disabled OR (du.role<>'admin' AND NOT du.permissions @> '["tasks.execute","tasks.read","agents.read"]'::jsonb)))`
 	for i, name := range []string{"node1", "node2"} {
 		col := "ds." + name
 		condition := `EXISTS(SELECT 1 FROM agents diag_agent WHERE diag_agent.id=` + col + ` AND diag_agent.revoked_at IS NULL` + agentAccessClause(ctx, "diag_agent.id", args) + `)`
@@ -1064,7 +1078,7 @@ func diagnosticTaskAccessClause(ctx context.Context, args *[]any) string {
 		ownChain = "true"
 	}
 	clause += ` AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(ds.document#>'{request,nodes}','[]'::jsonb)) WITH ORDINALITY AS t(chain_ep, ord) WHERE COALESCE(ds.document #>> '{request,target_mode}','')<>'ip' AND NOT (EXISTS(SELECT 1 FROM agents diag_agent WHERE diag_agent.id=(chain_ep->>'agent_id') AND diag_agent.revoked_at IS NULL` + agentAccessClause(ctx, "diag_agent.id", args) + `) AND ((COALESCE(chain_ep->>'instance_id','')='' AND ` + ownChain + `) OR EXISTS(SELECT 1 FROM agent_shares sh JOIN network_diagnostic_grants g ON g.share_id=sh.id WHERE sh.id=(chain_ep->>'instance_id') AND sh.agent_id=(chain_ep->>'agent_id') AND sh.user_id=` + owner + ` AND sh.enabled AND sh.status='accepted' AND cardinality(sh.engines)>0 AND g.enabled))))`
-	return clause + `)`
+	return clause
 }
 
 func diagnosticEndpoints(r core.DiagnosticRequest) []core.DiagnosticEndpoint {

@@ -20,7 +20,9 @@ func PanelSettingOptions() map[string][]int {
 		"agent_core_log_rotate_count":        {0, 1, 2, 3, 5},
 		"metric_retention_days":              {7, 14, 30},
 		"audit_retention_days":               {0, 30, 90, 180},
-		"task_retention_days":                {0, 30, 90, 180},
+		"task_retention_days":                {0, 7, 30, 90, 180},
+		"ip_quality_retention_days":          {0, 7, 14, 30, 90, 180, 365},
+		"tool_record_retention_days":         {0, 7, 14, 30, 90, 180, 365},
 		"config_revision_retention":          {0, 50, 100},
 	}
 }

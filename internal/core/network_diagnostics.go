@@ -227,6 +227,7 @@ type DiagnosticResult struct {
 	At       time.Time       `json:"at"`
 }
 type DiagnosticSession struct {
+	Regions                 map[string]string           `json:"regions,omitempty"`
 	IndependentTopologyPing bool                        `json:"independent_topology_ping,omitempty"`
 	ReservedAgents          []string                    `json:"reserved_agents,omitempty"`
 	TopologyProbe           *bool                       `json:"topology_probe,omitempty"`

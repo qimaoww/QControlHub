@@ -1,5 +1,5 @@
 import { testSettingsAPIKeysRuntime } from './settings-api-keys.mjs';
-import { assert, delay, waitFor } from './assertions.mjs';
+import { assert, delay, waitFor, toast } from './assertions.mjs';
 
 export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   const styles = document.createElement('link'); styles.rel = 'stylesheet'; styles.href = '/assets/analytics/theme.css';
@@ -25,6 +25,12 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   const writes = () => testAPI.calls.filter(call => call.path === '/settings' && call.method === 'PUT').length;
   assert.equal(inputs.length, 4, '缺少默认内核能力'); assert.ok(inputs[0].checked && !inputs[1].checked, '默认内核状态错误');
   assert.equal(form.querySelectorAll('[role=status]').length, 1, '重复保存状态');
+  for (const key of ['ip_quality_retention_days','tool_record_retention_days']) {
+    const select = form.elements[key];
+    assert.equal([...select.options].map(o => o.value).join(','),'0,7,14,30,90,180,365');
+    assert.equal(select.value,'0');
+    assert.equal(select.disabled,mode.endsWith('-readonly'));
+  }
   const acme = form.elements.acme_email;
   assert.ok(acme && acme.type === 'email' && !acme.required, '缺少可选证书邮箱');
   assert.equal(form.querySelector('[name*="komari"]'), null, '仍保留 Komari 字段');
@@ -52,16 +58,23 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   changed('panel_name', '暂存名称'); assert.ok(!save.disabled); changed('panel_name', testAPI.settings.panel_name); assert.ok(save.disabled, '改回原值后仍要求保存');
   changed('acme_email', 'not-an-email'); assert.ok(!acme.checkValidity(), '邮箱格式未验证');
   const beforeInvalid = writes(); form.requestSubmit(); await delay(50); assert.equal(writes(), beforeInvalid, '非法邮箱进入 API'); assert.equal(document.activeElement, acme, '邮箱校验未聚焦字段');
+  document.querySelector('[data-panel-tab=cleanup]').click();
+  changed('ip_quality_retention_days','7');
+  changed('tool_record_retention_days','365');
+  if (innerWidth <= 980) assert.ok(form.elements.tool_record_retention_days.getBoundingClientRect().height >= 44);
   changed('acme_email', 'certs@example.test'); changed('cnip_ipv4_url', 'https://example.com/cn.mmdb'); changed('cnip_ipv6_url', 'https://example.com/cn6.srs'); changed('client_connection_retention_days', '45');
   changed('agent_heartbeat_interval_seconds', '30');
   assert.ok(!form.elements.agent_offline_threshold_seconds.checkValidity(), '缺少心跳与离线阈值联动校验');
   form.requestSubmit(); await delay(40); assert.equal(writes(), beforeInvalid, '无效节点上报策略进入 API'); changed('agent_heartbeat_interval_seconds', '15');
   inputs[1].click(); assert.ok(!save.disabled, '切换未标记待保存');
   testAPI.settingsFailure = true; form.requestSubmit();
-  await waitFor(() => page.textContent.includes('数据已发生变化或存在冲突'), '失败未显示中文错误'); await settled();
-  assert.ok(!save.disabled && inputs[1].checked, '失败丢失草稿或锁死按钮'); assert.match(status(), /保存失败/);
+  await waitFor(() => toast('数据已发生变化或存在冲突'), '失败未显示中文错误'); await settled();
+  assert.ok(!save.disabled && inputs[1].checked, '失败丢失草稿或锁死按钮'); assert.match(status(), /有未保存更改/); assert.ok(!form.querySelector(':scope > .a-notice'));
   testAPI.settingsFailure = false; for (const input of inputs) if (input.checked) input.click();
   form.requestSubmit(); await waitFor(() => testAPI.settings.revision === 2, '默认能力未保存'); await settled();
+  assert.equal(testAPI.settings.ip_quality_retention_days,7);
+  assert.equal(testAPI.settings.tool_record_retention_days,365);
+  assert.equal(testAPI.settings.task_retention_days,0);
   assert.equal(testAPI.settings.client_connection_retention_days, 45, '连接保留期未保存'); assert.equal(testAPI.settings.acme_email, 'certs@example.test', '邮箱未保存'); assert.equal(testAPI.settings.default_agent_engines.length, 0, '不允许关闭所有默认内核');
   assert.equal(testAPI.settings.cnip_source.ipv4_url, ipv4.value); assert.equal(testAPI.settings.cnip_source.ipv6_url, ipv6.value); assert.equal(testAPI.settings.cnip_source.format, 'auto');
   assert.ok(save.disabled, '保存后仍要求保存'); assert.equal(status(), ''); assert.ok(form.querySelector('[role=status]').hidden);
@@ -74,7 +87,7 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   testAPI.settingsGate = new Promise(resolve => { release = resolve; });
   changed('panel_description', '正在提交'); form.requestSubmit(); form.requestSubmit();
   await waitFor(() => form.getAttribute('aria-busy') === 'true', '未进入提交状态');
-  assert.equal(writes(), beforePending + 1, '重复提交产生多个请求'); assert.ok(save.disabled && form.querySelector('fieldset').disabled, '提交未锁定表单'); assert.equal(status(), '正在保存…');
+  assert.equal(writes(), beforePending + 1, '重复提交产生多个请求'); assert.ok(save.disabled && form.querySelector('fieldset').disabled, '提交未锁定表单'); assert.equal(status(), '有未保存更改'); assert.equal(form.getAttribute('aria-busy'), 'true');
   // A queued input arriving after the captured request must remain a draft.
   changed('panel_description', '后续输入'); release(); await waitFor(() => testAPI.settings.revision === 4, '延迟保存未结束'); await settled(); testAPI.settingsGate = null;
   assert.equal(testAPI.settings.panel_description, '正在提交', '请求没有保留提交快照'); assert.equal(form.elements.panel_description.value, '后续输入', '完成请求覆盖后续输入'); assert.ok(!save.disabled, '后续输入被误判为已保存');
@@ -96,8 +109,11 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   assert.equal(description.value, '保留的刷新草稿', '刷新覆盖设置草稿');
   assert.equal(document.activeElement, description, '刷新丢失设置焦点'); assert.equal(description.selectionStart, 1); assert.equal(description.selectionEnd, 4);
   assert.equal(scrollY, scroll, '刷新改变设置滚动位置');
-  assert.ok(page.textContent.includes('设置已由其他会话修改'), '其他会话修改没有提示');
-  form.requestSubmit(); await settled(); assert.ok(status().includes('保存失败'), '草稿刷新偷偷采用新修订编号');
+  const warning = toast('设置已由其他会话修改', 'warn');
+  assert.ok(warning && !page.textContent.includes('设置已由其他会话修改'), '并发修改没有浮动提示');
+  await refresh();
+  assert.equal(toast('设置已由其他会话修改', 'warn'), warning, '同一修订重复弹出');
+  form.requestSubmit(); await settled(); assert.ok(toast('数据已发生变化或存在冲突') && status().includes('有未保存更改'), '草稿刷新偷偷采用新修订编号');
   changed('panel_description', '后续输入'); await refresh();
   assert.equal(description.value, '其他会话的设置', '无草稿刷新未同步当前设置'); assert.ok(save.disabled);
   const interval = form.elements.agent_metrics_interval_seconds;
@@ -139,7 +155,7 @@ async function testSiteBranding(testAPI) {
   const select=async(name,blob)=>{
     const transfer=new DataTransfer();transfer.items.add(new File([blob],name,{type:blob.type}));file.files=transfer.files;
     file.dispatchEvent(new Event('change',{bubbles:true}));
-    await waitFor(()=>form.querySelector('[role=status]').textContent!=='正在读取图片…','Logo image read did not settle');
+    await waitFor(()=>file.getAttribute('aria-busy')==='false','Logo image read did not settle');
   };
   const canvas=document.createElement('canvas');canvas.width=180;canvas.height=36;
   const context=canvas.getContext('2d');context.fillStyle='#7c3aed';context.fillRect(0,0,180,36);
@@ -150,7 +166,7 @@ async function testSiteBranding(testAPI) {
   await waitFor(()=>!save.disabled&&form.querySelector('.a-mark img'),'Logo preview not ready');
   assert.ok(!document.querySelector('.a-brand img'),'unsaved preview became public');
   assert.ok(siteIcon().href.endsWith('/assets/favicon.svg'),'unsaved preview changed browser icon');
-  testAPI.brandingFailure=true;form.requestSubmit();await waitFor(()=>form.textContent.includes('保存失败'),'Logo failure missing');
+  testAPI.brandingFailure=true;form.requestSubmit();await waitFor(()=>toast('Logo 保存失败') && !form.matches('[aria-busy=true]'),'Logo failure missing');
   assert.ok(!save.disabled&&form.querySelector('.a-mark img')&&!document.querySelector('.a-brand img'),'Logo failure lost preview');
   testAPI.brandingFailure=false;form.requestSubmit();await waitFor(()=>testAPI.branding.revision===2,'Logo save failed');
   await waitFor(()=>document.querySelector('.a-brand img')?.complete&&save.disabled,'saved logo not applied');
@@ -169,7 +185,7 @@ async function testSiteBranding(testAPI) {
   const image=document.querySelector('.a-brand img');assert.equal(getComputedStyle(image).objectFit,'contain');assert.equal(form.querySelector(".a-mark img").getBoundingClientRect().width,32);
   const current=testAPI.branding.logo;
   await select('invalid.png',new Blob(['broken'],{type:'image/png'}));
-  assert.equal(testAPI.branding.logo,current);assert.ok(form.textContent.includes('图片内容无效'),'invalid image accepted');
+  assert.equal(testAPI.branding.logo,current);assert.ok(toast('图片内容无效'),'invalid image accepted');
   const reset=[...form.querySelectorAll('button')].find(control=>control.textContent==='恢复默认');reset.click();
   assert.ok(!form.querySelector('.a-mark img')&&document.querySelector('.a-brand img'),'reset preview prematurely applied');
   assert.ok(siteIcon().href.startsWith('data:image/png;base64,'),'reset preview changed browser icon');

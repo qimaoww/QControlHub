@@ -35,6 +35,8 @@ type PanelSettings struct {
 	AgentCoreLogRotateCount        int         `json:"agent_core_log_rotate_count"`
 	MetricRetentionDays            int         `json:"metric_retention_days"`
 	AuditRetentionDays             int         `json:"audit_retention_days"`
+	IPQualityRetentionDays         int         `json:"ip_quality_retention_days"`
+	ToolRecordRetentionDays        int         `json:"tool_record_retention_days"`
 	TaskRetentionDays              int         `json:"task_retention_days"`
 	ConfigRevisionRetention        int         `json:"config_revision_retention"`
 	WebhookURL                     string      `json:"webhook_url"`
@@ -139,7 +141,9 @@ func (settings PanelSettings) Validate() error {
 	if settings.ClientConnectionRetentionDays < 0 || settings.ClientConnectionRetentionDays > 3650 {
 		return errors.New("client IP history retention must be between 0 and 3650 days")
 	}
-	if !oneOf(settings.MetricRetentionDays, options["metric_retention_days"]...) || !oneOf(settings.AuditRetentionDays, options["audit_retention_days"]...) || !oneOf(settings.TaskRetentionDays, options["task_retention_days"]...) || !oneOf(settings.ConfigRevisionRetention, options["config_revision_retention"]...) {
+	if !oneOf(settings.IPQualityRetentionDays, options["ip_quality_retention_days"]...) ||
+		!oneOf(settings.ToolRecordRetentionDays, options["tool_record_retention_days"]...) ||
+		!oneOf(settings.MetricRetentionDays, options["metric_retention_days"]...) || !oneOf(settings.AuditRetentionDays, options["audit_retention_days"]...) || !oneOf(settings.TaskRetentionDays, options["task_retention_days"]...) || !oneOf(settings.ConfigRevisionRetention, options["config_revision_retention"]...) {
 		return errors.New("unsupported database retention policy")
 	}
 	settings.WebhookURL = strings.TrimSpace(settings.WebhookURL)

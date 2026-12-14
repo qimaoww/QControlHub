@@ -1,4 +1,4 @@
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, waitFor, delay, toast } from './assertions.mjs';
 
 export async function testNativeAllocations({ button, dialog, input, row, modal, confirm, fits, restart, session }) {
   const nativeFetch = globalThis.fetch;
@@ -62,7 +62,7 @@ export async function testNativeAllocations({ button, dialog, input, row, modal,
     if (new URLSearchParams(location.search).get('preview') === '1') await new Promise(() => {});
     assert.ok(form().querySelector('[name=engines][value="ss-rust"]:checked'), '不可用的已有内核被静默删除');
     input(form().elements.ports, '31007, invalid'); form().requestSubmit();
-    await waitFor(() => form().textContent.includes('请填写单个端口'), '端口错误未反馈');
+    await waitFor(() => toast('请填写单个端口'), '端口错误未反馈');
     const draftForm = form(), portInput = form().elements.ports;
     input(form().elements.limit, '2.5');
     form().querySelector('[name=engines][value=xray]').click();
@@ -95,13 +95,13 @@ export async function testNativeAllocations({ button, dialog, input, row, modal,
     input(form().elements.ports, '31007');
     access.revision++; access.shares[0].ports = [31008];
     form().requestSubmit();
-    await waitFor(() => form().textContent.includes('分配已变更'), '旧草稿未保留 CAS');
+    await waitFor(() => toast('分配已变更') && !form().querySelector('[type=submit]').disabled, '旧草稿未保留 CAS');
     assert.equal(writes.at(-1).revision, 4, '草稿采用了新版本');
     button('重新读取', dialog()).click(); await modal('重新读取'); button('取消', dialog()).click(); await delay(20);
     assert.equal(form().elements.ports.value, '31007', '取消重新读取丢弃草稿');
     assert.ok(!form().querySelector('[type=submit]').disabled, '取消重新读取没有解锁');
     failRead = true; button('重新读取', dialog()).click(); await confirm('重新读取');
-    await waitFor(() => dialog().textContent.includes('分配读取失败'), '读取失败未反馈');
+    await waitFor(() => toast('分配读取失败'), '读取失败未反馈');
     assert.equal(form().elements.ports.value, '31007', '读取失败丢失输入');
     failRead = false; button('重新读取', dialog()).click(); await confirm('重新读取');
     await waitFor(() => !form(), '重新读取未释放编辑器');
@@ -110,7 +110,7 @@ export async function testNativeAllocations({ button, dialog, input, row, modal,
     await idle(); button('编辑分配', allocationRow('shared')).click();
     input(form().elements.limit, '2.5');
     failSave = true; form().requestSubmit();
-    await waitFor(() => form().textContent.includes('分配已变更'), '保存失败未反馈');
+    await waitFor(() => toast('分配已变更') && !form().querySelector('[type=submit]').disabled, '保存失败未反馈');
     assert.equal(form().elements.limit.value, '2.5', '保存失败丢失额度');
     failSave = false; hold = true; release = null; form().requestSubmit(); form().requestSubmit();
     await waitFor(() => release, '分配保存未发出'); const count = writes.length;
@@ -147,7 +147,7 @@ export async function testNativeAllocations({ button, dialog, input, row, modal,
     assert.equal(access.shares[0].status, 'pending', '授权扩大跳过同意');
     failSave = true;
     await idle(); button('撤销共享', allocationRow('shared')).click(); await confirm('撤销共享');
-    await waitFor(() => dialog()?.textContent.includes('分配已变更') && !button('撤销共享', allocationRow('shared')).disabled, '撤销失败未反馈或未解锁');
+    await waitFor(() => toast('分配已变更') && !button('撤销共享', allocationRow('shared')).disabled, '撤销失败未反馈或未解锁');
     assert.ok(access.shares[0].enabled, '撤销失败更改共享状态');
     failSave = false; hold = true; release = null;
     await idle(); button('撤销共享', allocationRow('shared')).click(); await confirm('撤销共享');
@@ -211,7 +211,7 @@ export async function testNativeAllocations({ button, dialog, input, row, modal,
     for (const [text, message] of [['21000-21256', '256'], ['21000-21002,21001', '重叠'], ['10084-10087', '保留'], ['21100-21000', '起始'], ['0,21001', '混用']]) {
       const before = writes.length;
       input(form().elements.ports, text); form().requestSubmit();
-      await waitFor(() => form().textContent.includes(message) && !form().querySelector('[type=submit]').disabled, `无效端口范围缺少提示：${text}`);
+      await waitFor(() => toast(message) && !form().querySelector('[type=submit]').disabled, `无效端口范围缺少提示：${text}`);
       assert.equal(writes.length, before, '无效端口范围提交到 API');
     }
     button('取消', dialog()).click();

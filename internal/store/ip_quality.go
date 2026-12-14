@@ -95,8 +95,8 @@ func (s *Store) ListIPQualityRecords(ctx context.Context, date, timezone string)
 				COALESCE((SELECT jsonb_agg(jsonb_build_object('family',a.family,
 					'sha256',a.sha256,'size',octet_length(a.content),'rendered_at',a.rendered_at) ORDER BY a.family)
 					FROM ip_quality_archives a WHERE a.task_id=t.id),'[]'::jsonb))
-			FROM tasks t JOIN ip_quality_reports previous ON previous.task_id=t.id
-			WHERE t.action='ip-quality' AND t.agent_id=latest.agent_id AND t.status='succeeded'
+			FROM ip_quality_history t JOIN ip_quality_reports previous ON previous.task_id=t.id
+			WHERE t.agent_id=latest.agent_id AND t.status='succeeded'
 				AND (t.created_at,t.id)<(latest.created_at,latest.id)` + dateFilter + where + `
 			ORDER BY t.created_at DESC,t.id DESC LIMIT 1
 		) END`
@@ -106,8 +106,8 @@ func (s *Store) ListIPQualityRecords(ctx context.Context, date, timezone string)
             'sha256',a.sha256,'size',octet_length(a.content),'rendered_at',a.rendered_at) ORDER BY a.family)
             FROM ip_quality_archives a WHERE a.task_id=latest.id),'[]'::jsonb),`+lastSuccessful+` FROM (
 			SELECT DISTINCT ON (t.agent_id) t.id,t.agent_id,t.status,t.error,t.created_at,t.started_at,t.finished_at
-			FROM tasks t JOIN agents a ON a.id=t.agent_id AND a.revoked_at IS NULL
-			WHERE t.action='ip-quality'`+dateFilter+where+`
+			FROM ip_quality_history t JOIN agents a ON a.id=t.agent_id AND a.revoked_at IS NULL
+			WHERE true`+dateFilter+where+`
 			ORDER BY t.agent_id,t.created_at DESC,t.id DESC
 		) latest LEFT JOIN ip_quality_reports r ON r.task_id=latest.id
 		ORDER BY latest.created_at DESC,latest.id DESC`, args...)
@@ -154,8 +154,8 @@ func (s *Store) ListIPQualityDates(ctx context.Context, timezone string) ([]stri
 	where := ownerClause(ctx, "t.owner_id", &args)
 	where += agentAdministrationClause(ctx, "t.agent_id", &args)
 	rows, err := s.pool.Query(ctx, `SELECT DISTINCT to_char(t.created_at AT TIME ZONE $1,'YYYY-MM-DD') AS date
-		FROM tasks t JOIN agents a ON a.id=t.agent_id AND a.revoked_at IS NULL
-		WHERE t.action='ip-quality'`+where+` ORDER BY date DESC`, args...)
+		FROM ip_quality_history t JOIN agents a ON a.id=t.agent_id AND a.revoked_at IS NULL
+		WHERE true`+where+` ORDER BY date DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

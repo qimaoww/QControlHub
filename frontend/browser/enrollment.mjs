@@ -1,4 +1,4 @@
-import { assert, delay, waitFor } from './assertions.mjs';
+import { assert, delay, waitFor, toast } from './assertions.mjs';
 import { startNativeNodes } from './agent-detail-actions.mjs';
 
 export async function testEnrollmentLayoutRuntime({ mode, testAPI }) {
@@ -67,7 +67,7 @@ export async function testEnrollmentLayoutRuntime({ mode, testAPI }) {
   button('刷新', document.querySelector('.a-top')).click(); await delay(30);
   assert.equal(modal(), box, '刷新关闭节点添加'); assert.equal(form.elements.name.value, 'browser-node', '刷新清除草稿');
   testAPI.enrollmentFailure = true; form.requestSubmit();
-  await waitFor(() => form.textContent.includes('服务暂不可用') && !form.querySelector('[type=submit]').disabled, '生成失败未反馈或解锁');
+  await waitFor(() => toast('服务暂不可用') && !form.querySelector('[type=submit]').disabled, '生成失败未反馈或解锁');
   assert.ok(checkbox.checked && form.elements.name.value === 'browser-node', '失败丢失名称或权限');
   testAPI.enrollmentFailure = false;
   let release; testAPI.enrollmentGate = new Promise(resolve => { release = resolve; });

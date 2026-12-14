@@ -1,6 +1,6 @@
 import { createPoller } from "../modules/poller.js";
 import { taskDetail } from "./operations.js";
-import { node, actions, statusBadge, muted, notice } from "./ui.js";
+import { node, actions, statusBadge, muted } from "./ui.js";
 
 const labels = {pending:"待部署", deploying:"部署中", failed:"部署失败", canceled:"部署已取消", applied:"已部署", unknown:"部署结果待确认"};
 const sameRevision = (left, right) => (left?.id || "") === (right?.id || "") && (left?.version || 0) === (right?.version || 0);
@@ -8,11 +8,10 @@ const sameRevision = (left, right) => (left?.id || "") === (right?.id || "") && 
 // The rows and receipt must describe the same projection, even while another
 // source revision is being saved or the operator is inspecting a node snapshot.
 export function deploymentStatus(ctx, { base, getConfig, isPreview, agent, engine, service, matchesInstance, onWorkspace }) {
-  const state = statusBadge(""), feedback = notice("");
-  feedback.classList.add("a-refresh-feedback");
+  const state = statusBadge("");
+  let lastMessage = "";
   const configState = actions(muted("配置部署"), state);
   const element = node("div", {className:"a-actions", "data-deployment-status":""}, configState);
-  feedback.hidden = true;
   const ports = new Set();
   let latest = {}, rowsConfig, currentRows;
   function paintPort({control, normal, target, separator}) {
@@ -59,8 +58,8 @@ export function deploymentStatus(ctx, { base, getConfig, isPreview, agent, engin
       ports.forEach(paintPort);
   }
   function report(message = "") {
-    if (feedback.textContent !== message) feedback.textContent = message;
-    feedback.toggleAttribute("hidden", !message);
+    if (message && message !== lastMessage) ctx.announce(message, "error");
+    lastMessage = message;
   }
   const poller = createPoller({
     isActive: ctx.current, delay: () => 3000,
@@ -97,7 +96,7 @@ export function deploymentStatus(ctx, { base, getConfig, isPreview, agent, engin
   ctx.signal.addEventListener("abort", () => poller.stop(), { once: true });
   poller.start();
   return {
-    element, feedback,
+    element,
     configChanged() {
       if (!sameRevision(rowsConfig, getConfig())) paint({state:"unknown"});
     },

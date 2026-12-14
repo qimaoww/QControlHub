@@ -1,5 +1,5 @@
 import { beginRead, skeletonBlock } from './loading.js';
-import { actions, button, field, list, muted, node, notice, pathID, stack, table } from './ui.js';
+import { actions, button, field, list, muted, node, pathID, stack, table } from './ui.js';
 import { date } from './operations.js';
 
 // Orders and grants are scoped to a certificate by the server. Read only the
@@ -63,7 +63,10 @@ export function certificateViews(ctx, { nameFor, certStatus, detail }) {
         actions(muted('使用授权'), node('span', {}, list(result.grants).map(item => item.username).join('、') || '—'), button('证书详情', () => detail(cert.id))));
       }
     } catch (error) {
-      if (!signal.aborted && ctx.current()) host.replaceChildren(notice(error.message), actions(button('重试', () => void read())));
+      if (!signal.aborted && ctx.current() && !error.intentionalCancellation) {
+        ctx.announce(error.message, 'error');
+        host.replaceChildren(actions(button('重试', () => void read())));
+      }
     } finally { finish(); }
   }
   input.addEventListener('change', () => void read());

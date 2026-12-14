@@ -1,3 +1,4 @@
+import { toast } from './assertions.mjs';
 import { formatConfigContent } from "../modules/code-format.js";
 import { assert, pause, waitFor, createConfigFixture as fixture } from './config-fixture.mjs';
 import { testConfigOutboundsRuntime } from './config-outbounds.mjs';
@@ -187,7 +188,7 @@ export async function testNativeInboundWorkspaceBrowser({page, mode, agent, iden
     if (!inbounds.length) await until("document.querySelector('.a-port-list .a-empty')?.checkVisibility()");
   }
   await saveNativeDocument('{"inbounds":{}}');
-  await until(`document.querySelector('.a-main [role=alert]')?.textContent.includes('入站数组') &&
+  await until(`document.querySelector('.a-toast.error[data-message*=入站数组]') &&
     document.querySelector('.a-port-list[data-read-failed] .a-empty')?.textContent==='尚未读取到数据' &&
     !document.querySelector('.a-port-list tbody tr,.a-port-list [data-refresh-key],.a-port-list button:not(:disabled),.a-live-page [data-reading-table]')`);
   const invalid = await api(page,identity,'GET',base);
@@ -267,7 +268,7 @@ export async function testConfigInboundsRuntime(preview = false) {
     const form=editor();form.elements.port.value='23459';test.portConflict='port';test.recoveryEngine=engine;test.confirm=true;test.submit('deploy');
     await waitFor(()=>form.querySelector('[data-port-recovery] button')&&!form.hasAttribute('aria-busy'),'instance recovery unavailable');
     form.querySelector('[data-port-recovery] button').click();
-    await waitFor(()=>form.textContent.includes('状态已核对，可继续提交'),'instance status did not return to the draft');
+    await waitFor(()=>toast('状态已核对，可继续提交', 'ok'),'instance status did not return to the draft');
     assert(test.statusRequests.length===2&&test.statusRequests.every(request=>request.engine===engine&&request.expected_instance_id===(test.agent.shared_allocation?.id||'')),'automatic/manual status read targeted another instance');
     assert(!test.writes.length&&form.elements.port.value==='23459'&&!form.querySelector('[type=submit]').disabled,'status recovery retried the mutation or lost input');
     test.portConflict='';test.submit('deploy');await test.settle(1);test.dispose();
@@ -284,7 +285,7 @@ export async function testConfigInboundsRuntime(preview = false) {
     const test = await fixture(engine); test.click('modify'); await ready();
     const form = editor(), source = form.elements.credential?.value;
     form.elements.port.value = '23456'; test.portConflict = 'port'; test.confirm=true; test.submit('deploy');
-    await waitFor(() => form.textContent.includes('草稿已保留') && !form.querySelector('[type=submit]').disabled, 'correctable port conflict froze the native editor');
+    await waitFor(() => toast('草稿已保留') && !form.querySelector('[type=submit]').disabled, 'correctable port conflict froze the native editor');
     assert(!test.writes.length && form.elements.port.value === '23456' && document.activeElement === form.elements.port, 'port conflict saved, discarded or did not focus the draft');
     assert(!form.elements.credential || form.elements.credential.value === source, 'port conflict replaced authentication draft');
     assert(!form.textContent.includes('重新读取并核对'), 'port conflict forced destructive reload');
@@ -300,7 +301,7 @@ export async function testConfigInboundsRuntime(preview = false) {
       if (form.elements[name] && !form.elements[name].value) form.elements[name].value = value;
     const panel = target.closest('details'); if (panel) panel.open = false;
     test.portConflict = field; test.confirm=true; test.submit('deploy');
-    await waitFor(() => form.textContent.includes('草稿已保留') && !form.querySelector('[type=submit]').disabled, `${field} conflict blocked correction`);
+    await waitFor(() => toast('草稿已保留') && !form.querySelector('[type=submit]').disabled, `${field} conflict blocked correction`);
     assert(!test.writes.length && document.activeElement === target && (!panel || panel.open), `${field} was not revealed and focused`);
     test.portConflict = ''; target.value = '23458'; test.submit('deploy'); await test.settle(1);
     assert(test.writes[0].input[field] === 23458, `${field} correction was not submitted`); test.dispose();
@@ -344,7 +345,7 @@ export async function testConfigInboundsRuntime(preview = false) {
     test.confirm=false;test.click('add');await pause();assert(!editor()&&input.value===baseline+'\n ','opening editor silently replaced source draft');
     input.value=baseline;input.dispatchEvent(new Event('input',{bubbles:true}));
     test.click('add');await ready();form=editor();form.elements.tag.value='keep-my-draft';test.fail=true;test.confirm=true;test.submit('deploy');
-    await waitFor(()=>form.textContent.includes('尚未保存，当前草稿已保留'),'conflict recovery state missing');
+    await waitFor(()=>toast('尚未保存，当前草稿已保留'),'conflict recovery state missing');
     assert(form.elements.tag.value==='keep-my-draft'&&form.querySelector('button[type=submit]').disabled,'conflict did not preserve draft while awaiting rebase');
     [...form.querySelectorAll('button')].find(item=>item.textContent==='核对最新配置').click();
     await waitFor(()=>!form.querySelector('[data-conflict-recovery] button:last-child').disabled,'latest config recovery unavailable');
@@ -356,7 +357,7 @@ export async function testConfigInboundsRuntime(preview = false) {
   for (const status of [200,408]) for (const kind of ['modify','delete']) {
     const test=await fixture('xray');test.click(kind);await waitFor(()=>editor()?.elements.intent,'interrupted form missing');const form=editor();
     if(form.elements.tag)form.elements.tag.value='interrupted-draft';test.mutationFailure={status};test.confirm=true;test.submit('deploy');
-    await waitFor(()=>form.textContent.includes('保存结果需重新核对'),'uncertain result not identified');
+    await waitFor(()=>toast('保存结果需重新核对'),'uncertain result not identified');
     assert(!test.writes.length&&form.querySelector('button[type=submit]').disabled,'uncertain write permits duplicate submit');
     assert(!form.elements.tag||form.elements.tag.value==='interrupted-draft','uncertain result lost draft');test.dispose();
   }
@@ -420,7 +421,7 @@ export async function testConfigInboundsRuntime(preview = false) {
   const drafts=await fixture('xray');drafts.click('add');await ready();let form=editor(), selector=form.elements.protocol, original=selector.value, other=selector.options[1].value;
   form.elements.tag.value='protocol-specific-draft';form.elements.tag.dispatchEvent(new Event('input',{bubbles:true}));selector.value=other;selector.dispatchEvent(new Event('change',{bubbles:true}));await waitFor(()=>editor().elements.tag?.value!=='protocol-specific-draft'&&!editor().querySelector('button[type=submit]').disabled,'protocol switch failed');
   selector.value=original;selector.dispatchEvent(new Event('change',{bubbles:true}));await waitFor(()=>editor().elements.tag.value==='protocol-specific-draft','protocol draft was not restored');drafts.dispose();
-  const refresh=await fixture('xray');refresh.click('add');await ready();refresh.failRefresh=true;refresh.confirm=true;refresh.submit('deploy');await refresh.settle(1);assert(document.querySelector('.a-main').textContent.includes('配置已保存且任务已提交，状态读取失败'),'durable mutation was reported failed after readback error');refresh.failRefresh=false;refresh.clickButton('重新读取状态');await waitFor(()=>![...document.querySelectorAll('.a-main .a-notice')].some(message=>message.checkVisibility()&&message.textContent.includes('配置已保存且任务已提交，状态读取失败')),'readback recovery missing');assert(refresh.writes.length===1,'readback recovery repeated mutation');refresh.dispose();
+  const refresh=await fixture('xray');refresh.click('add');await ready();refresh.failRefresh=true;refresh.confirm=true;refresh.submit('deploy');await refresh.settle(1);assert(toast('配置已保存且任务已提交，状态读取失败'),'durable mutation was reported failed after readback error');refresh.failRefresh=false;refresh.clickButton('重新读取状态');await waitFor(()=>!toast('配置已保存且任务已提交，状态读取失败'),'readback recovery missing');assert(refresh.writes.length===1,'readback recovery repeated mutation');refresh.dispose();
   await testConfigOutboundsRuntime();await testCommonConfigRuntime();
 }
 
@@ -432,14 +433,14 @@ async function testSourceCorrection() {
     test.confirm=true;
     test.sourceFailure={status:400}; edit('{}'); form.requestSubmit();
     assert(test.root.querySelector('.a-save-state').textContent==='有未保存的修改','source draft still claims saved');
-    await waitFor(()=>form.textContent.includes('测试源码保存失败')&&!form.hasAttribute('aria-busy'),'source rejection did not settle');
+    await waitFor(()=>toast('测试源码保存失败')&&!form.hasAttribute('aria-busy'),'source rejection did not settle');
     assert(input.value==='{}'&&!form.querySelector('[type=submit]').disabled&&!test.writes.length,'validation failure discarded or permanently blocked draft');
     const valid=engine==='ss-rust'?test.saved().content:JSON.stringify({inbounds:[{type:'http',tag:'corrected',listen:'127.0.0.1',listen_port:21001}],outbounds:[{type:'direct',tag:'original'}]});
     test.sourceFailure=null; test.normalizedSource=engine==='ss-rust'?formatConfigContent(valid,"JSON"):formatConfigContent(JSON.stringify({...JSON.parse(valid),log:{level:'warn'}}),'JSON');
     edit(valid); form.requestSubmit(); form.requestSubmit(); await test.settle(1);
     assert(test.writes[0].content===valid&&test.writes[0].version===1,'retry submitted old source or baseline');
     assert(input.value===test.normalizedSource&&input.defaultValue===test.normalizedSource,'saved editor does not match normalized server source');
-    assert(!form.textContent.includes('测试源码保存失败')&&test.root.querySelector('.a-save-state').textContent.includes('已保存'),'saved state retained old error');
+    assert(!toast('测试源码保存失败')&&test.root.querySelector('.a-save-state').textContent.includes('已保存'),'saved state retained old error');
     test.clickButton('重置修改'); assert(input.value===test.normalizedSource,'reset restored stale source');
     test.taskStatus='succeeded'; await pause();
     test.dispose();
@@ -458,7 +459,7 @@ export async function testInboundProtocolChanges() {
     if(engine==='sing-box')assert(![...selector.options].some(option=>option.value==='wireguard'),'native endpoint migration offered by inbound-only API');
     form.elements.tag.value='retained-tag';form.elements.port.value='23459';form.elements.port.dispatchEvent(new Event('input',{bubbles:true}));
     test.planError=true;choose(target);
-    await waitFor(()=>form.textContent.includes('协议方案读取失败'),'protocol failure feedback missing');
+    await waitFor(()=>toast('协议方案读取失败'),'protocol failure feedback missing');
     assert(selector.value===original&&form.elements.credential.value===credential&&form.elements.port.value==='23459'&&!form.querySelector('[type=submit]').disabled,'failed switch lost the active draft');
     test.planError=false;
     let release;test.planGate=new Promise(resolve=>{release=resolve;});choose(target);
@@ -603,14 +604,14 @@ async function testInboundMethodCredentialSync() {
   test.planError = true;
   change(form, aes128);
   await settled(form);
-  assert(form.textContent.includes('协议方案读取失败，请点击“生成”重试。') &&
+  assert(toast('协议方案读取失败，请点击“生成”重试。') &&
     form.elements.method.value === aes128 && credential.value === longPSK && form.elements.port.value === '23460' &&
     !submit(form).disabled && !generate(form).disabled && !regenerate(form).disabled && !credentialField(form).hasAttribute('aria-busy'),
     'failed sync changed draft or did not restore retry controls');
   test.planError = false;
   generate(form).click();
   await waitFor(() => !generate(form).disabled && valid(credential.value, 16), 'manual generation could not retry failed sync');
-  assert(!form.textContent.includes('请点击“生成”重试'), 'successful manual retry retained failure text');
+  assert(!toast('请点击“生成”重试'), 'successful manual retry retained failure text');
 
   release = holdPlan();
   change(form, aes256);

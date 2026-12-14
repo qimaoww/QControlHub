@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict';
-import { networkDiagnosticError } from './analytics/network-tools.js';
+import { readFileSync } from 'node:fs';
+import { latencyCeiling, measurementOutput, tracePaths, throughputScale, recentMetric } from './analytics/measurement-reports.js';
+import { networkDiagnosticError, diagnosticStatus } from './analytics/network-tools.js';
 import { measurementText, validMeasurementIP } from './analytics/network-tools-privacy.js';
+import { createReadCoordinator, readsAffectedByWrite } from './modules/read-coordinator.js';
+
+for (const write of ['/network-diagnostics', '/network-diagnostics/ndg_one/stop', '/tasks/ndg_one/retry']) {
+  const path = '/network-diagnostics?tool=ping&exclude_topology_probes=true';
+  const calls = [];
+  const reader = createReadCoordinator((url, {signal}) => new Promise(resolve => calls.push({url, signal, resolve})));
+  const pending = reader.read(path);
+  const metrics = reader.read('/metrics/node');
+  await Promise.resolve();
+  reader.invalidate(readsAffectedByWrite(write));
+  const next = reader.read(path);
+  await assert.rejects(pending, {name:'AbortError', intentionalCancellation:true});
+  assert.ok(calls[0].signal.aborted && !calls[1].signal.aborted);
+  calls[0].resolve(['obsolete']);
+  calls[1].resolve(['sample']);
+  calls[2].resolve(['latest']);
+  assert.deepEqual(await metrics, ['sample']);
+  assert.deepEqual(await next, ['latest']);
+  assert.equal(reader.size(), 0);
+}
 for (const [ip, masked] of [['172.29.81.2','172.29.*.*'], ['fd42:7163:8181::3','fd42:****::3'], ['2001:0db8:abcd:1234:5678:90ab:cdef:4321','2001:****::4321']]) {
   assert.ok(validMeasurementIP(ip));
   assert.equal(measurementText(ip,true),masked);
@@ -28,3 +50,54 @@ const distinct={...error,message:`${summary}\n诊断详情：\nbackend: permissi
 assert.equal(networkDiagnosticError(distinct),distinct.message,'distinct backend evidence was hidden');
 assert.equal(networkDiagnosticError({message:'Authorization: Bearer secret'}).includes('secret'),false,'feedback leaked credentials');
 console.log('Diagnostic feedback removes only repeated API causes and preserves identifiers');
+
+const client = {output:{intervals:[{sum:{start:0,end:1,bytes:400}}, {sum:{start:1,end:2,bytes:500}}]}};
+const session = {id:'diag', request:{parameters:{tool:'iperf3',protocol:'udp'}},results:{'diag-server':{output:{intervals:[
+  {sum:{start:1.002,end:2.001,bytes:490,jitter_ms:.123,lost_packets:1,packets:10,lost_percent:10}},
+]}}}};
+const samples = measurementOutput(session,client).intervals;
+assert.equal(samples[0].sum.lost_packets,undefined);
+assert.equal(samples[1].sum.bytes,500);
+assert.equal(samples[1].sum.jitter_ms,.123);
+assert.equal(samples[1].sum.lost_percent,10);
+assert.equal(client.output.intervals[1].sum.lost_percent,undefined);
+const routes = tracePaths([['192.0.2.3','192.0.2.4','192.0.2.3'].map((Address,index)=>({Address,TTL:1,Success:true,RTT:(index+1)*1e6}))],3);
+assert.deepEqual(routes[0].paths.map(path=>path.times),[['1.00','—','3.00'],['—','2.00','—']]);
+
+for (const [maxima, ceiling] of [
+  [[.113,.349],.4], [[.08,.2,.342],.4], [[.20],.2], [[.00099],.001],
+  [[null,NaN,Infinity,0],1], [[22.3],40], [[999],1000],
+]) assert.equal(latencyCeiling(maxima),ceiling);
+const styles = readFileSync(new URL('./analytics/theme-source.css',import.meta.url),'utf8');
+const reader = styles.slice(styles.indexOf('/* Measurement reader:'));
+assert.ok(reader.includes('.mr-latency-axis'));
+assert.doesNotMatch(reader, /prefers-color-scheme\s*:\s*dark|--latency-(?:edge|band)|#(?:2563eb|60a5fa)|rgba?\(37,\s*99,\s*235/i);
+console.log('Ping/MTR: shared latency scale and native light palette passed');
+
+const scale = throughputScale([5000,4900],4950);
+assert.deepEqual(throughputScale([5000,4900,5100],5000,scale),scale);
+const expanded = throughputScale([5000,4900,6000],5300,scale);
+assert.equal(expanded.min,scale.min);
+assert.ok(expanded.max>=6000);
+const udpSender = {output:{intervals:[{sum:{start:0,end:1,sender:true,jitter_ms:0,lost_packets:0,lost_percent:0}}]}};
+const udpLive = {...session,state:'running',results:{}};
+const unconfirmed = measurementOutput(udpLive,udpSender);
+assert.equal(unconfirmed.receiver,undefined);
+assert.equal(unconfirmed.intervals[0].sum.lost_percent,undefined);
+assert.equal(unconfirmed.intervals[0].sum.jitter_ms,undefined);
+const server = {id:'diag-server',state:'ready',output:{intervals:[{sum:{start:0,end:1,sender:false,jitter_ms:.21,lost_percent:0}}]}};
+udpLive.results[server.id]=server;
+assert.equal(measurementOutput(udpLive,udpSender).receiver.jitter_ms,.21);
+assert.equal(measurementOutput(udpLive,udpSender).receiver.lost_percent,0);
+assert.equal(diagnosticStatus(udpLive),'测量中');
+server.stage='installing';
+assert.equal(diagnosticStatus(udpLive),'安装中');
+server.state='succeeded';
+udpLive.state='succeeded';
+assert.equal(diagnosticStatus(udpLive),'等待回收');
+server.state='failed';
+assert.equal(diagnosticStatus(udpLive),'回收失败');
+server.cleaned=true;
+assert.equal(diagnosticStatus(udpLive),'已完成');
+assert.equal(recentMetric({...udpLive,results:{client:{id:'diag-client',output:{end:{sum_received:{bits_per_second:1234000000}}}}}}),'1,234.0 Mbit/s');
+console.log('A.6 live measurements: stable scale, confirmed receiver statistics, cleanup and recent metrics passed');

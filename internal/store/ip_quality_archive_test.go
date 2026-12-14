@@ -50,8 +50,8 @@ func TestIPQualityArchiveOwnershipAndRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM ip_quality_archives WHERE task_id=$1`, task.ID).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("task deletion left SVG bytes: %d %v", count, err)
+	if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM ip_quality_archives WHERE task_id=$1`, task.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("task deletion lost independent SVG archive: %d %v", count, err)
 	}
 }
 

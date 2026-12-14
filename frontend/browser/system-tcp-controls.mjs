@@ -10,7 +10,7 @@ export const tcpAccept = dialog => dialog.querySelector('button.primary').click(
 export const tcpCancel = dialog => tcpButton(dialog, '取消').click();
 export const tcpField = (dialog, key) => dialog.querySelector('form').elements.namedItem(key);
 export const tcpSelected = (dialog, key) => tcpField(dialog, `select:${key}`);
-export const tcpError = dialog => [...dialog.querySelectorAll('.a-notice')].map(item => item.textContent).filter(Boolean).join(' · ');
+export const tcpError = dialog => [...dialog.querySelectorAll('.a-toast.error')].map(item => item.textContent).filter(Boolean).join(' · ');
 export const tcpSelectedKeys = dialog => [...dialog.querySelectorAll('input[type=checkbox]:checked')].map(input => input.name.slice('select:'.length)).sort();
 export async function tcpSettle() {
   const deadline = performance.now() + 7000;

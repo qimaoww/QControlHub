@@ -14,7 +14,7 @@ import { createArchiveDraft, archiveDraftDirty } from "../modules/archive-draft-
 import { bindSourceEditorTools } from "./source-editor.js";
 import { readableConfigSource } from '../modules/code-format.js';
 import { sourcePreview } from './json-editor.js';
-import { filterbar, node, button, actions, stack, grid, section, table, badge, field, code, muted, pathID, list, notice } from "./ui.js";
+import { filterbar, node, button, actions, stack, grid, section, table, badge, field, code, muted, pathID, list } from "./ui.js";
 import { savedAt } from './appearance.js';
 
 const templateColumns = ["模板名称", "内核", "更新时间", "操作"];
@@ -95,7 +95,7 @@ export async function archivePage(ctx) {
         multiline: 18, required: true, spellcheck: false, readonly: !ctx.can("configs.write"),
       })),
     ];
-    const savedStatus = notice(config ? `已保存 · ${savedAt(baseline.updated_at)}` : "", "ok");
+    const savedStatus = muted("");
     const form = ctx.form([...fields, savedStatus], "保存配置", async (values, element) => {
       const payload = {
         ...values, engine: config ? baseline.engine : values.engine, version: baseline.version,
@@ -124,6 +124,7 @@ export async function archivePage(ctx) {
       syncDraft();
       draw();
       updateSource();
+      ctx.announce("配置已保存", "ok");
     });
     if (!ctx.can("configs.write")) form.querySelector('button[type="submit"]').remove();
     const engineInput = form.elements.engine;
@@ -138,7 +139,6 @@ export async function archivePage(ctx) {
       capture();
       const changed = archiveDraftDirty(draft);
       ctx.setDirty(changed);
-      savedStatus.className = `a-notice${changed ? "" : " ok"}`;
       savedStatus.textContent = changed ? `有未保存修改${baseline.updated_at ? ` · 上次保存 ${savedAt(baseline.updated_at)}` : ""}` :
         baseline.updated_at ? `已保存 · ${savedAt(baseline.updated_at)}` : "";
     }

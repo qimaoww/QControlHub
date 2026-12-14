@@ -213,9 +213,13 @@ func recordNetworkSample(metrics *core.HostMetrics, next *metricSample, previous
 	metrics.NetworkTXBytes = tx
 	if previous.networkValid && previous.networkKey == key && rx >= previous.networkRX && tx >= previous.networkTX {
 		seconds := now.Sub(previous.networkAt).Seconds()
-		// Windows shorter than half the sampling cadence (for example
-		// between the startup warm-up and the first heartbeat) would
-		// inflate byte-per-second rates; they report zero instead.
+		// next starts as a copy of previous. Keep the baseline across rapid
+		// reads so they neither inflate the rate nor starve the next window.
+		if seconds >= 0 && seconds < 0.5 {
+			rateAvailable = previous.networkRateValid
+			metrics.NetworkRXBPS, metrics.NetworkTXBPS = previous.networkRXBPS, previous.networkTXBPS
+			return
+		}
 		if seconds >= 0.5 {
 			rateAvailable = true
 			metrics.NetworkRXBPS = bytesPerSecond(rx-previous.networkRX, seconds)
@@ -223,4 +227,6 @@ func recordNetworkSample(metrics *core.HostMetrics, next *metricSample, previous
 		}
 	}
 	next.networkRX, next.networkTX, next.networkKey, next.networkAt, next.networkValid = rx, tx, key, now, true
+	next.networkRateValid = rateAvailable
+	next.networkRXBPS, next.networkTXBPS = metrics.NetworkRXBPS, metrics.NetworkTXBPS
 }

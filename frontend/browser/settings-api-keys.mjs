@@ -1,5 +1,5 @@
 import { startAnalytics } from '../analytics/app.js';
-import { rowAction, assert, waitFor, delay } from './assertions.mjs';
+import { rowAction, assert, waitFor, delay, toast } from './assertions.mjs';
 
 export async function testSettingsAPIKeysRuntime({ preview = false, dense = false } = {}) {
   const docsPreview = preview && location.hash === '#api?tab=docs';
@@ -129,7 +129,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
       return;
     }
     await mount();
-    assert.ok(section().textContent.includes('无法读取 API 密钥') && button('创建密钥').disabled, 'initial key failure has no scoped recovery');
+    assert.ok(toast('无法读取 API 密钥') && button('创建密钥').disabled, 'initial key failure has no scoped recovery');
     readError = 0; button('重新读取', section()).click(); await waitFor(() => row('first'), 'API Key retry failed'); await settled();
     assert.equal(document.querySelector('#panel-settings-form'), null, 'API page duplicated panel settings');
     assert.equal(document.querySelector('.a-top-title')?.textContent, 'API', 'API page title missing from the shell');
@@ -207,7 +207,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     input('name', '新建密钥'); input('ip_allowlist', '192.0.2.11\n2001:db8::/32');
     form().elements.namedItem('permission:tasks.read').checked = false;
     form().elements.namedItem('permission:agents.read').checked = true;
-    writeError = true; form().requestSubmit(); await waitFor(() => form()?.textContent.includes('数据已发生变化'), 'key save failure not visible'); await settled();
+    writeError = true; form().requestSubmit(); await waitFor(() => toast('数据已发生变化'), 'key save failure not visible'); await settled();
     assert.equal(form().elements.name.value, '新建密钥', 'key failure discarded draft');
     writeError = false; gate = new Promise(resolve => { release = resolve; });
     const before = writes.length; form().requestSubmit(); form().requestSubmit();
@@ -228,7 +228,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     assert.equal(writes.at(-1).body.expires_at, '2027-01-01T12:34:56.123Z', 'unchanged expiry lost seconds');
     assert.equal(writes.at(-1).body.revision, 3, 'key edit lost revision');
     assert.equal(writes.at(-1).body.ip_allowlist.join(','), '192.0.2.10,2001:db8:1234::/48', 'key edit lost allowlist');
-    readError = 503; button('停用', row('first')).click(); await waitFor(() => section().textContent.includes('无法读取 API 密钥'), 'key readback failure missing'); await settled();
+    readError = 503; button('停用', row('first')).click(); await waitFor(() => toast('无法读取 API 密钥'), 'key readback failure missing'); await settled();
     assert.ok(row('first') && section().textContent.includes('已更新排查密钥'), 'transient read failure cleared valid keys');
     assert.equal(writes.at(-1).body.disabled, true); assert.equal(writes.at(-1).body.expires_at, key.expires_at);
     readError = 0; button('重新读取', section()).click(); await waitFor(() => button('启用', row('first')), 'key state retry did not refresh'); await settled();
@@ -239,7 +239,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     await waitFor(() => !row('first').cells[6].querySelector('button'), 'revoked key actions remain'); await settled();
     assert.equal(writes.at(-1).method, 'DELETE');
     // A denied read clears protected cached metadata; transient errors retain it.
-    readError = 503; button('停用', row('created')).click(); await waitFor(() => section().textContent.includes('无法读取 API 密钥'), 'key readback recovery missing'); await settled();
+    readError = 503; button('停用', row('created')).click(); await waitFor(() => toast('无法读取 API 密钥'), 'key readback recovery missing'); await settled();
     readError = 403; gate = new Promise(resolve => { release = resolve; });
     const deniedReads = reads; button('重新读取', section()).click(); await waitFor(() => reads > deniedReads, 'denied key refresh did not start');
     button('18 项权限', row('first')).click(); await waitFor(() => dialog()?.textContent.includes('future.scope.read'), 'scope did not reopen');

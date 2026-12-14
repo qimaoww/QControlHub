@@ -1,4 +1,29 @@
 import { assert, waitFor } from './assertions.mjs';
+import { markArchiveGaps, telemetryStore } from '../analytics/node-telemetry.js';
+import { readCancellation } from '../modules/errors.js';
+
+async function checkArchiveRecovery(archive) {
+  const points = [0, 75000, 195000].map(time => ({time}));
+  markArchiveGaps(points);
+  assert.equal(points.map(p => p.group).join(), '0,0,1', '真实归档缺口必须保留');
+  let complete, attempts = 0;
+  const store = telemetryStore({can:()=>true, current:()=>true, api:async () => {
+    attempts++;
+    if (attempts === 2) throw readCancellation();
+    return attempts === 1 ? archive.slice(0, 2) : archive;
+  }}, () => complete());
+  store.observe([{id:'node', status:'online'}]);
+  const hydrate = () => new Promise(resolve => { complete = resolve; store.hydrate(['node']); });
+  await hydrate();
+  const previous = store.get('node');
+  assert.equal(previous.length, 2);
+  store.refresh();
+  await hydrate();
+  assert.equal(store.get('node'), previous, '受控取消清空了历史点');
+  assert.notEqual(store.emptyLabel('node'), '历史指标读取失败');
+  await hydrate();
+  assert.equal(store.get('node').length, archive.length, '取消后未立即恢复历史读取');
+}
 
 const addressLine = (endpoint, family) => endpoint.querySelector(`[data-ip-family=${family}]`);
 const label = family => family === 'v4' ? 'IPv4' : 'IPv6';
@@ -175,6 +200,7 @@ export async function testNodeListLayout({ testAPI }) {
     rx_rate_bps: 1048576 + 500000 * Math.sin(i), tx_rate_bps: 524288 + 400000 * Math.cos(i/2),
   }));
   archive[10].network_rate_available = false;
+  await checkArchiveRecovery(archive);
   testAPI.metricSamples.set(online.id, archive);
   testAPI.metricSamples.set(offline.id, archive.map(({sampled_at,rx_rate_bps,tx_rate_bps}) => ({
     sampled_at: new Date(Date.parse(offline.last_seen) + Date.parse(sampled_at) - Date.now()).toISOString(),

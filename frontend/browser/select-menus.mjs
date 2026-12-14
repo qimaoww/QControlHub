@@ -3,7 +3,7 @@ import { bindResourcePickers, resourceField } from '../analytics/resource-picker
 import { bindAnalyticsCertificateSelector } from '../analytics/certificate-selector.js';
 import { patch } from '../analytics/live-dom.js';
 import { node, field, button, stack, openDialog } from '../analytics/ui.js';
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, waitFor, delay, testNotifications, toast } from './assertions.mjs';
 
 const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 async function input(request) {
@@ -133,8 +133,8 @@ async function testCertificateSelectorStates() {
   let fail=false;
   const base={id:'crt_0000000000000001',name:'one.example.test',domains:['one.example.test'],source:'import',owned:true,version:1,not_before:new Date(Date.now()-86400000).toISOString(),not_after:'2099-01-01T18:00:00Z',status:'issued'};
   let items=[base,{...base,id:'crt_0000000000000002',name:'未签发',version:0,not_after:null},{...base,id:'crt_0000000000000003',name:'将生效',not_before:new Date(Date.now()+86400000).toISOString()},{...base,id:'crt_0000000000000004',name:'已过期',not_after:new Date(Date.now()-86400000).toISOString()},{...base,id:'crt_0000000000000005',owned:false,name:'多域名',domains:['*.example.test','two.example.test']}];
-  const selector=bindAnalyticsCertificateSelector({api:async()=>{if(fail)throw Error('offline');return {items}},signal:controller.signal,current:()=>!controller.signal.aborted},{form,protocol:{supports_tls:true},plan:{}});
-  const select=form.elements.panel_certificate_id,summary=form.querySelector('.a-notice'),retry=[...form.querySelectorAll('button')].find(button=>button.textContent==='重试');
+  const selector=bindAnalyticsCertificateSelector({announce:await testNotifications(controller.signal),api:async()=>{if(fail)throw Error('offline');return {items}},signal:controller.signal,current:()=>!controller.signal.aborted},{form,protocol:{supports_tls:true},plan:{}});
+  const select=form.elements.panel_certificate_id,summary=form.querySelector('[role=status].a-muted'),retry=[...form.querySelectorAll('button')].find(button=>button.textContent==='重试');
   await waitFor(()=>select.options.length===6,'certificate loading did not settle');
   const refresh=async()=>{await selector.refresh();await paint()};
   assert.equal([...select.options].filter(option=>option.disabled).length,3,'pending/future/expired must be unavailable');
@@ -160,7 +160,7 @@ async function testCertificateSelectorStates() {
   items=[{...base,source:'node',sync_status:'blocked',binding_statuses:{pending:1}},...items.slice(1)];await refresh();
   assert.ok(summary.textContent.includes('来源更新受阻')&&summary.textContent.includes('等待同步'),'source collection and target deployment states conflated');
   assert.ok(!select.options[1].disabled,'blocked source disabled valid old pair');
-  fail=true;await refresh();assert.ok(!retry.hidden&&summary.textContent.includes('加载失败'),'load failure recovery missing');
+  fail=true;await refresh();assert.ok(!retry.hidden&&toast('证书列表加载失败，已保留选择') && !form.querySelector('.a-notice'),'load failure recovery missing');
   fail=false;items=items.slice(1);await refresh();
   assert.equal(select.value,base.id,'revoked selection was silently reset');assert.ok(select.validationMessage.includes('撤销'),'revoked selection still valid');
   select.value='crt_0000000000000005';form.elements.tls_server_name.value='';select.dispatchEvent(new Event('change',{bubbles:true}));

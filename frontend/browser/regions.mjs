@@ -1,4 +1,4 @@
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, waitFor, delay, toast } from './assertions.mjs';
 import { openNodeSettings, startNativeNodes } from './agent-detail-actions.mjs';
 import { nodeRegionFlag } from '../analytics/node-region.js';
 
@@ -53,7 +53,7 @@ export async function testRegionRuntime({ testAPI }) {
   search('japan'); assert.equal(form().querySelectorAll('[data-region-choice]').length, 1, '英文搜索未筛选'); choice('JP').click();
   assert.ok(flag(form().querySelector('.ns-region-current'), 'jp'), '选择预览未更新');
   testAPI.regionSaveFailure = true; save().click();
-  await waitFor(() => form().textContent.includes('服务暂不可用') && !save().disabled, '保存失败未提示或解锁');
+  await waitFor(() => toast('服务暂不可用') && !save().disabled, '保存失败未提示或解锁');
   assert.equal(choice('JP').getAttribute('aria-pressed'), 'true', '保存失败丢失选择');
   assert.ok(flag(cardFlag(), 'cn'), '失败保存修改现有旗帜');
   testAPI.regionSaveFailure = false;
@@ -97,7 +97,7 @@ export async function testRegionRuntime({ testAPI }) {
   choice('HK').focus(); choice('HK').click(); assert.equal(choice('HK').getAttribute('aria-pressed'), 'true');
   await close(true);
   testAPI.regionCatalogFailure = true; await open(); changeRegion().click();
-  await waitFor(() => form()?.textContent.includes('服务暂不可用'), '目录失败缺少提示');
+  await waitFor(() => toast('服务暂不可用'), '目录失败缺少提示');
   assert.ok(save().disabled, '目录读取失败允许保存');
   testAPI.regionCatalogFailure = false; button('重新读取地区', modal()).click();
   search('');

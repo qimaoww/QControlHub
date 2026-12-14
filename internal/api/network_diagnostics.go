@@ -7,6 +7,8 @@ import (
 )
 
 func (s *Server) diagnosticRoutes(mux *http.ServeMux) {
+	mux.Handle("GET /api/v1/network-diagnostics/records", s.requireAllPermissions([]core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute}, http.HandlerFunc(s.listMeasurementRecords)))
+	mux.Handle("GET /api/v1/network-diagnostics/records/{id}", s.requireAllPermissions([]core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute}, http.HandlerFunc(s.getMeasurementRecord)))
 	mux.Handle("GET /api/v1/network-diagnostics/nodes", s.requireAllPermissions([]core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute}, http.HandlerFunc(s.diagnosticNodes)))
 	mux.Handle("GET /api/v1/network-diagnostics", s.requireAllPermissions([]core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute}, http.HandlerFunc(s.listDiagnostics)))
 	mux.Handle("POST /api/v1/network-diagnostics", s.requireAllPermissions([]core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute}, http.HandlerFunc(s.createDiagnostic)))

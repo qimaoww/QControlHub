@@ -572,7 +572,8 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       .then((nodes) => populateNodes(nodes))
       .catch((error) => {
         if (!ctx.current() || !box.open || error.name === "AbortError") return;
-        readHint.textContent = `诊断节点读取失败：${error.message}`;
+        readHint.hidden = true;
+        ctx.announce(`诊断节点读取失败：${error.message}`, "error");
       });
   }
 

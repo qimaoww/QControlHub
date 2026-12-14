@@ -133,7 +133,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await evaluate(page, "document.querySelector('dialog[open] [data-region-choice=DE]').click()");
   await evaluate(page, `window.__regionFetch=window.fetch;window.__regionFail=true;window.fetch=(url,options)=>window.__regionFail&&String(url).endsWith(${JSON.stringify('/agents/'+agentID+'/region')})&&options?.method==='PUT'?(window.__regionFail=false,Promise.resolve(new Response(JSON.stringify({error:'地区保存测试失败'}),{status:503,headers:{'Content-Type':'application/json'}}))):window.__regionFetch(url,options)`);
   await click('保存更改', regionSettings);
-  await wait(page, "!document.querySelector('[aria-busy=true]') && [...document.querySelectorAll('dialog[open] [role=alert]')].some(item=>item.textContent.includes('地区保存测试失败'))");
+  await wait(page, "!document.querySelector('[aria-busy=true]') && [...document.querySelectorAll('dialog[open] .a-toast.error')].some(item=>item.textContent.includes('地区保存测试失败'))");
   assert.equal((await api(page,identity,'GET','/agents')).find(agent=>agent.id===agentID).labels.region_code,'JP','failed manual region save preserves confirmed server value');
   assert.ok(await evaluate(page, "document.querySelector('dialog[open] [data-region-choice=DE]').getAttribute('aria-pressed')==='true'"));
   await click('保存更改', regionSettings);
@@ -249,7 +249,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await api(page,identity,'PUT',`/agents/${agentID}/configs/mihomo`,{name:workspace.config.name,description:workspace.config.description,content:workspace.config.content,version:workspace.config.version});
   await evaluate(page,"document.querySelector('dialog[open] [name=content]').form.requestSubmit()");
   await confirmDeploy(false);
-  await wait(page,"!document.querySelector('[aria-busy=true]') && [...document.querySelectorAll('dialog[open] [role=alert]')].some(item=>item.textContent)");
+  await wait(page,"!document.querySelector('[aria-busy=true]') && [...document.querySelectorAll('dialog[open] .a-toast.error')].some(item=>item.textContent)");
   assert.ok(await evaluate(page,"!!document.querySelector('dialog[open] [name=content]')?.value"),'a stale save preserves the editor and draft');
   assert.equal((await api(page,identity,'GET',`/agents/${agentID}/configs/mihomo/workspace`)).config.version,workspace.config.version+1);
   // A conflicting write freezes the source form until the operator has
@@ -352,7 +352,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await evaluate(page,"document.querySelector('dialog[open] [name=select-all]').click()");
   await evaluate(page,`(()=>{const choice=document.querySelector('dialog[open] [name="${policies[0].id}"]');choice.checked=true;choice.dispatchEvent(new Event('change',{bubbles:true}));choice.form.requestSubmit()})()`);
   await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent==='清零当前周期')");await click('清零当前周期');
-  await wait(page,"!document.querySelector('[aria-busy=true]') && (!!document.querySelector('dialog[open] tbody tr') || [...document.querySelectorAll('dialog[open] [role=alert]')].some(item=>item.textContent))");
+  await wait(page,"!document.querySelector('[aria-busy=true]') && (!!document.querySelector('dialog[open] tbody tr') || [...document.querySelectorAll('dialog[open] .a-toast.error')].some(item=>item.textContent))");
   assert.ok(await evaluate(page,"!!document.querySelector('dialog[open] tbody tr') && document.querySelector('dialog[open]').textContent.includes('成功')"),await evaluate(page,"document.querySelector('dialog[open]')?.textContent"));
   await screenshot(page,'analytics-traffic-batch');await close();
   await navigate(`#live-config?agent=${fixture.analyticsXray}&engine=xray&view=objects`);
@@ -459,7 +459,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   remoteNotifications.channels.find(c=>c.id===notificationChannel.id).name=notificationName+' refreshed';
   await api(page,identity,'PUT','/settings/notifications',remoteNotifications);
   await click('保存模板','.a-main');
-  await wait(page,"!document.querySelector('[aria-busy=true]') && document.querySelector('.a-main').textContent.includes('通知配置已变化')");
+  await wait(page,"!document.querySelector('[aria-busy=true]') && [...document.querySelectorAll('.a-toast.error')].some(item=>item.textContent.includes('通知配置已变化'))");
   assert.equal(await evaluate(page,"document.querySelector('textarea[name=body]').value"),'未保存的并发草稿','conflict preserves the draft');
   await click('刷新','.a-top');
   await wait(page,"[...document.querySelectorAll('dialog[open]')].some(d=>d.textContent.includes('载入最新配置'))");

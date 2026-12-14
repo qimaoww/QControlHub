@@ -1,6 +1,6 @@
 import { testBatchCoreUpdates } from './agent-batch-core.mjs';
 import { startNativeNodes } from './agent-detail-actions.mjs';
-import { assert, delay, waitFor } from './assertions.mjs';
+import { assert, delay, waitFor, toast } from './assertions.mjs';
 
 export function selectBatch(input, checked = true) { input.checked = checked; input.dispatchEvent(new Event('change', { bubbles: true })); }
 export const nativeBatchButton = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
@@ -93,7 +93,7 @@ export async function testAgentBatchActions(fixture) {
   await waitFor(() => writes() === next + 1, '第二个任务没有串行提交');
   assert.equal(testAPI.pendingTasks[next].payload.agent_id, 'bravo');
   testAPI.pendingTasks[next++].fail('bravo temporary failure'); await idle();
-  assert.ok(form.textContent.includes('已提交 1，提交失败 1') && box.dataset.batchPhase === 'result' && form.querySelector('.a-notice.error:not(:empty)'), '部分失败汇总错误');
+  assert.ok(form.textContent.includes('已提交 1，提交失败 1') && box.dataset.batchPhase === 'result' && toast('已提交 1，提交失败 1')?.closest('dialog[open]') && !form.querySelector('.a-notice'), '部分失败汇总错误');
   assert.ok(nativeBatchButton('重试此项', row('bravo')) && !nativeBatchButton('重试此项', row('bravo')).hidden, '失败节点不能重试');
   nativeBatchButton('重试此项', row('bravo')).click();
   await waitFor(() => writes() === next + 1, '部分失败重试未提交');

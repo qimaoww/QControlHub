@@ -1,4 +1,4 @@
-import { assert, delay, waitFor } from "./assertions.mjs";
+import { assert, delay, waitFor, toast } from "./assertions.mjs";
 
 function painted(element) {
   return Boolean(element?.isConnected && element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) && element.getBoundingClientRect().height > 1);
@@ -39,7 +39,7 @@ export async function testIPQualityRefresh({ fixture, refresh, card, reportDay, 
   fixture.failed = true; await retained("503");
   fixture.failed = false; await retained("recovery");
   fixture.invalid = true; await retained("malformed response");
-  assert.ok(main().textContent.includes("读取失败"), "invalid response looked empty");
+  assert.ok(toast('读取失败'), "invalid response looked empty");
   fixture.invalid = false; await retained("valid recovery");
   for (const status of ["pending", "running", "failed", "canceled"]) {
     fixture.records = [{task_id:"quality-refresh-task",agent_id:"quality-a",status,created_at:new Date().toISOString(),last_successful:record}];
@@ -74,7 +74,7 @@ export async function testIPQualityRefresh({ fixture, refresh, card, reportDay, 
   const leftReads=reads();release();await delay(5100);assert.equal(reads(),leftReads,"old page resumed polling");
   location.hash="#ip-quality";await waitFor(()=>card()&&settled(),"page did not reenter");await loaded();assertContent("reentry");
   fixture.readStatus=403;await refresh();assert.equal(card().querySelector("img.a-report-image"),null,"denial retained report");
-  assert.ok(main().textContent.includes("读取失败"),"denial looked empty");
+  assert.ok(toast('读取失败'),"denial looked empty");
   fixture.readStatus=0;await refresh();fixture.agents=[];fixture.failed=true;await refresh();
   assert.equal(document.querySelector("[data-ip-quality-panel]"),null,"ownership loss retained panel during failed report read");
   fixture.failed=false;fixture.agents=null;await refresh();fixture.records=[];await refresh();

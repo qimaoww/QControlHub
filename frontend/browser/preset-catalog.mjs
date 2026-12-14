@@ -1,3 +1,4 @@
+import { toast } from './assertions.mjs';
 import { assert, waitFor } from "./config-fixture.mjs";
 import { createPresetEditor } from "./preset-controls.mjs";
 
@@ -59,7 +60,7 @@ export async function testPresetCatalogRuntime(catalog) {
         assert(form().textContent.includes(proxyMode==='external'?'自行配置':'使用面板证书'),'provider guidance does not follow selected TLS mode');
         const version=test.saved().version;
         test.portConflict='tls_public_port';test.submit('deploy');
-        await waitFor(()=>!test.root.hasAttribute('aria-busy')&&form().textContent.includes('草稿已保留'),'public port conflict blocked retry');
+        await waitFor(()=>!test.root.hasAttribute('aria-busy')&&toast('草稿已保留'),'public port conflict blocked retry');
         assert(test.saved().version===version&&test.writes.length===0&&control('tls_mode').value===proxyMode&&control('tls_public_port').value==='8443'&&control('tls_server_name').value==='tls.example.test','public port conflict lost draft or changed saved version');
         assert(document.activeElement===control('tls_public_port'),'HTTPS port conflict did not focus its field');
         test.portConflict='';

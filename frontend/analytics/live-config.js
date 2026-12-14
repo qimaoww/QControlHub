@@ -237,7 +237,7 @@ export async function liveConfigPage(ctx) {
   setOptions(modeField, [['personal', '面板保存的配置'], ...(hostManaged && canReadCurrent ? [['managed', 'QAgent 托管配置']] : []), ...(canReadHost ? [['import', '导入系统配置']] : [])], mode);
   const liveNotice=node("p",{className:"a-save-state",role:"status"});savedSlot.replaceChildren(liveNotice);liveNotice.textContent=saved ? `已保存 · ${compactDate(saved.updated_at)}` : "尚未保存";
   let errorText = runtime.existing_config_unsupported_reason;
-  const importNotice = importSource && notice("");
+  let importIssue = "", dismissImportIssue;
   if(importSource && errorText)void ctx.recordFailure?.(new Error(errorText),`${agent.name} (${agent.id}) · ${engine} 系统配置导入`,"import_discovery");
   const api = (path, options) => ctx.api(path, { method: options?.method, body: options?.body ? JSON.parse(options.body) : undefined });
   const beforeDeploy = () => {
@@ -256,19 +256,13 @@ export async function liveConfigPage(ctx) {
     return { ...result, existingSourceID };
   };
   let canDeploy = !configDeployBlockReason(agent, engine, ctx.can);
-  const formatNotice = notice("");
-  formatNotice.hidden = true;
   const readableSource = (text, report = true) => {
     if (engine === "mihomo") return text;
     try {
       const formatted = formatConfigContent(text, "JSON");
-      if (report) formatNotice.hidden = true;
       return formatted;
     } catch (error) {
-      if (report) {
-        formatNotice.textContent = error.message;
-        formatNotice.hidden = false;
-      }
+      if (report) ctx.announce(error.message, "error");
       return text;
     }
   };
@@ -290,7 +284,7 @@ export async function liveConfigPage(ctx) {
     node("div", { className: "a-grid" },
       field("名称", "name", saved?.name || `${agent.name} ${engine}`, { required: true, maxlength: 100, readonly: !editable }),
       field("说明", "description", saved?.description || "", { maxlength: 300, readonly: !editable }), intent),
-    sourcePaths, node("div", { className: "a-editor" }, content), formatNotice, dependencyPreview, recovery,
+    sourcePaths, node("div", { className: "a-editor" }, content), dependencyPreview, recovery,
   ], importSource ? "导入并迁移" : "保存并部署", async (values, element) => {
     if (!editable || sourceBlocked) return;
     if (!importSource && !canDeploy) throw new Error("没有配置部署权限，草稿已保留。");
@@ -322,11 +316,10 @@ export async function liveConfigPage(ctx) {
     } catch (error) {
       if (error.name === "AbortError") throw error;
       if (error.code === "port_conflict" && error.recoveryEngine && ctx.can("tasks.read")) {
-        const feedback = notice('草稿已保留。');
-        recovery.replaceChildren(feedback,actions(button('核对实例状态',event=>void ctx.mutate(event.currentTarget,async()=>{
-          feedback.textContent='正在核对实例状态…';
+        error.message += ' 草稿已保留。';
+        recovery.replaceChildren(actions(button('核对实例状态',event=>void ctx.mutate(event.currentTarget,async()=>{
           await recoverConfigInstance(ctx,agent,error.recoveryEngine);
-          if(ctx.current())feedback.textContent='状态已核对，可修正后继续提交。草稿已保留。';
+          if (ctx.current()) ctx.announce('状态已核对，可修正后继续提交。草稿已保留。', 'ok');
         }))));
       }
       if (!error.deployPreflight && error.code!=="port_conflict" && (!error.status || error.status===200 || error.status===408 || error.status===409 || error.status>=500)) blockSource(error);
@@ -344,7 +337,6 @@ export async function liveConfigPage(ctx) {
     catch (error) {
       if (error.name !== "AbortError" && ctx.current()) {
         blockSource(error, saved, Boolean(pendingTask));
-        ctx.announce("配置已保存，部署状态读取失败，可稍后重试。", "error");
       }
     }
     element.elements.content.defaultValue = element.elements.content.value;
@@ -355,10 +347,13 @@ export async function liveConfigPage(ctx) {
     }
   });
   bindJSONEditor(form.elements.content, engine === 'mihomo' ? 'YAML' : 'JSON', ctx.signal);
+  let dismissReadback;
   function blockSource(error, committed, hasTask = false) {
     if (!ctx.current()) return;
     sourceBlocked = true;
-    recovery.replaceChildren(notice(committed ? `配置已保存${hasTask ? "且任务已提交" : ""}，状态读取失败。` : "保存结果需重新核对，当前草稿已保留。请勿重复提交。"),
+    if (committed) dismissReadback = ctx.announce(`配置已保存${hasTask ? "且任务已提交" : ""}，状态读取失败。`, "error");
+    else error.message = `保存结果需重新核对，当前草稿已保留。请勿重复提交。${error.message}`;
+    recovery.replaceChildren(
       actions(button(error.configSubmissionRejected ? "核对最新配置并保留草稿" : error.recoverConfigSubmission ? "核对保存结果" : "重新读取配置", async event=>{
         const control=event.currentTarget;
         if (!await ctx.confirm(error.configSubmissionRejected ? "核对最新已保存配置并保留当前草稿？再次提交前请核对期间的配置修改。" : "核对并读取已保存配置会替换当前源码草稿，确定继续？", "核对保存结果") || !ctx.current()) return;
@@ -378,9 +373,9 @@ export async function liveConfigPage(ctx) {
           form.elements.content.defaultValue=readableSource(saved.content);
           liveNotice.textContent=`已保存 · ${compactDate(saved.updated_at)}`;
           sourceBlocked=false;recovery.replaceChildren();ctx.setDirty(false);syncDraft();
-          const feedback=form.querySelector(':scope > .a-notice');
-          if (feedback) feedback.textContent="";
           form.querySelector('[type=submit]').disabled=!importSource && !canDeploy;
+          dismissReadback?.();
+          form.clearFailure();
           ctx.announce("保存结果已核对");
         });
       })));
@@ -416,8 +411,8 @@ export async function liveConfigPage(ctx) {
     form.elements.description.value = config.description || "";
     form.elements.content.value = form.elements.content.defaultValue = sourceContent;
     sourceBlocked = false; recovery.replaceChildren();
-    const feedback = form.querySelector(':scope > .a-notice');
-    if (feedback) feedback.textContent = "";
+    dismissReadback?.();
+    form.clearFailure();
     const submit = form.querySelector('[type=submit]');
     if (submit) submit.disabled = !importSource && !canDeploy;
     if (readHistory) readHistory.disabled = false;
@@ -426,7 +421,6 @@ export async function liveConfigPage(ctx) {
   recoverPortConflict = async error => {
     if (!execute || !ctx.can("tasks.read") || !ctx.current()) return false;
     const draft = JSON.stringify([form.elements.name.value,form.elements.description.value,form.elements.content.value]);
-    liveNotice.textContent = "正在核对实例状态…";
     try { await recoverConfigInstance(ctx,agent,error.recoveryEngine); }
     finally { if (ctx.current()) syncDraft(); }
     if (!ctx.current()) throw new DOMException("目标已切换", "AbortError");
@@ -446,7 +440,7 @@ export async function liveConfigPage(ctx) {
   const cannotSubmit = () => sourceBlocked || (importSource ? !canImport : !canDeploy);
   form.querySelector('button[type="submit"]').addEventListener("mutationend", ()=>{if(cannotSubmit())form.querySelector('[type=submit]').disabled=true;});
   form.addEventListener("submit", () => { if (reset && form.getAttribute("aria-busy") === "true") reset.disabled = true; });
-  const deployNotice = notice(configDeployBlockReason(agent,engine,ctx.can));
+  const deployNotice = muted(configDeployBlockReason(agent,engine,ctx.can));
   deployNotice.hidden = !deployNotice.textContent || importSource;
   if (!editable) form.querySelector('button[type="submit"]').remove();
   else if (cannotSubmit()) form.querySelector('button[type="submit"]').disabled = true;
@@ -458,7 +452,6 @@ export async function liveConfigPage(ctx) {
     if (!ctx.current()) return;
     await ctx.mutate(control, async () => {
       const draft = JSON.stringify([form.elements.name.value, form.elements.description.value, form.elements.content.value]);
-      liveNotice.textContent = "等待节点返回配置…";
       try {
         const result = await snapshot();
         if (draft !== JSON.stringify([form.elements.name.value, form.elements.description.value, form.elements.content.value]))
@@ -492,8 +485,11 @@ export async function liveConfigPage(ctx) {
     canImport = authorized && fresh.status === "online" && Boolean(latest.existing_config_available);
     errorText = authorized ? latest.existing_config_unsupported_reason : "";
     const message = canImport ? "" : errorText || "当前未发现可导入的系统服务配置。";
-    if (importNotice.textContent !== message) importNotice.textContent = message;
-    importNotice.hidden = !message;
+    if (message !== importIssue) {
+      dismissImportIssue?.();
+      dismissImportIssue = message ? ctx.announce(message, "warn") : undefined;
+      importIssue = message;
+    }
     if ((!authorized || !selectMenuOpen(sourceField.querySelector("select"))) && JSON.stringify(candidates) !== JSON.stringify(sources)) {
       sources = candidates;
       selectedSource = selectSource(sources);
@@ -513,7 +509,6 @@ export async function liveConfigPage(ctx) {
     try {
       const editor = form.elements.content;
       editor.value = formatConfigContent(editor.value, "JSON");
-      formatNotice.hidden = true;
       syncDraft();
     } catch(error) { void ctx.recordFailure?.(error,`${agent.name || agent.id} · ${engine} JSON 格式化`,"format_validation");ctx.announce(`JSON 格式无效，请检查配置。\n${error.message}`,"error"); }
   });
@@ -577,7 +572,6 @@ export async function liveConfigPage(ctx) {
   if (inbounds.commonFields) inbounds.commonFields.hidden = !saved;
   studioHost.replaceChildren(inbounds);
   if (importSource) {
-    scopeBar.after(importNotice);
     syncImportAvailability(agent);
   }
   const editor=stack(actions(read,reset,format),form);

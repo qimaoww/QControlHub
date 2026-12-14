@@ -1,5 +1,5 @@
-import {dialogContext} from './loading.js';
-import {node,button,actions,stack,table,muted,notice,list,pathID} from './ui.js';
+import {beginRead,dialogContext} from './loading.js';
+import {node,button,actions,stack,table,muted,list,pathID} from './ui.js';
 import {date} from './operations.js';
 import {historyPoint,markArchiveGaps,plot,percent,rate} from './node-telemetry.js';
 
@@ -22,10 +22,7 @@ export function nodeMetrics(ctx,agent) {
   const ranges=[[1,'1 小时'],[6,'6 小时'],[24,'24 小时'],[168,'7 天']];
   const tabs=node('div',{className:'nm-tabs','aria-label':'历史时间范围'});
   const content=node('div',{className:'nm-history'});
-  const progress=muted('正在读取指标…');
-  progress.setAttribute('role','status');
-  const error=notice('');
-  const box=ctx.dialog(agent.name+' · 指标历史',stack(tabs,progress,error,content),{surface:'a-node-sheet a-history-sheet',glyph:'cpu'});
+  const box=ctx.dialog(agent.name+' · 指标历史',stack(tabs,content),{surface:'a-node-sheet a-history-sheet',glyph:'cpu'});
   const local=dialogContext(ctx,box);
   let hours=24,loadedHours,controller;
   const refresh=button('刷新指标',()=>void read());
@@ -37,8 +34,7 @@ export function nodeMetrics(ctx,agent) {
     const signal=AbortSignal.any([ctx.signal,controller.signal]);
     for(const tab of tabs.children)tab.setAttribute('aria-pressed',String(+tab.dataset.hours===hours));
     if(loadedHours!==hours)content.replaceChildren();
-    progress.hidden=false;
-    error.textContent='';
+    const finish = beginRead(local, '指标历史', content, {signal});
     refresh.disabled=true;
     try {
       const end=Date.now(),points=[];
@@ -75,13 +71,13 @@ export function nodeMetrics(ctx,agent) {
       content.replaceChildren(...panels,records);
       for(const [el,mode] of graphs)el.configure({points:graphPoints,mode});
     } catch(e){
-      if(!signal.aborted && local.current()){
+      if(!signal.aborted && local.current() && !e.intentionalCancellation){
         if([401,403,404].includes(e.status)){content.replaceChildren();loadedHours=undefined;}
-        error.textContent=e.message;
+        ctx.announce(e.message, 'error');
       }
     } finally{
+      finish();
       if(!signal.aborted && local.current()){
-        progress.hidden=true;
         refresh.disabled=false;
       }
     }

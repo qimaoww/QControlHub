@@ -3,10 +3,110 @@ import { networkToolsPage } from '../analytics/network-tools.js';
 import { downloadMeasurementImage } from '../analytics/network-tools-export.js';
 import { bindResourcePickers } from '../analytics/resource-picker.js';
 import { node, button } from '../analytics/ui.js';
-import { assert, waitFor } from './assertions.mjs';
+import { assert, waitFor, testNotifications, toast } from './assertions.mjs';
+import { createReadCoordinator, readsAffectedByWrite } from '../modules/read-coordinator.js';
+
+async function checkHistoryRaces(ctx, host, refresh, records) {
+  const original = ctx.api;
+  const selected = () => host.querySelector('.a-tools-results-body').dataset.record;
+  const action = label => [...host.querySelectorAll('button')].find(b => b.textContent === label);
+  const choose = tool => host.querySelector(`[aria-label="诊断工具"] [data-choice="${tool}"]`).click();
+  const canceled = [];
+  const observer = new MutationObserver(changes => {
+    for (const change of changes) for (const node of change.addedNodes) {
+      if (node.textContent.includes('读取已取消')) canceled.push(node.textContent);
+    }
+  });
+  observer.observe(document.body, {subtree:true, childList:true});
+  let hold = false, failure = false;
+  const pending = [], writes = [];
+  let historyReads = 0;
+  const reader = createReadCoordinator((path, options) => {
+    if (path.startsWith('/network-diagnostics?tool=')) {
+      historyReads++;
+      if (hold) return new Promise(resolve => pending.push({resolve, signal:options.signal}));
+      if (failure) throw Object.assign(new Error('历史服务故障'), {status:500});
+    }
+    return original(path, options);
+  });
+  const latest = structuredClone(records[0]);
+  latest.id = 'ndg_new';
+  latest.created_at = new Date(Date.parse(latest.created_at) + 60000).toISOString();
+  latest.results = {};
+  ctx.api = async (path, options = {}) => {
+    if (options.method !== 'POST') return reader.read(path, options);
+    writes.push(path);
+    const matches = readsAffectedByWrite(path);
+    reader.invalidate(matches);
+    try {
+      if (path === '/network-diagnostics') records.unshift(latest);
+      latest.state = path.endsWith('/stop') ? 'canceled' : 'running';
+      await new Promise(resolve => setTimeout(resolve, 0));
+    } finally { reader.invalidate(matches); }
+  };
+  try {
+    const previous = selected();
+    failure = true;
+    await refresh();
+    assert.equal(selected(), previous, '500 错误清空了有效记录');
+    assert.ok(toast('历史服务故障') && !host.querySelector('.a-tools-results-body .a-notice'), '读取失败未浮动提示或插入了横幅');
+    failure = false;
+    await refresh();
+    await waitFor(() => !toast('历史服务故障'), '重新读取未恢复');
+    failure = true;
+    await refresh();
+    failure = false;
+    hold = true;
+    let prior;
+    for (const tool of ['traceroute','mtr','iperf3','ping']) {
+      choose(tool);
+      assert.ok(!toast('历史服务故障'), '跨工具串显错误');
+      if (prior) {
+        assert.ok(prior.signal.aborted, '旧工具请求未被中止');
+        prior.resolve([]);
+      }
+      await Promise.resolve();
+      assert.ok(pending.length === 1 && !pending[0].signal.aborted, '切换后未立即读取 '+tool);
+      prior = pending.shift();
+    }
+    hold = false;
+    const before = historyReads;
+    reader.invalidate(readsAffectedByWrite('/network-diagnostics'));
+    prior.resolve([]);
+    await waitFor(() => !host.querySelector('.a-tools-results-body[aria-busy]'), '取消后读取未收尾');
+    assert.equal(selected(), previous, '无替代请求时清空了记录');
+    await waitFor(() => historyReads > before && selected() === previous, '取消后轮询未恢复');
+    for (const [label, path, expected] of [
+      ['开始测试', '/network-diagnostics', '停止测量'],
+      ['停止测量', '/network-diagnostics/ndg_new/stop', '重试'],
+      ['重试', '/tasks/ndg_new/retry', '停止测量'],
+    ]) {
+      hold = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      const poll = await waitFor(() => pending.shift(), '未启动后台读取');
+      hold = false;
+      const control = action(label);
+      assert.ok(control && !control.disabled, label+' 不可用');
+      const started = performance.now();
+      control.click();
+      assert.equal(writes.at(-1), path);
+      assert.ok(poll.signal.aborted, '写入未失效后台读取');
+      await waitFor(() => selected() === latest.id && action(expected), label+' 后没有立即刷新');
+      assert.ok(performance.now() - started < 1500, label+' 依赖下次轮询才刷新');
+      poll.resolve([]);
+    }
+    assert.equal(canceled.length, 0, '写入或切换时闪现读取已取消');
+  } finally {
+    observer.disconnect();
+    reader.clear();
+    ctx.api = original;
+    if (records[0] === latest) records.shift();
+    await refresh();
+  }
+}
 
 // Inspect the text actually drawn into the PNG, including off-screen return paths.
-async function exportText(record, root, masked) {
+async function exportText(record, masked) {
   const prototype = CanvasRenderingContext2D.prototype;
   const original = prototype.fillText;
   const lines = [];
@@ -15,10 +115,45 @@ async function exportText(record, root, masked) {
     return original.call(this, value, ...args);
   };
   try {
-    await downloadMeasurementImage(record, root, masked, () => false);
+    await downloadMeasurementImage(record, masked, () => false);
     return lines;
   } finally {
     prototype.fillText = original;
+  }
+}
+
+function checkLatency(report, average, maximum, ceiling) {
+  const visible = selector => [...report.querySelectorAll(selector)].find(el => el.getClientRects().length);
+  const bar = visible('.mr-range');
+  const mean = bar.querySelector('.mr-mean'), extent = bar.querySelector('.mr-max');
+  const axis = visible('.mr-latency-axis'), legend = visible('.mr-legend');
+  const bounds = bar.getBoundingClientRect();
+  assert.ok(document.documentElement.scrollWidth <= document.documentElement.clientWidth,'分布条造成页面横向溢出');
+  assert.ok(report.scrollWidth <= report.clientWidth,'报告内容横向溢出');
+  assert.equal(legend.textContent,'平均最大');
+  assert.equal(axis.children.length,3);
+  assert.equal([...axis.children].map(el=>el.textContent).join('|'),`0 ms|${ceiling/2}|${ceiling} ms`);
+  for (const edge of ['left','right']) assert.ok(Math.abs(bounds[edge]-axis.getBoundingClientRect()[edge])<1,'横轴与条形图未对齐');
+  assert.ok(Math.abs(bounds.right-legend.getBoundingClientRect().right)<1,'图例与条形图未右对齐');
+  for (const [el,fraction,color] of [[bar,1,'241, 245, 249'],[mean,average/ceiling,'15, 23, 42'],[extent,maximum/ceiling,'148, 163, 184']]) {
+    const rect = el.getBoundingClientRect();
+    assert.equal(rect.height,8);
+    assert.equal(rect.left,bounds.left);
+    assert.ok(Math.abs(rect.width-bounds.width*fraction)<1,'延迟量程或样本比例错误');
+    const style = getComputedStyle(el);
+    assert.equal(style.backgroundColor,`rgb(${color})`);
+    assert.equal(style.boxShadow,'none');
+    assert.equal(style.backgroundImage,'none');
+  }
+  assert.equal(getComputedStyle(extent).overflow,'hidden');
+  assert.equal(getComputedStyle(extent).borderRadius,'4px');
+  assert.equal(getComputedStyle(mean).borderRadius,'0px');
+  assert.equal(getComputedStyle(bar.parentElement).backgroundImage,'none');
+  assert.equal(getComputedStyle(bar.parentElement,'::before').backgroundImage,'none');
+  for (const key of legend.children) {
+    const swatch = getComputedStyle(key,'::before');
+    assert.equal(swatch.width,'14px');
+    assert.equal(swatch.height,'6px');
   }
 }
 
@@ -42,7 +177,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
   for (const record of records) for (const id of [record.id,...(record.request.bidirectional?[record.id+'-reverse']:[])]) record.results[id]={id,state:'succeeded',output:{sent:3,received:3,loss_percent:0,avg_ms:20.3,min_ms:18.1,max_ms:22.3,stdev_ms:0.1,reached:true}};
   const geo = {whois:'CTG-CN',asnumber:'4809',country:'中国',city:'香港',domain:'provider.example.test'};
   const traceOutput = {Hops:[[{TTL:1,Address:'59.43.0.1',Success:true,Geo:geo,RTT:420000}]],StopReason:{reason:'destination_reached'}};
-  const mtrOutput = {stats:[{ttl:1,ip:'59.43.0.1',geo,snt:5,received:5,loss_percent:0,last_ms:2,avg_ms:2,best_ms:1,wrst_ms:3,stdev_ms:0.2}],iteration:5,path_end:{reason:'destination_reached'}};
+  const mtrOutput = {stats:[{ttl:1,ip:'59.43.0.1',geo,snt:5,received:5,loss_percent:0,last_ms:.17,avg_ms:.2,best_ms:.15,wrst_ms:.342,stdev_ms:.07}],iteration:5,path_end:{reason:'destination_reached'}};
   const ipv6 = '2001:0db8:abcd:1234:5678:90ab:cdef:4321';
   const hostname = 'edge-' + 'backbone'.repeat(7) + '.example.test';
   traceOutput.Hops.push([{TTL:2,Address:ipv6,Hostname:hostname,Success:true,Geo:geo,RTT:12420000}]);
@@ -59,11 +194,49 @@ export async function testDiagnosticNodeFlags(preview = false) {
     else r.results[tool+'-server'] = {id:tool+'-server',state:'succeeded',cleaned:true};
     records.push(r);
   }
+  const archived = structuredClone(records).reverse();
+  const tcp = archived.find(item => item.id === 'iperf3');
+  tcp.request.node1.address = nodes[0].node_ips[1].address;
+  tcp.request.node2.address = nodes[1].node_ips[1].address;
+  const udp = structuredClone(tcp);
+  udp.id = 'udp';
+  udp.request.parameters.protocol = 'udp';
+  archived.splice(1,0,udp);
+  for (const item of [tcp,udp]) {
+    const intervals = [5023,5015,4980,4922,4896,4852,4962,4974,4977,4852].map((speed,i) => {
+      const rate = item === udp ? speed / 30 + 825 : speed;
+      const sum = {start:i,end:i+1,seconds:1,bits_per_second:rate*1e6,bytes:rate*125000,retransmits:0};
+      if (item === udp) Object.assign(sum,{lost_packets:i%4,packets:100000,jitter_ms:.181});
+      return {sum};
+    });
+    const total = {bytes:intervals.reduce((n,row) => n+row.sum.bytes,0),seconds:10,retransmits:0};
+    total.bits_per_second = total.bytes * .8;
+    if (item === udp) Object.assign(total,{jitter_ms:.184,lost_percent:.002});
+    Object.assign(item.request.parameters,{duration:10,port:5201,reverse:false});
+    item.results = {client:{id:item.id+'-client',state:'succeeded',output:{intervals,end:{sum_received:total,sum_sent:total}}}};
+  }
+  const route = archived.find(item => item.id === 'traceroute').results.traceroute.output;
+  route.Hops[0].push({...route.Hops[0][0],Address:'198.51.100.19',RTT:300000}, {...route.Hops[0][0],RTT:900000});
+  const mtr = archived.find(item => item.id === 'mtr');
+  mtr.results.mtr.output.stats = [1,2,3,4,5].map(ttl => ({...mtrOutput.stats[0],ttl,ip:ttl === 3 ? '' : `192.0.2.${ttl}`,received:ttl === 3 ? 0 : 5,wrst_ms:ttl === 3 ? 999 : .342,loss_percent:ttl === 3 ? 100 : 0}));
+  for (const item of archived) {
+    item.request.node1.name = '工具实测 A';
+    if (item.request.node2.agent_id) item.request.node2.name = '工具实测 B';
+    if (item !== tcp && item !== udp) item.created_at = '2026-11-11T08:12:30Z';
+    if (item === udp) item.created_at = '2026-11-12T11:54:00Z';
+  }
+  const latestPing = structuredClone(archived.find(item => item.id === 'record-0'));
+  latestPing.id = 'latest-ping';
+  latestPing.created_at = '2026-12-13T05:02:32Z';
+  const pingResults = Object.values(latestPing.results);
+  Object.assign(pingResults[0].output,{min_ms:.083,max_ms:.113,avg_ms:.10,stdev_ms:.013});
+  Object.assign(pingResults[1].output,{min_ms:.084,max_ms:.349,avg_ms:.18,stdev_ms:.119});
+  archived.unshift(latestPing);
   const calls = [];
   const grants = {one:{enabled:false,revision:3}};
   const preferences = {};
-  let historyStatus = 200, grantReadFailed = false;
-  const ctx = {preferences:{ready:async()=>{},get:()=>preferences,patch:(_,changes)=>Object.assign(preferences,changes)},signal:controller.signal,current:()=>active,state:{data:{}},can:permission=>['agents.read','tasks.execute','agents.manage'].includes(permission),onRefresh:run=>{refresh=run},
+  let historyStatus = 200, grantReadFailed = false, archiveReadFailed = false;
+  const ctx = {announce: await testNotifications(controller.signal),preferences:{ready:async()=>{},get:()=>preferences,patch:(_,changes)=>Object.assign(preferences,changes)},signal:controller.signal,current:()=>active,state:{data:{}},can:permission=>['agents.read','tasks.execute','agents.manage'].includes(permission),onRefresh:run=>{refresh=run},
     dialog:(title,content,{surface}) => {
       const box = node('dialog',{className:'a-dialog a-workspace-dialog '+surface},node('header',{className:'a-dialog-head'},node('h2',{},title),button('关闭',()=>box.close())),node('div',{className:'a-dialog-body'},content));
       content.lastElementChild.classList.add('a-dialog-footer');
@@ -72,13 +245,27 @@ export async function testDiagnosticNodeFlags(preview = false) {
     calls.push(path);
     if (path==='/preferences/node-order') { await orderGate; if (orderFailure) throw new Error('order unavailable'); return {ids:[...order],revision:1}; }
     if (path==='/agents') { await regionGate; return structuredClone(agents); }
+    if (path.startsWith('/network-diagnostics/records?')) {
+      if (archiveReadFailed) throw new Error('档案读取失败：192.0.2.77');
+      const query = new URL(path,location.href).searchParams;
+      const all = archived.map(r => ({...r.request,...r.request.parameters,id:r.id,created_at:r.created_at,date:r.created_at.slice(0,10),status:r.state,family:'IPv6',
+        value:r.results.client?.output.end.sum_received.bits_per_second / 1e6 || 2,unit:r.results.client ? 'Mbit/s' : r.id==='traceroute' ? '跳' : 'ms'}));
+      const tool = query.get('tool'), status = query.get('status'), agent = query.get('node');
+      const matches = all.filter(r => (!tool || tool === (r.tool === 'iperf3' ? 'iperf3-'+r.protocol : r.tool)) &&
+        (!status || status === r.status) && (!agent || [r.node1.agent_id,r.node2.agent_id].includes(agent)));
+      const dates = [...new Set(matches.map(r => r.date))].map(date => ({date,count:matches.filter(r => r.date === date).length}));
+      const records = matches.filter(r => ['all',r.date].includes(query.get('date')));
+      const page = Number(query.get('page')), limit = Number(query.get('limit'));
+      return {records:records.slice((page-1)*limit,page*limit),dates,total:records.length,page,limit,timezone:'Asia/Shanghai'};
+    }
+    if (path.startsWith('/network-diagnostics/records/')) return structuredClone(archived.find(r => r.id === path.split('/').at(-1)));
     if (path==='/network-diagnostics/nodes') return structuredClone(nodes);
     if (path.startsWith('/network-diagnostics?') && historyStatus !== 200) throw Object.assign(new Error('读取失败'),{status:historyStatus});
     if (path.endsWith('/sharing') && grantReadFailed) throw Object.assign(new Error('读取授权失败'),{status:502});
     if (path.startsWith('/network-diagnostics?')) {
       const filters = new URLSearchParams(path.split('?')[1]);
       assert.equal(filters.get('exclude_topology_probes'), 'true', '工具历史未排除拓扑探测');
-      return structuredClone(records.filter(record => record.request.parameters.tool === filters.get('tool')));
+      return structuredClone(records.filter(record => !filters.has('tool') || record.request.parameters.tool === filters.get('tool')));
     }
     if (path.endsWith('/sharing')) return {shares:[{id:'one',display_name:'mira'}]};
     if (path.endsWith('/diagnostic-grants')) return structuredClone(grants);
@@ -99,6 +286,13 @@ export async function testDiagnosticNodeFlags(preview = false) {
   const code = i => trigger(i).querySelector('[data-region-code]')?.dataset.regionCode;
   try {
     await waitFor(()=>control('node1').options.length===3,'地区慢请求阻塞诊断节点');
+    const config = host.querySelector('.a-tools-summary');
+    const landscape = matchMedia('(min-width:700px) and (max-width:980px) and (max-height:520px)').matches;
+    if (landscape) {
+      assert.ok(config.offsetHeight>=44 && host.querySelector('.a-tools-test').hidden);
+      config.click();
+      assert.ok(!host.querySelector('.a-tools-test').hidden);
+    }
     choose('node1',key(nodes[0]));choose('node2',key(nodes[1]));
     const start = [...host.querySelectorAll('button')].find(button=>button.textContent==='开始测试');
     assert.ok(!start.disabled,'未加载地区阻塞可用诊断');
@@ -118,11 +312,18 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('node1').value,key(nodes[0]),'排序重置节点选择');
     assert.equal(control('address1').value,address,'排序重置地址');
     assert.equal(document.activeElement,trigger(1),'排序丢失焦点');
-    const resultEndpoint = index => selectedLabel('measurement').querySelectorAll('[data-record-endpoints] .a-probe-name')[index];
-    const summary = () => selectedLabel('measurement').querySelector('.a-tools-record-meta');
+    const live = host.querySelector('.a-tools-results-body');
+    const head = () => live.querySelector('.mr-head');
+    const resultEndpoint = index => live.querySelectorAll('.mr-endpoints .a-probe-name')[index];
+    const summary = () => live.querySelector('.mr-params');
+    const recent = host.querySelector('.a-tools-recent');
+    const recentRows = () => [...host.querySelectorAll('.a-tools-picker .mr-row')];
+    const pick = id => recentRows().find(row=>row.dataset.recordId===id).click();
     const mask = () => control('export-sensitive').click();
     await waitFor(() => resultEndpoint(1), '地区慢请求阻塞诊断回执');
-    assert.equal(summary().querySelector('time').textContent, '20:01:00', 'record time did not use the panel zone');
+    assert.equal(head().querySelector('time').title,'2026-11-12 20:01:00','完整时间未使用面板时区');
+    assert.equal(head().querySelector('time').textContent,'11-12 20:01','跨日记录时间缺少日期');
+    assert.ok(control('protocol').closest('.a-field').hidden,'Ping 有冗余协议选择');
     assert.ok(!resultEndpoint(0).querySelector('[data-region-code]'), '地区清单到达前回执显示无依据的旗帜');
     releaseRegions();
     await waitFor(()=>code(1)==='HK' && code(2)==='TW','两端已选旗帜未更新');
@@ -136,6 +337,8 @@ export async function testDiagnosticNodeFlags(preview = false) {
     const grant = await waitFor(()=>control('grant'),'授权弹窗缺少共享用户');
     assert.equal(grant.getAttribute('role'),'switch');
     grant.click();await waitFor(()=>grants.one.enabled && !grant.disabled,'授权开关未保存');
+    assert.ok(toast('授权已保存','ok'),'授权保存无浮动回执');
+    toast('授权已保存','ok').querySelector('.a-toast-close').click();
     closeGrants();await waitFor(()=>!control('grant_node'),'授权弹窗关闭失败');
     for (const i of [1,2]) assert.ok(trigger(i).querySelector('.a-resource-id')?.textContent.includes(key(nodes[i-1])), '同名共享实例缺少稳定标识');
     const repeated = nodes[0].name;
@@ -144,18 +347,25 @@ export async function testDiagnosticNodeFlags(preview = false) {
     nodes[0].name=repeated;await refresh();
     assert.ok(trigger(2).querySelector('img[src$="/cn"]'),'未复用台湾旗帜规则');
     assert.equal(control('address1').value,address,'地区更新重置地址');
-    await waitFor(()=>control('measurement').options.length===2,'测量记录未载入');
-    const latest = control('measurement').options[0].textContent;
-    for (const text of ['历史来源节点','历史目标节点','↔','ICMP']) assert.ok(latest.includes(text),`记录缺少 ${text}`);
-    assert.equal(control('measurement').options[0].querySelectorAll('.a-probe-name').length,2,'记录未分行');
-    for (const root of [control('measurement').options[0],selectedLabel('measurement')]) {
+    await waitFor(()=>recentRows().length===2,'近期记录未载入');
+    const latest = recentRows()[0].textContent;
+    recent.click();
+    await waitFor(()=>host.querySelector('.a-tools-picker:popover-open'),'近期记录面板未展示');
+    assert.equal(new Set(recentRows().map(row=>row.children[4].getBoundingClientRect().x)).size,1,'近期记录方向箭头未对齐');
+    assert.ok(recentRows().every(row=>row.children.length===7 && row.scrollWidth<=row.clientWidth+1),'记录列溢出');
+    host.querySelector('.a-tools-picker').hidePopover();
+    for (const text of ['历史来源节点','历史目标节点','↔','Ping']) assert.ok(latest.includes(text),`记录缺少 ${text}`);
+    assert.equal(recentRows()[0].children.length,7);
+    for (const root of [recentRows()[0],head()]) {
+      assert.equal(root.querySelectorAll('.a-probe-name').length,2);
       assert.ok(root.querySelector('[data-region-code="HK"]') && root.querySelector('[data-region-code="TW"]'),'记录两端旗帜缺失');
     }
     assert.ok(!latest.includes('最新') && !latest.includes('共享实例'),'记录保留冗余标签');
-    const path = selectedLabel('measurement').querySelector('[data-record-endpoints]');
+    assert.ok(head().querySelector('h2').textContent.includes('ICMP'));
+    const path = head().querySelector('.mr-endpoints');
     const checkBadges = () => {
-      const badges = host.querySelectorAll('.a-tools-record-state > .a-badge');
-      assert.ok(badges.length, '结果头缺少状态胶囊');
+      const badges = live.querySelectorAll('.mr-status');
+      assert.equal(badges.length,1,'只允许一个状态胶囊');
       for (const badge of badges) {
         const style = getComputedStyle(badge);
         assert.equal(badge.getBoundingClientRect().height, 24, '结果状态胶囊高度不一致');
@@ -165,21 +375,17 @@ export async function testDiagnosticNodeFlags(preview = false) {
       }
       return [...badges];
     };
-    assert.equal(path.querySelector('.a-tools-record-direction').textContent,'↔','历史选择器丢失方向');
+    assert.equal(path.children[1].textContent,'↔','历史选择器丢失方向');
     assert.ok(summary().textContent.includes('2001:****::1') && summary().textContent.includes('2001:****::2'),'两端掩码未显示');
     assert.ok(!host.querySelector('.a-tools-route'),'结果重复显示端点栏');
     mask();
     assert.ok(summary().textContent.includes('2001:db8::1') && summary().textContent.includes('2001:db8::2'),'关闭后两端原始地址未恢复');
-    const reverse = host.querySelector('[aria-label="测量方向"] button:last-child');
-    reverse.click();
-    assert.ok(host.querySelector('[data-measurement-result="record-0"]').hidden,'切换方向没有收起去程');
-    assert.ok(resultEndpoint(0).textContent.includes('历史目标节点'),'回程来源没有反转');
-    await refresh();assert.equal(reverse.getAttribute('aria-pressed'),'true','刷新丢失方向');
-    choose('measurement','record-1');
-    assert.ok(host.querySelector('[data-refresh-key="record-1"]'),'选择记录与结果不一致');
-    assert.equal(control('measurement').options[1].textContent.split('192.0.2.99').length,2,'自定义目标地址重复');
+    assert.equal(live.querySelectorAll('.mr-ping').length,2,'双向 Ping 未并排显示');
+    pick('record-1');
+    assert.equal(live.dataset.record,'record-1');
+    assert.equal(recentRows()[1].textContent.split('192.0.2.99').length,2,'自定义目标地址重复');
     if (!preview) {
-      const masked = await exportText(records[1], host, true);
+      const masked = await exportText(records[1], true);
       assert.ok(masked.includes('历史来源节点') && masked.includes('自定义 IP'));
       assert.ok(!masked.join('').includes('192.0.2.99'), '自定义 IP 被误作节点名导出');
     }
@@ -192,8 +398,8 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('node1').querySelector(`option[value="${key(nodes[0])}"]`),option,'地区刷新重建选项');
     assert.equal(document.activeElement,trigger(1),'地区刷新丢失焦点');
     assert.equal(control('address1').value,address,'刷新重置参数');
-    assert.equal(control('measurement').value,'record-1','刷新重置历史记录选择');
-    assert.ok(selectedLabel('measurement').querySelector('[data-region-code="US"]'),'地区刷新未更新已选记录旗帜');
+    assert.equal(live.dataset.record,'record-1','刷新重置历史记录选择');
+    assert.ok(head().querySelector('[data-region-code="US"]'),'地区刷新未更新已选记录旗帜');
     assert.ok(resultEndpoint(0).querySelector('[data-region-code="US"]'),'地区刷新未更新单行结果头');
     order = ['host-a','host-b'];await refresh();
     assert.equal(control('node1').options[1].value,key(nodes[0]),'节点数据未变时未刷新保存顺序');
@@ -208,77 +414,68 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('node1').options[1].value,key(nodes[0]),'排序读取失败丢失有效顺序');
     orderFailure=false;order=['host-b','host-a'];await refresh();
     assert.equal(control('node1').options[1].value,key(nodes[1]),'排序读取失败后未恢复');
-    choose('measurement','record-0');
-    for (const [mode,cols] of [['traceroute',6],['mtr',11],['iperf3',4],['ping',4]]) {
+    pick('record-0');
+    for (const mode of ['traceroute','mtr','iperf3','ping']) {
       host.querySelector(`[aria-label="诊断工具"] [data-choice="${mode}"]`).click();
-      const view = await waitFor(()=>host.querySelector(`.a-tools-measurement:not([hidden]) [data-tool="${mode}"]`),mode+' 结果未显示');
+      const view = await waitFor(()=>live.querySelector(`.mr-${mode}-body`),mode+' 结果未显示');
       const badges = checkBadges();
-      if (mode === 'iperf3') {
-        const record = selectedLabel('measurement').querySelector('.a-tools-record');
-        const [route, meta] = record.children;
-        const wide = view.closest('.a-tools-results').clientWidth > 42 * parseFloat(getComputedStyle(document.documentElement).fontSize);
-        const trigger = record.closest('.a-resource-trigger');
-        for (const action of host.querySelectorAll('.a-tools-result-head .a-actions:last-child > :is(.a-button,.a-check)')) {
-          assert.equal(action.getBoundingClientRect().height, 34, '结果头动作控件未对齐');
-        }
-        if (wide) {
-          await waitFor(() => record.classList.contains('is-inline'), '桌面常规记录未单行显示');
-          assert.ok(Math.abs(route.getBoundingClientRect().top - meta.getBoundingClientRect().top) <= 2, '线路与元数据未对齐');
-          assert.ok(trigger.getBoundingClientRect().height <= 36, '桌面触发器未收紧');
-          assert.equal(getComputedStyle(route, '::after').width, '1px', '桌面缺少单行分隔线');
-        } else {
-          assert.ok(meta.getBoundingClientRect().top >= route.getBoundingClientRect().bottom, '窄屏记录未分行');
-          assert.equal(getComputedStyle(route, '::after').content, 'none', '窄屏出现孤立分隔线');
-        }
-        assert.equal(badges.map(badge => badge.textContent).join(' · '), '测量结束 · 反向测速 · 服务端已回收');
-        assert.equal(new Set(badges.map(badge => getComputedStyle(badge).backgroundColor)).size, 3, '三层状态底色未区分');
-      }
-      assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, mode + ' 页面横向溢出');
-      assert.equal(view.querySelector('table').tHead.rows[0].cells.length,cols);
-      for (const region of view.querySelectorAll('.a-table-scroll')) {
-        const bounds = region.getBoundingClientRect();
-        assert.ok(region.scrollWidth <= region.clientWidth + 1, mode + ' 测量表超出容器');
-        for (const cell of region.querySelectorAll('tbody td')) {
-          const rect = cell.getBoundingClientRect();
-          assert.ok(rect.width > 0 && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1, mode + ' 测量字段未完整显示');
-          assert.ok(cell.scrollWidth <= cell.clientWidth + 1, mode + ' 测量内容超出字段');
-        }
-      }
-      if (mode==='mtr' || mode==='traceroute') {
-        assert.equal([...view.querySelectorAll('.a-trace-hop')].find(e=>e.textContent==='[CTG-CN]')?.textContent,'[CTG-CN]');
-        for (const [kind,color] of [['hop','rgb(138, 90, 0)'],['ip','rgb(168, 37, 112)'],['geo','rgb(36, 93, 168)'],['latency','rgb(8, 124, 124)']]) {
-          assert.equal(getComputedStyle(view.querySelector('.a-trace-'+kind)).color,color);
-        }
-      } else {
-        assert.equal(view.querySelectorAll('.nm-stat').length,4);
-        const left = el => el.getBoundingClientRect().left;
-        assert.ok(Math.abs(left(view.querySelector('.a-tools-metric-value')) - left(host.querySelector('.a-tools-result-head .a-resource-trigger'))) <= 1, '首个指标与记录选择器未对齐');
-        const metrics = [...view.querySelectorAll('.a-tools-metrics .nm-stat')];
-        if (mode === 'ping') {
-          const measurement = view.closest('.a-tools-measurement');
-          const compact = measurement.clientWidth <= 42 * parseFloat(getComputedStyle(document.documentElement).fontSize);
-          assert.equal(new Set(metrics.map(item => item.getBoundingClientRect().top)).size, compact ? 2 : 1, 'Ping 摘要行数不正确');
-          for (const item of metrics) {
-            const number = item.querySelector('.a-tools-metric-value');
-            const range = document.createRange();
-            for (const text of item.querySelectorAll('dt, .a-tools-metric-value')) {
-              range.selectNodeContents(text);
-              assert.equal(range.getClientRects().length, 1, 'Ping 摘要数值或标签断行');
-            }
-            const unit = item.querySelector('.a-tools-metric-unit');
-            assert.ok(unit.getBoundingClientRect().left >= number.getBoundingClientRect().right, 'Ping 摘要单位掉到下一行');
+      assert.equal(badges[0].textContent,'已完成');
+      assert.ok(!head().textContent.includes('服务端已回收'));
+      assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, mode+' 页面横向溢出');
+      if (mode === 'ping') {
+        checkLatency(view,20.3,22.3,40);
+        const visibleCells = row => [...row.children].filter(cell=>cell.getClientRects().length);
+        const headings = visibleCells(view.querySelector('.mr-ping-head'));
+        assert.equal(headings.length,live.clientWidth-parseFloat(getComputedStyle(live).paddingLeft)*2<=690?5:8);
+        for (const row of view.querySelectorAll('.mr-ping')) {
+          const cells = visibleCells(row);
+          assert.equal(cells.length,headings.length);
+          for (let i=0;i<cells.length;i++) {
+            assert.ok(Math.abs(cells[i].getBoundingClientRect().right-headings[i].getBoundingClientRect().right)<1,'Ping 列未对齐');
+            assert.ok(cells[i].scrollWidth<=cells[i].clientWidth+1,'Ping 字段溢出');
           }
         }
-        if (mode === 'iperf3') assert.ok(!view.querySelector('th[data-column="抖动（ms）"]'), 'TCP 数据含空的 UDP 专属列');
+      } else {
+        const metrics = [...view.querySelectorAll('.mr-stat')];
+        assert.equal(metrics.length,4);
+        if (live.clientWidth>800) {
+          assert.equal(new Set(metrics.map(item=>item.offsetWidth)).size<=2,true);
+          assert.equal(new Set(metrics.map(item=>item.getBoundingClientRect().top)).size,1);
+        }
+      }
+      if (mode === 'traceroute' || mode === 'mtr') {
+        const reverse = live.querySelector('[aria-label="测量方向"] button:last-child');
+        reverse.click();
+        await refresh();
+        assert.equal(live.querySelector('[aria-label="测量方向"] button:last-child').getAttribute('aria-pressed'),'true','刷新丢失回程');
+        assert.equal(preferences['reverse_'+mode],mode);
+        assert.ok(view.textContent.includes('[CTG-CN]'));
+        if (mode==='mtr') {
+          checkLatency(live,.2,.342,.4);
+          const controls = live.querySelectorAll('.mr-section .a-view-control:last-child button');
+          controls[1].click();
+          assert.equal(live.querySelectorAll('thead th').length,11);
+          controls[0].click();
+        } else assert.equal(view.querySelectorAll('.mr-path:first-child .mr-rtt > span').length,10);
+      }
+      if (mode === 'iperf3') {
+        assert.ok(resultEndpoint(0).textContent.includes('历史目标节点'),'反向测速来源未反转');
+        assert.equal(view.querySelectorAll('th').length,4);
+        assert.ok(!view.querySelector('table').textContent.includes('抖动'));
+        if (innerWidth>980) {
+          assert.equal(getComputedStyle(head().querySelector('.mr-endpoints'),'::before').width,'1px');
+          assert.ok(Math.abs(head().querySelector('h2').getBoundingClientRect().left-view.querySelector('.mr-stat').getBoundingClientRect().left)<1);
+        }
       }
       if (!preview) {
-        const record = records.find(item => item.id === control('measurement').value);
+        const record = records.find(item => item.id === live.dataset.record);
         mask();
-        const masked = await exportText(record, host, true);
+        const masked = await exportText(record, true);
         const liveText = host.querySelector('.a-tools-results').textContent;
+        assert.ok(!liveText.includes('汇总') && !masked.join('').includes('汇总'),'实时或导出仍有汇总');
         assert.equal(preferences.mask_export,true);
         assert.ok(liveText.includes('2001:****::1'), '实时地址未掩码');
-        assert.ok(masked.some(line => line.includes('2026/11/12 20:01:00')), 'PNG did not use the panel zone');
+        assert.ok(masked.some(line => line.includes('2026-11-12 20:01:00')), 'PNG did not use the panel zone');
         assert.ok(masked.includes('2001:****::1'), '导出地址未使用相同掩码');
         const from = record.request.node1, to = record.request.node2;
         for (const name of [from.name, to.name]) assert.equal(masked.filter(line => line === name).length, record.request.bidirectional ? 2 : 1);
@@ -288,46 +485,387 @@ export async function testDiagnosticNodeFlags(preview = false) {
         }
         if (mode === 'mtr' || mode === 'traceroute') {
           for (const text of [hostname, geo.domain, geo.city,'AS4809','[CTG-CN]']) {
-            assert.ok(view.textContent.includes(text), mode+' 隐藏 IP 时丢失 '+text);
+            assert.ok(live.textContent.includes(text), mode+' 隐藏 IP 时丢失 '+text);
             assert.ok(masked.join('').includes(text), mode+' 导出丢失 '+text);
           }
         }
         mask();
         assert.equal(preferences.mask_export,false);
-        const measurement = view.closest('.a-tools-measurement');
+        const measurement = live;
         assert.ok(!measurement.textContent.includes('工具诊断') && !measurement.textContent.includes('diagnostic output'), '结果表残留工具诊断');
         assert.equal(Boolean(measurement.querySelector('footer')), mode === 'traceroute' || mode === 'mtr', '仅在有 IP 查询摘要时显示页脚');
-        if (mode === 'traceroute' || mode === 'mtr') assert.ok(view.textContent.includes(ipv6) && view.textContent.includes(hostname),'关闭脱敏未恢复完整跳点');
-        const original = await exportText(record, host, false);
+        if (mode === 'traceroute' || mode === 'mtr') assert.ok(live.textContent.includes(ipv6) && live.textContent.includes(hostname),'关闭脱敏未恢复完整跳点');
+        const original = await exportText(record, false);
         for (const ep of [from, to]) assert.ok(original.includes(ep.name) && original.includes(ep.address), mode + ' 完整导出缺少节点或地址');
       }
-      assert.equal(host.querySelectorAll('[aria-label="诊断协议"] button').length,mode==='iperf3'?2:mode==='ping'?1:3);
+      assert.equal(host.querySelectorAll('[aria-label="诊断协议"] button').length,mode==='iperf3'?2:mode==='ping'?0:3);
     }
     // Keep each short node name together, including hyphenated node codes.
     const pingRoute = records[0].request;
     const originalNames = [pingRoute.node1.name, pingRoute.node2.name];
     [pingRoute.node1.name, pingRoute.node2.name] = ['[示例数据] 东京 · JP-01','[示例数据] 香港 · HK-02'];
     await refresh();
-    for (const label of selectedLabel('measurement').querySelectorAll('.a-probe-name strong')) {
+    for (const label of head().querySelectorAll('.a-probe-name strong')) {
       const range=document.createRange();
       range.selectNodeContents(label);
       assert.equal(range.getClientRects().length,1,'短节点名称被拆行');
     }
     if (preview) {
       mask();
+      document.activeElement.blur();
+      if (landscape) config.click();
+      for (const [i,n] of nodes.entries()) {
+        n.name='工具实测 '+(i?'B':'A');
+        n.instance_id='';
+        Object.assign(pingRoute['node'+(i+1)],{name:n.name,instance_id:''});
+      }
+      records[0].results=structuredClone(latestPing.results);
+      records[0].created_at=latestPing.created_at;
+      for(const n of nodes) n.node_ips[1].address=n.capabilities.addresses[1]=n.agent_id==='host-a'?'fd42:7163:8181::2':'fd42:7163:8181::3';
+      for (let i=0;i<2;i++) {
+        const item=structuredClone(records[0]);
+        item.id='preview-'+i;
+        item.created_at=`2026-12-0${i+1}T04:58:00Z`;
+        item.request.bidirectional=Boolean(i);
+        records.push(item);
+      }
+      const liveTCP = records.find(item=>item.id==='iperf3');
+      Object.assign(liveTCP,structuredClone(tcp));
+      for (const i of [1,2]) Object.assign(liveTCP.request['node'+i],pingRoute['node'+i]);
+      if(location.hash==='#running-tcp') {
+        liveTCP.state='running';
+        const client = liveTCP.results.client;
+        client.state='running';
+        client.output.intervals.length=6;
+        delete client.output.end;
+      }
+      await refresh();
+      choose('node1',key(nodes[0]));choose('node2',key(nodes[1]));
+      choose('address1',nodes[0].node_ips[1].address);
+      control('count').value=3;
+      if (location.hash === '#history-error') {
+        historyStatus = 500;
+        await refresh();
+      }
       host.dataset.diagnosticReady = "";
       return;
     }
     [pingRoute.node1.name, pingRoute.node2.name] = originalNames;
+    // Exercise real snapshot changes, not just repeated identical API data.
+    const liveTCP = records.find(r=>r.id==='iperf3');
+    const completed = structuredClone(liveTCP);
+    Object.assign(liveTCP,structuredClone(tcp));
+    liveTCP.state='running';
+    const stream = liveTCP.results.client;
+    stream.state='running';
+    stream.output.intervals.length=6;
+    delete stream.output.end;
+    liveTCP.results['iperf3-server']={id:'iperf3-server',state:'ready',stderr:'receiver fixture'};
+    await refresh();
+    assert.ok(start.disabled && start.textContent==='测量中...','其他工具占用节点时没有拦截');
+    choose('tool','iperf3');
+    await refresh();
+    assert.ok(start.disabled && start.textContent==='测量中...','运行端点允许重复开始');
+    assert.ok(live.querySelector('.a-tools-result-head .a-tools-stop'));
+    assert.ok(live.querySelector('.mr-readout').textContent.includes('当前'));
+    assert.equal(live.querySelector('.mr-axis').lastChild.textContent,'10s');
+    assert.equal(live.querySelector('.mr-tail').style.left,'60%');
+    assert.ok(live.querySelector('.mr-plot path').getAttribute('d').includes('L600 240'));
+    const ticks = () => [...live.querySelectorAll('.mr-tick')].map(item=>item.textContent).join('|');
+    const initialScale=ticks();
+    live.querySelector('.mr-expand').click();
+    live.querySelector('[aria-controls=diagnostic-params]').click();
+    live.querySelector('details').open=true;
+    const point = live.querySelector('.mr-graph');
+    point.dispatchEvent(new PointerEvent('pointermove',{clientX:point.getBoundingClientRect().left+5}));
+    const readout=live.querySelector('.mr-readout').textContent;
+    recent.click();
+    const openRecent = () => host.querySelector('.a-tools-picker:popover-open');
+    await waitFor(openRecent,'近期记录未弹出');
+    stream.output.intervals.push(structuredClone(tcp.results.client.output.intervals[6]));
+    await refresh();
+    assert.ok(openRecent(),'轮询关闭近期记录');
+    assert.equal(live.querySelector('.mr-tail').style.left,'70%');
+    assert.equal(ticks(),initialScale,'量程内的新分段改变了纵轴');
+    assert.equal(live.querySelector('.mr-readout').textContent,readout,'轮询丢失悬停读数');
+    assert.ok(!live.querySelector('.mr-focus').hidden && live.querySelector('details').open);
+    assert.ok(!summary().hidden && !live.querySelector('.mr-detail .mr-scroll').hidden,'轮询折叠了明细或参数');
+    openRecent().hidePopover();
+    live.querySelector('.mr-graph').dispatchEvent(new PointerEvent('pointerleave'));
+    const chartHeight=live.querySelector('.mr-chart').offsetHeight;
+    Object.assign(liveTCP,structuredClone(tcp));
+    await refresh();
+    assert.equal(live.querySelector('.mr-chart').offsetHeight,chartHeight,'完成时曲线跳动');
+    assert.ok(!live.querySelector('.mr-tail') && live.querySelector('.mr-readout').textContent.includes('范围'));
+    assert.equal(live.querySelectorAll('tbody tr').length,10);
+    assert.ok(!live.querySelector('.mr-detail .mr-scroll').hidden);
+    live.querySelector('[aria-controls=diagnostic-params]').click();
+    Object.assign(liveTCP,completed);
+    choose('tool','mtr');
+    await refresh();
+    const liveMTR=records.find(r=>r.id==='mtr');
+    const originalMTR=structuredClone(liveMTR);
+    liveMTR.state='running';
+    for (const result of Object.values(liveMTR.results)) result.output={stats:[]};
+    await refresh();
+    assert.ok(live.textContent.includes('等待测量') && !live.querySelector('.mr-range'));
+    Object.assign(liveMTR,originalMTR);
+    await refresh();
+    live.querySelector('[aria-label="测量方向"] button:last-child').click();
+    live.querySelector('.mr-section .a-view-control:last-child button:last-child').click();
+    liveMTR.results['mtr-reverse'].output.iteration++;
+    await refresh();
+    assert.equal(live.querySelector('[aria-label="测量方向"] button:last-child').getAttribute('aria-pressed'),'true');
+    assert.equal(live.querySelectorAll('thead th').length,11,'轮询丢失 MTR 数据视图');
+    live.querySelector('.mr-section .a-view-control:last-child button:first-child').click();
+    choose('tool','ping');
+    const previousPing=structuredClone(records[0]);
+    records[0].state='running';records[0].results={};
+    await refresh();
+    const rowsHeight=live.querySelector('.mr-pings').offsetHeight;
+    assert.ok(!live.querySelector('.mr-range'),'等待测量不应画条');
+    assert.equal(live.querySelectorAll('.mr-ping').length,2);
+    assert.ok([...live.querySelectorAll('.mr-ping')].every(row=>row.textContent.includes('等待测量')));
+    records[0].results['record-0']=structuredClone(previousPing.results['record-0']);
+    records[0].results['record-0'].output.max_ms=20.3;
+    await refresh();
+    assert.equal(live.querySelectorAll('.mr-ping').length,2);
+    assert.equal(live.querySelector('.mr-pings').offsetHeight,rowsHeight,'单方向完成导致表格跳动');
+    assert.ok(live.querySelectorAll('.mr-ping')[1].textContent.includes('等待测量'));
+    const silent = structuredClone(previousPing.results['record-0-reverse']);
+    Object.assign(silent.output,{received:0,loss_percent:100,max_ms:2000});
+    records[0].results[silent.id]=silent;
+    await refresh();
+    checkLatency(live,20.3,20.3,40);
+    const unanswered = live.querySelectorAll('.mr-ping')[1];
+    assert.ok(!unanswered.querySelector('.mr-range') && unanswered.textContent.includes('未收到目标响应'));
+    Object.assign(records[0],previousPing);
+    await refresh();
+    if (innerWidth<=980) {
+      for (const item of host.querySelectorAll('.a-tools-page :is(button,input:not([type=checkbox]),.a-check,summary)')) {
+        if (!item.checkVisibility() || item.closest('select')) continue;
+        const rect = item.getBoundingClientRect();
+        assert.ok(rect.width>=44 && rect.height>=44,'实时控件热区不足 '+item.className+' '+rect.width+'×'+rect.height);
+      }
+    }
+    const swapButton = host.querySelector('.a-tools-swap');
+    const rect=swapButton.getBoundingClientRect();
+    assert.ok(rect.width>=44 && rect.height>=44,'交换按钮热区不足');
+    const pairRect=host.querySelector('.a-tools-pair').getBoundingClientRect();
+    assert.ok(Math.abs(rect.left+rect.width/2-pairRect.left-pairRect.width/2)<1,'交换按钮未居中');
+    assert.ok(!host.querySelector('.a-tools-form .a-notice,.a-tools-result-head .a-notice'));
+    const maskRight=control('export-sensitive').closest('label').getBoundingClientRect().right;
+    if (landscape) {
+      assert.ok(maskRight<=start.getBoundingClientRect().left);
+      assert.ok(config.textContent.includes('修改配置') || config.textContent.includes('收起配置'));
+    } else assert.ok(Math.abs(maskRight-host.querySelector('.a-tools-page').getBoundingClientRect().right)<1);
+    await checkHistoryRaces(ctx, host, refresh, records);
+    for (const tool of ['ping','traceroute','mtr','iperf3']) {
+      choose('tool',tool);
+      choose('address1',nodes[0].node_ips[1].address);
+      assert.equal(control('address2').value,nodes[1].node_ips[1].address);
+      choose('address2',nodes[1].node_ips[0].address);
+      assert.equal(control('address1').value,address);
+    }
+    choose('target_mode','ip');
+    control('target_ip').value='2001:db8::a';
+    control('target_ip').dispatchEvent(new Event('input',{bubbles:true}));
+    assert.equal(control('address1').value,nodes[0].node_ips[1].address);
+    choose('target_mode','');
+    choose('address1',address);
+    const openArchive = () => host.querySelector('[data-section=records]').click();
+    await waitFor(() => control('export-sensitive'), '等待测速历史可用');
+    mask();
+    archiveReadFailed = true;
+    openArchive();
+    const failure = await waitFor(() => toast('档案读取失败'), '档案读取失败未浮动提示');
+    assert.ok(!failure.textContent.includes('192.0.2.77') && !host.querySelector('.mr-archive .a-notice'), '档案错误未脱敏或挤动页面');
+    const retry = [...host.querySelectorAll('.mr-archive button')].find(control => control.textContent === '重新读取' && control.checkVisibility());
+    assert.ok(retry, '档案空态缺少重试按钮');
+    archiveReadFailed = false;
+    retry.click();
+    const report = id => host.querySelector(`.mr-archive article[data-record="${id}"] .mr-body`);
+    const archivePicker = host.querySelector('.mr-picker'), dates = host.querySelector('.mr-date');
+    const [older,newer] = host.querySelectorAll('.mr-step');
+    const openPicker = async () => {
+      archivePicker.click();
+      await waitFor(() => host.querySelector('.mr-rows:popover-open'), '当日记录未弹出');
+    };
+    const checkTargets = () => {
+      if (innerWidth > 980) return;
+      for (const item of host.querySelectorAll(':is(.mr-archive,.mr-tabs) :is(button,.a-check,select)')) {
+        if (!item.getClientRects().length || item.closest('select') && item.tagName === 'BUTTON') continue;
+        const rect = item.getBoundingClientRect();
+        assert.ok(rect.height >= 44 && rect.width >= 44, '触控热区不足 '+item.className+' '+rect.width+'×'+rect.height);
+      }
+    };
+    await waitFor(() => report('latest-ping'),'未直达动态最新单日报告');
+    assert.ok(newer.disabled && !older.disabled && archivePicker.hidden && !host.querySelector('.mr-rail,.mr-pages,.mr-back'));
+    assert.ok(!host.querySelector('.mr-archive').textContent.includes('全部日期'));
+    assert.equal(host.querySelector('.mr-head time').textContent,'13:02:32');
+    assert.equal(report('latest-ping').querySelectorAll('.mr-ping').length,2);
+    checkLatency(report('latest-ping'),.1,.113,.4);
+    const pingImage = (await exportText(latestPing,true)).join('|');
+    assert.ok(!pingImage.includes('汇总') && pingImage.includes('0.10ms|0.083|0.113|0.013|0%|3 / 3') &&
+      pingImage.includes('0.18ms|0.084|0.349|0.119|0%|3 / 3'),'Ping 导出字段顺序或方向错误');
+    checkTargets();
+    if (!landscape) assert.ok(Math.abs(control('archive_mask').closest('label').getBoundingClientRect().right-maskRight)<1,'切换测量记录后隐藏 IP 偏移');
+    dates.click();
+    await waitFor(() => host.querySelector('.mr-dates:popover-open'),'日期面板未展开');
+    assert.ok(host.querySelector('.mr-dates button').textContent.includes('最新'));
+    checkTargets();
+    host.querySelector('.mr-dates [data-date="2026-11-12"]').click();
+    await waitFor(() => report('iperf3'),'历史日首条报告未加载');
+    assert.equal(preferences.archive_date,'2026-11-12');
+    for (const id of ['iperf3','udp','mtr','traceroute','record-1','record-0']) {
+      if (id === 'mtr') {
+        older.click();
+        assert.ok(!host.querySelector('.mr-archive [data-record-id]'),'切换日期时旧列表仍可点击');
+        await waitFor(() => report('mtr'),'未步进到更早的存档日');
+        assert.ok(older.disabled && !newer.disabled);
+      }
+      const date = dates.dataset.date;
+      await openPicker();
+      checkTargets();
+      const rows = [...host.querySelectorAll('.mr-archive .mr-row')];
+      assert.ok(rows.every(row => row.children.length === 7),'当日选择不是七列');
+      if (innerWidth > 760) assert.equal(new Set(rows.map(row => row.children[4].getBoundingClientRect().x)).size,1,'方向箭头未对齐');
+      const row = rows.find(r => r.dataset.recordId === id);
+      assert.ok(row,'缺少记录 '+id);
+      row.click();
+      const article = await waitFor(()=>report(id),'未按记录 ID 加载报告');
+      assert.equal(dates.dataset.date,date);
+      assert.equal(preferences.archive_date,date);
+      assert.ok(!host.querySelector('.mr-pop:popover-open'));
+      assert.ok(!article.textContent.includes('汇总'));
+      if (id==='iperf3'||id==='udp') {
+        const chart = article.querySelector('.mr-graph'), focus = chart.querySelector('.mr-focus');
+        assert.ok(focus.hidden && !chart.querySelector('.mr-average') && article.querySelector('.mr-readout').textContent.includes('范围'));
+        chart.dispatchEvent(new PointerEvent('pointermove',{clientX:chart.getBoundingClientRect().left+10}));
+        assert.ok(!focus.hidden && !article.querySelector('.mr-readout').textContent.includes('范围'));
+        chart.dispatchEvent(new PointerEvent('pointerleave'));
+        assert.ok(focus.hidden && article.querySelector('.mr-readout').textContent.includes('范围'));
+        article.querySelector('.mr-expand').click();
+        assert.equal(article.querySelectorAll('tbody tr').length,10);
+        assert.equal(article.querySelectorAll('.mr-loss i').length,id==='udp'?10:0);
+        if (id === 'udp') assert.ok(article.querySelector('.mr-expand').textContent.includes('MiB'));
+      }
+      if (id==='mtr') {
+        checkLatency(article,.2,.342,.4);
+        const missing = article.querySelectorAll('button.mr-hop-stat')[2];
+        assert.ok(!missing.querySelector('.mr-range') && missing.querySelector('.mr-scale').textContent==='未响应');
+        assert.ok(!article.querySelector('.mr-hop-stat.selected'));
+        const hop = article.querySelector('button.mr-hop-stat');
+        const top = hop.getBoundingClientRect().top;
+        hop.dispatchEvent(new PointerEvent('pointerenter'));
+        assert.equal(hop.getBoundingClientRect().top,top,'MTR 读数推移了悬停跳点');
+        hop.click();
+        assert.ok(article.querySelector('.mr-section').textContent.includes('第 1 跳'));
+        assert.ok(article.querySelector('.mr-section').textContent.includes('最差 0.342 ms'));
+        article.querySelector('.mr-section .a-view-control:last-child button:last-child').click();
+        assert.equal(article.querySelectorAll('thead th').length,11);
+        assert.equal(preferences.mtr_view,'data');
+      }
+      if (id==='traceroute') {
+        assert.equal(article.querySelectorAll('.mr-hop:first-of-type .mr-path').length,2);
+        assert.ok(article.querySelector('.mr-rtt').textContent.includes('—'));
+      }
+      if (id.startsWith('record-')) assert.equal(article.querySelectorAll('.mr-ping').length,id==='record-0'?2:1);
+      else assert.equal(article.querySelectorAll('.mr-band .mr-stat').length,4);
+      checkTargets();
+    }
+    host.querySelector('.mr-filter-button').click();
+    choose('archive_tool','ping');
+    await waitFor(()=>report('record-1'),'筛选未在当前日生效');
+    assert.equal(preferences.archive_date,'2026-11-11');
+    assert.equal(host.querySelectorAll('.mr-archive .mr-row').length,2);
+    await openPicker();
+    host.querySelector('.mr-archive [data-record-id="record-0"]').click();
+    await waitFor(() => report('record-0'),'原地址变更测试报告未就绪');
+    await refresh();
+    assert.equal(preferences.archive_tool,'ping');
+    assert.ok(report('record-0'),'刷新丢失当前记录');
+    host.querySelector('.mr-reuse').click();
+    assert.ok(toast('原地址已变化，请核对两端地址后再测试','warn'), '失效地址未浮动提醒');
+    openArchive();
+    await waitFor(()=>report('record-1'),'复用后未保留历史日');
+    host.querySelector('.mr-filter-button').click();
+    host.querySelector('.mr-choices > button').click();
+    await waitFor(()=>report('mtr'),'清除筛选未恢复历史日');
+    dates.click();
+    host.querySelector('.mr-dates button').click();
+    await waitFor(()=>report('latest-ping'),'无法恢复最新日');
+    assert.equal(preferences.archive_date,'');
+    const fresh = {...latestPing,id:'new-day',created_at:'2026-12-14T12:00:00Z'};
+    archived.unshift(fresh);
+    await refresh();
+    assert.ok(report('new-day'),'动态最新模式未跟随新存档日');
+    archived.shift();
+    await refresh();
+    archived.unshift({...latestPing,id:'later-today',created_at:'2026-12-13T13:00:00Z'});
+    await refresh();
+    assert.ok(report('later-today'),'动态最新模式未跟随同日新测量');
+    archived.shift();
+    const additional = Array.from({length:44},(_,i) => ({...latestPing,id:`older-${i}`}));
+    archived.splice(1,0,...additional);
+    await refresh();
+    await openPicker();
+    const list = host.querySelector('.mr-rows');
+    assert.equal(list.querySelectorAll('.mr-row').length,40);
+    await waitFor(() => list.matches(':popover-open') && list.scrollHeight > list.clientHeight, '长清单无法滚动');
+    list.scrollTop = list.scrollHeight;
+    const last = await waitFor(()=>list.querySelector('[data-record-id=older-43]'),'滚动未加载第二批');
+    last.click();
+    await waitFor(()=>report('older-43'),'第二批记录无法切换');
+    await refresh();
+    assert.ok(report('older-43'),'刷新回退到第一批记录');
+    list.scrollTop = 0;
+    await openPicker();
+    await waitFor(()=>list.scrollTop > 0,'重新打开未定位到已选记录');
+    list.hidePopover();
+    archived.splice(1,additional.length);
+    await refresh();
+    older.click();
+    await waitFor(()=>report('iperf3'),'单日详情未加载');
+    assert.equal(host.querySelectorAll('.mr-archive .mr-row').length,2);
+    assert.ok(!host.querySelector('.mr-pages'));
+    assert.equal(dates.dataset.date,'2026-11-12');
+    const draw = CanvasRenderingContext2D.prototype.fillText, download = HTMLAnchorElement.prototype.click;
+    const png = [];
+    let savedImage = false;
+    try {
+      CanvasRenderingContext2D.prototype.fillText = function(text,...args) {
+        png.push(text);
+        return draw.call(this,text,...args);
+      };
+      HTMLAnchorElement.prototype.click = function() { savedImage = this.download.endsWith('.png'); };
+      host.querySelector('.mr-actions button').click();
+      await waitFor(()=>savedImage,'档案图片未生成');
+      assert.ok(png.includes('2026-11-12 20:01:00') && !png.join('').includes('汇总'),'PNG 日期时间或分段内容不正确');
+    } finally {
+      CanvasRenderingContext2D.prototype.fillText = draw;
+      HTMLAnchorElement.prototype.click = download;
+    }
+    host.querySelector('.mr-reuse').click();
+    const reused = await waitFor(() => toast('已回填 iperf3', 'ok'), '复用参数未浮动提示');
+    assert.equal(control('tool').value, 'iperf3');
+    const form = host.querySelector('.a-tools-test');
+    assert.ok(!form.hidden && !form.querySelector('.a-notice') && !host.querySelector('.mr-feedback'));
+    const height = form.offsetHeight;
+    reused.querySelector('.a-toast-close').click();
+    assert.equal(form.offsetHeight, height, '浮动反馈挤动测试表单');
+    await waitFor(() => control('export-sensitive'), '复用后未恢复隐藏开关');
+    mask();
+    choose('tool','ping');
     const pingRecord = records[0];
-    for (const [state,label] of Object.entries({preparing:'准备中',ready:'服务端就绪',running:'执行中',stopping:'停止中',cleanup_pending:'等待确认资源回收',failed:'失败',canceled:'已停止'})) {
+    for (const [state,label] of Object.entries({preparing:'准备中',ready:'服务端准备中',running:'测量中',stopping:'停止中',cleanup_pending:'等待回收',failed:'测试失败',canceled:'已停止'})) {
       pingRecord.state=state;
       pingRecord.results[pingRecord.id].error = '测量已停止';
       await refresh();
       assert.ok(host.querySelector('.a-tools-result-head').textContent.includes(label),'缺少状态 '+label);
       assert.equal(checkBadges()[0].textContent, label);
       const buttons = [...host.querySelectorAll('.a-tools-result-head button')];
-      if (state==='stopping') assert.ok(buttons.find(b=>b.textContent==='停止中')?.disabled);
+      if (state==='stopping') assert.ok(buttons.find(b=>b.textContent==='停止测量')?.disabled);
       if (state==='failed'||state==='canceled') assert.ok(buttons.some(b=>b.textContent==='重试'));
       if (state==='canceled') assert.ok(!host.querySelector('.a-tools-results .a-notice-error'));
     }
@@ -341,15 +879,16 @@ export async function testDiagnosticNodeFlags(preview = false) {
     const udp = { ...sample, jitter_ms:0.034, lost_percent:0 };
     iperf.results.iperf3.output = {intervals:[{sum:udp}],end:{sum:udp}};
     host.querySelector('[aria-label="诊断工具"] [data-choice=iperf3]').click();
-    const udpTable = await waitFor(()=>host.querySelector('[aria-label="iperf3 每秒统计"] td[data-column="抖动（ms）"]')?.closest('table'),'UDP 抖动列未显示');
-    assert.equal(udpTable.querySelector('[data-column="丢包"]:is(td)').textContent,'0%');
-    assert.ok(!udpTable.querySelector('[data-column="重传"]'),'UDP 数据含空的 TCP 专属列');
+    const udpTable = await waitFor(()=>live.querySelector('.mr-iperf3-body table'),'UDP 抖动列未显示');
+    assert.ok(udpTable.textContent.includes('抖动'));
+    assert.equal(udpTable.querySelector('tbody td:last-child').textContent,'0%');
+    assert.ok(!udpTable.textContent.includes('重传'),'UDP 数据含空的 TCP 专属列');
     mask();
     const iperfCard=host.querySelector('.a-tools-results');
     assert.ok(iperfCard.textContent.includes('peer gateway.example.test: read timeout at 198.51.*.*:5201'));
     assert.ok(iperfCard.textContent.includes('failed bind on [fd42:****::33]:5201'));
     assert.ok(!iperfCard.textContent.includes('fixture-secret'));
-    assert.ok((await exportText(iperf,host,true)).join('').includes('peer gateway.example.test: read timeout at 198.51.*.*:5201'));
+    assert.ok((await exportText(iperf,true)).join('').includes('peer gateway.example.test: read timeout at 198.51.*.*:5201'));
     mask();
     assert.ok(iperfCard.textContent.includes(clientError) && iperfCard.textContent.includes('failed bind on [fd42::33]:5201'));
     assert.ok(!iperfCard.textContent.includes('fixture-secret'));
@@ -358,28 +897,28 @@ export async function testDiagnosticNodeFlags(preview = false) {
     records[0].request.node1.name += '超长节点名称'.repeat(12);
     records[0].request.node1.address = '2001:db8:1234:5678:abcd:ef01:2345:6789';
     await refresh();
-    const selectedRecord = selectedLabel('measurement');
+    const selectedRecord = head();
     assert.ok(summary().textContent.includes(records[0].request.node1.address),'记录截断 IPv6 数据');
     assert.ok(selectedRecord.scrollWidth<=selectedRecord.clientWidth+1,'长记录信息超出分组');
-    const longRoute = selectedRecord.querySelector('.a-tools-record-route');
-    assert.equal(getComputedStyle(longRoute, '::after').content, 'none', '长记录折行后仍有分隔线');
-    const recordTrigger = control('measurement').nextElementSibling;
-    recordTrigger.click();
-    const picker = await waitFor(()=>document.querySelector('.a-resource-picker[data-resource-kind=measurement]:popover-open'),'历史记录下拉未打开');
-    const selectedRow = picker.querySelector('[aria-selected=true]');
-    assert.ok(selectedRow.querySelector('.a-icon') && !picker.querySelector('.a-picker-status,.a-resource-id'),'历史记录不应显示节点在线状态或节点标识');
-    for (const row of picker.querySelectorAll('[role=option]')) {
-      const label = row.querySelector('.a-tools-record'), meta = label.querySelector('small');
-      assert.ok(meta.getBoundingClientRect().top >= label.firstElementChild.getBoundingClientRect().bottom - 1,'协议时间与端点挤在同一行');
-      assert.ok(row.scrollWidth <= row.clientWidth + 1,'长端点溢出记录选项');
+    const longRoute = selectedRecord.querySelector('.mr-endpoints');
+    assert.ok(longRoute.scrollWidth<=longRoute.clientWidth+1,'长记录溢出');
+    for(let i=0;i<3;i++) records.push({...structuredClone(records[0]),id:`long-${i}`});
+    await refresh();
+    recent.click();
+    const picker = await waitFor(()=>document.querySelector('.a-tools-picker:popover-open'),'近期记录未打开');
+    const selectedRow = picker.querySelector('[aria-current=true]');
+    assert.ok(selectedRow.querySelector('.a-icon') && !picker.querySelector('.a-picker-status,.a-resource-id'),'记录不应显示在线状态');
+    for (const row of recentRows()) {
+      assert.equal(row.children.length,7);
+      assert.ok(row.scrollWidth<=row.clientWidth+1,'长端点溢出记录选项');
     }
     const search = picker.querySelector('input');
     search.value = '192.0.2.99';search.dispatchEvent(new Event('input'));
-    assert.equal(picker.querySelectorAll('[role=option]').length,1,'未按目标地址筛选历史');
+    assert.equal(picker.querySelectorAll('.mr-row:not([hidden])').length,1,'未按目标地址筛选历史');
     search.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
-    assert.equal(control('measurement').value,'record-1','键盘选择记录未更新');
-    choose('measurement','record-0');
-    const failedFlag = selectedRecord.querySelector('img').parentElement;
+    assert.equal(live.dataset.record,'record-1','键盘选择记录未更新');
+    pick('record-0');
+    const failedFlag = head().querySelector('img').parentElement;
     failedFlag.querySelector('img').dispatchEvent(new Event('error'));
     assert.equal(failedFlag.textContent,failedFlag.dataset.regionCode,'记录旗帜失败未回退');
     assert.ok(selectedRecord.textContent.includes('历史来源节点'),'记录旗帜回退丢失节点名');
@@ -389,6 +928,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.ok(host.querySelector('[aria-label="交换两端"]').hidden && !control('target_ip').closest('.a-field').hidden,'自定义目标仍显示交换或隐藏输入');
     choose('address1',nodes[1].capabilities.addresses[1]);
     assert.equal(selectedLabel('address1').querySelector('code').textContent,nodes[1].capabilities.addresses[1],'IPv6 地址未完整显示');
+    if (innerWidth<=700) host.querySelector('.a-tools-address-toggle').click();
     control('address1').nextElementSibling.click();
     const addressMenu = await waitFor(()=>document.querySelector('.a-resource-picker[data-resource-kind=address]:popover-open'),'地址下拉未打开');
     const anchorRect = control('address1').nextElementSibling.getBoundingClientRect();
@@ -435,15 +975,16 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.ok(control('reverse').disabled && !control('reverse').checked, '旧 Agent 未关闭反向测速');
     grantReadFailed=true; openGrants(); choose('grant_node','host-a');
     const retryGrant=await waitFor(()=>[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='重新读取'),'授权没有局部重试');
+    assert.ok(toast('读取授权失败')?.closest('dialog[open]'), '授权错误未浮动在弹窗上层');
     grantReadFailed=false; retryGrant.click(); await waitFor(()=>control('grant'),'重试未恢复授权');closeGrants();
     historyStatus=403; await refresh();
-    assert.equal(control('measurement').options.length,0);
-    assert.equal(host.querySelector('[data-measurement-result]'),null);
+    assert.equal(recentRows().length,0);
+    assert.equal(live.querySelector('.mr-body'),null);
     const deniedCalls=calls.filter(path=>path.startsWith('/network-diagnostics?')).length;
     await new Promise(resolve=>setTimeout(resolve,2150));
     assert.equal(calls.filter(path=>path.startsWith('/network-diagnostics?')).length,deniedCalls,'权限失效后仍轮询');
     historyStatus=200; await refresh();
-    assert.ok(control('measurement').options.length>0);
+    assert.ok(recentRows().length>0);
     regionGate=new Promise(resolve=>{releaseRegions=resolve});orderGate=new Promise(resolve=>{releaseOrder=resolve});
     const pending=refresh();active=false;controller.abort();releaseRegions();releaseOrder();await pending;
     assert.equal(control('node1').options.length,2,'迟到响应改变已销毁页面');

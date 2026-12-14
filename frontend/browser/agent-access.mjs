@@ -1,4 +1,4 @@
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, waitFor, delay, toast } from './assertions.mjs';
 import { openNodeSettings, startNativeNodes, openCoreSettings } from './agent-detail-actions.mjs';
 
 const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
@@ -48,7 +48,7 @@ export async function testSharedNodeRuntime({ mode, testAPI, populatedAgents }) 
   assert.ok(!button('重启服务',page).disabled && !button('停止服务',page).disabled, '本人实例动作与权限不符');
   fits(page);
   location.hash = '#node-settings?instance=bravo';
-  await waitFor(() => document.querySelector('.a-shared-page')?.textContent.includes('无法查看此共享实例') && !document.querySelector('.a-instance-layout'), '自有节点错误进入接收方界面');
+  await waitFor(() => toast('无法查看此共享实例') && !document.querySelector('.a-instance-layout'), '自有节点错误进入接收方界面');
   location.hash = '#node-settings';
   await waitFor(() => document.querySelector('article[data-agent-id=alpha]'), '未返回节点页');
   const box = await settings('alpha'); fits(box);

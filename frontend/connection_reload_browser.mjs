@@ -92,7 +92,7 @@ try {
   await configure({ failure: 503 }); await change('engine', 'xray');
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').value`), 'CN', 'pending filter read cleared the selected country');
   await screenshot('country-filter-pending-1920x1080');
-  await wait(`document.querySelector('.a-main').textContent.includes('连接查询暂不可用')`);
+  await wait(`document.querySelector('.a-toast.error[data-message*=连接查询暂不可用]')?.textContent.includes('连接查询暂不可用') && !document.querySelector('.a-main .a-notice.error')`);
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').value`), 'CN', 'failed filter read cleared the selected country');
   await configure({ failure: 0 }); await change('client_ip', '8.8.8.5');
   assert.equal(await evaluate(`document.querySelector('[name=country_code]').value`), 'CN', 'consecutive filter change dropped the selected country');
@@ -128,7 +128,7 @@ try {
   assert.equal((await counts()).reads, paged.reads + 1, 'changed node order reused an incompatible page');
   await evaluate(`[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='下一页').click()`); await wait(ready);
   await configure({ order: ['alpha', 'bravo'], failure: 503 }); await refresh();
-  await wait(`document.querySelector('.a-main').textContent.includes('连接查询暂不可用')`);
+  await wait(`document.querySelector('.a-toast.error[data-message*=连接查询暂不可用]')?.textContent.includes('连接查询暂不可用') && !document.querySelector('.a-main .a-notice.error')`);
   await configure({ failure: 0 }); await refresh(); await wait(ready);
   assert.ok(await evaluate(`document.querySelector('.a-main').textContent.includes('第 1 页')`), 'failed order revalidation retained the previous order cursor on retry');
   await change('agent_id', 'alpha'); await wait(ready);
@@ -144,7 +144,7 @@ try {
   await wait(ready);
   const updated = await counts(); assert.equal(updated.reads, filtered.reads, 'stale cache confirmation repeated the full query');
   await configure({ offset: 361_000, failure: 503 }); await refresh();
-  await wait(`document.querySelector('.a-main').textContent.includes('更新失败，保留上次结果')`);
+  await wait(`document.querySelector('.a-toast.error[data-message*=保留上次结果]')?.textContent.includes('更新失败，保留上次结果')`);
   assert.equal(await evaluate(rows), 1, 'results disappeared beyond the former five-minute limit');
   assert.ok(!await evaluate(`document.querySelector('.a-main').textContent.includes('结果已过期')`));
   assert.equal(await evaluate(rows), 1); await screenshot('failed-1920x1080');
@@ -159,7 +159,7 @@ try {
   await wait(ready);
   assert.equal(await evaluate(rows), 1, 'scope service failure blocked the independently authorized history');
   await configure({ scopeFailure: 504, failure: 504 }); await reload();
-  await wait(`document.querySelector('.a-main')?.textContent.includes('读取失败，请重试') && !document.querySelector('[aria-busy=true]')`);
+  await wait(`document.querySelector('.a-toast.error[data-message*=读取失败]')?.textContent.includes('读取失败，请重试') && !document.querySelector('[aria-busy=true]')`);
   const timedOut = await counts();
   await evaluate("window.dispatchEvent(new Event('focus'))"); await pause(100);
   assert.deepEqual(await counts(), timedOut, 'focus restarted a timed-out cold scan');
@@ -215,7 +215,7 @@ try {
     await refresh(); await wait(ready); assert.ok(await evaluate(rows) > 0, 'storage failure prevented API fallback');
   }
   await configure({ storage: '', failure: 403 }); await refresh();
-  await wait(`document.querySelector('.a-main').textContent.includes('连接查看权限已撤销')`);
+  await wait(`document.querySelector('.a-toast.error[data-message*=连接查看权限已撤销]')?.textContent.includes('连接查看权限已撤销') && !document.querySelector('.a-main .a-notice.error')`);
   assert.equal(await evaluate(rows), 0, 'revoked permission retained IP history');
   await configure({ failure: 0 }); await refresh(); await wait(ready);
   await reload(); await wait(ready); // Re-enable session storage after the disabled-storage document.

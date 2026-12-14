@@ -1,3 +1,4 @@
+import { toast } from './assertions.mjs';
 import { readableConfigSource } from '../modules/code-format.js';
 import { assert, pause, waitFor, createConfigFixture } from "./config-fixture.mjs";
 
@@ -7,7 +8,7 @@ const deferred = () => {
   return {promise, resolve};
 };
 const editor = () => document.querySelector('dialog[open] form:has([name=protocol])');
-const notices = () => [...document.querySelectorAll('.a-main .a-notice,dialog[open] .a-notice')].filter(item=>item.checkVisibility()).map(item=>item.textContent).join(' ');
+const notices = () => [...document.querySelectorAll('.a-toast')].filter(item=>item.checkVisibility()).map(item=>item.textContent).join(' ');
 const ready = () => waitFor(()=>editor()?.elements.port&&!editor().querySelector('[type=submit]').disabled,'native preset editor not ready');
 
 // Exercise accepted writes, rejected writes and recovery on the actual theme,
@@ -28,7 +29,7 @@ export async function testPresetRecoveryRuntime() {
       const credential=form.elements.credential?.value;
       form.elements.port.value='23002';form.elements.port.dispatchEvent(new Event('input',{bubbles:true}));
       test.mutationFailure={status:400};test.submit('deploy');
-      await waitFor(()=>form.textContent.includes('测试保存响应中断')&&!form.querySelector('[type=submit]').disabled,'rejected save blocked retry or hid failure');
+      await waitFor(()=>toast('测试保存响应中断')&&!form.querySelector('[type=submit]').disabled,'rejected save blocked retry or hid failure');
       assert(test.saved().version===1&&form.elements.port.value==='23002'&&(!form.elements.credential||form.elements.credential.value===credential),'rejected save changed source or lost credentials');
       test.mutationFailure=null;const pending=deferred();test.gate=pending.promise;
       const calls=test.calls.filter(call=>call.path.endsWith('/server-inbounds')).length;
@@ -45,7 +46,7 @@ export async function testPresetRecoveryRuntime() {
       const draft=sourceForm.elements.content.value+'\n ';
       sourceForm.elements.content.value=draft;sourceForm.elements.content.dispatchEvent(new Event('input',{bubbles:true}));
       sourceForm.elements.intent.value='deploy';test.sourceFailure={status:400};sourceForm.requestSubmit();
-      await waitFor(()=>sourceForm.textContent.includes('测试源码保存失败')&&!sourceForm.querySelector('[type=submit]').disabled,'atomic source rejection did not allow retry');
+      await waitFor(()=>toast('测试源码保存失败')&&!sourceForm.querySelector('[type=submit]').disabled,'atomic source rejection did not allow retry');
       assert(test.saved().version===2&&sourceForm.elements.content.value===draft,'failed atomic source submission saved or discarded draft');
       test.sourceFailure=null;sourceForm.requestSubmit();await test.settle(2);
       assert(test.writes[1].version===2&&test.writes[1].content===draft&&test.saved().version===3,'source retry lost current CAS or submitted content');
@@ -122,7 +123,7 @@ export async function testSourceReceipts() {
           }
           await waitFor(()=>!form.querySelector('[type=submit]').disabled,'same-page source recovery did not unlock confirmed state');
           assert(test.writes.length===writes&&input.value===readableConfigSource(test.saved().content,'xray'),'source recovery replayed write or retained wrong baseline');
-          assert(!form.querySelector(':scope > .a-notice').textContent,'confirmed source recovery retained stale error feedback');
+          assert(!form.querySelector(':scope > .a-notice') && !toast('保存结果需重新核对'),'confirmed source recovery retained stale error feedback');
         }
       }
       const submission=test.calls.find(call=>call.path.endsWith('/source'));

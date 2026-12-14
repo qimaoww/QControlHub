@@ -1,5 +1,5 @@
 import { startAnalytics } from '../analytics/app.js';
-import { assert, delay, waitFor } from './assertions.mjs';
+import { assert, delay, waitFor, toast } from './assertions.mjs';
 
 export async function testUsersLayoutRuntime({ mode, testAPI }) {
   const listPreview = location.hash === '#users?preview=list' && new URLSearchParams(location.search).has('preview');
@@ -88,14 +88,14 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
   assert.equal(form().querySelectorAll('[name=engines]:checked').length, 0, '新分配默认扩大内核授权');
   assert.equal(form().elements.limit.value, '0', '新分配的不限量语义改变');
   await fits(); form().requestSubmit();
-  await waitFor(() => form().textContent.includes('请至少分配一个内核'), '没有内核时缺少校验');
+  await waitFor(() => toast('请至少分配一个内核'), '没有内核时缺少校验');
   assert.equal(testAPI.allocationWrites.length, 0, '无效分配提交到了 API');
   form().querySelector('[name=engines][value=xray]').click();
   change(form().elements.limit, '2.5');
   assert.ok(form().elements.ports.placeholder.includes('21000-21100'), '缺少端口范围示例');
   for (const [ports, error] of [['21000-21256', '256'], ['21000-21002,21001', '重叠'], ['10084-10087', '保留'], ['21100-21000', '起始'], ['0,21001', '混用']]) {
     change(form().elements.ports, ports); form().requestSubmit();
-    await waitFor(() => form().textContent.includes(error) && !form().querySelector('[type=submit]').disabled, `范围错误没有明确反馈：${ports}`);
+    await waitFor(() => toast(error) && !form().querySelector('[type=submit]').disabled, `范围错误没有明确反馈：${ports}`);
     assert.equal(testAPI.allocationWrites.length, 0, '无效范围被保存');
   }
   change(form().elements.ports, '21000-21100, 22000');

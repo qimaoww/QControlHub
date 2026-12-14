@@ -1,5 +1,5 @@
 import { startAnalytics } from '../analytics/app.js';
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, waitFor, delay, toast } from './assertions.mjs';
 
 export async function testNativeInvitations() {
   window.dispatchEvent(new Event('pagehide'));
@@ -112,7 +112,7 @@ export async function testNativeInvitations() {
     await waitFor(() => !dialog() && cards().textContent.includes('已拒绝'), '退出共享未更新');
     access.shares[0].status = 'pending'; access.shares[0].invitation_revision++; await reload(); await open();
     conflict = true; button('接受邀请', dialog()).click();
-    await waitFor(() => dialog()?.textContent.includes('共享邀请已变更'), '过期邀请缺少错误');
+    await waitFor(() => toast('共享邀请已变更'), '过期邀请缺少错误');
     assert.ok(!button('接受邀请', dialog()).disabled, '冲突未解锁');
     conflict = false; access.shares[0].ports = [21002]; access.shares[0].invitation_revision++;
     holdRead = true; button('重新读取', dialog()).click(); await waitFor(() => releaseRead, '邀请重新读取未开始');
@@ -132,7 +132,7 @@ export async function testNativeInvitations() {
     access.shares[0].status = 'pending'; access.shares[0].engines = []; access.shares[0].invitation_revision++; await reload(); await open();
     assert.ok(button('接受邀请', dialog()).disabled && !button('拒绝邀请', dialog()).disabled, '空内核邀请可以接受');
     failRead = true; await reload();
-    assert.ok(dialog().textContent.includes('邀请读取失败') && button('接受邀请', dialog()).disabled && !button('拒绝邀请', dialog()).disabled, '读取失败清除条款或解除接受限制');
+    assert.ok(toast('邀请读取失败') && button('接受邀请', dialog()).disabled && !button('拒绝邀请', dialog()).disabled, '读取失败清除条款或解除接受限制');
     failRead = false; await close();
     access.shares[0].engines = ['mihomo']; access.shares[0].invitation_revision++; await reload(); await open();
     hold = true; release = null; button('接受邀请', dialog()).click(); await waitFor(() => release, '账号切换测试未开始响应');

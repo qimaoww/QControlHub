@@ -1,4 +1,4 @@
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, waitFor, delay, toast } from './assertions.mjs';
 
 // Exercise the shipped shell and transport with isolated HTTP responses.
 export async function testSessionErrors(preview = '') {
@@ -51,18 +51,18 @@ export async function testSessionErrors(preview = '') {
     [503, { error: '服务暂不可用，请稍后重试。' }, '服务暂不可用'],
   ]) {
     loginFailure = { status, body }; await submit();
-    assert.ok(login().textContent.includes(expected), `wrong login feedback for ${status}`);
-    assert.ok(!app.textContent.includes('登录已过期') && !app.textContent.includes('未能保存到任务') && !app.textContent.includes('原始错误'), 'login error contains unrelated diagnostics');
+    assert.ok(toast(expected) && !login().querySelector(':scope > .a-notice'), `wrong login feedback for ${status}`);
+    assert.ok(!document.body.textContent.includes('登录已过期') && !document.body.textContent.includes('未能保存到任务') && !document.body.textContent.includes('原始错误'), 'login error contains unrelated diagnostics');
     assert.ok(!login().querySelector('button[type=submit]').disabled, 'failed login cannot retry');
   }
   loginFailure = null; await submit();
   await waitFor(() => app.querySelector('.a-main'), 'login recovery did not show shell');
   assert.equal(loginCalls, 7, 'login submits were duplicated');
-  assert.ok(!app.textContent.includes('登录失败次数过多'), 'successful login retained an old error');
+  assert.ok(!document.body.textContent.includes('登录失败次数过多'), 'successful login retained an old error');
   const logoutButton = app.querySelector('[title="退出登录"]');
   logoutButton.click(); logoutButton.click();
   await waitFor(login, 'logout did not show login');
-  assert.ok(!app.textContent.includes('过期'), 'logout claims expiration');
+  assert.ok(!document.body.textContent.includes('过期'), 'logout claims expiration');
 
   failure = 'hold'; holds = []; start(identity('leaving'));
   await waitFor(() => holds.length >= 3, 'logout race reads were not started');
@@ -74,7 +74,7 @@ export async function testSessionErrors(preview = '') {
   await waitFor(login, 'concurrent 401 did not settle logout');
   finishLogout(new Response(null, { status: 204 })); logoutReply = null;
   await waitFor(() => !app.matches('[aria-busy=true]'), 'logout did not settle');
-  assert.ok(!app.textContent.includes('过期'), 'a concurrent 401 made explicit logout claim expiration');
+  assert.ok(!document.body.textContent.includes('过期'), 'a concurrent 401 made explicit logout claim expiration');
   assert.equal(logoutCalls, 2, 'logout clicks started duplicate requests');
   if (preview === 'logout') return;
 
@@ -89,26 +89,28 @@ export async function testSessionErrors(preview = '') {
     requests[1].resolve(reply(body, 401)); await delay(80);
     assert.equal(login(), form, 'concurrent 401 rebuilt the login form');
     assert.equal(form.elements.username.value, 'draft-user', 'concurrent 401 lost input');
-    assert.equal(app.querySelector('.a-login-card > .a-notice')?.textContent, '登录已过期，请重新登录。', 'expiration was duplicated');
-    assert.equal(document.querySelectorAll('.a-toast').length, 0, '401 also opened a notification');
+    assert.equal(toast('登录已过期')?.dataset.message, '登录已过期，请重新登录。', 'expiration was duplicated');
+    assert.equal(document.querySelectorAll('.a-toast').length, 1, '401 should open exactly one notification');
     location.hash = '#settings'; await delay(80);
     assert.equal(login(), form, 'anonymous navigation rebuilt the form');
     failure = null; await submit();
     await waitFor(() => app.querySelector('.a-main'), 'new account did not recover');
     for (const request of requests.slice(2)) request.resolve(reply(body, 401));
     await delay(100);
-    assert.ok(!login() && app.textContent.includes('second') && !app.textContent.includes('登录已过期'), 'late 401 expired the replacement account');
+    assert.ok(!login() && app.textContent.includes('second') && !document.body.textContent.includes('登录已过期'), 'late 401 expired the replacement account');
   }
   assert.equal(failures, 0, 'authentication failures created failed tasks');
   failure = { body: { error: '权限不足', detail: '仅节点所有者可以修改。', request_id: 'req_permission_fixture' }, status: 403 };
   start(identity('reader'));
-  await waitFor(() => app.textContent.includes('权限不足'), 'permission failure was not visible');
+  const denied = await waitFor(() => toast('权限不足'), 'permission failure was not visible');
+  denied.querySelector('.a-toast-message button').click();
+  await waitFor(() => document.querySelector('dialog[open] .a-code'), 'permission failure details missing');
   assert.ok(!login(), '403 expired a valid session');
-  assert.ok(app.textContent.includes('仅节点所有者可以修改。') && app.textContent.includes('req_permission_fixture'), 'useful diagnostic information was removed');
+  assert.ok(document.querySelector('dialog[open] .a-code').textContent.includes('仅节点所有者可以修改。') && document.querySelector('dialog[open] .a-code').textContent.includes('req_permission_fixture'), 'useful diagnostic information was removed');
   failure = 'hold'; holds = []; start(identity('closing'));
   await waitFor(() => holds.length >= 3, 'page-lifetime reads were not started');
   window.dispatchEvent(new Event('pagehide'));
   for (const request of holds) request.resolve(reply(expired, 401));
   await delay(100);
-  assert.ok(!login() && !app.textContent.includes('登录已过期'), 'destroyed page accepted a late 401');
+  assert.ok(!login() && !document.body.textContent.includes('登录已过期'), 'destroyed page accepted a late 401');
 }

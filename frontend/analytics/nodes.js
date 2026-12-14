@@ -43,8 +43,7 @@ export async function nodesPage(context) {
   const actionBusy = new Set();
   const uninstallTasks = ctx.state.data.coreUninstallTasks ||= {};
   const coreKey = (agent, engine) => `${agent.id}:${engine}`;
-  const refreshState = muted('正在读取节点…');
-  refreshState.setAttribute('role', 'status');
+  let dismissRefreshError;
 
   const canManage = agent => ctx.can('agents.manage', agent) && agent.can_manage !== false;
   const guard = createServiceActionGuard(ctx.can);
@@ -232,7 +231,8 @@ export async function nodesPage(context) {
     loaded = true;
     agents = received.map(agent => { const current = existing.get(agent.id); if (!current) return agent; for (const name of Object.keys(current)) if (!(name in agent)) delete current[name]; return Object.assign(current, agent); });
     history.observe(agents);
-    if (!refreshState.hidden) { refreshState.textContent = ''; refreshState.hidden = true; }
+    dismissRefreshError?.();
+    dismissRefreshError = undefined;
     draw(true);
     dialogUpdates.forEach(update => update());
   }
@@ -350,7 +350,7 @@ export async function nodesPage(context) {
     };
     box.addEventListener('close', () => ctx.setDirty(false), { once: true });
     void reload().catch(error => {
-      if (ctx.current() && box.open && error.name !== 'AbortError') records.replaceChildren(notice(error.message));
+      if (ctx.current() && box.open && error.name !== 'AbortError') { records.replaceChildren(); ctx.announce(error.message, 'error'); }
     });
   }
   function directory() {
@@ -452,7 +452,7 @@ export async function nodesPage(context) {
         const input = inputField.querySelector('input');
         input.dataset.engineCapability = engine;
         input.setAttribute('aria-label', '启用 '+engine+' 内核能力');
-        const transitionState = notice('');
+        const transitionState = muted('');
         const task = button('查看启停任务', () => taskDetail(ctx, capability.taskID));
         const transitionBar = node('div', { className: 'ns-transition' }, transitionState, task);
         const capability = { input, view: [inputField, transitionBar], saved: input.checked, failure: '', taskID: '' };
@@ -467,8 +467,8 @@ export async function nodesPage(context) {
           input.disabled = !canManage(agent) || waiting || savingCapabilities;
           capability.taskID = waiting || failedTransition ? transition?.task_id || '' : '';
           task.hidden = !ctx.can('tasks.read') || !capability.taskID;
-          transitionState.textContent = capability.failure || (waiting ? `${transition.enabled ? '启动' : '停止'}${transition.status === 'pending' ? '排队中' : '执行中'}`
-            : failedTransition ? `上次启停失败或取消${transition.error ? `：${transition.error}` : ''}` : '');
+          transitionState.textContent = waiting ? `${transition.enabled ? '启动' : '停止'}${transition.status === 'pending' ? '排队中' : '执行中'}`
+            : failedTransition ? `上次启停失败或取消${transition.error ? `：${transition.error}` : ''}` : '';
           transitionBar.hidden = !transitionState.textContent && task.hidden;
         };
         input.addEventListener('change', () => { capability.failure = ''; update(); updateCapabilitySave(); });
@@ -569,7 +569,7 @@ export async function nodesPage(context) {
       const changes = changedCapabilities().map(([engine, capability]) => ({ engine, capability, enabled: capability.input.checked }));
       if (!changes.length) return;
       savingCapabilities = true; settingsUpdates.forEach(update => update());
-      let failures = 0;
+      const failures = [];
       try {
         for (const { engine, capability, enabled } of changes) {
           if (!ctx.current() || !box.open || settingsScope() !== openedScope || !canManage(agent)) return;
@@ -580,11 +580,11 @@ export async function nodesPage(context) {
             capability.saved = received.enabled; capability.input.checked = received.enabled;
           } catch (error) {
             if (error.name === 'AbortError') throw error;
-            capability.failure = error.message; failures++;
+            capability.failure = error.message; failures.push(`${engine}：${error.message}`);
           }
         }
         await load();
-        if (ctx.current() && box.open) ctx.announce(failures ? '部分内核能力保存失败' : '内核能力已提交', failures ? 'error' : undefined);
+        if (ctx.current() && box.open) ctx.announce(failures.length ? `部分内核能力保存失败：${failures.join('；')}` : '内核能力已提交', failures.length ? 'error' : 'ok');
       } finally {
         savingCapabilities = false;
         if (ctx.current() && box.open) { settingsUpdates.forEach(update => update()); updateCapabilitySave(); }
@@ -635,15 +635,15 @@ export async function nodesPage(context) {
         if (!input.reportValidity()) return;
         const port = input.valueAsNumber;
         query.disabled = true;
-        result.textContent = '正在查询';
+        result.textContent = '';
         try {
           const data = await ctx.api(`${base}/tls-ports/${port}`);
           if (!box.open || !ctx.current() || settingsScope() !== openedScope || port !== input.valueAsNumber) return;
           const states = { partial: '部分占用不可见或检查不完整', visible_in_use: '当前可见实例占用', observed_free: '最近监听观测确认空闲', unconfirmed: '缺少可确认空闲的监听观测' };
           result.textContent = `${port} · 可见 TLS 路径 ${data.visible_routes} 条 · ${states[data.state] || '证据不足'}`;
         } catch (error) {
-          if (box.open && ctx.current() && port === input.valueAsNumber) result.textContent = error.status === 404
-            ? '当前面板未返回此端口的占用信息' : '端口占用查询失败，请重试';
+          if (box.open && ctx.current() && port === input.valueAsNumber && !error.intentionalCancellation) ctx.announce(error.status === 404
+            ? '当前面板未返回此端口的占用信息' : '端口占用查询失败，请重试', 'error');
         } finally {
           query.disabled = false;
         }
@@ -737,7 +737,6 @@ export async function nodesPage(context) {
           if(nodeForm.elements.admin_hidden)nodeForm.elements.admin_hidden.checked=savedVisibility;
           address?.reset();zone?.reset();region?.reset();
         } else for(const [engine,cap] of capabilities){cap.saved=agent.capabilities.includes(engine);cap.input.checked=cap.saved;cap.failure='';}
-        const feedback=formFor(activePanel)?.querySelector(':scope > .a-notice');if(feedback)feedback.replaceChildren();
         update();
       }finally{confirming=false;}
     }
@@ -775,7 +774,6 @@ export async function nodesPage(context) {
     const openedScope = scope(agent);
     const custom = field('指定版本', 'custom_version', '', { placeholder: '软件发行版本' });
     const source = field('开发版来源', 'core_source', 'official', { options: [['official', 'MetaCubeX 官方'], ['mirror', 'vernesong 镜像（第三方）']], hint: '使用第三方镜像需先升级 Agent。' });
-    const feedback = notice('');
     const targetForSubmit = async values => {
       const received = list(await ctx.api('/agents'));
       if (!current()) return;
@@ -787,14 +785,14 @@ export async function nodesPage(context) {
       return latest;
     };
     const form = ctx.form([
-      field('发行通道', 'release_channel', 'stable', { options: shared ? [['stable', '稳定版']] : [['stable', '稳定版'], ...(engine === 'mihomo' ? [['development', '开发版']] : []), ['custom', '指定版本']] }), custom, source, feedback,
+      field('发行通道', 'release_channel', 'stable', { options: shared ? [['stable', '稳定版']] : [['stable', '稳定版'], ...(engine === 'mihomo' ? [['development', '开发版']] : []), ['custom', '指定版本']] }), custom, source,
     ], shared ? '准备内核' : '提交安装', async values => {
       if (!await targetForSubmit(values)) return;
       if (values.release_channel === 'custom' && !values.custom_version.trim()) throw new Error('请输入软件发行版本');
       if (!await ctx.confirm(shared ? '准备缺少的稳定版内核？已有版本会复用。' : '安装完成后将重启对应内核服务，确定继续？', '提交安装') || !ctx.current()) return;
       if (!await targetForSubmit(values)) return;
       const task = await ctx.api('/tasks', { method: 'POST', body: { agent_id: agent.id, engine, action: 'install', core_version: values.release_channel === 'custom' ? values.custom_version.trim() : values.release_channel, core_source: coreSourceForInstall(engine, values.release_channel, values.core_source) } });
-      feedback.textContent = ''; ctx.announce('安装任务已提交');
+      ctx.announce('安装任务已提交');
       if (ctx.can('tasks.read')) { await taskDetail(ctx, task.id); if (taskTerminal(task)) await load(); }
     });
     const sync = () => {
@@ -815,7 +813,9 @@ export async function nodesPage(context) {
     batchBox = openNodeBatch(ctx, (value = agents) => orderNodesBySavedOrder(value, ordering.ids()));
   }
 
-  const failedRefresh = error => { refreshState.hidden = false; refreshState.textContent = error?.status === 403 ? '节点访问权限已变化' : loaded ? '更新失败，保留上次数据' : '节点读取失败，请重试'; };
+  const failedRefresh = error => {
+    if (!dismissRefreshError) dismissRefreshError = ctx.announce(error?.status === 403 ? '节点访问权限已变化' : loaded ? '更新失败，保留上次数据' : '节点读取失败，请重试', 'error');
+  };
   poll({ ...ctx, onRefreshError: failedRefresh }, async () => { if (loaded) await load(); });
   function pendingNodes() {
     if (loaded) return;
@@ -825,7 +825,6 @@ export async function nodesPage(context) {
     results.replaceChildren(placeholder);
   }
   pendingNodes();
-  refreshState.hidden=true;
   search.querySelector('input').addEventListener('input', draw);
   const deepID = location.hash.match(/^#(?:settings-node-|node-(?!settings(?:\?|$)))([^?]+)/)?.[1]
     || new URLSearchParams(location.hash.split('?')[1] || '').get('agent');
@@ -878,7 +877,7 @@ export async function nodesPage(context) {
   const tools = actions(desktopSize,ipVisibility,directoryButton,batchToggle,views,more);
   const toolbar = node('div',{className:'a-probe-toolbar a-summary-toolbar'},stats.element,search,tools);
   const phoneStatus = node('div',{className:'a-phone-status',hidden:true});
-  const page=stack(phoneStatus,toolbar,nodeRead.element,preferenceRead.element,pageSize.status,orderRead.element,refreshState,results,sizeFooter,pages);
+  const page=stack(phoneStatus,toolbar,nodeRead.element,preferenceRead.element,pageSize.status,orderRead.element,results,sizeFooter,pages);
   page.classList.add('a-nodes-page');
   function placeControls() {
     const compact = phone.matches;

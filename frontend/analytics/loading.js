@@ -1,4 +1,4 @@
-import { node, notice, actions, button, table, stack, field } from './ui.js';
+import { node, actions, button, table, stack, field } from './ui.js';
 
 // One live announcement and one rail per route or dialog. The live region is
 // outside busy content and survives replacement of the dialog title/actions.
@@ -99,8 +99,8 @@ export function skeletonBlock(lines = 3) {
 }
 
 export function readRegion(ctx, label, read, apply, { active = () => true, clear = () => {}, view, retry: allowRetry = true, blocking = true } = {}) {
-  const message = notice('');
-  const retry = button('重新读取', () => void load());
+  let lastError = '', dismissError;
+  const retry = button('重新读取', () => void load(), { title:`重新读取${label}` });
   const element = node('div', {hidden:true, className:'a-read-error'});
   let controller, generation = 0, ready = false, pending;
   const current = expected => ctx.current() && active() && expected === generation;
@@ -114,7 +114,7 @@ export function readRegion(ctx, label, read, apply, { active = () => true, clear
   async function run(expected, background) {
     const signal = AbortSignal.any([ctx.signal, controller.signal]);
     const regions = [typeof view === 'function' ? view() : view].flat().filter(Boolean);
-    if (!element.hidden) {
+    if (!background && !element.hidden) {
       element.hidden = true;
       element.replaceChildren();
     }
@@ -127,10 +127,13 @@ export function readRegion(ctx, label, read, apply, { active = () => true, clear
       const value = await read(signal);
       if (!current(expected) || signal.aborted) return;
       apply(value);
+      dismissError?.();
+      lastError = '';
+      if (!element.hidden) element.hidden = true;
       ready = true;
       return value;
     } catch (error) {
-      if (!current(expected) || signal.aborted || error.intentionalCancellation) return;
+      if (!current(expected) || signal.aborted || error.name === 'AbortError' || error.intentionalCancellation) return;
       await ctx.recordFailure?.(error, label, 'region_loading');
       if (!current(expected) || signal.aborted) return;
       if ([401, 403, 404].includes(error.status)) { ready = false; clear(); }
@@ -139,13 +142,20 @@ export function readRegion(ctx, label, read, apply, { active = () => true, clear
         root.querySelectorAll('[data-reading-table]').forEach(table => table.setReadError?.());
         root.querySelectorAll('[data-read-placeholder]').forEach(block => block.remove());
       }
-      message.textContent = `${error.message}${ready ? '（保留上次数据）' : ''}`;
-      element.replaceChildren(message, allowRetry && actions(retry));
-      element.hidden = false;
+      const message = `${label}${ready ? '（保留上次数据）' : ''}：${error.message}`;
+      if (!background || message !== lastError) {
+        dismissError?.();
+        dismissError = ctx.announce(message, 'error');
+      }
+      lastError = message;
+      if (allowRetry && element.hidden) {
+        element.replaceChildren(actions(retry));
+        element.hidden = false;
+      }
     } finally { finish(); }
   }
   return { element, load, get ready() { return ready; }, stop() {
-    generation++; controller?.abort(); pending = null; element.hidden = true; element.replaceChildren();
+    generation++; controller?.abort(); dismissError?.(); pending = null; element.hidden = true; element.replaceChildren();
   } };
 }
 

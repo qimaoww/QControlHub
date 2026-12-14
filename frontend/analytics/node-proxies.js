@@ -30,10 +30,9 @@ function taskMessage(task, label, attemptAt, receipt) {
 export function nodeProxyManager(ctx, agent, current, close) {
   const base = `/agents/${encodeURIComponent(agent.id)}/proxies`;
   const submitting = new Map();
-  const errors = new Map();
   const lifetime = new AbortController();
   const requestSignal = () => AbortSignal.any([lifetime.signal, AbortSignal.timeout(15000)]);
-  let snapshot, timer, generation = 0, readError = '';
+  let snapshot, timer, generation = 0, readError = false, unsupported = false;
   const online = () => agent.status === 'online' && agent.features?.includes('managed-proxies-v1');
   const canUpdate = () => ctx.can('tasks.execute') && ctx.can('host.manage', agent) && ctx.can('agents.manage', agent);
   function report(mode) {
@@ -66,7 +65,7 @@ export function nodeProxyManager(ctx, agent, current, close) {
       if (!current() || generation !== request) return;
       if (response.agent_id !== agent.id) throw new Error();
       snapshot = response;
-      readError = '';
+      readError = false;
     } catch (error) {
       if (!current() || generation !== request) return;
       if (error.status === 404) {
@@ -79,13 +78,14 @@ export function nodeProxyManager(ctx, agent, current, close) {
         if (!Array.isArray(authorized) || !authorized.some(item => item.id === agent.id && item.can_manage !== false)) close();
         else {
           snapshot = undefined;
-          readError = '当前面板未提供代理管理接口';
+          unsupported = readError = true;
           render();
         }
         return;
       }
       if ([401, 403].includes(error.status)) { close(); return; }
-      readError = '节点任务状态暂不可用，将自动重试';
+      if (!readError && !error.intentionalCancellation) ctx.announce('节点任务状态暂不可用，将自动重试', 'warn');
+      readError = true;
     }
     render();
     schedule(Object.values(snapshot?.tasks || {}).some(busy) || readError ? 2500 : 10000);
@@ -99,21 +99,19 @@ export function nodeProxyManager(ctx, agent, current, close) {
       if (!await ctx.confirm(message, `更新 ${label}`) || !current() || !online() || !canUpdate() || !updatable(report(mode)) || active(mode) || readError) return;
       const latest = report(mode);
       if (latest.listeners !== row.listeners || latest.shared_instances !== row.shared_instances || latest.running !== row.running || latest.latest !== row.latest) {
-        errors.set(mode, '监听范围或代理版本已变化，请重新确认更新');
-        render();
+        ctx.announce('监听范围或代理版本已变化，请重新确认更新', 'warn');
         return;
       }
     }
     const operation = update ? 'update' : 'check';
     submitting.set(mode, update ? '提交更新中' : '提交检查中');
-    errors.delete(mode);
     render();
     try {
       const task = await ctx.api(`${base}/${mode}/${operation}`, { method: 'POST', signal: requestSignal() });
       if (!current()) return;
       snapshot = { ...snapshot, tasks: { ...snapshot?.tasks, [`${operation}-${mode}`]: task } };
     } catch (error) {
-      if (current()) errors.set(mode, error.name === 'TimeoutError' || error.name === 'AbortError' ? '提交超时，正在核对节点任务' : error.message);
+      if (current() && !error.intentionalCancellation) ctx.announce(error.name === 'TimeoutError' || error.name === 'AbortError' ? '提交超时，正在核对节点任务' : error.message, 'error');
     } finally {
       submitting.delete(mode);
       if (current()) {
@@ -135,7 +133,6 @@ export function nodeProxyManager(ctx, agent, current, close) {
       updateLabel && [updateLabel, row.update_error].filter(Boolean).join(' · '),
       checkFailed && ['检查失败', row.check_error].filter(Boolean).join(' · '),
       taskMessage(update, '更新', row?.update_at || row?.checked_at, row?.update_request_at), taskMessage(check, '检查', row?.check_attempt_at || row?.checked_at, row?.check_request_at),
-      errors.get(mode),
     ].filter(Boolean);
     const source = nginx ? 'nginx.org 主线' : 'Caddy 官方稳定版';
     const managed = row?.managed ? '已托管' : row?.state && row.state !== 'unknown' ? '未托管' : '';
@@ -159,7 +156,7 @@ export function nodeProxyManager(ctx, agent, current, close) {
         operation && badge(operation, 'warn'), diagnostics.map(text => node('div', {}, text))));
   }
   function content() {
-    return node('div', { className: 'a-proxy-list' }, readError && muted(readError), component('nginx'), component('caddy'));
+    return node('div', { className: 'a-proxy-list' }, unsupported && muted('当前面板未提供代理管理接口'), component('nginx'), component('caddy'));
   }
   const body = content();
   function render() { patch(body, content()); }

@@ -46,5 +46,5 @@ export function createNotifications(scope) {
     return card;
   }
   scope.own(()=>{clear();region.remove();});
-  return {show,clear,position};
+  return {show,clear,position,dismiss};
 }

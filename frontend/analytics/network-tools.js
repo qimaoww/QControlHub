@@ -1,5 +1,6 @@
+import { measurementReport, recentMetric } from './measurement-reports.js';
+import { measurementArchive, measurementMenu, measurementParameters, measurementRow } from './measurement-records.js';
 import { diagnosticAddresses, matchDiagnosticAddresses } from "../modules/agent-address-model.js";
-import { panelClockTime } from "./appearance.js";
 import { resourceField } from './resource-picker.js';
 import { segmentedField } from './preset-picker.js';
 import {
@@ -10,9 +11,8 @@ import {
   field,
   muted,
   badge,
-  notice,
+  icon,
   code,
-  table,
 } from "./ui.js";
 import { patch, poll } from "./live-dom.js";
 import { beginRead, loadingTable, readRegion } from "./loading.js";
@@ -21,28 +21,29 @@ import { createNodeOrderSync, orderNodesBySavedOrder } from "../modules/node-ord
 import { redactDiagnostic } from "../modules/errors.js";
 import { nodeName } from "./node-region.js";
 import { requestID } from "./request-id.js";
-import { networkName, networkKind } from "./nexttrace-format.js";
-import { downloadMeasurementImage } from "./network-tools-export.js";
+import { downloadMeasurementImage, measurementTime } from "./network-tools-export.js";
 
 import { measurementNodeName, measurementText, validMeasurementIP } from './network-tools-privacy.js';
 
 const exportingImages = new Set();
+const canceledRead = error => error?.intentionalCancellation || error?.name === "AbortError";
 
 const labels = {
-  preparing: "准备中",
-  running: "执行中",
-  ready: "服务端就绪",
-  stopping: "停止中",
-  cleanup_pending: "等待确认资源回收",
-  succeeded: "测量结束",
-  failed: "失败",
-  canceled: "已停止",
+  preparing:'准备中', running:'测量中', ready:'服务端准备中', stopping:'停止中',
+  cleanup_pending:'等待回收', succeeded:'已完成', failed:'测试失败', canceled:'已停止',
 };
-const terminal = (state) => ["succeeded", "failed", "canceled"].includes(state);
-const number = (value) =>
-  value != null && value !== "" && Number.isFinite(Number(value))
-    ? Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 3 })
-    : "—";
+const terminal = state => ['succeeded','failed','canceled'].includes(state);
+
+export function diagnosticStatus(session) {
+  const server = session.results?.[session.id+'-server'];
+  if (server && !server.cleaned && (server.state === 'failed' || server.error && terminal(session.state))) return '回收失败';
+  if (session.state === 'cleanup_pending' || (server && !server.cleaned && terminal(session.state))) return '等待回收';
+  if (session.state === 'stopping' || terminal(session.state)) return labels[session.state];
+  if (Object.values(session.results || {}).some(r=>r.stage === 'installing' && !terminal(r.state))) return '安装中';
+  if (session.state === 'preparing' && session.request.parameters.tool === 'iperf3' && session.request.target_mode !== 'ip') return '服务端准备中';
+  return labels[session.state] || session.state;
+}
+
 const providers = [
   ["disable-geoip", "不查询"],
   ["NextTrace-API", "NextTrace-API"],
@@ -60,10 +61,14 @@ export function networkToolsPage(ctx) {
   let renderManagementOrder = () => {};
   let restoringTool = false, toolTouched = false, advancedTouched = false, maskTouched = false, maskAddresses = true;
   const preferences = new Map(), touched = new Set();
-  let feedbackMessage = "";
-  function showFeedback(message) {
-    feedbackMessage = message;
-    feedback.textContent = measurementText(message, maskAddresses);
+  let family = "", dismissHistoryError, dismissNodeError;
+  function reportError(error) {
+    if (!canceledRead(error) && !form.hidden) showFeedback(networkDiagnosticError(error));
+  }
+  const active = new Map();
+  let checkingPeers = false;
+  function showFeedback(message, tone = "error") {
+    if (message && ctx.current()) return ctx.announce(measurementText(message, maskAddresses), tone);
   }
   let denied = false, accessEpoch = 0;
   function remember(name, value) {
@@ -77,16 +82,14 @@ export function networkToolsPage(ctx) {
   let regionAgents = [], regionError = "", readingRegions = false, readingNodes = false;
   let nodes,
     nodesSnapshot,
-    reading = false,
+    resultsSeq = 0,
+    resultsController,
     creating = false,
     snapshot,
     pending,
     grantEpoch = 0;
-  const recordStateClass = "a-actions a-tools-record-state";
-  const feedback = notice(""),
-    results = node("div", { className: "a-tools-results-body" }),
-    recordState = node("div", {className:recordStateClass}), recordActions = actions(),
-    capability = node("div", {className:"a-tools-readiness", role:"status"});
+  const results = node('article',{className:'a-tools-results-body mr-report'});
+  const capability = node('div',{className:'a-tools-readiness',id:'diagnostic-validation'});
   const requestedID = new URLSearchParams(
     location.hash.split("?")[1] || "",
   ).get("measurement");
@@ -104,33 +107,25 @@ export function networkToolsPage(ctx) {
     } else recordViews.set(key,id);
     ctx.preferences?.patch("network-tools", {[key]:id});
   }
-  const recordPicker = resourceField("测量记录", "measurement", "", {
-    options: [], searchLabel: "搜索测量记录", "data-resource-kind": "measurement",
-  }),
-    recordSelect = recordPicker.querySelector("select");
-  const recordCurrent = recordPicker.querySelector(".a-resource-current");
-  function updateRecordDivider() {
-    const record = recordCurrent.querySelector(".a-tools-record");
-    if (!record) return;
-    const [route, meta] = record.children;
-    const routeBox = route.getBoundingClientRect(), metaBox = meta.getBoundingClientRect();
-    record.classList.toggle("is-inline", routeBox.height > 0 &&
-      routeBox.top < metaBox.bottom && metaBox.top < routeBox.bottom);
+  const narrow = matchMedia('(max-width:700px)');
+  const landscape = matchMedia('(min-width:700px) and (max-width:980px) and (max-height:520px)');
+  const mask = field('隐藏 IP','export-sensitive',maskAddresses,{type:'checkbox',role:'switch'});
+  const recent = button('',null,{className:'a-tools-recent','aria-label':'近期记录',hidden:true});
+  const search = node('input',{type:'search','aria-label':'搜索近期记录',placeholder:'搜索节点、地址或时间'});
+  const rows = node('div',{className:'a-tools-recent-rows'});
+  const picker = measurementMenu(recent,node('div',{className:'mr-pop mr-rows a-tools-picker'},search,rows),ctx.signal,true);
+  const resetSearch = () => { search.value = ''; filterRecords(); };
+  function filterRecords() {
+    const query = search.value.trim().toLowerCase();
+    for (const row of rows.children) row.hidden = !row.dataset.search.includes(query);
   }
-  // Content and available width can both change without replacing the picker.
-  const recordResize = new ResizeObserver(updateRecordDivider);
-  const recordContent = new MutationObserver(updateRecordDivider);
-  recordResize.observe(recordCurrent);
-  recordContent.observe(recordCurrent, {childList:true,subtree:true});
-  ctx.signal.addEventListener("abort", () => {
-    recordResize.disconnect();
-    recordContent.disconnect();
-  }, {once:true});
-  recordSelect.addEventListener("change", () => {
-    saveRecordField("record", value("tool"), recordSelect.selectedIndex === 0 ? "" : recordSelect.value);
-    snapshot = undefined;
-    renderSnapshot();
+  search.addEventListener('input',filterRecords);
+  search.addEventListener('keydown',event => {
+    const first = rows.querySelector('button:not([hidden])');
+    if (event.key === 'Enter') first?.click();
+    if (event.key === 'ArrowDown') first?.focus();
   });
+  picker.addEventListener('beforetoggle',event => { if (event.newState === 'closed') resetSearch(); });
   function f(label, name, value, attrs = {}, makeField = field) {
     const el = makeField(label, name, value, attrs);
     controls.set(name, el.querySelector("input,select"));
@@ -159,7 +154,7 @@ export function networkToolsPage(ctx) {
       ["ip", "自定义 IP"],
     ],
   });
-  const protocolSegments = segmentedField(protocol, "诊断协议");
+  let protocolSegments;
   const targetSegments = segmentedField(targetMode, "目标类型");
   const customIP = f("目标 IP", "target_ip", "", {
     placeholder: "IPv4 或 IPv6",
@@ -200,12 +195,13 @@ export function networkToolsPage(ctx) {
     min: 1,
     max: 65535,
   });
-  const duration = f("时长（s）", "duration", 10, {
+  const duration = f("时长 (s)", "duration", 10, {
     type: "number",
     min: 1,
     max: 60,
   });
   const streams = f("并发流", "streams", 1, { type: "number", min: 1, max: 4 });
+  const bandwidth = f("带宽（bit/s）", "bandwidth", 0, {type:"number", min:0, max:100000000});
   const reverseTest = f("反向测速", "reverse", false, {type:"checkbox", role:"switch"});
   const forward = button("开始测试", () => void submit(false), {
       disabled: true,
@@ -231,43 +227,130 @@ export function networkToolsPage(ctx) {
     },
     { className:"a-tools-swap", "aria-label":"交换两端", title:"交换两端" },
   );
-  const toolbar = node("div", {className:"a-tools-toolbar"}, tool, protocol, targetMode);
-  const endpoint = (label, ...fields) => node("div", {className:"a-tools-endpoint"},
-    node("h3", {}, label), node("div", {className:"a-tools-addresses"}, fields));
-  const extra = node("div", {className:"a-tools-extra",id:"diagnostic-extra",hidden:true}, interval, timeout, size, reverseTest);
-  const advanced = button("高级参数", () => {
+  const toolbar = node('div',{className:'a-tools-toolbar'},tool,protocol);
+  const grant = ctx.can('agents.manage') && button('共享诊断授权',openGrants,{glyph:'shield','data-tools-grants':'','aria-label':'共享诊断授权'});
+  const toolsRight = node('div',{className:'a-tools-right'},grant,mask);
+  const targetHeading = node('div',{className:'a-tools-target'},'目标节点',targetMode);
+  const source = node('div',{className:'a-tools-endpoint'},node('div',{},'来源节点'),node('div',{className:'a-tools-addresses'},n1,a1));
+  const target = node('div',{className:'a-tools-endpoint'},targetHeading,node('div',{className:'a-tools-addresses'},n2,a2,customIP));
+  const extra = node('div',{className:'a-tools-extra',id:'diagnostic-extra',hidden:true},hops,provider,interval,timeout,size,bandwidth,reverseTest);
+  const advanced = button('',() => {
     advancedTouched = true;
     setAdvanced(extra.hidden);
-    ctx.preferences?.patch("network-tools", {advanced:advanced.getAttribute("aria-expanded") === "true"});
-  }, {"aria-expanded":"false","aria-controls":extra.id});
+    remember('advanced',!extra.hidden);
+  },{'aria-expanded':'false','aria-controls':extra.id});
   function setAdvanced(open) {
     extra.hidden = !open;
-    advanced.setAttribute("aria-expanded", String(open));
+    advanced.setAttribute('aria-expanded',String(open));
   }
-  const target = endpoint("节点 2（目标端）", n2, a2, customIP);
   const ipError = node("span", {className:"a-field-error",id:"diagnostic-ip-error",hidden:true}, "请填写有效的 IPv4 或 IPv6 地址");
   customIP.append(ipError);
   target.append(externalHint);
-  const form = node("form", {className:"a-tools-form", onsubmit:e => e.preventDefault()},
-    toolbar,
-    node("section", {className:"nm-list a-tools-test", "aria-label":"测试两端"},
-      node("div", {className:"a-tools-pair"}, endpoint("节点 1（来源端）", n1, a1), swap, target),
-      node("div", {className:"a-tools-parameters"}, duration, streams, port, count, hops, provider, advanced,
-        actions(both, forward)), extra, capability, feedback));
-  const resultTitle = node("h2", {}, "测量记录");
-  const resultCard = node("section", {className:"nm-list a-tools-results","aria-label":"测量记录"},
-    node("header", {className:"a-tools-result-head"}, resultTitle, recordPicker, recordState, recordActions), results);
-  recordActions.addEventListener("change", event => {
-    if (event.target.name === "export-sensitive") {
-      maskTouched = true; maskAddresses = event.target.checked;
-      ctx.preferences?.patch("network-tools", {mask_export:maskAddresses});
-      renderNodes();
-      showFeedback(feedbackMessage);
-      update();
-      renderSnapshot();
+  const addressesToggle = button('',() => {
+    pair.classList.toggle('show-addresses');
+    update();
+  },{className:'a-tools-address-toggle','aria-expanded':'false'});
+  const pair = node('div',{className:'a-tools-pair'},source,swap,target,addressesToggle);
+  const startActions = actions(both,forward);
+  const params = node('div',{className:'a-tools-parameters'},duration,streams,port,count,advanced,startActions);
+  const consoleCard = node('section',{className:'a-tools-test','aria-label':'测试两端'},pair,capability,params,extra);
+  const summary = button('',() => {
+    consoleCard.hidden = !consoleCard.hidden;
+    layoutConsole();
+  },{className:'a-tools-summary'});
+  const quick = node('div',{className:'a-tools-quick'});
+  const form = node('form',{className:'a-tools-form',onsubmit:e=>e.preventDefault()},toolbar,summary,consoleCard);
+  const resultCard = node('section',{className:'a-tools-results','aria-label':'测量结果'},results,picker);
+  const head = node('header',{className:'mr-head a-tools-result-head'});
+  const footer = node('div',{className:'mr-footer'});
+  const exportImage = button('导出图片',async () => {
+    const session = displayed;
+    if (!session || exportingImages.has(session.id)) return;
+    exportingImages.add(session.id);
+    exportImage.disabled = true;
+    const masked = maskAddresses;
+    const current = () => ctx.current() && !form.hidden && displayed?.id === session.id && masked === maskAddresses;
+    try {
+      await downloadMeasurementImage(session,masked,current);
+      if (current()) showFeedback('图片已导出','ok');
+    } catch (e) { if (current()) reportError(e); }
+    finally {
+      exportingImages.delete(session.id);
+      if (displayed?.id === session.id) exportImage.disabled = false;
     }
   });
-  recordPicker.hidden = true;
+  let displayed, view, details, serverInfo;
+  const toggleParams = button(['测试参数',icon('chevron')],() => {
+    details.hidden = !details.hidden;
+    toggleParams.setAttribute('aria-expanded',String(!details.hidden));
+    saveRecordField('parameters',displayed.request.parameters.tool,details.hidden ? '' : displayed.id);
+  },{'aria-controls':'diagnostic-params'});
+  function layoutConsole() {
+    const wide = landscape.matches;
+    summary.hidden = !wide;
+    if (!wide) summary.replaceChildren();
+    if (narrow.matches) pair.append(targetMode);
+    else targetHeading.append(targetMode);
+    if (!wide) consoleCard.hidden = false;
+    summary.setAttribute('aria-expanded',String(!consoleCard.hidden));
+    if (wide) {
+      consoleCard.prepend(protocol);
+      toolbar.append(quick,toolsRight);
+      quick.append(recent);
+      if (displayed) toolsRight.append(exportImage);
+      toolsRight.append(forward);
+    } else {
+      tool.after(protocol);
+      toolbar.append(toolsRight);
+      quick.remove();
+      if (displayed) {
+        head.querySelector('time').before(recent);
+        footer.append(exportImage);
+      }
+      startActions.append(forward);
+    }
+    if (grant) {
+      if (wide || narrow.matches) extra.append(grant);
+      else toolsRight.prepend(grant);
+    }
+    for (const item of tool.querySelectorAll('[data-choice]')) {
+      const title = [...controls.get('tool').options].find(o=>o.value===item.dataset.choice).text;
+      item.textContent = wide || narrow.matches ? title.replace('NextTrace ','') : title;
+      item.title = title;
+    }
+    advanced.replaceChildren(narrow.matches ? '测试设置' : '高级参数',icon('chevron'));
+    update();
+  }
+  function updateSummary(custom) {
+    const left = value('address1'), right = custom ? value('target_ip').trim() : value('address2');
+    const open = pair.classList.contains('show-addresses');
+    addressesToggle.setAttribute('aria-expanded',String(open));
+    const familyLabel = left && addressFamily(left);
+    addressesToggle.replaceChildren(...[familyLabel && badge(familyLabel),
+      open ? '收起地址与目标类型' : node('span',{},measurementText(left,maskAddresses) || '来源地址',' → ',
+        custom ? '自定义 IP' : measurementText(right,maskAddresses) || '目标地址'),icon('chevron')].filter(Boolean));
+    if (!landscape.matches) return;
+    const ep = i => selected(i) ? nodeLabel(selected(i)) : muted(i===1?'来源节点':'目标节点');
+    const protocol = value('protocol');
+    const values = [familyLabel,protocol.toUpperCase()];
+    if (value('tool')==='iperf3') values.push(value('duration')+' s',value('streams')+' 流');
+    else values.push(value('count')+(value('tool')==='mtr'?' 轮':' 次'));
+    if (protocol!=='icmp') values.push(':'+value('port'));
+    summary.replaceChildren(muted('配置'),ep(1),controls.get('reverse').checked && value('tool')==='iperf3' ? '←' : '→',
+      custom ? measurementText(right,maskAddresses) || '自定义 IP' : ep(2),muted(values.filter(Boolean).join(' · ')),
+      node('span',{},consoleCard.hidden?'修改配置':'收起配置',icon('chevron')));
+  }
+  mask.addEventListener('change',() => changeMask(mask.firstChild.checked));
+  function changeMask(checked) {
+    maskTouched = true;
+    maskAddresses = checked;
+    mask.firstChild.checked = checked;
+    remember('mask_export',checked);
+    resetSearch();
+    renderNodes();
+    update();
+    renderSnapshot();
+  }
   function value(name) {
     return controls.get(name).value;
   }
@@ -312,11 +395,14 @@ export function networkToolsPage(ctx) {
       const agents = await ctx.api("/agents");
       if (!ctx.current() || epoch !== accessEpoch) return;
       regionError = "";
+      const regions = list => list.map(n => `${n.id}/${n.labels?.region_code || n.region_code}`).join(",");
+      const regionsChanged = regions(agents) !== regions(regionAgents);
       regionAgents = agents;
       renderManagementOrder();
       refreshRegionLabels();
+      if (regionsChanged) archive.nodesChanged();
     } catch (error) {
-      if (epoch !== accessEpoch) return;
+      if (epoch !== accessEpoch || canceledRead(error)) return;
       if (ctx.current()) regionError = networkDiagnosticError(error);
       if (ctx.current() && [401, 403].includes(error.status)) {
         regionAgents = [];
@@ -354,7 +440,7 @@ export function networkToolsPage(ctx) {
   }
   const addressChoices = new Map();
   function addressText(address) {
-    const text = measurementText(address, maskAddresses && !recordPicker.hidden);
+    const text = measurementText(address, maskAddresses);
     // Prefer a break between IPv6 groups without changing the copied value.
     return node("code", { dir: "ltr" }, text.split(/(?<=:)(?!:)/).map((part, i) => i ? [node("wbr"), part] : part));
   }
@@ -379,16 +465,30 @@ export function networkToolsPage(ctx) {
     select.value = current?.address || choices.find(item => !item.manualOnly)?.address || "";
     select.disabled = !choices.length;
   }
+  const addressFamily = address => address.includes(":") ? "IPv6" : "IPv4";
+  function follow(address) {
+    if (!validMeasurementIP(address)) return;
+    family = addressFamily(address);
+    if (preferences.get("family") !== family) remember("family", family);
+  }
   function matchAddresses(preferred = "", explicit = false) {
     const side = i => ({ address: value(`address${i}`), choices: addressChoices.get(i)?.choices || [] });
     const custom = value("target_mode") === "ip";
     const target = value("target_ip").trim();
+    if (explicit) follow(preferred);
+    if (custom && validMeasurementIP(target) && !explicit) follow(target);
+    if (family) {
+      for (const i of custom ? [1] : [1, 2]) {
+        const sideInfo = side(i);
+        if (sideInfo.address && addressFamily(sideInfo.address) === family) continue;
+        const candidate = sideInfo.choices.find(item => addressFamily(item.address) === family);
+        if (candidate) controls.get("address" + i).value = candidate.address;
+      }
+      return;
+    }
     if (custom && !validMeasurementIP(target)) return;
     const right = custom ? { address: target, choices: [{ address: target }] } : side(2);
     const [a, b] = matchDiagnosticAddresses(side(1), right, preferred);
-    // Preserve an explicit choice when the other node cannot match it.
-    // The readiness message explains the mismatch instead of undoing the click.
-    if (explicit && preferred !== a?.address && preferred !== b?.address) return;
     if (a) controls.get("address1").value = a.address;
     if (b && !custom) controls.get("address2").value = b.address;
   }
@@ -406,14 +506,15 @@ export function networkToolsPage(ctx) {
     const custom = value("target_mode") === "ip";
     n2.hidden = a2.hidden = custom;
     customIP.hidden = !custom;
-    target.querySelector('h3').textContent = custom ? "自定义目标" : "节点 2（目标端）";
+
     syncTargetVisibility();
     externalHint.hidden = !custom || value("tool") !== "iperf3";
     swap.hidden = custom;
     const t = value("tool"),
       p = value("protocol"),
       trace = ["traceroute", "mtr"].includes(t);
-    protocolSegments.sync();
+    protocol.hidden = t === "ping";
+    protocolSegments?.sync();
     count
       .querySelector(".a-field-label")
       ?.replaceChildren(
@@ -449,8 +550,8 @@ export function networkToolsPage(ctx) {
             : 1;
     controls.get("size").max =
       t === "ping" ? 1400 : trace ? 1500 : p === "udp" ? 1400 : 1048576;
-    both.hidden = !trace || custom;
-    both.textContent = t === "mtr" ? "双向 MTR" : "双向追踪";
+    both.hidden = t === "iperf3" || custom;
+    both.textContent = t === "ping" ? "双向 Ping" : t === "mtr" ? "双向 MTR" : "双向追踪";
     const pair = custom ? [selected(1)] : [selected(1), selected(2)];
     const sourceSupportsReverse = Boolean(pair[0]?.capabilities?.tools?.iperf3?.reverse);
     const reverse = controls.get("reverse");
@@ -458,7 +559,9 @@ export function networkToolsPage(ctx) {
     reverse.disabled = !sourceSupportsReverse;
     if (!sourceSupportsReverse) reverse.checked = false;
     reverse.title = sourceSupportsReverse ? "" : "来源节点未上报反向测速能力";
-    size.hidden = t === "iperf3";
+    bandwidth.hidden = t !== "iperf3";
+    controls.get("bandwidth").setCustomValidity(t === "iperf3" && Number(value("bandwidth")) > 0 && Number(value("bandwidth")) < 1000 ? "带宽为 0 或 1000–100000000 bit/s" : "");
+    updateSummary(custom);
     const reports = new Map();
     let blocked = pair.some(n => !n);
     for (const n of pair.filter(Boolean)) {
@@ -488,18 +591,36 @@ export function networkToolsPage(ctx) {
     if (invalidIP) input.setAttribute("aria-describedby", ipError.id);
     else input.removeAttribute("aria-describedby");
     const sourceAddress = value("address1");
-    const addressIssue = !invalidIP && sourceAddress && targetAddress &&
-      (sourceAddress.includes(":") !== targetAddress.includes(":") ? "两端必须使用同一地址族" :
-        !sameNode && sourceAddress === targetAddress ? "两端探测 IP 相同，请选择不同地址" : "");
+    const canonical = ip => ip.includes(":") ? new URL(`http://[${ip}]/`).hostname : ip;
+    let addressIssue = "";
+    if (!invalidIP && sourceAddress && targetAddress) {
+      const missing = family && [sourceAddress, targetAddress].findIndex(ip => addressFamily(ip) !== family);
+      if (custom && addressFamily(sourceAddress) !== addressFamily(targetAddress)) addressIssue = "来源节点与目标 IP 必须使用同一地址族";
+      else if (family && missing >= 0) addressIssue = `${missing ? "目标" : "来源"}节点仅支持 ${addressFamily(missing ? targetAddress : sourceAddress)}`;
+      else if (addressFamily(sourceAddress) !== addressFamily(targetAddress)) addressIssue = "两端必须使用同一地址族";
+      else if (!sameNode && canonical(sourceAddress) === canonical(targetAddress)) addressIssue = "两端探测 IP 相同，请选择不同地址";
+    }
     const notes = [...reports.values()].filter(item => item.reasons.size).map(({node:n,reasons}) =>
       node("div", {className:"a-tools-readiness-row"}, nodeName(ctx,{id:n.agent_id,name:measurementText(n.name,maskAddresses),region_code:regionOf(n.agent_id)}),
         node("span", {}, measurementText([...reasons].join("、"),maskAddresses))));
-    if (sameNode) notes.push(badge("来源端与目标端相同"));
-    if (addressIssue) notes.push(muted(addressIssue));
-    if (nodeReadError) notes.unshift(notice(measurementText(nodeReadError,maskAddresses),"error"));
+    if (sameNode || addressIssue) notes.push(node('span',{className:'a-field-error'},sameNode?'来源端与目标端相同':addressIssue));
+    for (const i of [1,2]) {
+      const control = controls.get((sameNode ? 'node' : 'address') + i);
+      for (const field of [controls.get('node'+i),controls.get('address'+i)]) {
+        const invalid = field === control && Boolean(sameNode || addressIssue) && (!custom || i===1);
+        field.setAttribute('aria-invalid',String(invalid));
+        if (invalid) field.setAttribute('aria-describedby',capability.id);
+        else field.removeAttribute('aria-describedby');
+      }
+    }
     capability.replaceChildren(...notes);
     capability.hidden = !notes.length;
-    forward.disabled = both.disabled = denied || !nodes || creating || blocked || sameNode || !sourceAddress ||
+    const busy = [...active.values()].some(session => {
+      const ids = [session.request.node1.agent_id,session.request.node2.agent_id,...(session.reserved_agents || [])];
+      return pair.some(n => n && ids.includes(n.agent_id));
+    });
+    forward.textContent = busy ? '测量中...' : '开始测试';
+    forward.disabled = both.disabled = busy || denied || !nodes || creating || blocked || sameNode || !sourceAddress ||
       !targetAddress || invalidIP || Boolean(addressIssue) || !ctx.can("tasks.execute");
   }
   controls.get("tool").addEventListener("change", () => {
@@ -516,11 +637,16 @@ export function networkToolsPage(ctx) {
     );
     const savedProtocol = preferences.get("protocol_"+t);
     if ([...controls.get("protocol").options].some(option => option.value === savedProtocol)) controls.get("protocol").value = savedProtocol;
-    protocolSegments.rebuild();
+    if (t === "ping") protocol.querySelector(".a-field-segments")?.replaceChildren();
+    else if (protocolSegments) protocolSegments.rebuild();
+    else protocolSegments = segmentedField(protocol, "诊断协议");
+    if (picker.matches(':popover-open')) picker.hidePopover();
     controls.get("count").value = t === "traceroute" ? 3 : t === "mtr" ? 100 : 5;
     controls.get("size").value = t === "iperf3" ? 131072 : t === "traceroute" ? 28 : 64;
     controls.get("port").value = t === "iperf3" ? 5201 : 80;
     applyProtocol();
+    dismissHistoryError?.();
+    historyError = "";
     renderSnapshot();
     void loadResults();
   });
@@ -549,11 +675,12 @@ export function networkToolsPage(ctx) {
   }
   controls.get("target_mode").addEventListener("change", () => syncAddressFamily(value("address1")));
   form.addEventListener("change", update);
-  customIP.addEventListener("input", () => syncAddressFamily());
+  form.addEventListener('input',update);
+  customIP.addEventListener("input", () => syncAddressFamily(value("target_ip").trim(), true));
   controls.get("target_ip").addEventListener("focus", () => { controls.get("target_ip").type = "text"; });
   function syncTargetVisibility() {
     const input = controls.get("target_ip");
-    input.type = maskAddresses && !recordPicker.hidden && document.activeElement !== input && validMeasurementIP(input.value.trim()) ? "password" : "text";
+    input.type = maskAddresses && document.activeElement !== input && validMeasurementIP(input.value.trim()) ? "password" : "text";
   }
   controls.get("target_ip").addEventListener("blur", syncTargetVisibility);
   function renderNodes() {
@@ -574,30 +701,34 @@ export function networkToolsPage(ctx) {
     }
     syncAddressFamily();
   }
-  async function loadNodes() {
+  async function loadNodes(background = false) {
     if (readingNodes || denied) return;
     const epoch = accessEpoch;
     readingNodes = true;
     try {
       const data = await ctx.api("/network-diagnostics/nodes");
       if (!ctx.current() || epoch !== accessEpoch) return;
+      dismissNodeError?.();
       nodeReadError = "";
       const nextNodes = JSON.stringify(data);
       if (nextNodes === nodesSnapshot) return;
       nodesSnapshot = nextNodes;
       nodes = data;
       renderNodes();
+      archive.nodesChanged(true);
     } catch (e) {
       if (ctx.current()) {
-        if (epoch !== accessEpoch) return;
-        nodes = undefined;
-        nodesSnapshot = undefined;
+        if (epoch !== accessEpoch || canceledRead(e)) return;
         if (e.status === 401 || e.status === 403) {
+          nodes = undefined;
+          nodesSnapshot = undefined;
           historyError = networkDiagnosticError(e);
           denyResults(); renderSnapshot();
 
         }
-        nodeReadError = networkDiagnosticError(e);
+        const message = networkDiagnosticError(e);
+        if (!form.hidden && (!background || nodeReadError !== message)) dismissNodeError = showFeedback(message);
+        nodeReadError = message;
         update();
       }
     } finally { readingNodes = false; }
@@ -632,7 +763,7 @@ export function networkToolsPage(ctx) {
           : Number(value(k)),
       ]),
     );
-    parameters.bandwidth = 0;
+    parameters.bandwidth = parameters.tool === "iperf3" ? Number(value("bandwidth")) : 0;
     if (parameters.tool === "iperf3" && controls.get("reverse").checked) parameters.reverse = true;
     const body = {
       target_mode: value("target_mode"),
@@ -657,24 +788,31 @@ export function networkToolsPage(ctx) {
       };
     const invalid = [...form.elements].find(control => control.willValidate && !control.closest(".a-field[hidden]") && !control.validity.valid);
     if (invalid) {
+      if (consoleCard.hidden) { consoleCard.hidden = false; layoutConsole(); }
       if (extra.contains(invalid)) setAdvanced(true);
       invalid.reportValidity();
       return;
     }
     creating = true;
     update();
-    showFeedback("");
     try {
-      await ctx.api("/network-diagnostics", {
+      const started = await ctx.api("/network-diagnostics", {
         method: "POST",
         body: pending.body,
       });
+      if (started?.id && !terminal(started.state)) active.set(started.id,started);
       pending = null;
+      if (!ctx.current()) return;
+      showFeedback('测试已启动','ok');
       saveRecordField("record",body.parameters.tool,"");
+      if (started?.id && started.request && value('tool') === body.parameters.tool) {
+        history = [started,...history.filter(item=>item.id !== started.id)];
+        renderSnapshot();
+      }
       await loadResults();
     } catch (e) {
       if (ctx.current()) {
-        showFeedback(networkDiagnosticError(e));
+        reportError(e);
         await loadResults();
       }
     } finally {
@@ -682,110 +820,166 @@ export function networkToolsPage(ctx) {
       if (ctx.current()) update();
     }
   }
-  function render(d) {
-    resultTitle.hidden = Boolean(d);
-    const historyNotice = historyError && actions(notice(measurementText(historyError,maskAddresses),"error"), button("重新读取",refresh));
-    if (!d) {
-      recordState.replaceChildren();
-      recordActions.replaceChildren();
-      results.replaceChildren(historyNotice || (historyTool === value("tool") ? muted("暂无测量记录") : loadingTable(["测量记录"], "测量记录")));
+  const pendingActions = new Set();
+  function action(session) {
+    const retry = ['failed','canceled'].includes(session.state);
+    if (!retry && (terminal(session.state) || session.state === 'cleanup_pending')) return null;
+    const id = encodeURIComponent(session.id);
+    const stopping = session.state === 'stopping';
+    return button(retry ? '重试' : '停止测量',async event => {
+      const control = event.currentTarget;
+      if (pendingActions.has(session.id)) return;
+      pendingActions.add(session.id);
+      control.disabled = true;
+      try {
+        if (retry) await ctx.api(`/tasks/${id}/retry`,{method:'POST',body:{}});
+        else await ctx.api(`/network-diagnostics/${id}/stop`,{method:'POST'});
+        if (!ctx.current()) return;
+        if (retry) saveRecordField('record',session.request.parameters.tool,'');
+        if (!form.hidden) showFeedback(retry ? '已提交重试' : '已请求停止测量','ok');
+        await Promise.allSettled([retry && loadNodes(),loadResults(),loadPinned()]);
+      } catch (error) { reportError(error); }
+      finally {
+        pendingActions.delete(session.id);
+        if (displayed?.id === session.id && displayed.state !== 'stopping') {
+          const current = head.querySelector('.a-tools-action');
+          if (current) current.disabled = !ctx.can('tasks.execute');
+        }
+      }
+    },{className:retry?'a-tools-action':'a-tools-action a-tools-stop',disabled:stopping || pendingActions.has(session.id) || !ctx.can('tasks.execute')});
+  }
+  const duplicates = new Set();
+  function endpoints(session) {
+    const req = session.request;
+    const label = ep => {
+      const address = measurementText(ep.address,maskAddresses);
+      if (!ep.agent_id) return node('span',{},address || '自定义 IP');
+      const name = measurementNodeName(ep,maskAddresses);
+      const el = nodeName(ctx,{id:ep.agent_id,name,region_code:regionOf(ep.agent_id) || session.regions?.[ep.agent_id]});
+      el.title = address;
+      if (duplicates.has(name)) el.querySelector('strong').append(muted(` · ${address} · ${measurementText(key(ep),maskAddresses)}`));
+      return el;
+    };
+    const [from,to] = req.parameters.reverse ? [req.node2,req.node1] : [req.node1,req.node2];
+    return [label(from),muted(req.bidirectional ? '↔' : '→'),label(to)];
+  }
+  function render(session) {
+    const changed = displayed?.id !== session?.id;
+    displayed = session;
+    if (!session) {
+      exportImage.remove();
+      head.replaceChildren();
+      recent.hidden = true;
+      if (picker.matches(':popover-open')) picker.hidePopover();
+      results.removeAttribute('data-record');
+      results.replaceChildren(historyError ? button('重新读取',refresh) : (historyTool === value('tool') ? muted('暂无测量记录') : loadingTable(['测量记录'],'测量记录')));
       return;
     }
-    const req = d.request, params = req.parameters, tool = params.tool;
-    const direction = recordViews.get("reverse_"+tool) === d.id ? "reverse" : "forward";
-    const showParameters = recordViews.get("parameters_"+tool) === d.id;
-    const measurements = Object.values(d.results || {}).filter(r => !r.id.endsWith("-server"));
-    const server = d.results?.[d.id + "-server"];
-    const reversing = direction === "reverse" && req.bidirectional;
-    const selectedResult = measurements.find(r => r.id.endsWith("-reverse") === reversing);
-    const stateLabel = labels[d.state] || d.state;
-    const serverLabel = server?.cleaned ? "服务端已回收" : server?.state === "ready" ? "服务端就绪" :
-      terminal(d.state) || d.state === "cleanup_pending" ? "等待确认资源回收" : "服务端准备中";
-    patch(recordState, node("div", {className:recordStateClass},
-      badge(stateLabel, stateTone(d.state)),
-      req.bidirectional && badge("双向"), params.reverse && badge("反向测速"),
-      server && serverLabel !== stateLabel && badge(serverLabel,server.cleaned ? "ok" : "warn"),
-      server?.stage === "installing" && selectedResult?.stage !== "installing" && badge("正在安装诊断工具"),
-      ...measurementStatus(tool,selectedResult,params)));
-    const directions = req.bidirectional && node("div", {className:"a-view-control",role:"group","aria-label":"测量方向"},
-      [["forward","去程"],["reverse","回程"]].map(([key,label]) => button(label, () => {
-        saveRecordField("reverse",tool,key === "reverse" ? d.id : "");
-        renderSnapshot();
-      }, {"aria-pressed":String(direction === key)})));
-    const stop = !terminal(d.state) && d.state !== "cleanup_pending" && button(d.state === "stopping" ? "停止中" : "停止测量", async event => {
-      const control = event.currentTarget;
-      control.disabled = true;
-      try {
-        await ctx.api(`/network-diagnostics/${encodeURIComponent(d.id)}/stop`, {method:"POST"});
-        await loadResults();
-      } catch (e) { showFeedback(networkDiagnosticError(e)); if (control.isConnected) control.disabled = false; }
-    }, {disabled:d.state === "stopping" || !ctx.can("tasks.execute")});
-    const retry = ["failed","canceled"].includes(d.state) && button("重试", async event => {
-      const control = event.currentTarget;
-      control.disabled = true;
-      try {
-        await ctx.api(`/tasks/${encodeURIComponent(d.id)}/retry`, {method:"POST",body:{}});
-        showFeedback("");
-        saveRecordField("record",tool,"");
-        await Promise.allSettled([loadNodes(), loadResults()]);
-      } catch (e) { showFeedback(networkDiagnosticError(e)); }
-      finally { if (control.isConnected) control.disabled = false; }
-    }, {disabled:!ctx.can("tasks.execute")});
-    patch(recordActions, actions(directions,
-      field("隐藏 IP", "export-sensitive", maskAddresses, {type:"checkbox",role:"switch"}),
-      button("导出图片", async event => {
-        const control = event.currentTarget;
-        if (exportingImages.has(d.id)) return;
-        exportingImages.add(d.id);
-        control.disabled = true;
-        try {
-          await downloadMeasurementImage(d, results, recordActions.querySelector('[name="export-sensitive"]').checked, ctx.current);
-        } catch (e) { showFeedback(networkDiagnosticError(e)); }
-        finally { exportingImages.delete(d.id); if (control.isConnected) control.disabled = false; }
-      }, {disabled:exportingImages.has(d.id)}),
-      button("参数", () => { saveRecordField("parameters",tool,showParameters ? "" : d.id); render(d); },
-        {"aria-expanded":String(showParameters),"aria-controls":"diagnostic-params"}),
-      stop, retry));
-    const parameters = showParameters && node("div", {id:"diagnostic-params"},
-      table(["参数","设置"], [
-        ...(tool === "iperf3" ? [["时长", `${params.duration} s`], ["并发流",params.streams]] :
-          [[tool === "mtr" ? "轮数" : "探测次数",params.count], ["间隔",`${params.interval_ms} ms`], ["单次超时",`${params.timeout_ms} ms`]]),
-        ...(params.protocol !== "icmp" ? [["目标端口",params.port]] : []),
-        ["数据长度",`${params.size} 字节`],
-        ...(["traceroute","mtr"].includes(tool) ? [["最大跳数",params.max_hops],["IP 查询",params.provider]] : []),
-        ...(d.byte_limit > 0 ? [["共享流量预算",`${number(d.byte_limit / 1048576)} MiB`]] : []),
-      ], {paginate:false}));
-    const views = measurements.map(r => {
-      const reverse = r.id.endsWith("-reverse");
-      const lookup = ["traceroute","mtr"].includes(tool) && params.provider !== "disable-geoip" && r.output;
-      return node("section", {className:"a-tools-measurement",hidden:reverse !== reversing,"data-refresh-key":r.id,"data-measurement-result":r.id},
-        d.state !== "canceled" && (r.error || r.output?.error) && r.error !== "测量已停止" && notice(measurementText(redactDiagnostic(r.error || r.output.error), maskAddresses),"error"),
-        node("div", {"data-export-output":"","data-tool":tool,"data-path-status":measurementStatus(tool,r,params).map(tag=>tag.textContent).join(" · ")}, renderOutput(tool,r.output,r.state,params.protocol,maskAddresses)),
-        lookup && node("footer", {className:"a-tools-foot"}, muted(querySummary(tool,r.output,params.provider))));
+    const req = session.request, p = req.parameters, tool = p.tool;
+    const server = session.results?.[session.id+'-server'];
+    if (changed) {
+      view = {};
+      serverInfo = node('details',{className:'a-query-options'},node('summary',{},'服务端诊断'));
+    }
+    view.reverse = recordViews.get('reverse_'+tool) === session.id;
+    const stamp = measurementTime(session.created_at);
+    const today = measurementTime(Date.now()).slice(0,10);
+    const short = stamp.slice(0,10) === today ? stamp.slice(11) : stamp.slice(5,16);
+    const title = tool === 'iperf3' ? `iperf3 ${p.protocol.toUpperCase()}` : controls.get('tool').selectedOptions[0].text;
+    const status = diagnosticStatus(session);
+    const state = status === '回收失败' ? 'failed' : status === '等待回收' ? 'cleanup_pending' : session.state;
+    const time = node('time',{datetime:session.created_at,title:stamp},short);
+    const header = [node('h2',{},title,tool !== 'iperf3' && muted(p.protocol.toUpperCase())),
+      node('div',{className:'mr-endpoints'},endpoints(session)),
+      node('span',{className:'mr-family'},addressFamily(req.node1.address)),time,
+      node('span',{className:'mr-status','data-state':state},status),action(session)];
+    // Keep the trigger and its open top-layer panel mounted across polling.
+    for (const el of [...head.children]) if (el !== recent) el.remove();
+    head.prepend(...header.slice(0,3));
+    head.append(...header.slice(3).filter(Boolean));
+    recent.hidden = false;
+    if (!landscape.matches && recent.parentElement !== head) time.before(recent);
+    const report = measurementReport(session,{
+      view, masked:()=>maskAddresses, preferences, remember,
+      directionChanged:reverse=>saveRecordField('reverse',tool,reverse ? session.id : ''),
     });
-    patch(results, node("div", {className:"a-tools-results-body"}, node("div", {"data-refresh-key":d.id},
-      historyNotice, parameters, d.state !== "canceled" && server?.error && server.error !== "测量已停止" && notice(measurementText(redactDiagnostic(server.error), maskAddresses),"error"),
-      server?.stderr && node("details", {className:"a-query-options"}, node("summary", {}, "服务端诊断"), code(measurementText(redactDiagnostic(server.stderr), maskAddresses))),
-      tool === "iperf3" && req.target_mode !== "ip" && d.state === "failed" && !measurements.length &&
-        !server?.error && notice("接收端已结束，客户端未完成连接。","error"), views,
-      !selectedResult && stack(muted(terminal(d.state) ? "未产生探测结果" : "等待 Agent 执行")))));
+    details = measurementParameters(req,maskAddresses,session.byte_limit);
+    details.id = 'diagnostic-params';
+    details.hidden = recordViews.get('parameters_'+tool) !== session.id;
+    toggleParams.setAttribute('aria-expanded',String(!details.hidden));
+    serverInfo.hidden = !server?.stderr;
+    serverInfo.querySelector('pre')?.remove();
+    if (server?.stderr) serverInfo.append(code(measurementText(redactDiagnostic(server.stderr),maskAddresses)));
+    exportImage.disabled = exportingImages.has(session.id);
+    if (changed) {
+      results.dataset.record = session.id;
+      footer.replaceChildren(toggleParams);
+      results.replaceChildren(head,report,details,serverInfo,footer);
+      if (landscape.matches) forward.before(exportImage);
+      else footer.append(exportImage);
+    } else {
+      const previous = results.querySelector('.mr-body');
+      const focused = previous.contains(document.activeElement) && [...previous.querySelectorAll('button,[tabindex]')].indexOf(document.activeElement);
+      const scroll = previous.querySelector('.mr-scroll')?.scrollLeft;
+      previous.replaceWith(report);
+      results.querySelector('.mr-params').replaceWith(details);
+      if (scroll && report.querySelector('.mr-scroll')) report.querySelector('.mr-scroll').scrollLeft = scroll;
+      if (typeof focused === 'number') report.querySelectorAll('button,[tabindex]')[focused]?.focus({preventScroll:true});
+    }
+  }
+  // The current tool's 30-row history cannot tell us whether another tool
+  // already holds an endpoint (notably after a reload or in another tab).
+  async function loadPeerActivity() {
+    if (denied || checkingPeers) return;
+    const epoch = accessEpoch;
+    checkingPeers = true;
+    try {
+      const sessions = await ctx.api('/network-diagnostics?exclude_topology_probes=true');
+      if (ctx.current() && !denied && epoch === accessEpoch) {
+        for (const session of sessions) {
+          if (session.request.parameters.tool !== value('tool') && !terminal(session.state)) active.set(session.id,session);
+        }
+        update();
+      }
+    } catch (error) {
+      if (ctx.current() && epoch === accessEpoch && !canceledRead(error) && [401,403].includes(error.status)) {
+        historyError = networkDiagnosticError(error);
+        denyResults();
+        renderSnapshot();
+        reportError(error);
+      }
+    } finally { checkingPeers = false; }
   }
   async function loadResults(background = false) {
-    if (denied || reading) return;
+    // Polls yield to an active read, but navigation and writes always replace it.
+    if (!ctx.current() || denied || (background && resultsController)) return;
     const epoch = accessEpoch;
-    reading = true;
+    const seq = ++resultsSeq;
+    resultsController?.abort();
+    resultsController = new AbortController();
+    const signal = AbortSignal.any([ctx.signal, resultsController.signal]);
     const requestedTool = value("tool");
-    const finish = beginRead(ctx, '测量记录', results, {background});
+    const current = () => ctx.current() && seq === resultsSeq && epoch === accessEpoch && requestedTool === value("tool");
+    const finish = beginRead(ctx, '测量记录', results, {background, signal});
     try {
-      const data = await ctx.api(`/network-diagnostics?tool=${encodeURIComponent(requestedTool)}&exclude_topology_probes=true`);
-      if (!ctx.current() || epoch !== accessEpoch || requestedTool !== value("tool")) return;
+      const data = await ctx.api(`/network-diagnostics?tool=${encodeURIComponent(requestedTool)}&exclude_topology_probes=true`, {signal});
+      if (!current()) return;
+      const finished = data.some(session => active.has(session.id) && terminal(session.state));
+      for (const [id,session] of active) if (session.request.parameters.tool === requestedTool) active.delete(id);
+      for (const session of data) if (!terminal(session.state)) active.set(session.id,session);
+      update();
+      if (finished) void archive.refresh();
       history = data;
       historyTool = requestedTool;
+      dismissHistoryError?.();
       historyError = "";
       renderSnapshot();
     } catch (e) {
-      if (ctx.current() && epoch === accessEpoch && requestedTool === value("tool")) {
-        historyError = networkDiagnosticError(e);
+      // An invalidation with no replacement is picked up by the next 2s poll.
+      if (current() && !canceledRead(e)) {
+        const message = networkDiagnosticError(e);
+        if (!form.hidden && (!background || historyError !== message)) dismissHistoryError = showFeedback(message);
+        historyError = message;
         if (e.status === 401 || e.status === 403) {
           denyResults();
         }
@@ -793,11 +987,12 @@ export function networkToolsPage(ctx) {
       }
     } finally {
       finish();
-      reading = false;
-      if (ctx.current() && requestedTool !== value("tool")) void loadResults();
+      if (seq === resultsSeq) resultsController = undefined;
     }
   }
   function denyResults() {
+    archive.deny();
+    active.clear();
     denied = true;
     accessEpoch++;
     nodes = undefined;
@@ -809,56 +1004,58 @@ export function networkToolsPage(ctx) {
     history = [];
     pinned = undefined;
     recordChoices.clear();
-    options(recordSelect, []);
-    recordOptions = "";
+    rows.replaceChildren();
+    recordOptions = '';
     snapshot = undefined;
     update();
   }
   function renderSnapshot() {
-    const all = pinned
-      ? [pinned, ...history.filter((item) => item.id !== pinned.id)]
-      : history;
-    const t = value("tool"), data = all
-      .filter(item => item.request.parameters.tool === t)
-      .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-    const choice = recordChoices.get(t), selected = data.find(item => item.id === choice) || data[0];
-    if (historyTool === t && !historyError && choice && !data.some(item => item.id === choice)) saveRecordField("record",t,"");
-    const regions = item => [regionOf(item.request.node1.agent_id), regionOf(item.request.node2.agent_id)];
-    const reverseID = recordViews.get("reverse_"+t);
-    const signature = JSON.stringify([t, maskAddresses, reverseID, data.map(item => [item.id, item.created_at, item.request, regions(item)])]);
+    const all = pinned ? [pinned,...history.filter(item=>item.id !== pinned.id)] : history;
+    const t = value('tool');
+    const data = all.filter(item=>item.request.parameters.tool === t)
+      .sort((a,b)=>new Date(b.created_at)-new Date(a.created_at));
+    const choice = recordChoices.get(t), selected = data.find(item=>item.id === choice) || data[0];
+    if (historyTool === t && !historyError && choice && !data.some(item=>item.id === choice)) saveRecordField('record',t,'');
+    const regions = item => [regionOf(item.request.node1.agent_id),regionOf(item.request.node2.agent_id)];
+    const items = data.map(item => ({
+      id:item.id,created_at:item.created_at,request:item.request,regions:regions(item),
+      status:item.state, core:item.state === 'succeeded' ? recentMetric(item) : diagnosticStatus(item),
+    }));
+    const signature = JSON.stringify([t,maskAddresses,selected?.id,items]);
     if (signature !== recordOptions) {
-      const choices = data.map(item => [item.id, recordLabel(item)]);
-      options(recordSelect, choices);
-      recordSelect.dispatchEvent(new Event("resource-reset"));
+      const names = new Map();
+      duplicates.clear();
+      for (const {request} of items) for (const ep of [request.node1,request.node2]) {
+        if (!ep.agent_id) continue;
+        const name = measurementNodeName(ep,maskAddresses);
+        if (names.has(name) && names.get(name) !== key(ep)) duplicates.add(name);
+        names.set(name,key(ep));
+      }
+      const list = items.map((entry,i) => {
+        const {node1,node2,parameters} = entry.request;
+        const stamp = measurementTime(entry.created_at);
+        const row = measurementRow({...entry,tool:t,protocol:parameters.protocol},stamp.slice(5,16),endpoints(data[i]),entry.core,selected.id === entry.id,() => {
+          picker.hidePopover();
+          saveRecordField('record',t,i === 0 ? '' : entry.id);
+          renderSnapshot();
+        });
+        row.dataset.refreshKey = entry.id;
+        row.title = `${stamp} · ${parameters.protocol.toUpperCase()}`;
+        const addresses = [node1,node2].map(ep=>measurementText(ep.address,maskAddresses));
+        row.dataset.search = [row.textContent,row.title,...addresses].join(' ').toLowerCase();
+        return row;
+      });
+      patch(rows,node('div',{className:rows.className},list));
+      search.hidden = list.length <= 4 && !duplicates.size && !search.value;
+      filterRecords();
+      recent.replaceChildren(node('span',{},'近期',node('span',{},'记录')),String(data.length),icon('chevron'));
       recordOptions = signature;
     }
-    if (recordPicker.hidden !== !data.length) {
-      recordPicker.hidden = !data.length;
-      for (const i of [1,2]) addresses(i);
-      update();
-    }
-    if (recordSelect.value !== (selected?.id || "")) recordSelect.value = selected?.id || "";
-    const next = JSON.stringify([t, maskAddresses, reverseID, selected, selected && regions(selected), historyTool, historyError]);
+    const next = JSON.stringify([t,maskAddresses,measurementTime(Date.now()).slice(0,10),selected,selected && regions(selected),[...duplicates],historyTool,historyError]);
     if (next !== snapshot) {
       snapshot = next;
       render(selected);
     }
-  }
-  function recordLabel(item) {
-    const req = item.request, p = req.parameters;
-    const reverse = req.bidirectional && recordViews.get("reverse_"+p.tool) === item.id || p.reverse;
-    const [from,to] = reverse ? [req.node2,req.node1] : [req.node1,req.node2];
-    const endpoint = ep => ep.agent_id ? nodeName(ctx,{id:ep.agent_id,name:measurementNodeName(ep,maskAddresses),region_code:regionOf(ep.agent_id)}) : node("span", {}, "自定义 IP");
-    const address = ep => node("code", {dir:"ltr"}, measurementText(ep.address,maskAddresses)?.split(":")
-      .flatMap((part,index) => index ? [":", node("wbr"), part] : [part]));
-    return node("span", {className:"a-tools-record"},
-      node("span", {className:"a-tools-record-route","data-record-endpoints":""}, endpoint(from),
-        node("span", {className:"a-tools-record-target"}, node("span", {className:"a-tools-record-direction"},req.bidirectional ? "↔" : "→"), endpoint(to))),
-      node("small", {className:"a-tools-record-meta"},
-        node("span", {className:"a-tools-record-stamp"}, p.protocol.toUpperCase(), " · ",
-          node("time", {datetime:item.created_at}, panelClockTime(item.created_at))),
-        node("span", {className:"a-tools-record-addresses"}, address(from),
-          node("span", {className:"a-tools-record-target"}, "→", address(to)))));
   }
   async function loadPinned() {
     if (!requestedID || denied || readingPinned || (pinnedOpened && !pinned)) return;
@@ -883,7 +1080,7 @@ export function networkToolsPage(ctx) {
         renderSnapshot();
       }
     } catch (error) {
-      if (ctx.current() && epoch === accessEpoch) {
+      if (ctx.current() && epoch === accessEpoch && !canceledRead(error)) {
         showFeedback(networkDiagnosticError(error));
         if ([401,403].includes(error.status)) { historyError = networkDiagnosticError(error); denyResults(); renderSnapshot(); }
         else if (error.status === 404) {
@@ -897,9 +1094,56 @@ export function networkToolsPage(ctx) {
       readingPinned = false;
     }
   }
+  const archive = measurementArchive(ctx, {
+    nodes: () => nodes, regionOf, remember, preferences, masked: () => maskAddresses,
+    changeMask, error: networkDiagnosticError,
+    layoutLive(records,tabs) {
+      if (tabs && !records) tabs.append(mask);
+      else if (mask.parentElement !== toolsRight) toolsRight.prepend(mask);
+      mask.hidden = records;
+      if (records && picker.matches(':popover-open')) picker.hidePopover();
+    },
+    live: [form, resultCard],
+    reuse(session) {
+      const request = session.request, params = request.parameters;
+      const endpoints = request.target_mode === "ip" ? [request.node1] : [request.node1, request.node2];
+      const selectedNodes = endpoints.map(ep => nodes?.find(n => key(n) === key(ep)));
+      if (selectedNodes.some(n => !n)) throw new Error("原节点或共享实例已不可用");
+      if (params.reverse && !selectedNodes[0].capabilities?.tools?.iperf3?.reverse) throw new Error("来源节点不支持反向测速");
+      if (landscape.matches && consoleCard.hidden) {
+        consoleCard.hidden = false;
+        layoutConsole();
+      }
+      controls.get("tool").value = params.tool;
+      controls.get("tool").dispatchEvent(new Event("change"));
+      remember("target_mode", request.target_mode || "");
+      controls.get("target_mode").value = request.target_mode || "";
+      controls.get("target_ip").value = request.target_mode === "ip" ? request.node2.address : "";
+      follow(request.node1.address);
+      endpoints.forEach((ep, index) => remember("node" + (index + 1), key(ep)));
+      renderNodes();
+      let changed = false;
+      endpoints.forEach((ep, index) => {
+        const select = controls.get("address" + (index + 1));
+        if ([...select.options].some(o => o.value === ep.address)) select.value = ep.address;
+        else changed = true;
+      });
+      for (const [name, val] of Object.entries(params)) {
+        if (controls.has(name) && name !== "reverse") controls.get(name).value = val;
+      }
+      controls.get("reverse").checked = Boolean(params.reverse);
+      remember("provider", params.provider);
+      if (params.tool !== "ping") remember("protocol_" + params.tool, params.protocol);
+      update();
+      saveRecordField("record", params.tool, session.id);
+      renderSnapshot();
+      const title = params.tool === "iperf3" ? "iperf3 " + params.protocol.toUpperCase() : controls.get("tool").selectedOptions[0].textContent;
+      showFeedback(changed ? "原地址已变化，请核对两端地址后再测试" : `已回填 ${title} 参数，请确认后开始测试`, changed ? "warn" : "ok");
+    },
+  });
   const refresh = () => {
     denied = false;
-    return Promise.allSettled([loadNodes(), orderRead.load(), loadRegions(), loadResults(), loadPinned()]);
+    return Promise.allSettled([loadNodes(), orderRead.load(), loadRegions(), loadResults(), loadPeerActivity(), loadPinned(), archive.refresh()]);
   };
   void ctx.preferences?.ready().then(() => {
     if (!ctx.current()) return;
@@ -907,11 +1151,11 @@ export function networkToolsPage(ctx) {
     if (!advancedTouched && typeof saved.advanced === "boolean") setAdvanced(saved.advanced);
     if (!maskTouched && typeof saved.mask_export === "boolean") {
       maskAddresses = saved.mask_export;
-      showFeedback(feedbackMessage);
-      const check = recordActions.querySelector('[name="export-sensitive"]');
-      if (check) check.checked = maskAddresses;
+      mask.firstChild.checked = maskAddresses;
     }
     for (const [key,val] of Object.entries(saved)) if (!touched.has(key)) preferences.set(key,val);
+    family = preferences.get("family") || family;
+    archive.restore(preferences, requestedID);
     for (const key of ["target_mode","provider"]) if (preferences.has(key)) controls.get(key).value = preferences.get(key);
     renderNodes();
     const selector = controls.get("tool");
@@ -939,20 +1183,39 @@ export function networkToolsPage(ctx) {
       update();
     }
   });
+  const changeLayout = () => {
+    consoleCard.hidden = landscape.matches;
+    layoutConsole();
+  };
+  for (const media of [landscape,narrow]) media.addEventListener('change',changeLayout,{signal:ctx.signal});
+  changeLayout();
   ctx.onRefresh(refresh);
   void refresh();
-  poll(ctx, () => loadResults(true), 2000);
-  poll(ctx, () => !denied && Promise.allSettled([loadNodes(), orderRead.load({background:true})]), 10000);
+  poll(ctx, async () => {
+    const epoch = accessEpoch;
+    for (const [id,item] of active) {
+      if (item.request.parameters.tool === value("tool")) continue;
+      try {
+        const latest = await ctx.api(`/network-diagnostics/${encodeURIComponent(id)}`);
+        if (!ctx.current() || epoch !== accessEpoch) return;
+        if (terminal(latest.state)) { active.delete(id); void archive.refresh(); }
+      } catch (error) {
+        if ([403,404].includes(error.status)) active.delete(id);
+      }
+    }
+    return loadResults(true);
+  }, 2000);
+  poll(ctx, () => !denied && Promise.allSettled([loadNodes(true), loadPeerActivity(), orderRead.load({background:true})]), 10000);
   poll(ctx, loadRegions, 10000);
   if (requestedID) poll(ctx, loadPinned, 2000);
   function openGrants() {
     const management = resourceField("授权节点", "grant_node", "", {options:[["","请选择"]]});
     const select = management.querySelector("select");
     const list = node("div", {className:"a-tools-grant-list","aria-live":"polite"});
-    const error = notice("", "error");
-    const box = ctx.dialog("共享诊断授权", stack(management, list, error,
+    const box = ctx.dialog("共享诊断授权", stack(management, list,
       muted("授权使用宿主机网络；iperf3 测速流量上限计入共享额度。"),
       actions(button("完成", () => box.close(), {tone:"primary"}))), {surface:"ns-dialog a-tools-grants"});
+    let dismissGrantError;
     const retry = button("重新读取", () => select.value ? select.dispatchEvent(new Event("change")) : void loadRegions());
     const updateNodes = () => {
       if (!box.open) return;
@@ -964,15 +1227,18 @@ export function networkToolsPage(ctx) {
         select.value = old;
         if (!select.value) { grantEpoch++; list.replaceChildren(); }
       }
-      if (!select.value) error.replaceChildren(...(regionError ? [measurementText(regionError,maskAddresses), retry] : []));
+      if (!select.value && regionError) {
+        dismissGrantError = showFeedback(regionError);
+        list.replaceChildren(retry);
+      } else if (!select.value) { dismissGrantError?.(); list.replaceChildren(); }
     };
     renderManagementOrder = updateNodes;
     updateNodes();
     void loadRegions();
     select.addEventListener("change", async () => {
+      dismissGrantError?.();
       const id = select.value, epoch = ++grantEpoch;
       const current = () => ctx.current() && box.open && epoch === grantEpoch && select.value === id;
-      error.textContent = "";
       list.replaceChildren();
       if (!id) return;
       list.append(muted("正在读取共享用户…"));
@@ -987,15 +1253,17 @@ export function networkToolsPage(ctx) {
           input.addEventListener("change", async () => {
             const enabled = input.checked, revision = grants[user.id]?.revision || 0;
             input.disabled = true;
-            error.textContent = "";
+            retry.remove();
             try {
               await ctx.api(base + "/diagnostic-grants/" + encodeURIComponent(user.id), {method:"PUT",body:{enabled,revision}});
               grants[user.id] = {enabled,revision:revision + 1};
+              if (current()) showFeedback('授权已保存','ok');
               if (ctx.current()) await loadNodes();
             } catch (e) {
               if (current()) {
                 input.checked = !enabled;
-                error.replaceChildren(measurementText(networkDiagnosticError(e),maskAddresses), retry);
+                if (!canceledRead(e)) dismissGrantError = showFeedback(networkDiagnosticError(e));
+                list.append(retry);
               }
             } finally { if (current()) input.disabled = false; }
           });
@@ -1003,194 +1271,21 @@ export function networkToolsPage(ctx) {
         }));
         if (!users.length) list.append(muted("此节点暂无共享用户"));
       } catch (e) {
-        if (current()) { list.replaceChildren(); error.replaceChildren(measurementText(networkDiagnosticError(e),maskAddresses), retry); }
+        if (!current()) return;
+        if (canceledRead(e)) {
+          list.replaceChildren(retry);
+          return;
+        }
+        dismissGrantError = showFeedback(networkDiagnosticError(e));
+        list.replaceChildren(retry);
       }
     });
     box.addEventListener("close", () => {
+      dismissGrantError?.();
       if (renderManagementOrder === updateNodes) { grantEpoch++; renderManagementOrder = () => {}; }
     }, {once:true});
   }
-  if (ctx.can("agents.manage")) toolbar.append(button("共享诊断授权", openGrants, {glyph:"shield","data-tools-grants":""}));
-  return node("div", {className:"a-stack a-tools-page"}, form, orderRead.element, resultCard);
-}
-
-function measurementStatus(tool, result, params) {
-  const out = result?.output;
-  const path = tool === "traceroute" ? out?.StopReason : out?.path_end;
-  return [
-    result?.stage === "installing" && badge("正在安装诊断工具"),
-    path && traceEnd(path.reason, result.state === "running"),
-    tool === "ping" && out?.reached && badge("目标已响应", "ok"),
-    tool === "mtr" && Number.isInteger(out?.iteration) && badge(`轮次 ${out.iteration} / ${params.count}`),
-  ].filter(Boolean);
-}
-function stateTone(state) {
-  return state === "succeeded" ? "ok" : state === "failed" ? "bad" : terminal(state) ? "" : "warn";
-}
-function metricStrip(label, items) {
-  return node("dl", {className:"a-tools-metrics a-panel-stats", "aria-label":label},
-    ...items.map(([name,value,unit]) => node("div", {className:"nm-stat"}, node("dt",{className:"a-muted"},name),
-      node("dd",{},node("span",{className:"a-tools-metric-value"},value),
-        node("span",{className:"a-tools-metric-unit"},unit)))));
-}
-
-function renderOutput(tool, out, state, protocol, masked) {
-  const running = state === "running";
-  if (!out) return muted("尚无结果");
-  if (tool === "ping")
-    return stack(
-      metricStrip("Ping 统计", [
-        ["发送", number(out.sent), "包"],
-        ["接收", number(out.received), "包"],
-        ["丢包", number(out.loss_percent), "%"],
-        ["平均延迟", out.received > 0 ? number(out.avg_ms) : "—", "ms"],
-      ]),
-      table(["最小延迟（ms）", "最大延迟（ms）", "标准差（ms）", "目标响应"], [[
-        ...[out.min_ms, out.max_ms, out.stdev_ms].map(v => out.received > 0 ? number(v) : "—"),
-        out.reached ? "已收到响应" : "未收到目标响应",
-      ]], {paginate:false, label:"Ping 延迟统计"}),
-    );
-  if (tool === "mtr")
-    return stack(
-      table(
-        ["跳数", "响应主机", "ASN", "网络", "丢包", "发送 / 接收", "最近（ms）", "平均（ms）", "最佳（ms）", "最差（ms）", "标准差（ms）"],
-        (out.stats || []).filter(Boolean).map((h) => [
-          traceValue("hop", h.ttl),
-          stack(
-            traceValue(h.ip ? "ip" : "timeout", measurementText(h.ip,masked) || "*"),
-            h.host && h.host !== h.ip && muted(measurementText(h.host, masked)),
-            h.geo && traceValue("geo", locationName(h.geo,masked)),
-          ),
-          traceValue(networkKind(h.geo, h.ip), asnName(h.geo)),
-          traceValue(networkName(h.geo) === "—" ? "timeout" : networkKind(h.geo, h.ip), measurementText(networkName(h.geo), masked)),
-          `${number(h.loss_percent)}%`,
-          `${number(h.snt)} / ${number(h.received)}`,
-          ...[h.last_ms, h.avg_ms, h.best_ms, h.wrst_ms, h.stdev_ms].map(value =>
-            traceValue(h.received > 0 ? "latency" : "timeout", h.received > 0 ? number(value) : "—")),
-        ]),
-        { paginate: false, label: "MTR 跳点", columnWidths: ["4%", "28%", "7%", "12%", "6%", "8%", "7%", "7%", "7%", "7%", "7%"] },
-      ),
-    );
-  if (tool === "traceroute") {
-    const hops = new Map();
-    for (const h of traceHops(out)) {
-      if (!h?.TTL) continue;
-      const ip = h.Success ? (typeof h.Address === "string" ? h.Address : h.Address?.IP) || "*" : "*";
-      const key = `${h.TTL}/${ip}`;
-      if (!hops.has(key)) hops.set(key, { ttl: h.TTL, ip, samples: [], geo: h.Geo, hostname: h.Hostname });
-      const hop = hops.get(key);
-      hop.samples.push(h.Success ? number(h.RTT / 1000000) : "*");
-      if (!hop.geo && h.Geo) hop.geo = h.Geo;
-    }
-    return stack(
-      table(
-        ["跳数", "响应地址", "ASN", "网络", "归属", "延迟（ms）"],
-        [...hops.values()].map(h => [
-          traceValue("hop", h.ttl),
-          stack(traceValue(h.ip === "*" ? "timeout" : "ip", measurementText(h.ip,masked)), h.hostname && h.hostname !== h.ip && muted(measurementText(h.hostname, masked))),
-          traceValue(networkKind(h.geo, h.ip), asnName(h.geo)),
-          traceValue(networkName(h.geo) === "—" ? "timeout" : networkKind(h.geo, h.ip), measurementText(networkName(h.geo), masked)),
-          traceValue("geo", locationName(h.geo,masked)),
-          traceValue(h.ip === "*" ? "timeout" : "latency", h.samples.join(" / ")),
-        ]),
-        { paginate: false, label: "路由跳点", columnWidths:["5%", "16%", "9%", "14%", "34%", "22%"] },
-      ),
-    );
-  }
-  const end = out.end || {};
-  const summaries = [["发送端", end.sum_sent], ["接收端", end.sum_received], ["UDP 统计", end.sum]].filter(([, sample]) => sample);
-  const intervals = (out.intervals || []).filter(item => item?.sum).map(item => item.sum);
-  const samples = intervals.concat(summaries.map(([, sample]) => sample));
-  const loss = protocol === "udp";
-  const optional = [
-    ["重传", "retransmits", !loss],
-    ["抖动（ms）", "jitter_ms", loss],
-    ["丢包", "lost_percent", loss],
-  ].filter(([, key, expected]) => expected || samples.some(sample => sample[key] != null));
-  const columns = ["吞吐", "传输量", ...optional.map(([label]) => label)];
-  const values = sample => [
-    `${number(sample.bits_per_second / 1e6)} Mbit/s`, `${number(sample.bytes / 1048576)} MiB`,
-    ...optional.map(([, key]) => sample[key] == null ? "—" : number(sample[key]) + (key === "lost_percent" ? "%" : "")),
-  ];
-  const current = intervals.at(-1);
-  const aggregate = end.sum_received || end.sum_sent || end.sum;
-  const bytes = intervals.length ? intervals.reduce((total,item) => total + item.bytes,0) : aggregate?.bytes;
-  const seconds = current?.end ?? aggregate?.seconds;
-  const mean = current && seconds > 0 ? bytes * 8 / seconds : aggregate?.bits_per_second;
-  return stack(
-    metricStrip("测速概况", [
-      [running ? "当前吞吐" : "末秒吞吐", number(current?.bits_per_second / 1e6), "Mbit/s"],
-      ["平均吞吐", number(mean / 1e6), "Mbit/s"],
-      ["累计传输", number(bytes / 1048576), "MiB"],
-      ["已测时长", number(seconds), "s"],
-    ]),
-    intervals.length>0 && stack(
-      node("h3",{},"测速过程"),
-      table(["时间段（s）", ...columns], intervals.map(item => [
-        `${number(item.start)}–${number(item.end)}`, ...values(item),
-      ]), {paginate:false,label:"iperf3 每秒统计"}),
-    ),
-    summaries.length
-      ? stack(node("h3",{},"汇总"), table(["统计端", "实际时长（s）", ...columns], summaries.map(([label, sample]) => [
-        label, number(sample.seconds), ...values(sample),
-      ]), {paginate:false,label:"iperf3 汇总"}))
-      : !intervals.length && muted(running ? "正在建立测速连接…" : "未产生有效吞吐统计"),
-  );
-}
-function asnName(g) {
-  const asn = g?.asnumber || g?.asn;
-  return asn ? `AS${String(asn).replace(/^AS/i, "")}` : "—";
-}
-function locationName(g,masked) {
-  const location = [...new Set([g?.country || (/^(RFC|DOD)/.test(g?.whois || "") ? g.whois : ""), g?.prov, g?.city, g?.district, g?.owner, g?.domain, g?.isp].filter(Boolean))].join(" · ");
-  return measurementText(location, masked) || "—";
-}
-function traceValue(kind, value) {
-  return node("span", { className: `a-trace-${value === "—" || value === "*" ? "timeout" : kind}` }, value);
-}
-function traceHops(out) {
-  return (Array.isArray(out?.Hops) ? out.Hops : []).flat().filter((hop) => hop && typeof hop === "object" && hop.TTL > 0);
-}
-function traceEnd(reason, running) {
-  if (running) return badge("正在探测");
-  return badge(pathReason(reason), reason === "destination_reached" ? "ok" : "");
-}
-function pathReason(reason) {
-  return (
-    {
-      destination_reached: "目标已响应",
-      unreachable: "路径返回不可达",
-      max_hops: "已达最大跳数，未确认目标可达",
-    }[reason] || "测量结束原因未确认目标可达"
-  );
-}
-function geo(g) {
-  return g
-    ? [
-        g.asnumber || g.asn,
-        g.country,
-        g.prov,
-        g.city,
-        g.owner,
-        g.Source || g.source,
-      ]
-        .filter(Boolean)
-        .join(" · ") || "—"
-    : "—";
-}
-
-function querySummary(tool, out, provider) {
-  const hops = tool === "mtr" ? (out.stats || []).filter(Boolean) : traceHops(out);
-  const observed = hops.filter((h) => (tool === "mtr" ? h.ip : h.Success));
-  const failedLookup = (g) => g && (["timeout", "error"].includes(g.source) || g.country === "网络故障");
-  const failed = observed.filter((h) => failedLookup(h.geo || h.Geo));
-  const enriched = observed.filter((h) => !failedLookup(h.geo || h.Geo) && geo(h.geo || h.Geo) !== "—");
-  const status = failed.length ? "部分地址查询失败" : !enriched.length
-    ? "未返回归属信息"
-    : enriched.length < observed.length
-      ? "部分地址未返回归属信息"
-      : "已返回归属信息";
-  return `IP 查询：${provider} · ${status}`;
+  return node("div", {className:"a-stack a-tools-page"}, archive.tabs, archive.root, form, orderRead.element, resultCard);
 }
 
 // Keep actual API identifiers without repeating a wrapped copy of the summary.

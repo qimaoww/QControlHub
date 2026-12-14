@@ -111,7 +111,7 @@ export async function checkNotificationSettings({page, mode, evaluate, wait, scr
   // Bound consecutive read failures without waiting through production backoff.
   await evaluate(page, `window.__layoutTimeout=window.setTimeout;window.setTimeout=(fn,ms,...args)=>window.__layoutTimeout(fn,[10000,20000,30000].includes(ms)?20:ms,...args);window.__layoutFailedReads=0;window.fetch=(...args)=>{if(!String(args[0]).endsWith('/notifications/deliveries'))return window.__layoutFetch(...args);window.__layoutFailedReads++;return Promise.resolve(new Response(JSON.stringify({error:'隔离环境连续读取失败'}),{status:503,headers:{'Content-Type':'application/json'}}))}`);
   await click('刷新记录');
-  await wait(page, `document.querySelector('.a-main').textContent.includes('已暂停自动刷新')`);
+  await wait(page, `[...document.querySelectorAll('.a-toast.warn')].some(item=>item.textContent.includes('已暂停自动刷新'))`);
   assert.equal(await evaluate(page, `window.__layoutFailedReads`),6,'polling stops after five bounded retries');
   await evaluate(page, `window.setTimeout=window.__layoutTimeout;window.fetch=window.__layoutFetch`);
   await click('刷新记录'); await loaded();

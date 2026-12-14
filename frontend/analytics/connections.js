@@ -9,7 +9,7 @@ import { defaultConnectionFilters, connectionQuery, connectionLocationLabel } fr
 import { savedNodeOrder, orderNodesBySavedOrder } from "../modules/node-order.js";
 import { geoRegionDetails } from "../modules/region-model.js";
 import { redactDiagnostic } from "../modules/errors.js";
-import { node, button, actions, stack, copyText, field, badge, muted, notice, formData } from "./ui.js";
+import { node, button, actions, stack, copyText, field, badge, muted, formData } from "./ui.js";
 import { summaryStrip } from "./summary-strip.js";
 import { observationTable, observationFilters } from "./observability-table.js";
 import { date } from "./operations.js";
@@ -69,8 +69,9 @@ export async function connectionsPage(ctx) {
   // Filter changes can share the route's pending order read. Once settled,
   // later refreshes continue to read the current authenticated preference.
 
+  let dismissReadFailure;
   let sources = [], result = null, loading = true, reading = false, failures = 0, forcePending = false, controller, serial = 0, cursor = "", cursors = [], nextCursor = "", nodeOrder = savedNodeOrder();
-  const status = muted(""), error = notice(""), summary = summaryStrip([["ips","独立 IP"],["flows","观测连接"],["sources","采集节点"],["warnings","需关注"]]);
+  const status = muted(""), summary = summaryStrip([["ips","独立 IP"],["flows","观测连接"],["sources","采集节点"],["warnings","需关注"]]);
   const collection = connectionSources(ctx);
   const view = observationTable(["客户端来源 IP", "国家 / 地区", "节点", "内核", "入站端口", "观测时间"], "客户端来源 IP 明细", "data-connection-row", { keepHeader: true, onOpen:showDetails });
   const previous = button("上一页", () => { const target = cursors.at(-1); if (target !== undefined) void load({ target, history: cursors.slice(0, -1) }); });
@@ -248,7 +249,6 @@ export async function connectionsPage(ctx) {
       if (restoring) { result = cached?.result || (scopeReady ? cache.preview(params) : null); cursor = target; cursors = history; nextCursor = result?.next_cursor || ""; }
 
       if (!result) status.textContent = "";
-      error.textContent = "";
       paint();
       if (verifiedRestore && cached?.historical && cached.fresh && result === cached.result) {
         // Scope already checked this route. Keep the sealed page responsive
@@ -306,6 +306,8 @@ export async function connectionsPage(ctx) {
       const unchanged = fresh === previousResult || Boolean(previousResult && sameConnectionValue({ ...previousResult, sync_token: undefined, record_keys: undefined },
         { ...fresh, sync_token: undefined, record_keys: undefined }));
       cache.set(key, fresh, fetchedAt, { observedAt, etag, unchanged });
+      dismissReadFailure?.();
+      dismissReadFailure = undefined;
       failures = 0;
       if (coldReadTimedOut) { coldReadTimedOut = false; scopeWatch.start(); }
       result = fresh;
@@ -330,7 +332,7 @@ export async function connectionsPage(ctx) {
           if (!current() || !result) return;
           if (enriched.cache_scope && cache.scope && enriched.cache_scope !== cache.scope) {
             cache.clear(); result = null; sources = []; nextCursor = "";
-            error.textContent = "访问范围已变化，请刷新"; updateSources(); paint(); return;
+            ctx.announce("访问范围已变化，请刷新", "error"); updateSources(); paint(); return;
           }
           const locations = new Map(enriched.records.map(record => [connectionKey(record), record]));
           const records = result.records.map(record => {
@@ -353,7 +355,7 @@ export async function connectionsPage(ctx) {
           } else {
             for (const record of missing) absentLocations.set(record.client_ip, Date.now() + connectionPollDelay);
           }
-          error.textContent = `属地更新失败：${redactDiagnostic(failure.message)}`;
+          ctx.announce(`属地更新失败：${redactDiagnostic(failure.message)}`, "error");
         });
       }
     } catch (failure) {
@@ -389,8 +391,11 @@ export async function connectionsPage(ctx) {
         result = null; nextCursor = ""; coldReadTimedOut = true; scopeWatch.stop();
       }
       failures++;
-      error.textContent = redactDiagnostic(failure.message);
-      status.textContent = result && !result.preview ? "更新失败，保留上次结果" : "读取失败，请重试";
+      const message = result && !result.preview ? "更新失败，保留上次结果" : "读取失败，请重试";
+      if (failures === 1 || !background) {
+        dismissReadFailure?.();
+        dismissReadFailure = ctx.announce(`${message}：${redactDiagnostic(failure.message)}`, "error");
+      }
     } finally {
       finish();
       if (force) forcePending = false;
@@ -444,8 +449,8 @@ export async function connectionsPage(ctx) {
       if (ctx.current()) {
         initializing = false; initialOrder = null; loading = false;
         filters = { ...formData(controls), include_non_public: controls.elements.include_non_public.checked ? "true" : "" };
-        status.textContent = "读取失败，请重试";
-        error.textContent = redactDiagnostic(failure.message); paint();
+        if (!failure.intentionalCancellation) dismissReadFailure = ctx.announce(`读取失败，请重试：${redactDiagnostic(failure.message)}`, "error");
+        paint();
       }
       return;
     }
@@ -479,5 +484,5 @@ export async function connectionsPage(ctx) {
   void initialize().finally(initialized);
   view.root.classList.add("nm-list", "a-connection-list");
   view.root.append(node("div", { className: "a-connection-pagination" }, page, actions(previous, next)));
-  return node("div", { className: "a-stack a-connection-page" }, controls, error, view.root);
+  return node("div", { className: "a-stack a-connection-page" }, controls, view.root);
 }
