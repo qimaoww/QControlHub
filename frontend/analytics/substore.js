@@ -454,7 +454,6 @@ export async function substorePage(ctx) {
     order = list(value.ids);
     if (resource) drawAgentOptions();
   }, { blocking: false });
-  for (const read of [resourceRead, agentRead, orderRead]) read.element.classList.add("a-refresh-feedback");
   root.append(resourceRead.element);
   if (canReadAgents) root.append(agentRead.element);
   root.append(orderRead.element);

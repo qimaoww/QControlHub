@@ -285,7 +285,7 @@ if (mode.startsWith("capabilities-settings")) {
     task_page_size: 100, task_poll_interval_ms: 600, agent_heartbeat_interval_seconds: 15, agent_metrics_interval_seconds: 1, agent_offline_threshold_seconds: 45,
     task_stale_timeout_seconds: 120, install_task_stale_timeout_seconds: 360, task_max_attempts: 3, public_ip_probe_interval_seconds: 300,
     core_log_minimum_level: "debug", core_log_retention_days: 7, client_connection_retention_days: 30, agent_core_log_max_mib: 16, agent_core_log_rotate_count: 1,
-    metric_retention_days: 7, audit_retention_days: 90, task_retention_days: 0, config_revision_retention: 0,
+    metric_retention_days: 7, audit_retention_days: 90, task_retention_days: 0, ip_quality_retention_days: 0, tool_record_retention_days: 0, config_revision_retention: 0,
     webhook_url: "", notify_task_failed: true, notify_agent_offline: true, notify_agent_online: true, notify_traffic_quota: true, acme_email: "", cnip_source: null,
   };
 }

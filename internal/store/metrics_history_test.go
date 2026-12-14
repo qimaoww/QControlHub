@@ -152,6 +152,47 @@ func TestMetricHistoryUpgradePreservesLegacyReadings(t *testing.T) {
 	}
 }
 
+func TestRecordCurrentAgentMetricSamples(t *testing.T) {
+	db, ctx := singleConnectionStore(t)
+	agent, enrollmentID := enrollTaskTestAgent(t, ctx, db)
+	defer cleanupTaskTestAgent(db, agent.ID, enrollmentID)
+
+	// Model the receipt timestamp visible in the recorder's SQL snapshot.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	for _, tc := range []struct {
+		offset time.Duration
+		want   int64
+	}{
+		{-5 * time.Minute, 0},
+		{-91 * time.Second, 0},
+		{-75 * time.Second, 1},
+		{time.Second, 1},
+		{time.Minute, 0},
+	} {
+		received := now.Add(tc.offset)
+		metrics, err := encodeHeartbeatMetrics(&core.HostMetrics{CPUAvailable: true, CPUPercent: 42}, received)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.recordAgentLiveState(ctx, agent.ID, metrics); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := db.RecordAgentMetricSamples(ctx, now); err != nil || n != 0 {
+			t.Fatalf("explicit window at offset %v: %d, %v", tc.offset, n, err)
+		}
+		if n, err := db.RecordCurrentAgentMetricSamples(ctx); err != nil || n != tc.want {
+			t.Fatalf("live window at offset %v: %d, %v; want %d", tc.offset, n, err, tc.want)
+		}
+		if n, err := db.RecordCurrentAgentMetricSamples(ctx); err != nil || n != 0 {
+			t.Fatalf("repeated report at offset %v: %d, %v", tc.offset, n, err)
+		}
+	}
+	rows, err := db.MetricSamples(ctx, agent.ID, now.Add(-time.Hour), 10)
+	if err != nil || len(rows) != 2 || !rows[0].SampledAt.Equal(now.Add(-75*time.Second)) || !rows[1].SampledAt.Equal(now.Add(time.Second)) {
+		t.Fatalf("expected original receipt times, got %+v, %v", rows, err)
+	}
+}
+
 func TestMetricHistoryDoesNotRepeatLastCPUReading(t *testing.T) {
 	databaseURL := os.Getenv("QCH_TEST_DATABASE_URL")
 	if databaseURL == "" {

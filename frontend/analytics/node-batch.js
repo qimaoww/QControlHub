@@ -21,7 +21,8 @@ export function openNodeBatch(ctx, getAgents) {
   const version = field('指定版本号', 'custom_version', '', { maxlength: 100 });
   const source = field('开发版来源', 'core_source', 'official', { options: [['official', 'MetaCubeX 官方'], ['mirror', 'vernesong 镜像']] });
   const operationFields = node('div', { className: 'a-filter-fields' }, action, engine, channel, version, source);
-  const summary = notice('', 'ok'), stale = notice('');
+  const summary = muted('');
+  let stale = false;
   const selection = muted('');
   const targetsHead = node('div', {className:'a-batch-target-head'});
   let showingResults = false;
@@ -113,15 +114,14 @@ export function openNodeBatch(ctx, getAgents) {
     // Reconciliation preserves input properties; synchronize from the model.
     for (const input of form.querySelectorAll('[name^="batch:"]')) input.checked = rows.get(input.name.slice(6)).selected;
   }
-  function count() {
+  function count(announce = false) {
     const values = [...rows.values()].map(row => row.result).filter(Boolean);
     const submitted = values.filter(value => value.task).length;
     const failed = values.filter(value => value.error).length;
     const skipped = values.filter(value => value.skipped).length;
     const text = values.length ? `已提交 ${submitted}，提交失败 ${failed}${skipped ? `，已跳过 ${skipped}` : ''}${busy ? ' · 提交中' : ''}` : '';
     if (summary.textContent !== text) summary.textContent = text;
-    summary.classList.toggle('error', failed > 0);
-    summary.classList.toggle('ok', failed === 0);
+    if (announce && text) ctx.announce(text, failed ? 'error' : 'ok');
   }
   function syncCandidates() {
     for (const agent of agents) {
@@ -142,11 +142,12 @@ export function openNodeBatch(ctx, getAgents) {
     try {
       const fresh = list(await ctx.api('/agents'));
       if (!active() || sequence !== refreshSequence) return false;
-      agents = getAgents(fresh); stale.textContent = ''; syncCandidates(); return true;
+      agents = getAgents(fresh); stale = false; syncCandidates(); return true;
     } catch (error) {
       if (active() && sequence === refreshSequence) {
         if (error.status === 403) { agents = []; syncCandidates(); }
-        stale.textContent = '状态刷新失败，暂时无法核实节点状态。';
+        if (!stale && !busy) ctx.announce('状态刷新失败，暂时无法核实节点状态。', 'warn');
+        stale = true;
       }
       throw error;
     }
@@ -173,7 +174,7 @@ export function openNodeBatch(ctx, getAgents) {
     controls(); count();
   }
   const form = ctx.form([
-    operationFields, stale,
+    operationFields,
     targetsHead,
   ], '核对操作', async values => {
     if (busy || showingResults) return;
@@ -205,7 +206,7 @@ export function openNodeBatch(ctx, getAgents) {
         await submitOne(id, { ...options, expected_instance_id: original[2] });
       }
       if (active()) showPhase(true);
-    } finally { busy = false; if (active()) { controls(); count(); } }
+    } finally { busy = false; if (active()) { controls(); count(showingResults); } }
   });
   function renderRow(row) {
     return Object.assign(() => {
@@ -225,7 +226,7 @@ export function openNodeBatch(ctx, getAgents) {
           const options = { ...row.result.options };
           busy = true; controls();
           try { if (await refresh()) await submitOne(row.id, options); }
-          finally { busy = false; if (active()) { controls(); count(); } }
+          finally { busy = false; if (active()) { controls(); count(showingResults); } }
         }), { hidden: !result?.error, disabled: busy || Boolean(result && eligibility(agents.find(agent => agent.id === row.id), result.options)) }),
         button('任务详情', event => void ctx.mutate(event.currentTarget, () => taskDetail(ctx, row.result.task.id)), { hidden: !result?.task || !ctx.can('tasks.read') }),
       ))];
@@ -260,7 +261,7 @@ export function openNodeBatch(ctx, getAgents) {
   box = ctx.dialog('批量操作', form, {surface:'a-node-sheet a-batch-sheet',glyph:'list'});
   showPhase(false);
   syncCandidates();
-  poll({ ...ctx, current: active, onRefreshError: () => { if (!stale.textContent) stale.textContent = '任务状态刷新失败，保留已有结果。'; } }, async () => {
+  poll({ ...ctx, current: active, onRefreshError: () => { if (!stale) ctx.announce('任务状态刷新失败，保留已有结果。', 'warn'); } }, async () => {
     if (busy) return;
     const sequence = refreshSequence;
     if (!await refresh() || busy) return;

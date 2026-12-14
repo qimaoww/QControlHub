@@ -89,6 +89,10 @@ export function telemetryStore(ctx, onHistory) {
       entry.error = false;
       entry.nextRead = Date.now() + archiveInterval;
     } catch (error) {
+      if (error.intentionalCancellation) {
+        entry.nextRead = 0;
+        return;
+      }
       if ([401,403,404].includes(error.status)) entry.points = [];
       entry.error = true;
       entry.nextRead = Date.now() + archiveInterval / 2;

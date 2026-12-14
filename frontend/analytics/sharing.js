@@ -33,7 +33,7 @@ async function editAgentSharingLoaded(ctx, agent) {
   }));
   function markChanged(event) {
     if (!current()) return;
-    if (event) { edits++; form.querySelector(':scope > [role=alert]').textContent = ''; }
+    if (event) edits++;
     const snapshot = values();
     changed = JSON.stringify(snapshot) !== baseline;
     if (changed) drafts.set(agent.id, { revision, rows: snapshot, baseline });
@@ -117,7 +117,7 @@ async function editAgentSharingLoaded(ctx, agent) {
     saved = received; revision = saved.revision;
     if (!unchanged) { rows.replaceChildren(); saved.shares.forEach(add); }
     baseline = JSON.stringify(values()); changed = false;
-    drafts.delete(agent.id); ctx.setDirty(false); form.querySelector(':scope > [role=alert]').textContent = ''; markChanged();
+    drafts.delete(agent.id); ctx.setDirty(false); form.clearFailure(); markChanged();
   }
   (draft ? draft.rows.map(row => ({ ...saved.shares.find(share => share.username === row.username), ...row })) : saved.shares).forEach(add);
   baseline = draft?.baseline ?? JSON.stringify(values());

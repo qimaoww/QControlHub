@@ -13,7 +13,38 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/qimaoww/qcontrolhub/internal/core"
 )
+
+func TestNetworkRateAcrossShortSamples(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	var sample metricSample
+	check := func(ms int, key string, rx, tx uint64, available bool, wantRX, wantTX uint64) {
+		t.Helper()
+		var metrics core.HostMetrics
+		recordNetworkSample(&metrics, &sample, sample, key, rx, tx, start.Add(time.Duration(ms)*time.Millisecond))
+		if !metrics.NetworkAvailable || metrics.NetworkRXBytes != rx || metrics.NetworkTXBytes != tx ||
+			metrics.NetworkRateAvailable == nil || *metrics.NetworkRateAvailable != available ||
+			metrics.NetworkRXBPS != wantRX || metrics.NetworkTXBPS != wantTX {
+			t.Fatalf("network at %dms: %+v, want available=%t rates=%d/%d", ms, metrics, available, wantRX, wantTX)
+		}
+	}
+	check(0, "eth0", 100, 200, false, 0, 0)
+	check(200, "eth0", 150, 230, false, 0, 0)
+	check(500, "eth0", 200, 250, true, 200, 100)
+	check(500, "eth0", 201, 252, true, 200, 100)
+	check(700, "eth0", 220, 270, true, 200, 100)
+	check(999, "eth0", 240, 290, true, 200, 100)
+	check(1000, "eth0", 250, 310, true, 100, 120)
+	check(1100, "eth1", 300, 400, false, 0, 0)
+	check(1200, "eth1", 310, 420, false, 0, 0)
+	check(1600, "eth1", 350, 450, true, 100, 100)
+	check(1700, "eth1", 1, 460, false, 0, 0)
+	check(2200, "eth1", 51, 510, true, 100, 100)
+	check(2300, "eth1", 61, 1, false, 0, 0)
+}
 
 func TestParseCPUTimes(t *testing.T) {
 	t.Parallel()

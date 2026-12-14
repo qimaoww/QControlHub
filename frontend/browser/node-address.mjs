@@ -46,7 +46,7 @@ export async function testNodeAddressRuntime({ testAPI, mode }) {
   assert.equal(input.value, 'draft.example'); assert.equal(document.activeElement, input); assert.equal(input.selectionStart, 2); assert.equal(scrollArea.scrollTop, scroll);
   testAPI.profileSaveFailure = true;
   await save(); assert.equal(input.value, 'draft.example'); assert.equal(agent.labels.client_address, 'old.example');
-  assert.match(form.querySelector(':scope > .a-notice').textContent, /服务暂不可用/);
+  assert.match(document.querySelector('dialog[open] .a-toast.error:last-child').textContent, /服务暂不可用/);
   testAPI.profileSaveFailure = false;
   await save(); assert.equal(agent.labels.client_address, 'draft.example'); assert.equal(agent.labels.public_host, undefined); assert.equal(agent.labels.public_ip, undefined);
   assert.equal(agent.labels.client_name, '保留名称'); assert.equal(agent.labels.client_address_mode, 'ipv6');
@@ -94,7 +94,7 @@ export async function testNodeAddressRuntime({ testAPI, mode }) {
   agent = testAPI.agents.find(agent => agent.id === 'alpha');
   assert.equal(agent.name, '统一保存节点'); assert.equal(agent.labels.client_address, 'combined.example');
   assert.equal(form.elements.time_zone.value, 'Asia/Tokyo');
-  assert.match(form.querySelector(':scope > .a-notice').textContent, /部分设置已保存/);
+  assert.match(document.querySelector('dialog[open] .a-toast.error:last-child').textContent, /部分设置已保存/);
   testAPI.timeZoneSaveFailure = false;
   await save(false);
   assert.equal(agent.time_zone.time_zone, 'Asia/Tokyo');

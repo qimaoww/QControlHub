@@ -1,6 +1,6 @@
 import { panelCalendarDate } from './appearance.js';
 import { nodeName } from './node-region.js';
-import { node, field, button, notice, muted, actions, list } from './ui.js';
+import { node, field, button, muted, actions, list } from './ui.js';
 
 const prefix = '/etc/qcontrolhub/panel-certificates/';
 export function bindAnalyticsCertificateSelector(ctx, { form, protocol, plan = {}, requireManagedCertificate = false, identifyFromPath = true }) {
@@ -17,7 +17,7 @@ export function bindAnalyticsCertificateSelector(ctx, { form, protocol, plan = {
     select = wrapper.querySelector('select');
   }
   wrapper.dataset.analyticsCertificateSelector = '';
-  const summary = notice('', 'info');
+  const summary = muted('');
   const retry = button('重试', () => void refresh());
   const sourceNode = node('div', {className:'a-actions', hidden:true});
   const feedback = node('div', { className: 'a-stack' }, sourceNode, summary, actions(retry));
@@ -65,9 +65,10 @@ export function bindAnalyticsCertificateSelector(ctx, { form, protocol, plan = {
     const realityName = input('reality_server_name')?.value.trim().toLowerCase();
     const reason = active && !loading && !failed ? availability(cert) || (!name ? '请填写 TLS SNI' : '') || (!list(cert.domains).some(domain => matches(domain.toLowerCase(), name)) ? '证书不覆盖当前 TLS SNI' : '') || (group && (!realityName || realityName === name || !list(cert.domains).some(domain => matches(domain.toLowerCase(), realityName))) ? '请选择证书覆盖的不同 Reality 域名' : '') : '';
     select.setCustomValidity(reason || (active && loading ? '正在加载证书，请稍候' : '') || (active && failed ? '证书列表加载失败，请重试' : ''));
-    const text = loading ? '正在加载证书…' : failed ? '证书列表加载失败，已保留选择' : reason || (cert ? description(cert) : select.required ? '请选择面板已签发的证书，续期后自动同步。' : items.length ? '使用节点原有证书配置' : '暂无可选证书，可使用节点原有配置');
-    summary.className = `a-notice ${failed || reason ? 'error' : 'info'}`;
-    summary.setAttribute('role', failed || reason ? 'alert' : 'status');
+    const text = loading || failed ? '' : reason || (cert ? description(cert) : select.required ? '请选择面板已签发的证书，续期后自动同步。' : items.length ? '使用节点原有证书配置' : '暂无可选证书，可使用节点原有配置');
+    summary.className = reason ? 'a-field-error' : 'a-muted';
+    summary.hidden = !text;
+    summary.setAttribute('role', reason ? 'alert' : 'status');
     if (summary.textContent !== text) summary.textContent = text;
     const sourceName = cert?.agent_name || cert?.source_agent || cert?.agent_id;
     const identity = JSON.stringify([cert?.agent_id, sourceName]);
@@ -128,7 +129,11 @@ export function bindAnalyticsCertificateSelector(ctx, { form, protocol, plan = {
       if (!live() || request !== sequence) return;
       items = list(resource.items); loading = false; failed = false;
       options();
-    } catch (error) { if (!live() || request !== sequence || error.name === 'AbortError') return; loading = false; failed = true; }
+    } catch (error) {
+      if (!live() || request !== sequence || error.name === 'AbortError' || error.intentionalCancellation) return;
+      if (!failed) ctx.announce('证书列表加载失败，已保留选择', 'error');
+      loading = false; failed = true;
+    }
     finally {
       if (live() && request === sequence) { retry.disabled = false; update(undefined, true); timer = setTimeout(refresh, 15000); }
     }

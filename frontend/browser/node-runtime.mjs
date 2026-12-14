@@ -19,7 +19,7 @@ export async function testPortNamesAndRuntimeRefresh({ testAPI }) {
   assert.ok(addressBox.top>=nameBox.bottom,'field hint overlaps address input');
   form.elements.name.value='香港 & ATT <edge>';
   testAPI.profileSaveFailure=true;form.requestSubmit();
-  await waitFor(()=>form.querySelector('.a-notice')?.textContent&&!form.querySelector('[type=submit]').disabled,'failed save did not recover');
+  await waitFor(()=>document.querySelector('dialog[open] .a-toast.error')?.textContent&&!form.querySelector('[type=submit]').disabled,'failed save did not recover');
   assert.ok(form.closest('dialog').open,'failed save closed dialog');
   assert.equal(form.elements.name.value,'香港 & ATT <edge>','failed save lost draft');
   if(new URLSearchParams(location.search).get('preview')==='parameters') { document.documentElement.dataset.clientParametersPreview='ready'; await new Promise(()=>{}); }

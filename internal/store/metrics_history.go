@@ -14,6 +14,19 @@ const MetricSampleInterval = time.Minute
 // agent once per interval. The control-plane receipt time identifies the report
 // across recorder retries. A node that stops reporting leaves a gap in history.
 func (s *Store) RecordAgentMetricSamples(ctx context.Context, sampledAt time.Time) (int64, error) {
+	return s.recordAgentMetricSamples(ctx, sampledAt.Add(-MetricSampleInterval), sampledAt)
+}
+
+// RecordCurrentAgentMetricSamples allows for late reports and a heartbeat
+// committed between reading the clock and acquiring the database snapshot.
+// Overlapping windows still use the original report time as the unique key.
+func (s *Store) RecordCurrentAgentMetricSamples(ctx context.Context) (int64, error) {
+	now := time.Now().UTC()
+	const grace = 30 * time.Second
+	return s.recordAgentMetricSamples(ctx, now.Add(-MetricSampleInterval-grace), now.Add(grace))
+}
+
+func (s *Store) recordAgentMetricSamples(ctx context.Context, after, through time.Time) (int64, error) {
 	result, err := s.pool.Exec(ctx, `
 		INSERT INTO metric_samples (
 			agent_id, sampled_at, cpu_percent, memory_percent, rx_rate_bps, tx_rate_bps,
@@ -45,7 +58,7 @@ func (s *Store) RecordAgentMetricSamples(ctx context.Context, sampledAt time.Tim
 		)
 		CROSS JOIN LATERAL (SELECT m.network_available IS TRUE AND m.network_rate_available IS NOT FALSE AS available) rate
 		WHERE revoked_at IS NULL AND m.collected_at > $1 AND m.collected_at <= $2
-		ON CONFLICT (agent_id, sampled_at) DO NOTHING`, sampledAt.Add(-MetricSampleInterval), sampledAt)
+		ON CONFLICT (agent_id, sampled_at) DO NOTHING`, after, through)
 	if err != nil {
 		return 0, fmt.Errorf("record metric samples: %w", err)
 	}

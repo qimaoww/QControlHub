@@ -75,3 +75,34 @@ func TestBrowserSessionsUseAccountTimeSettings(t *testing.T) {
 		t.Fatalf("another account's appearance leaked: %q %q", session.TimeZone, session.TimeDisplay)
 	}
 }
+
+func TestMeasurementRetentionSettingsAPI(t *testing.T) {
+	_, _, _, alice, bob := newConfigScopeAPIFixture(t)
+	var settings core.PanelSettings
+	alice.call("GET", "/settings", nil, 200, &settings)
+	if settings.IPQualityRetentionDays != 0 || settings.ToolRecordRetentionDays != 0 {
+		t.Fatal("histories must be permanent by default")
+	}
+	before := settings.Revision
+	settings.IPQualityRetentionDays, settings.ToolRecordRetentionDays = 7, 365
+	alice.call("PUT", "/settings", settings, 200, &settings)
+	alice.call("POST", "/settings/prune-measurements", map[string]int64{"revision": before}, 409, nil)
+	alice.call("POST", "/settings/prune-measurements", map[string]int64{"revision": settings.Revision}, 200, nil)
+	raw, _ := json.Marshal(settings)
+	var legacy map[string]any
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	delete(legacy, "ip_quality_retention_days")
+	delete(legacy, "tool_record_retention_days")
+	alice.call("PUT", "/settings", legacy, 200, &settings)
+	if settings.IPQualityRetentionDays != 7 || settings.ToolRecordRetentionDays != 365 || settings.TaskRetentionDays != 0 {
+		t.Fatal("legacy update changed independent policy")
+	}
+	settings.ToolRecordRetentionDays = 8
+	alice.call("PUT", "/settings", settings, 400, nil)
+	bob.call("GET", "/settings", nil, 200, &settings)
+	if settings.IPQualityRetentionDays != 0 || settings.ToolRecordRetentionDays != 0 {
+		t.Fatal("policy crossed owners")
+	}
+}

@@ -34,9 +34,6 @@ func janitor(ctx context.Context, dataStore *store.Store) {
 			if _, err := dataStore.CleanupExpiredEnrollmentTokens(operationContext); err != nil {
 				slog.Error("clean expired enrollment credentials", "error", err)
 			}
-			if _, err := dataStore.RecordAgentMetricSamples(operationContext, time.Now().UTC()); err != nil {
-				slog.Warn("record agent metric samples", "error", err)
-			}
 			// Inserting a log row without a matching partition is an error, so
 			// the daily partitions are kept a few days ahead on every tick. The
 			// statement is idempotent and normally creates nothing.
@@ -47,6 +44,27 @@ func janitor(ctx context.Context, dataStore *store.Store) {
 				slog.Error("queue daily IP quality checks", "error", err)
 			}
 			cancel()
+		}
+	}
+}
+
+// Hourly pruning must not consume the recorder's deadline or delay its next tick.
+func recordAgentMetricSamples(ctx context.Context, dataStore *store.Store) {
+	ticker := time.NewTicker(store.MetricSampleInterval)
+	defer ticker.Stop()
+	// Preserve the last real report across a restart rather than waiting a
+	// full interval for the first tick. The report timestamp deduplicates it.
+	for ctx.Err() == nil {
+		sampleCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		_, err := dataStore.RecordCurrentAgentMetricSamples(sampleCtx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("record agent metric samples", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
 		}
 	}
 }

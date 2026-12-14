@@ -461,6 +461,24 @@ func summarize(name string) string {
 	return name
 }
 func querySchema(path, key string) object {
+	if strings.HasPrefix(path, "/api/v1/network-diagnostics/records") {
+		switch key {
+		case "page":
+			return object{"type": "integer", "minimum": 1, "maximum": 1000000, "default": 1}
+		case "limit":
+			return object{"type": "integer", "minimum": 1, "maximum": 100, "default": 10}
+		case "date":
+			return object{"type": "string", "pattern": `^(all|[0-9]{4}-[0-9]{2}-[0-9]{2})$`, "default": "all"}
+		case "tool":
+			return object{"type": "string", "enum": []string{"ping", "traceroute", "mtr", "iperf3", "iperf3-tcp", "iperf3-udp"}}
+		case "status":
+			return object{"type": "string", "enum": []string{"succeeded", "failed", "canceled", "unreached"}}
+		case "hide_ip":
+			return object{"type": "boolean", "default": false}
+		case "node":
+			return object{"type": "string", "maxLength": 100}
+		}
+	}
 	if path == "/api/v1/dashboard/probes/{id}/history" {
 		switch key {
 		case "range":

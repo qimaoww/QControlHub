@@ -97,6 +97,7 @@ func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bo
 		SELECT ''::text AS owner_id UNION SELECT owner_id FROM user_panel_settings
 		UNION SELECT owner_id FROM agents UNION SELECT owner_id FROM configs
 		UNION SELECT owner_id FROM tasks UNION SELECT owner_id FROM audit_logs
+        UNION SELECT owner_id FROM ip_quality_history UNION SELECT owner_id FROM network_diagnostic_sessions
 	) owners ORDER BY owner_id`)
 	if err != nil {
 		return err
@@ -147,6 +148,10 @@ func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bo
 			_, err = s.PruneAuditLogs(account, now.Add(-time.Duration(settings.AuditRetentionDays)*24*time.Hour))
 			failures = append(failures, err)
 		}
+		if settings.IPQualityRetentionDays > 0 || settings.ToolRecordRetentionDays > 0 {
+			_, err = s.PruneMeasurementHistory(account, now, settings.Revision)
+			failures = append(failures, err)
+		}
 		if settings.TaskRetentionDays > 0 {
 			_, err = s.PruneTasks(account, now.Add(-time.Duration(settings.TaskRetentionDays)*24*time.Hour))
 			failures = append(failures, err)
@@ -181,4 +186,65 @@ func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bo
 		failures = append(failures, s.pruneClientConnectionCache(ctx, now))
 	}
 	return errors.Join(failures...)
+}
+
+// PruneMeasurementHistory applies the saved policy, never a caller-supplied
+// cutoff. Lock the policy through commit so a stale cleanup cannot race a save.
+func (s *Store) PruneMeasurementHistory(ctx context.Context, now time.Time, revision int64) (core.MeasurementCleanup, error) {
+	var counts core.MeasurementCleanup
+	owner := scopeForConfig(ctx).OwnerID
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return counts, err
+	}
+	defer tx.Rollback(ctx)
+	if owner == "" {
+		_, err = tx.Exec(ctx, `SELECT revision FROM panel_settings WHERE id=1 FOR SHARE`)
+	} else {
+		_, err = tx.Exec(ctx, `SELECT revision FROM user_panel_settings WHERE owner_id=$1 FOR SHARE`, owner)
+	}
+	if err != nil {
+		return counts, err
+	}
+	policy, err := s.panelSettingsForOwner(ctx, tx, owner)
+	if err != nil {
+		return counts, err
+	}
+	if policy.Revision != revision {
+		return counts, ErrConflict
+	}
+	if days := policy.IPQualityRetentionDays; days > 0 {
+		tag, err := tx.Exec(ctx, `DELETE FROM ip_quality_history WHERE owner_id=$1
+            AND status IN ('succeeded','failed','canceled') AND COALESCE(finished_at,created_at)<$2`, owner, now.AddDate(0, 0, -days))
+		if err != nil {
+			return counts, err
+		}
+		counts.IPQuality = tag.RowsAffected()
+	}
+	if days := policy.ToolRecordRetentionDays; days > 0 {
+		// While the task still exists retain just the endpoint grants needed
+		// to authorize it. There is no session ID, payload or replayable input.
+		err = tx.QueryRow(ctx, `WITH expired AS MATERIALIZED (
+            SELECT id FROM network_diagnostic_sessions ds WHERE owner_id=$1 AND created_at<$2
+                AND state IN ('succeeded','failed','canceled') AND dependent_task_id IS NULL AND NOT `+diagnosticIsTopologyProbe+`
+            FOR UPDATE
+        ), linked AS MATERIALIZED (
+            SELECT id FROM tasks JOIN expired USING(id) FOR KEY SHARE OF tasks
+        ), receipts AS (
+            UPDATE network_diagnostic_sessions ds SET dependent_task_id=id,
+              document=jsonb_build_object('topology_probe',false,'request',jsonb_build_object(
+                'target_mode',document#>>'{request,target_mode}',
+                'node1',jsonb_build_object('instance_id',document#>>'{request,node1,instance_id}'),
+                'node2',jsonb_build_object('instance_id',document#>>'{request,node2,instance_id}'),
+                'nodes',COALESCE((SELECT jsonb_agg(jsonb_build_object('agent_id',ep->>'agent_id','instance_id',ep->>'instance_id'))
+                    FROM jsonb_array_elements(document#>'{request,nodes}') ep),'[]'::jsonb)))
+            WHERE id IN (SELECT id FROM linked)
+        ), removed AS (
+            DELETE FROM network_diagnostic_sessions WHERE id IN (SELECT id FROM expired EXCEPT SELECT id FROM linked)
+        ) SELECT count(*) FROM expired`, owner, now.AddDate(0, 0, -days)).Scan(&counts.Tools)
+		if err != nil {
+			return counts, err
+		}
+	}
+	return counts, tx.Commit(ctx)
 }

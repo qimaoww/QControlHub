@@ -546,7 +546,7 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
       svg,
       node("div", { className: "a-probe-history-ticks" }, node("span", {}, `-${range}`), node("span", {}, PROBE_HISTORY_RANGES[range][1]), node("span", {}, "现在")),
       node("div", { className: "a-probe-history-notice", role: "status", hidden: data?.summary.sample_count && !state?.error && !state?.busy },
-        state?.error ? [data ? "更新失败" : "历史读取失败", button("重试", onRetry, { className: "a-topo-mini-btn" })]
+        state?.error ? button("重试", onRetry, { className: "a-topo-mini-btn" })
           : state?.busy || !data ? "正在读取…" : "所选时段暂无采样")));
 }
 

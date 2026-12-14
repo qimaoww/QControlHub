@@ -120,6 +120,13 @@ func enginePreference() preferenceRule {
 func diagnosticPreferenceRules() map[string]preferenceRule {
 	tools := []string{"ping", "traceroute", "mtr", "iperf3"}
 	rules := map[string]preferenceRule{"tool": preferenceEnum(tools...), "advanced": preferenceBool, "mask_export": preferenceBool}
+	rules["section"] = preferenceEnum("live", "records")
+	rules["archive_date"] = preferenceCalendar("2006-01-02", true)
+	rules["archive_tool"] = preferenceEnum("", "ping", "traceroute", "mtr", "iperf3-tcp", "iperf3-udp")
+	rules["archive_node"] = preferencePattern(`^(agt_[a-f0-9]{16}|)$`, 20)
+	rules["archive_status"] = preferenceEnum("", "succeeded", "failed", "canceled", "unreached")
+	rules["mtr_view"] = preferenceEnum("graph", "data")
+	rules["family"] = preferenceEnum("IPv4", "IPv6")
 	rules["target_mode"] = preferenceEnum("", "ip")
 	rules["provider"] = preferenceEnum("NextTrace-API", "IP.SB", "IPInfo", "IPInsight", "IPAPI.com", "IPInfoLocal", "ipdb.one", "chunzhen", "DN42", "disable-geoip")
 	endpoint := preferencePattern(`^(?:agt_[0-9a-f]{16}/(?:shr_[0-9a-f]{16})?|)$`, 41)

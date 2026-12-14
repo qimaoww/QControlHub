@@ -14,6 +14,10 @@ import (
 // exclusively from registrations and the capability registry.
 func (g *generator) annotateField(name string, field object) {
 	switch name {
+	case "task_retention_days", "ip_quality_retention_days", "tool_record_retention_days":
+		field["enum"] = core.PanelSettingOptions()[name]
+		field["default"] = 0
+		field["description"] = "当前账号独立保留天数，0 永久保留。IP 质量与工具记录设置省略或 null 时保持原值。"
 	case "agent_metrics_interval_seconds":
 		field["enum"] = core.PanelSettingOptions()[name]
 		field["description"] = "节点指标上报间隔（秒）；只影响当前账号所属的节点。不支持 2 或 3 秒的旧版 Agent 使用 5 秒，不改变保存值。"
@@ -259,7 +263,10 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			required = []string{"expected_version"}
 		case "editRetryTask":
 			required = []string{"content", "expected_version"}
-		case "putSettings", "putNotifications":
+		case "putSettings":
+			required = []string{"revision"}
+			media["example"] = core.DefaultPanelSettings()
+		case "pruneMeasurements", "putNotifications":
 			required = []string{"revision"}
 		case "createUser":
 			required = []string{"username", "password", "role"}
@@ -349,6 +356,15 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "保存当前授权工作区配置，必要时同时受理异步任务；按返回配置和任务 ID 查询结果。snapshot 引用还要求 tasks.read，不能引用他人配置/证书。"
 	case "putAgentClientAddress":
 		op["description"] = "保存节点级地址来源，或更新独立端口的显示参数。指定网卡/公网探测不回退到其他来源。通过 GET /agents 查询对应节点的 labels 和 node_ips；读取 node_ips 需要指标读取权限。"
+	case "listMeasurementRecords":
+		op["summary"] = "按日期查询测量记录"
+		op["description"] = "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。node 匹配任一参与节点 ID。hide_ip=true 脱敏。"
+	case "getMeasurementRecord":
+		op["summary"] = "按记录 ID 读取完整测量结果"
+		op["description"] = "仅当前账号且仍持有各端点及实例授权。hide_ip=true 脱敏，复用参数先读取未脱敏记录。"
+	case "pruneMeasurements":
+		op["summary"] = "立即清理当前账号已到期的 IP 质量和工具测量记录"
+		op["description"] = "按已保存的独立保留天数执行。先 GET /settings 读取 revision；冲突返回 409，成功返回分别删除的条数，不清理任务。"
 	case "listTasks", "listDiagnostics":
 		op["description"] = "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。"
 	case "diagnosticNodes":
@@ -374,6 +390,10 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}}}
 	}
 	switch handler {
+	case "getSettings", "putSettings":
+		response["200"].(object)["content"].(object)["application/json"].(object)["example"] = core.DefaultPanelSettings()
+	case "listMeasurementRecords":
+		response["200"].(object)["content"].(object)["application/json"].(object)["example"] = core.MeasurementPage{Page: 1, Limit: 10, Timezone: "UTC", Records: []core.MeasurementRecord{}, Dates: []core.MeasurementDay{}}
 	case "putAgentClientAddress":
 		response["200"] = object{"description": "已保存；只返回本次修改字段。", "content": object{"application/json": object{
 			"schema":  object{"type": "object", "additionalProperties": object{"type": "string"}},

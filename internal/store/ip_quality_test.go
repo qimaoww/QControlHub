@@ -123,8 +123,8 @@ func TestIPQualityTaskLifecycleAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM ip_quality_reports`).Scan(&count); err != nil || count != 0 {
-		t.Fatalf("retention left reports: %d %v", count, err)
+	if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM ip_quality_reports`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("task cleanup lost reports: %d %v", count, err)
 	}
 }
 

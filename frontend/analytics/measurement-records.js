@@ -1,0 +1,416 @@
+import { node, button, icon, field, muted, empty } from './ui.js';
+import { nodeName } from './node-region.js';
+import { beginRead, skeletonBlock } from './loading.js';
+import { measurementText, measurementNodeName } from './network-tools-privacy.js';
+import { downloadMeasurementImage } from './network-tools-export.js';
+import { measurementReport, metricValue } from './measurement-reports.js';
+
+const tools = {ping:'Ping',traceroute:'路由追踪',mtr:'MTR','iperf3-tcp':'iperf3 TCP','iperf3-udp':'iperf3 UDP'};
+const statuses = {succeeded:'已完成',failed:'测试失败',canceled:'已停止',unreached:'未到达'};
+const recordsURL = '/network-diagnostics/records';
+const canceled = e => e.intentionalCancellation || e.name === 'AbortError';
+const box = (className, ...children) => node('div', {className}, children);
+const label = entry => tools[entry.tool === 'iperf3' ? `iperf3-${entry.protocol}` : entry.tool];
+
+export function measurementParameters(request, masked, byteLimit) {
+  const p = request.parameters;
+  const fields = [['来源地址',request.node1.address],['目标地址',request.node2.address],['协议',p.protocol.toUpperCase()]];
+  if (p.protocol !== 'icmp') fields.push(['目标端口',p.port]);
+  if (p.tool === 'iperf3') fields.push(['时长',`${p.duration} s`],['并发流',p.streams],['带宽',p.bandwidth ? `${p.bandwidth} bit/s` : '默认'],['方向',p.reverse ? '反向' : '正向']);
+  else fields.push([p.tool === 'mtr' ? '轮数' : '探测次数',p.count],['间隔',`${p.interval_ms} ms`],['单次超时',`${p.timeout_ms} ms`]);
+  if (['traceroute','mtr'].includes(p.tool)) fields.push(['最大跳数',p.max_hops],['IP 查询',p.provider]);
+  if (byteLimit > 0) fields.push(['共享流量预算',`${byteLimit/1048576} MiB`]);
+  fields.push(['数据长度',`${p.size} 字节`]);
+  return box('mr-params',fields.map(([name,value]) => box('mr-param',muted(name),measurementText(String(value),masked))));
+}
+
+export function measurementRow(entry, time, endpoints, core, current, choose) {
+  return node('button',{type:'button',className:'mr-row','data-record-id':entry.id,'aria-current':String(current),onclick:choose},
+    icon('check'),node('time',{dateTime:entry.created_at},time),node('b',{},label(entry)),
+    endpoints,node('b',{'data-state':entry.status},core));
+}
+
+// A native popover handles light dismissal and Escape, including inside the
+// mobile shell. Keep it in the archive subtree for its theme and lifetime.
+export function measurementMenu(trigger, panel, signal, alignEnd = false) {
+  panel.setAttribute('popover', 'auto');
+  trigger.popoverTargetElement = panel;
+  trigger.setAttribute('aria-expanded', 'false');
+  function position() {
+    if (!panel.matches(':popover-open')) return;
+    const anchor = trigger.getBoundingClientRect();
+    const left = Math.max(8, Math.min(alignEnd ? anchor.right - panel.offsetWidth : anchor.left, innerWidth - panel.offsetWidth - 12));
+    panel.style.left = `${left}px`;
+    const above = anchor.top > innerHeight - anchor.bottom && innerHeight - anchor.bottom < 200;
+    const available = above ? anchor.top : innerHeight - anchor.bottom;
+    panel.style.maxHeight = `${Math.max(80, Math.min(available - 18, innerHeight * .7))}px`;
+    panel.style.top = `${above ? anchor.top - panel.offsetHeight - 8 : anchor.bottom + 8}px`;
+  }
+  panel.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') requestAnimationFrame(position);
+  });
+  panel.addEventListener('toggle', event => {
+    trigger.setAttribute('aria-expanded', String(event.newState === 'open'));
+    if (event.newState === 'open') {
+      position();
+      const selected = panel.querySelector('[aria-current=true]');
+      if (selected) {
+        panel.scrollTop = selected.offsetTop - (panel.clientHeight - selected.offsetHeight) / 2;
+        selected.focus({preventScroll:true});
+      } else panel.querySelector('select')?.focus({preventScroll:true});
+    }
+  });
+  window.addEventListener('resize', position, {signal});
+  window.addEventListener('scroll', position, {signal, capture:true});
+  return panel;
+}
+
+export function measurementArchive(ctx, options) {
+  const {remember, masked} = options;
+  const compact = matchMedia('(max-width: 980px)');
+  const landscape = matchMedia('(min-width:700px) and (max-width:980px) and (max-height:520px)');
+  const tabs = box('mr-tabs');
+  const toggle = box('a-view-control mr-toggle', ['实时测试','测量记录'].map((title,i) => button(title,() => {
+    remember('section', i ? 'records' : 'live');
+    show(Boolean(i));
+  },{'data-section':i ? 'records' : 'live','aria-pressed':String(!i)})));
+  const report = node('article',{className:'mr-report'});
+  const filters = {tool:'',node:'',status:''};
+  const selects = {};
+  // An empty archive_date is the account's dynamic latest mode, not a date
+  // resolved at preference-save time. Only manual history pins a calendar day.
+  let pinnedDate = '', day = '', days = [], entries = [], total = 0, page = 0;
+  let section = false, picked = false, reading, fetchingMore, currentSession, selected;
+  let dismissReadError, clock;
+  const date = button('',null,{className:'mr-date'});
+  const step = (delta, title) => button(icon('chevron'), () => chooseDay(dayIndex() + delta),
+    {className:'mr-step', 'aria-label':title, disabled:true});
+  const older = step(1,'上一个存档日'), newer = step(-1,'下一个存档日');
+  const picker = button('',null,{className:'mr-picker',hidden:true});
+  const filter = button('',null,{className:'mr-filter-button'});
+  const dates = measurementMenu(date,box('mr-pop mr-dates'),ctx.signal);
+  const rows = measurementMenu(picker,box('mr-pop mr-rows'),ctx.signal);
+  const choices = measurementMenu(filter,box('mr-pop mr-choices'),ctx.signal);
+  const mask = field('隐藏 IP','archive_mask',masked(),{type:'checkbox',role:'switch'});
+  const actions = box('mr-actions');
+  const nav = box('mr-filters',date,older,newer,picker,filter,mask,actions);
+  const root = node('section',{className:'mr-archive',hidden:true},nav,dates,rows,choices,report);
+  const dayIndex = () => days.findIndex(item => item.date === day);
+  const time = entry => clock.format(new Date(entry.created_at));
+  const activeFilters = () => Object.values(filters).filter(Boolean).length;
+  const clear = button('清除筛选', () => {
+    for (const key of Object.keys(filters)) {
+      if (filters[key]) remember('archive_'+key,'');
+      selects[key].value = filters[key] = '';
+    }
+    changeFilters();
+  });
+  for (const [key,name,items] of [['tool','工具',tools],['node','节点',{}],['status','状态',statuses]]) {
+    const control = field(name,'archive_'+key,'',{options:[['','全部'+name],...Object.entries(items)],'aria-label':name});
+    const select = control.querySelector('select');
+    selects[key] = select;
+    select.addEventListener('change',() => {
+      filters[key] = select.value;
+      remember('archive_'+key,select.value);
+      changeFilters();
+    });
+    choices.append(control);
+  }
+  choices.append(clear);
+  function changeFilters() {
+    choices.hidePopover();
+    selected = undefined;
+    void refresh();
+  }
+  function chooseDay(index) {
+    if (!days[index]) return;
+    dates.hidePopover();
+    pinnedDate = index === 0 ? '' : days[index].date;
+    remember('archive_date', pinnedDate);
+    day = days[index].date;
+    selected = undefined;
+    void refresh();
+  }
+  function layout() {
+    if ((compact.matches && !landscape.matches) || !ctx.pageHeadingExtras) tabs.prepend(toggle);
+    else ctx.pageHeadingExtras(toggle);
+    const maskInTabs = section && compact.matches && !landscape.matches;
+    if (maskInTabs) tabs.append(mask);
+    else filter.after(mask);
+    options.layoutLive(section,compact.matches && !landscape.matches ? tabs : null);
+    tabs.hidden = !tabs.childElementCount;
+    mask.querySelector('input').checked = masked();
+    const footer = report.querySelector('.mr-footer');
+    if (footer && !landscape.matches) footer.append(actions);
+    else nav.append(actions);
+    updateNav();
+  }
+  compact.addEventListener('change',layout,{signal:ctx.signal});
+  landscape.addEventListener('change',layout,{signal:ctx.signal});
+  layout();
+  function clearReport() {
+    currentSession = undefined;
+    delete report.dataset.record;
+    actions.replaceChildren();
+    report.replaceChildren();
+  }
+  function reset() {
+    reading?.abort();
+    fetchingMore?.abort();
+    dismissReadError?.();
+    for (const panel of [dates, rows, choices]) if (panel.matches(':popover-open')) panel.hidePopover();
+    selected = undefined;
+    days = [];
+    day = '';
+    clearReport();
+    clearRows();
+  }
+  function show(records) {
+    if (section === records) return;
+    section = records;
+    if (!section) reset();
+    root.hidden = !records;
+    for (const part of options.live) part.hidden = records;
+    [...toggle.children].forEach((el,i) => el.setAttribute('aria-pressed',String(Boolean(i) === records)));
+    layout();
+    if (records) void refresh();
+  }
+  function nodesChanged(revalidate = false) {
+    const nodes = options.nodes();
+    if (!nodes) return;
+    const select = selects.node;
+    const unique = [...new Map(nodes.map(n => [n.agent_id,n])).values()];
+    const peers = unique.map(n => ({id:n.agent_id,name:measurementNodeName(n,masked())}));
+    select.options.length = 1;
+    for (const n of unique) select.append(node('option',{value:n.agent_id},nodeName(ctx,{
+      id:n.agent_id,name:measurementNodeName(n,masked()),region_code:options.regionOf(n.agent_id),
+    },peers)));
+    if (filters.node && !unique.some(n => n.agent_id === filters.node)) {
+      filters.node = '';
+      remember('archive_node','');
+      revalidate = true;
+    }
+    select.value = filters.node;
+    if (revalidate && section) void refresh();
+    else if (section && entries.length) {
+      rows.replaceChildren(...entries.map(recordRow));
+      if (selected) report.querySelector('.mr-endpoints')?.replaceChildren(...endpoints(selected));
+    }
+  }
+  mask.addEventListener('change',event => {
+    options.changeMask(event.target.checked);
+    nodesChanged();
+    if (currentSession) renderReport(currentSession);
+    if (!options.nodes()) rows.replaceChildren(...entries.map(recordRow));
+  });
+  function endpoints(record) {
+    const endpoint = ep => ep.agent_id ? nodeName(ctx, {id:ep.agent_id,name:measurementNodeName(ep,masked()),region_code:record.regions?.[ep.agent_id] || options.regionOf(ep.agent_id)})
+      : node('span',{},measurementText(ep.address,masked()) || '自定义 IP');
+    const pair = [record.node1, record.node2];
+    if (record.reverse) pair.reverse();
+    return [endpoint(pair[0]),muted(record.bidirectional ? '↔' : '→'),endpoint(pair[1])];
+  }
+  function updateNav() {
+    const index = dayIndex();
+    const [year,month,number] = day.split('-');
+    const title = day ? `${compact.matches ? '' : year+'年'}${Number(month)}月${Number(number)}日` : '暂无日期';
+    date.replaceChildren(title,icon('chevron'));
+    date.disabled = !days.length;
+    date.dataset.date = day;
+    older.disabled = index < 0 || index === days.length-1;
+    newer.disabled = index < 1;
+    picker.hidden = total < 2;
+    picker.replaceChildren('当日记录',node('span',{},total),icon('chevron'));
+    nav.classList.toggle('mr-multiple',!picker.hidden);
+    clear.disabled = !activeFilters();
+    filter.replaceChildren(icon('settings'), '筛选', activeFilters() || '',icon('chevron'));
+    filter.classList.toggle('active',!clear.disabled);
+    dates.replaceChildren(...days.map((item,i) => button([icon('check'),item.date,
+      i === 0 && muted('最新'),muted(`${item.count} 条`)],() => chooseDay(i),
+      {'data-date':item.date,'aria-current':String(index === i)})));
+  }
+  function recordRow(entry) {
+    const core = entry.status === 'succeeded' ? metricValue(entry) : statuses[entry.status];
+    return measurementRow(entry,time(entry).slice(0,5),endpoints(entry),core,selected?.id === entry.id,() => {
+      rows.hidePopover();
+      selected = entry;
+      picked = true;
+      for (const row of rows.querySelectorAll('.mr-row')) row.setAttribute('aria-current',String(row.dataset.recordId === entry.id));
+      void loadDetail(entry);
+    });
+  }
+  function renderReport(session) {
+    const entry = selected;
+    const title = ['mtr','traceroute'].includes(entry.tool) ? `NextTrace ${label(entry)}` : label(entry);
+    const head = box('mr-head',node('h2',{},title,entry.tool !== 'iperf3' && muted(entry.protocol.toUpperCase())),
+      box('mr-endpoints',endpoints(entry)),node('span',{className:'mr-family'},entry.family),
+      node('time',{dateTime:entry.created_at},time(entry)),node('span',{className:'mr-status','data-state':entry.status},statuses[entry.status]));
+    const details = measurementParameters(session.request,masked(),session.byte_limit);
+    details.hidden = true;
+    const params = button(['测试参数',icon('chevron')],() => {
+      details.hidden = !details.hidden;
+      params.setAttribute('aria-expanded',String(!details.hidden));
+    },{'aria-expanded':'false'});
+    const run = async (event,action) => {
+      const control = event.currentTarget;
+      control.disabled = true;
+      try { await action(); }
+      catch (e) { if (ctx.current() && section && currentSession === session && !canceled(e)) ctx.announce(measurementText(options.error(e),masked()),'error'); }
+      finally { control.disabled = false; }
+    };
+    const save = button('导出图片',event => run(event,() => downloadMeasurementImage(session,masked(),
+      () => ctx.current() && currentSession === session && save.isConnected, `${entry.date} ${time(entry)}`)));
+    const reuse = button('复用参数',event => run(event,() => {
+      options.reuse(session);
+      remember('section','live');
+      show(false);
+      window.scrollTo(0,0);
+      root.closest('main')?.scrollTo(0,0);
+      root.closest('.a-work')?.scrollTo(0,0);
+    }),{className:'mr-reuse'});
+    actions.replaceChildren(save,reuse);
+    report.replaceChildren(head,measurementReport(session,options),details,box('mr-footer',params,actions));
+    report.dataset.record = session.id;
+    layout();
+  }
+  function failure(error, retry) {
+    if (canceled(error)) return;
+    if ([401,403].includes(error.status)) reset();
+    dismissReadError = ctx.announce(measurementText(options.error(error),masked()),'error');
+    if (!currentSession) report.replaceChildren(button('重新读取',retry));
+  }
+  function start() {
+    dismissReadError?.();
+    reading?.abort();
+    reading = new AbortController();
+    const signal = AbortSignal.any([reading.signal,ctx.signal]);
+    return {signal,current:() => !signal.aborted && section && ctx.current(),finish:beginRead(ctx,'测量记录',report,{signal})};
+  }
+  async function loadDetail(entry) {
+    const read = start();
+    if (currentSession?.id !== entry.id) {
+      clearReport();
+      report.replaceChildren(skeletonBlock(5));
+    }
+    try {
+      const session = await ctx.api(`${recordsURL}/${encodeURIComponent(entry.id)}`,{signal:read.signal});
+      if (!read.current() || session.id !== selected?.id) return;
+      if (JSON.stringify(currentSession) !== JSON.stringify(session)) {
+        renderReport(session);
+        currentSession = session;
+      }
+    } catch (error) {
+      if (read.current()) {
+        if (error.status === 404) clearReport();
+        failure(error,refresh);
+      }
+    } finally { read.finish(); }
+  }
+  function list(date, page, signal, filtered = true) {
+    const query = new URLSearchParams({date,page,limit:40,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone});
+    if (filtered) for (const [key,value] of Object.entries(filters)) if (value) query.set(key,value);
+    return ctx.api(`${recordsURL}?${query}`,{signal});
+  }
+  function clearRows() {
+    if (rows.matches(':popover-open')) rows.hidePopover();
+    entries = [];
+    total = page = 0;
+    rows.replaceChildren();
+    updateNav();
+  }
+  // Keep the date catalogue independent of the filters. An empty match on a
+  // pinned day is not evidence that the day has been removed by retention.
+  async function refresh() {
+    if (!section) return;
+    fetchingMore?.abort();
+    const read = start();
+    if (!selected) {
+      picked = false;
+      clearRows();
+      clearReport();
+      report.replaceChildren(skeletonBlock(5));
+    }
+    try {
+      const calendar = await list(pinnedDate || 'all',1,read.signal,false);
+      if (!read.current()) return;
+      const dates = calendar.dates;
+      const expired = pinnedDate && !dates.some(d => d.date === pinnedDate);
+      const date = (!expired && pinnedDate) || dates[0]?.date || '';
+      const result = date && (expired || activeFilters()) ? await list(date,1,read.signal) : calendar;
+      if (!read.current()) return;
+      const batch = result.records.filter(entry => entry.date === date);
+      const count = result.dates.find(d => d.date === date)?.count || 0;
+      // Preserve a selection beyond the first batch across a manual refresh.
+      let loaded = 1;
+      while (selected?.date === date && loaded < page && batch.length < count && !batch.some(entry => entry.id === selected.id)) {
+        const next = await list(date,++loaded,read.signal);
+        if (!read.current()) return;
+        batch.push(...next.records);
+      }
+      if (expired) {
+        pinnedDate = '';
+        remember('archive_date','');
+      }
+      days = dates;
+      day = date;
+      total = count;
+      page = loaded;
+      entries = batch;
+      clock = new Intl.DateTimeFormat('zh-CN',{timeZone:result.timezone,hour12:false,timeStyle:'medium'});
+      // Follow newly finished runs until the reader explicitly picks a report.
+      const previous = picked && entries.find(entry => entry.id === selected?.id);
+      picked = Boolean(previous);
+      selected = previous || entries[0];
+      if (total < 2 && rows.matches(':popover-open')) rows.hidePopover();
+      rows.replaceChildren(...entries.map(recordRow));
+      updateNav();
+      if (selected) return loadDetail(selected);
+      clearReport();
+      report.replaceChildren(empty(activeFilters() ? '当日无匹配记录' : '暂无测量记录'));
+    } catch (error) { if (read.current()) failure(error,refresh); }
+    finally { read.finish(); }
+  }
+  async function loadMore() {
+    if (!rows.matches(':popover-open') || fetchingMore || entries.length >= total || rows.querySelector('.mr-retry')) return;
+    if (rows.scrollHeight - rows.scrollTop - rows.clientHeight > 120) return;
+    const controller = new AbortController();
+    fetchingMore = controller;
+    const signal = AbortSignal.any([controller.signal,ctx.signal]);
+    try {
+      const next = await list(day,page + 1,signal);
+      if (signal.aborted || !ctx.current()) return;
+      // Page offsets may shift when a new measurement finishes while open.
+      if (next.total !== total || !next.records.length || next.records.some(record => entries.some(e => e.id === record.id))) return refresh();
+      page++;
+      entries.push(...next.records);
+      rows.append(...next.records.map(recordRow));
+    } catch (error) {
+      if (signal.aborted || !ctx.current()) return;
+      failure(error,refresh);
+      if (rows.matches(':popover-open')) rows.append(button('重新读取',event => {
+        event.currentTarget.remove();
+        dismissReadError?.();
+        void loadMore();
+      },{className:'mr-retry'}));
+    } finally { if (fetchingMore === controller) fetchingMore = undefined; }
+  }
+  rows.addEventListener('scroll',loadMore);
+  rows.addEventListener('toggle',() => {
+    if (rows.matches(':popover-open')) void loadMore();
+    else fetchingMore?.abort();
+  });
+  function restore(saved, pinned) {
+    pinnedDate = saved.get('archive_date') || '';
+    for (const key in filters) {
+      filters[key] = saved.get('archive_'+key) || '';
+      selects[key].value = filters[key];
+    }
+    nodesChanged();
+    if (section) {
+      selected = undefined;
+      void refresh();
+    }
+    else if (!pinned && saved.get('section') === 'records') show(true);
+  }
+  return {tabs,root,restore,refresh,nodesChanged,deny:reset};
+}

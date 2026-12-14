@@ -67,3 +67,23 @@ export function rowAction(row, name) {
   const menu = document.querySelector('.a-action-menu:popover-open');
   return [...(menu?.querySelectorAll('[role=menuitem]') || [])].find(item => item.textContent === name);
 }
+
+export function toast(message, tone = 'error') {
+  return [...document.querySelectorAll(`.a-toast-region > .a-toast.${tone}`)].find(card =>
+    card.checkVisibility() && card.dataset.message.includes(message) && getComputedStyle(card.parentElement).position === 'fixed');
+}
+
+// Standalone page fixtures use the same top layer and timers as the shell.
+export async function testNotifications(signal) {
+  const {createNotifications} = await import('../analytics/notifications.js');
+  const notifications = createNotifications({
+    current: () => !signal.aborted,
+    own: cleanup => signal.addEventListener('abort', cleanup, {once:true}),
+    timer: (fn, delay) => setTimeout(fn, delay),
+    clearTimer: timer => clearTimeout(timer),
+  });
+  return (message, tone) => {
+    const card = notifications.show(message, tone);
+    return () => notifications.dismiss(card);
+  };
+}

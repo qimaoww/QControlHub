@@ -237,7 +237,7 @@ export function sharedInstancePage(ctx, id) {
           Object.assign(slot, { verified: true, at: w.config?.updated_at, hasConfig: !!w.config, inbounds:sharedInboundRows(w) });
           draw();
         } catch (error) {
-          if (ctx.current() && saves.get(engine) === slot && error.name !== 'AbortError') { slot.error = error.message; draw(); }
+          if (ctx.current() && saves.get(engine) === slot && error.name !== 'AbortError') { slot.error = error.message; ctx.announce(error.message, 'error'); draw(); }
         }
       }),
     );

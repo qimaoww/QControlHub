@@ -1,11 +1,11 @@
-import { node, button, actions, stack, table, field, notice } from './ui.js';
+import { node, button, actions, stack, table, field } from './ui.js';
 import { nodeName } from './node-region.js';
 import { requestID } from './request-id.js';
 
 const labels={reset:'清零当前周期',quota:'设置配额','remove-quota':'取消配额',delete:'删除流量记录'};
 export function trafficBatch(ctx, policies, resolveAgent, onSaved) {
   const agentName = id => nodeName(ctx, resolveAgent(id) || {id,name:id});
-  const selected=new Set(), results=node('div'), feedback=notice('');
+  const selected=new Set(), results=node('div');
   let uncertain=null,last=null;
   const choices=policies.map(policy=>field([agentName(policy.agent_id), ` · ${policy.engine} · ${policy.port}`],policy.id,false,{type:'checkbox',onchange:event=>{event.target.checked?selected.add(policy.id):selected.delete(policy.id);syncSelection();}}));
   const all = field('全选', 'select-all', false, { type: 'checkbox', disabled: !policies.length, onchange(event) {
@@ -36,7 +36,7 @@ export function trafficBatch(ctx, policies, resolveAgent, onSaved) {
       results.replaceChildren(table(['记录','状态','结果'],response.results.map(item=>{
         const policy = policies.find(policy=>policy.id===item.id);
         return [policy ? stack(agentName(policy.agent_id),policy.name || policy.port) : item.id,({succeeded:'成功',failed:'失败',not_executed:'未执行'})[item.status]||item.status,item.message||'已完成'];}),{label:'批量操作结果'}));
-      feedback.textContent='';retry.hidden=!response.results.some(item=>item.status!=='succeeded');
+      retry.hidden=!response.results.some(item=>item.status!=='succeeded');
       const succeeded=response.results.filter(item=>item.status==='succeeded');
       succeeded.forEach(item=>selected.delete(item.id));
       choices.forEach(choice=>{const input=choice.querySelector('input');input.checked=selected.has(input.name);});syncSelection();
@@ -45,7 +45,7 @@ export function trafficBatch(ctx, policies, resolveAgent, onSaved) {
       ctx.announce(incomplete?'部分操作未完成，请查看结果':refreshed?'批量操作已完成':'操作已完成，列表刷新失败，请重试。',incomplete||!refreshed?'error':'');
     } catch(error) {
       if(error.name==='AbortError')throw error;
-      if(ctx.current()&&box.open){uncertain=!error.status||error.status>=500?input:null;retry.hidden=!uncertain;feedback.textContent=error.message;}
+      if(ctx.current()&&box.open){uncertain=!error.status||error.status>=500?input:null;retry.hidden=!uncertain;ctx.announce(error.message,'error');}
     }
   }
   const retry=button('重试未完成项',event=>void ctx.mutate(event.currentTarget,async()=>{
@@ -53,7 +53,7 @@ export function trafficBatch(ctx, policies, resolveAgent, onSaved) {
     const input=uncertain||{...last.input,request_id:requestID(),ids:last.results.filter(item=>item.status!=='succeeded').map(item=>item.id)};
     if(input.ids.length)await execute(input);
   }));retry.hidden=true;
-  const form=ctx.form([operation,all,node('div',{className:'a-stack a-batch-node-list'},choices),quota,results,feedback,actions(retry)],'执行批量操作',async(values,form)=>{
+  const form=ctx.form([operation,all,node('div',{className:'a-stack a-batch-node-list'},choices),quota,results,actions(retry)],'执行批量操作',async(values,form)=>{
     if(uncertain)throw new Error('请先重试未完成项，确认上次操作结果');
     if(!selected.size)throw new Error('请选择流量记录');
     const patch={};

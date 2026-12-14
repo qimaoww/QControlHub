@@ -137,7 +137,7 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   assert.equal(field().value, '4096 524288 67108864'); assert.ok(editor().matches(':modal'));
   testAPI.agentsFailure = true; tcpButton(editor(), '清空选择').click(); tcpAccept(await waitFor(tcpConfirmation, '清空未确认')); await delay(80);
   assert.equal(tcpSelected(editor(), 'net.ipv4.tcp_rmem').checked, false); assert.equal(field().value, '4096 262144 33554432'); assert.ok(!field().disabled);
-  await refresh(); assert.match(document.querySelector('.a-refresh-feedback [role=alert]').textContent, /保留上次数据/); assert.ok(card()); testAPI.agentsFailure = false;
+  await refresh(); assert.match(document.querySelector('.a-toast.error[data-message*=保留上次数据]').textContent, /保留上次数据/); assert.ok(card()); testAPI.agentsFailure = false;
   testAPI.tcpTasks[0].status = 'pending'; await refresh(); assert.ok(field().disabled); assert.ok(editor().querySelector('[data-tcp-preset]').disabled); assert.match(editor().textContent, /等待执行/);
   testAPI.tcpTasks = []; await refresh(); assert.ok(!field().disabled); assert.ok(!tcpButton(card(), '切换 CUBIC').disabled); assert.ok(!card().textContent.includes('等待执行'));
   await testSystemTCPPresets({ card, editor, openEditor, refresh, testAPI, mode });

@@ -195,14 +195,15 @@ export function startAnalytics({ app, session }) {
   const showFailure = error => {
     if (error.intentionalCancellation) return;
     const key = error.failureTaskID || error.message;
-    if (shownFailures.get(key)?.isConnected) return;
+    if (shownFailures.get(key)?.isConnected) return shownFailures.get(key);
     shownFailures.set(key, notifications.show(failureSummary(error), "error", () => void openFailure(error).catch(cause => notifications.show(cause.message,"error"))));
     while (shownFailures.size>64) shownFailures.delete(shownFailures.keys().next().value);
+    return shownFailures.get(key);
   };
   const announce = (message,tone) => {
-    if(tone!=="error") {notifications.show(message,tone);return;}
-    const error=new Error(message);
-    showFailure(error);
+    if (!message) return;
+    const card = tone === "error" ? showFailure(new Error(message)) : notifications.show(message, tone);
+    return () => notifications.dismiss(card);
   };
   function dialog(title, content, { wide = false, closeWhilePending = false, subject, subjectName, showSubject = true, glyph, surface = "" } = {}) {
     const active = document.activeElement?.closest(".a-action-menu")?.returnFocus || document.activeElement;
@@ -264,6 +265,7 @@ export function startAnalytics({ app, session }) {
     });
     box.addEventListener("close", () => {
       const restore = document.activeElement === document.body || box.contains(document.activeElement);
+      box.querySelectorAll("form").forEach(form => form.clearFailure?.());
       notifications.position(); box.remove();
       if (restore && active?.isConnected) active.focus();
     }, { once: true });
@@ -335,10 +337,9 @@ export function startAnalytics({ app, session }) {
   }
   function form(fields, label, save) {
     const formSession = state.session, formEpoch = routeEpoch;
-    const feedback = notice("");
     const submit = node("button", { type: "submit", className: "a-button primary" }, label);
     const controls = node("fieldset", { className: "a-form-fields a-stack" }, fields);
-    const element = node("form", { className: "a-stack" }, controls, feedback, actions(submit));
+    const element = node("form", { className: "a-stack" }, controls, actions(submit));
     element.addEventListener("invalid", event => {
       event.preventDefault();
       for (let parent = event.target.parentElement; parent && parent !== element; parent = parent.parentElement)
@@ -349,27 +350,31 @@ export function startAnalytics({ app, session }) {
         first.focus();
         const inline = document.getElementById(first.getAttribute("aria-errormessage"));
         const message = first.validity.customError ? first.validationMessage : first.validity.valueMissing ? "请填写此项。" : "请检查此项的格式或取值范围。";
-        if (inline?.matches(".a-validation") || showFieldError(first, message)) feedback.textContent = "";
-        else feedback.textContent = message;
+        if (!inline?.matches(".a-validation") && !showFieldError(first, message)) announce(message, "error");
       }
     }, true);
+    let lastFailure;
+    element.clearFailure = () => notifications.dismiss(lastFailure);
+    element.addEventListener("input", element.clearFailure);
+    element.addEventListener("change", element.clearFailure);
     element.addEventListener("submit", event => {
       event.preventDefault();
       if (pending || submit.disabled) return;
+      element.clearFailure();
       const values = formData(element);
       const cancel = element.querySelector(".a-form-cancel");
       if (cancel) cancel.disabled = true;
       controls.disabled = true;
       element.setAttribute("aria-busy", "true");
       void mutate(submit, async () => {
-        feedback.textContent = "";
-        let invalid;
+        let invalid, validationMessage;
         try { await save(values, element); }
         catch (error) {
           if (error.intentionalCancellation || state.session !== formSession || routeEpoch !== formEpoch) return;
           error = await recordFailure(error,label,"form_submission");
-          if (!formSession) feedback.textContent = error.message;
-          else feedback.replaceChildren(node("span",{},failureSummary(error)),node("br"),button("查看详情",()=>void openFailure(error).catch(showFailure)));
+          if (state.session !== formSession || routeEpoch !== formEpoch) return;
+          lastFailure = showFailure(error);
+          validationMessage = failureSummary(error);
           invalid = error.field && element.elements.namedItem(error.field);
         } finally {
           controls.disabled = false;
@@ -378,7 +383,7 @@ export function startAnalytics({ app, session }) {
           if (invalid && !invalid.disabled) {
             for (let parent = invalid.parentElement; parent && parent !== element; parent = parent.parentElement)
               if (parent.tagName === "DETAILS") parent.open = true;
-            if (invalid.focus) { showFieldError(invalid, feedback.querySelector("span")?.textContent || feedback.textContent); invalid.focus(); }
+            if (invalid.focus) { showFieldError(invalid, validationMessage); invalid.focus(); }
           }
         }
       });
@@ -540,6 +545,7 @@ export function startAnalytics({ app, session }) {
     ], "登录", async values => {
       const authenticated = await api("/auth/login", { method: "POST", body: values, signal: AbortSignal.timeout(15000) });
       stopSessionRequests();
+      notifications.clear();
       state.session = authenticated;
       applyAppearance(authenticated);
       setStorageAccount(state.session);
@@ -552,7 +558,8 @@ export function startAnalytics({ app, session }) {
       node("section", { className: "a-login-card", "aria-labelledby": "a-login-heading" },
         node("div", { className: "a-login-brand" }, bindSiteLogo(node("span", { className: "a-mark" }, icon("brand"))), node("strong", {}, "QControlHub")),
         node("header", { className: "a-login-heading" }, node("h1", { id: "a-login-heading" }, "登录控制台")),
-        message && notice(message), loginForm)));
+        loginForm)));
+    if (message) announce(message, "error");
     document.title = "登录 · QControlHub";
     app.querySelector("input")?.focus();
     motion?.resetPage(app);
@@ -565,6 +572,7 @@ export function startAnalytics({ app, session }) {
   async function render({ targetControl = "" } = {}) {
     if (!state.session) { login(); return; }
     routeAbort?.abort();
+    notifications.clear();
     routeAbort = new AbortController();
     const signal = routeAbort.signal, epoch = ++routeEpoch;
     pageRefresh = null;
@@ -609,13 +617,14 @@ export function startAnalytics({ app, session }) {
       onRefresh(read, { local = false } = {}) { if (!signal.aborted && epoch === routeEpoch) { pageRefresh = read; refreshButton.hidden = local; } },
       preferences: accountPreferences(),
       api: (path, options = {}) => api(path, { ...options, signal: options.signal || signal }),
-      can, session: state.session, signal, state, dialog, confirm, mutate, form, announce, recordFailure,
+      can, session: state.session, signal, state, dialog, confirm, mutate, form, recordFailure,
+      announce(message, tone) { if (context.current()) return announce(message, tone); },
       motion,
       refresh, visible: (...args) => motion ? motion.visible(...args) : (args[0].hidden = !args[1]), setDirty(value) { dirty = value; },
       async switchTheme(save) {
         if (pending || !await leave()) return false;
         pending++;
-        try { await save(); presentation.dispose(); }
+        try { await save(); }
         finally { pending--; }
         return true;
       },
@@ -669,7 +678,8 @@ export function startAnalytics({ app, session }) {
     } catch (error) {
       if(context.current() && error.name!=="AbortError")await recordFailure(error,`页面 ${route}`,"page_loading");
       if (context.current() && error.name !== "AbortError") {
-        const failure = stack(notice(error.message), actions(button("重试", () => void refresh())));
+        showFailure(error);
+        const failure = actions(button("重试", () => void refresh()));
         if (mounted) stage.append(failure); else stage.replaceChildren(failure);
       }
     } finally {

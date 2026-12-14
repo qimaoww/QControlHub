@@ -112,7 +112,7 @@ func TestManualConfigRequiresExplicitImportOfNodeSnapshot(t *testing.T) {
 		`const result = await snapshot()`, `requestConfigSnapshot`, `liveConfigSnapshotReusable`,
 		`beforeDeploy`, `submitLiveConfigChange`, `!source?.content || source.existingSourceID !== selectedSourceID`,
 		`source, existingAvailable: importSource`, `beforeDeploy,`,
-		`errorText = runtime.existing_config_unsupported_reason`, `importSource && !canImport`, `scopeBar.after(importNotice)`, `syncImportAvailability(fresh)`,
+		`errorText = runtime.existing_config_unsupported_reason`, `importSource && !canImport`, `dismissImportIssue = message ? ctx.announce(message, "warn") : undefined`, `syncImportAvailability(fresh)`,
 		`canDeploy = !configDeployBlockReason(agent, engine, ctx.can)`,
 		`setOptions(engineField, engines.map(id => [id, id]), engine)`,
 		`const engines = target.capabilities`, `if (values.agent !== selectedAgentID)`,

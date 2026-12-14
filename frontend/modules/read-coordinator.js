@@ -72,6 +72,15 @@ export function createReadCoordinator(transport, { capacity = 128, timeout = 150
 export function readsAffectedByWrite(path) {
   const resource = path.split('?')[0];
   if (resource.startsWith('/preferences/')) return key => key.split('?')[0] === resource;
+  const grants = resource.match(/^(\/agents\/[^/]+\/diagnostic-grants)(?:\/|$)/);
+  if (grants) return key => key.split('?')[0] === grants[1] || key.startsWith(grants[1] + '/')
+    || /^\/network-diagnostics(?:[/?]|$)/.test(key);
+  // Diagnostic retries and cancellations also enter through the task API.
+  const diagnostic = resource.match(/^\/(?:network-diagnostics|tasks)\/(ndg_[^/]+)/)?.[1];
+  if (diagnostic || /^\/network-diagnostics(?:\/|$)/.test(resource)) {
+    return key => /^\/network-diagnostics(?:[/?]|$)/.test(key) || /^\/tasks(?:\?|$)/.test(key)
+      || Boolean(diagnostic && key.split('?')[0] === `/tasks/${diagnostic}`);
+  }
   if (resource.startsWith('/tasks')) {
     const task = resource.match(/^\/tasks\/([^/]+)/)?.[1];
     return key => /^\/(agents|configs|deployments|client-access|traffic-policies|traffic-endpoints|overview)(?:[/?]|$)/.test(key)

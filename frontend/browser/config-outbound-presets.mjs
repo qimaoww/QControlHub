@@ -21,7 +21,7 @@ export async function testOutboundPresetsRuntime() {
     change(document.querySelector("[data-outbound-protocol]"), "vless");
     assert(document.querySelector("[data-outbound-credential-label]").textContent.includes("UUID"), "VLESS preset mislabels its credential as a password");
     outboundForm().requestSubmit();
-    await waitFor(()=>[...outboundForm().querySelectorAll(".a-notice")].some(item=>item.textContent.includes("服务器地址")), "incomplete preset submitted");
+    await waitFor(()=>[...document.querySelectorAll("dialog[open] .a-toast.error")].some(item=>item.textContent.includes("服务器地址")), "incomplete preset submitted");
     assert(!test.writes.length, "incomplete preset wrote source");
     change(field("server"), "edge.example");
     change(field("credential"), "123e4567-e89b-42d3-a456-426614174000");
@@ -40,7 +40,7 @@ export async function testOutboundPresetsRuntime() {
     assert(JSON.stringify(JSON.parse(input.value)) === JSON.stringify(ws), "transport switch lost WS draft");
     change(field("host"), "https://invalid.example");
     outboundForm().requestSubmit();
-    await waitFor(()=>[...outboundForm().querySelectorAll(".a-notice")].some(item=>item.textContent.includes("WS Host")), "invalid WS Host accepted");
+    await waitFor(()=>[...document.querySelectorAll("dialog[open] .a-toast.error")].some(item=>item.textContent.includes("WS Host")), "invalid WS Host accepted");
     assert(!test.writes.length, "invalid WS Host wrote source");
     change(field("host"), "host.example");
     assert(field("server").value === "203.0.113.10" && field("port").value === "443", `preset dial fields changed before save (${field("server").value}; ${field("port").value})`);

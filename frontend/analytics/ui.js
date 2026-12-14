@@ -131,9 +131,8 @@ export function filterReset(content) {
 }
 // Read-only queries stay editable while loading; only the newest query may paint.
 export function autoFilter(ctx, fields, load, resetValues = {}) {
-  const feedback = notice("");
   const form = node("form", { className: "a-stack a-filter-form a-auto-filter" },
-    node("fieldset", { className: "a-form-fields a-stack" }, fields), feedback);
+    node("fieldset", { className: "a-form-fields a-stack" }, fields));
   const controls = [...form.querySelectorAll("input,select,textarea")];
   const initial = controls.map(field => field.type === "checkbox" ? field.checked : field.value);
   form.append(actions(button("重置", () => form.reset())));
@@ -146,13 +145,12 @@ export function autoFilter(ctx, fields, load, resetValues = {}) {
     const signal = controller.signal;
     const current = () => !signal.aborted && expected === revision && ctx.current();
     form.setAttribute("aria-busy", "true");
-    feedback.textContent = "";
     try {
       await load(formData(form), form, {
         current, api: (path, options = {}) => ctx.api(path, { ...options, signal }),
       });
     } catch (error) {
-      if (current() && error.name !== "AbortError") feedback.textContent = error.message;
+      if (current() && error.name !== "AbortError" && !error.intentionalCancellation) ctx.announce(error.message, "error");
     } finally { if (current()) form.removeAttribute("aria-busy"); }
   }
   function schedule(delay = 0) {

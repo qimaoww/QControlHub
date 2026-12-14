@@ -5,7 +5,7 @@ import { testSourceReceipts } from './browser/preset-recovery.mjs';
 import { patch } from './analytics/live-dom.js';
 import { compactDate } from './analytics/appearance.js';
 const sourceForm=()=>document.querySelector('dialog.a-source-dialog[open] form:has([name=content])') || document.querySelector('.a-main form:has([name=content])');
-const feedback=()=>[...document.querySelectorAll('.a-main .a-notice,dialog.a-source-dialog[open] .a-notice,.a-toast')].filter(node=>node.checkVisibility()).map(node=>node.textContent).join(' ');
+const feedback=()=>[...document.querySelectorAll('.a-toast')].filter(node=>node.checkVisibility()).map(node=>node.textContent).join(' ');
 const source='{"inbounds":[{"tag":"first","port":21001},{"tag":"second","port":21002}],"outbounds":[{"tag":"direct"},{"tag":"qch-trf-21001-abcdef012345","custom_integer":9007199254740993}],"large":9007199254740993}';
 export async function testConfigMigrationRuntime(preview=false){
   if(preview){const params=new URLSearchParams(location.search);await createConfigFixture(params.get('engine')||'xray',{readonly:params.has('readonly'),import:params.has('import'),legacy:params.has('legacy')});return}
@@ -98,18 +98,18 @@ async function testRuntimeAndSourceSelection(){
       assert(test.calls.filter(call=>call.path==='/agents').length===reads+1,'explicit refresh duplicated runtime reads');
       assert(target().elements.engine.value==='sing-box'&&target().elements.engine.options.length===1,'unsupported runtime removed selected engine');
       await selectSource('personal');
-      assert(!test.root.textContent.includes(reason),'manual configuration shows an unrelated import error');
+      assert(!document.querySelector('.a-toast.warn')?.textContent.includes(reason),'manual configuration shows an unrelated import error');
       assert(!sourceForm().querySelector('[type=submit]').disabled&&!sourceForm().elements.content.readOnly,'unrelated import failure disabled manual deployment');
       assert([...target().elements.source.options].some(option=>option.value==='import'),'authorized import entry is missing');
       const requests=test.readRequests.length,writes=test.writes.length;
       await selectSource('import');
-      assert(test.root.textContent.includes(reason),'import view lost the actual discovery failure');
+      assert(document.querySelector('.a-toast.warn')?.textContent.includes(reason),'import view lost the actual discovery failure');
       assert(sourceForm().querySelector('[type=submit]').disabled&&sourceForm().elements.content.readOnly,'unavailable source permits system migration');
       assert([...test.root.querySelectorAll('button')].find(button=>button.textContent==='读取系统配置')?.disabled,'unavailable source permits reading');
       assert(test.readRequests.length===requests&&test.writes.length===writes,'opening unavailable import view dispatched an operation');
       await selectSource('personal');
-      assert(!test.root.textContent.includes(reason),'return to manual configuration retained the import error');
-      if(reason.startsWith('standard'))assert(!test.root.textContent.includes('complex wrapper is unsupported'),'runtime refresh retained stale unsupported reason');
+      assert(!document.querySelector('.a-toast.warn')?.textContent.includes(reason),'return to manual configuration retained the import error');
+      if(reason.startsWith('standard'))assert(!document.querySelector('.a-toast.warn')?.textContent.includes('complex wrapper is unsupported'),'runtime refresh retained stale unsupported reason');
     }
     Object.assign(test.agent.runtime['sing-box'],{installed:true,existing_config_available:true,existing_config_unsupported_reason:''});
     const beforeWorkspaces=test.calls.filter(call=>call.path.endsWith('/workspace')).length;

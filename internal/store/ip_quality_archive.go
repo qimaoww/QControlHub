@@ -54,7 +54,7 @@ func (s *Store) GetIPQualityArchive(ctx context.Context, taskID string, family i
 	var archive core.IPQualityArchive
 	var source []byte
 	err := s.pool.QueryRow(ctx, `SELECT r.family,r.sha256,r.rendered_at,r.content,p.result
-		FROM ip_quality_archives r JOIN tasks t ON t.id=r.task_id JOIN agents a ON a.id=t.agent_id
+		FROM ip_quality_archives r JOIN ip_quality_history t ON t.id=r.task_id JOIN agents a ON a.id=t.agent_id
 		LEFT JOIN ip_quality_reports p ON p.task_id=t.id
 		WHERE r.task_id=$1 AND r.family=$2 AND a.revoked_at IS NULL`+where, args...).Scan(
 		&archive.Family, &archive.SHA256, &archive.RenderedAt, &archive.Content, &source)

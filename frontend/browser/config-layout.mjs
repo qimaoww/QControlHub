@@ -1,6 +1,6 @@
 import { readableConfigSource } from '../modules/code-format.js';
 import { testJSONEditor } from './json-editor.mjs';
-import { assert, delay, waitFor } from "./assertions.mjs";
+import { assert, delay, waitFor, toast } from "./assertions.mjs";
 
 async function checkPendingRefresh() {
   const fetchFixture = window.fetch;
@@ -27,7 +27,7 @@ async function checkPendingRefresh() {
     checkToolbar();
     workspace.resolve(Response.json({error:'节点配置暂时不可用'}, {status:503}));
     const retry = await waitFor(() => [...page().querySelectorAll('button')].find(b => b.textContent === '重新读取' && b.checkVisibility()), '读取失败缺少重试');
-    assert.ok(page().querySelector('[role=alert]').checkVisibility(), '读取失败提示被隐藏');
+    assert.ok(toast('节点配置暂时不可用'), '读取失败提示被隐藏');
     retry.click();
     await waitFor(() => page().querySelector('textarea[name=content]:not(:disabled)') && document.querySelector('.a-top .a-live-saved .a-save-state'), '重试未恢复工作区');
     checkToolbar();
@@ -170,7 +170,7 @@ export async function testConfigLayoutRuntime({ testAPI }) {
     change(target().elements.engine, "ss-rust"); await waitFor(() => target()?.elements.engine.value === "ss-rust" && editor(), "无法读取无效历史配置"); await settled();
     assert.equal(editor().value, ssConfig.content, "无效历史正文未原样保留");
     assert.equal(editor().defaultValue, ssConfig.content, "无效正文误报草稿");
-    assert.ok(root().textContent.includes("JSON 语法错误"), "无效历史正文缺少提示");
+    assert.ok(toast('JSON 语法错误'), "无效历史正文缺少提示");
     assert.ok(button("重置修改").disabled, "无效正文自动产生修改");
     ssConfig.content = validContent;
     change(target().elements.engine, "sing-box"); await waitFor(() => target()?.elements.engine.value === "sing-box" && editor(), "无效正文阻止离开"); await settled();

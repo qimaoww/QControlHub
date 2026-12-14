@@ -1,6 +1,6 @@
 import { startAnalytics } from '../analytics/app.js';
 import { setStorageAccount, accountStorage } from '../modules/account-storage.js';
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, waitFor, delay, toast } from './assertions.mjs';
 
 export async function testLogReadOwnership() {
   window.dispatchEvent(new Event('pagehide'));
@@ -85,10 +85,10 @@ export async function testLogReadOwnership() {
     windows.get('gamma:200').resolve(entries('gamma', 200));
     await waitFor(() => rows().length === 200 && phase() === 'partial', 'partial preview was not displayed');
     windows.get('gamma:2000').resolve([]);
-    await waitFor(() => ready() && main().textContent.includes('补齐失败，当前仅显示部分日志'), 'failed full read mislabeled the partial preview');
+    await waitFor(() => ready() && toast('补齐失败，当前仅显示部分日志'), 'failed full read mislabeled the partial preview');
     assert.ok([...rows()].every(row => row.textContent.includes('gamma authorized log')), 'failed completion discarded useful preview');
     windows.clear(); failedWindows.clear(); refresh();
-    await waitFor(() => ready() && main().textContent.includes('2000 条日志') && !main().textContent.includes('补齐失败'), 'partial preview did not recover to complete window');
+    await waitFor(() => ready() && main().textContent.includes('2000 条日志') && !toast('补齐失败'), 'partial preview did not recover to complete window');
     choose('alpha'); await waitFor(() => ready() && rows().length === 200 && document.querySelector('[name=agent_id]').value === 'alpha', 'return from partial-read recovery failed');
     // Leaving and returning may reuse an account cache only after fresh grants.
     accountStorage.setItem('qcontrolhub:core-log-preferences', JSON.stringify({ limit: 100, auto_refresh: true }));
@@ -136,7 +136,7 @@ export async function testLogReadOwnership() {
     await waitFor(() => calls.length > beforeRevocation && ready(), 'grant refresh did not finish');
     assert.ok([...rows()].every(row => row.textContent.includes('beta authorized log')), 'revoked node remained visible from cache');
     assert.equal(document.querySelector('[name=agent_id]').value, '', 'revoked target remained selected');
-    denied = true; refresh(); await waitFor(() => ready() && main().textContent.includes('日志权限已撤销'), 'permission denial did not render');
+    denied = true; refresh(); await waitFor(() => ready() && toast('日志权限已撤销'), 'permission denial did not render');
     assert.equal(rows().length, 0, 'permission denial retained protected log data');
     assert.equal([...document.querySelector('[name=agent_id]').options].length, 1, 'denied sources remained selectable');
     denied = false; sources = [source('alpha')]; directory = deferred(); const lateGate = directory; const beforeLate = calls.length; refresh();
@@ -181,7 +181,7 @@ export async function testLogReadOwnership() {
     await waitFor(() => ready() && rows().length === 200, 'log-only user lost authorized history without agents.read');
     assert.ok([...rows()].every(row => row.textContent.includes('alpha authorized log')), 'log-only user history was replaced with unverified node data');
     denied = true; boot();
-    await waitFor(() => ready() && main().textContent.includes('日志权限已撤销'), 'initial source denial did not show a distinct failure');
+    await waitFor(() => ready() && toast('日志权限已撤销'), 'initial source denial did not show a distinct failure');
     assert.equal(rows().length, 0, 'initial permission denial retained history');
 
     // A terminal full failure cancels both the hung preview and directory.
@@ -192,7 +192,7 @@ export async function testLogReadOwnership() {
     windowFailure = 504; failedWindows.add('alpha:1000');
     const beforeFullFailure = calls.length;
     boot('#core-logs', { agent_id: '', limit: 1000 });
-    await waitFor(() => ready() && main().textContent.includes('读取超时，请重试。'), 'full failure waited for a hung sibling');
+    await waitFor(() => ready() && toast('读取超时，请重试。'), 'full failure waited for a hung sibling');
     assert.ok(calls.slice(beforeFullFailure).every(call => call.signal.aborted), 'terminal failure retained a pending sibling');
     failedDirectory.resolve(); failedPreview.resolve([]); await delay(30);
     assert.ok(ready() && main().textContent.includes('日志读取失败'), 'late empty preview masked a full failure');
@@ -209,7 +209,7 @@ export async function testLogReadOwnership() {
     const beforeMetadataRetry = calls.length; refresh();
     await waitFor(() => calls.length > beforeMetadataRetry && ready(), 'metadata retained pending ownership after window success');
     denied = true; slowDirectory.resolve(); directory = null;
-    await waitFor(() => ready() && main().textContent.includes('日志权限已撤销'), 'late directory denial did not invalidate completed data');
+    await waitFor(() => ready() && toast('日志权限已撤销'), 'late directory denial did not invalidate completed data');
     assert.equal(rows().length, 0);
     denied = false;
 
@@ -221,11 +221,11 @@ export async function testLogReadOwnership() {
     boot('#core-logs', { agent_id: '', limit: 1000 });
     await waitFor(() => ready() && main().textContent.includes('1000 条日志'), 'window waited for late failing metadata');
     sourceFailure = 503; directory = null; failedMetadata.resolve();
-    await waitFor(() => main().textContent.includes('来源状态读取失败'), 'late metadata failure was not reported');
+    await waitFor(() => toast('来源状态读取失败'), 'late metadata failure was not reported');
     assert.equal(document.querySelector('.a-log-live').getAttribute('aria-checked'), 'false', 'failed metadata retained a loading status');
     assert.equal(rows().length, 200, 'late metadata failure discarded authorized history');
     sourceFailure = 0; refresh();
-    await waitFor(() => ready() && !main().textContent.includes('来源状态读取失败') && main().textContent.includes('1000 条日志'), 'late metadata failure prevented recovery');
+    await waitFor(() => ready() && !toast('来源状态读取失败') && main().textContent.includes('1000 条日志'), 'late metadata failure prevented recovery');
 
     // A late grant result can normalize a completed target to a fresh scope.
     session = { ...session, user_id: 'late-target-revocation' };
@@ -243,10 +243,10 @@ export async function testLogReadOwnership() {
     session = { ...session, user_id: 'timeout-recovery' }; sources = [source('alpha')];
     failedWindows.add('alpha:200'); failedWindows.add('alpha:1000');
     boot('#core-logs', { agent_id: '', limit: 1000 });
-    await waitFor(() => ready() && main().textContent.includes('读取超时，请重试。'), 'initial window timeout did not finish');
+    await waitFor(() => ready() && toast('读取超时，请重试。'), 'initial window timeout did not finish');
     assert.equal(rows().length, 0);
     assert.equal(document.querySelector('[aria-label=内核日志]').nextElementSibling.textContent, '日志读取失败', 'healthy collection masked the query failure');
-    assert.ok(!main().textContent.includes('避免重复提交'), 'GET timeout used mutation advice');
+    assert.ok(!toast('避免重复提交'), 'GET timeout used mutation advice');
     failedWindows.clear(); windows.set('alpha:1000', deferred());
     const beforeRetry = calls.length; refresh(); refresh(); refresh();
     await waitFor(() => rows().length === 200 && phase() === 'partial', 'retry lost the fast preview after an initial timeout');
@@ -254,18 +254,18 @@ export async function testLogReadOwnership() {
     assert.equal(retry.filter(call => call.kind === 'directory').length, 1, 'consecutive refreshes restarted authorization');
     assert.equal(retry.filter(call => call.kind === 'window').length, 2, 'consecutive refreshes stacked log reads');
     assert.ok(retry.filter(call => call.kind === 'window' && call.limit === 1000).every(call => !call.signal.aborted), 'consecutive refreshes canceled useful pending reads');
-    assert.ok(!main().textContent.includes('读取超时'), 'successful preview retained an obsolete read error');
+    assert.ok(!toast('读取超时'), 'successful preview retained an obsolete read error');
     windows.get('alpha:1000').resolve(entries('alpha', 1000));
     await waitFor(() => ready() && main().textContent.includes('1000 条日志'), 'timeout retry did not finish the selected window');
     assert.equal(document.querySelector('.a-log-live').getAttribute('aria-checked'), 'false');
     windows.clear(); sourceFailure = 504; refresh();
-    await waitFor(() => ready() && main().textContent.includes('来源状态读取失败'), 'source failure was not reported separately from readable history');
+    await waitFor(() => ready() && toast('来源状态读取失败'), 'source failure was not reported separately from readable history');
     assert.equal(rows().length, 200);
     sourceFailure = 0; refresh();
-    await waitFor(() => ready() && !main().textContent.includes('读取超时'), 'source retry failed to clear its old error');
+    await waitFor(() => ready() && !toast('读取超时'), 'source retry failed to clear its old error');
     session = { ...session, user_id: 'source-timeout' }; sourceFailure = 504;
     boot('#core-logs', { agent_id: '', limit: 1000 });
-    await waitFor(() => ready() && main().textContent.includes('来源状态读取失败'), 'initial source timeout did not settle');
+    await waitFor(() => ready() && toast('来源状态读取失败'), 'initial source timeout did not settle');
     assert.equal(rows().length, 200, 'source failure blocked independently authorized historical logs');
     sourceFailure = 0; refresh();
     await waitFor(() => ready() && rows().length === 200, 'initial source failure did not recover');
@@ -296,7 +296,7 @@ export async function testLogReadOwnership() {
     await waitFor(() => rows().length === 100 && phase() === 'partial', 'larger window discarded the smaller authorized cache');
     assert.equal(calls.slice(beforeExpand).filter(call => call.kind === 'window').length, 1, 'cached expansion started an unnecessary preview request');
     failedWindows.add('alpha:2000'); windows.get('alpha:2000').resolve([]);
-    await waitFor(() => ready() && main().textContent.includes('补齐失败，当前仅显示部分日志'), 'failed expansion claimed a complete cache window');
+    await waitFor(() => ready() && toast('补齐失败，当前仅显示部分日志'), 'failed expansion claimed a complete cache window');
     assert.equal(rows().length, 100);
     failedWindows.clear(); windows.clear();
 
@@ -312,7 +312,7 @@ export async function testLogReadOwnership() {
     windows.get('alpha:200').resolve(entries('alpha', 200).map(row => ({ ...row, instance_id: shared })));
     await waitFor(() => rows().length === 200 && phase() === 'partial', 'shared preview did not display');
     failedWindows.add('alpha:2000'); windows.get('alpha:2000').resolve([]);
-    await waitFor(() => ready() && main().textContent.includes('补齐失败'), 'shared completion failure did not settle');
+    await waitFor(() => ready() && toast('补齐失败'), 'shared completion failure did not settle');
     failedWindows.clear(); windows.set('alpha:2000', deferred());
     location.hash = '#themes'; await waitFor(() => document.querySelector('.a-preview'), 'partial-cache departure failed');
     const beforeCachedReturn = calls.length; location.hash = '#core-logs';

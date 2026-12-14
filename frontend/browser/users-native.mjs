@@ -1,7 +1,7 @@
 import { testNativeInvitations } from "./users-native-invitations.mjs";
 import { testNativeAllocations } from "./users-native-allocations.mjs";
 import { startAnalytics } from '../analytics/app.js';
-import { rowAction, assert, waitFor, delay } from './assertions.mjs';
+import { rowAction, assert, waitFor, delay, toast } from './assertions.mjs';
 
 // Keep the allocation and invitation regression suite while moving account
 // behavior onto the actual independent theme, including its modal locks.
@@ -93,7 +93,7 @@ export async function testNativeUsersRuntime() {
     form().elements.role.value = 'user';
     users.find(user => user.id === 'other-admin').account_actions = { demote_restriction: 'last_administrator' };
     const beforeDemote = writes.length; form().requestSubmit();
-    await waitFor(() => form()?.textContent.includes('最后一个') && !form().querySelector('[type=submit]').disabled, '迟到的管理员保护没有阻止降级');
+    await waitFor(() => toast('最后一个') && !form().querySelector('[type=submit]').disabled, '迟到的管理员保护没有阻止降级');
     assert.equal(writes.length, beforeDemote, '管理员保护变化后仍提交降级');
     dialog().querySelector('[aria-label=关闭]').click();
     delete users.find(user => user.id === 'other-admin').account_actions;
@@ -122,7 +122,7 @@ export async function testNativeUsersRuntime() {
     input(form().elements.username,'native-user');input(form().elements.display_name,'原生主题测试用户');
     input(form().elements.password,'only-test-password-12');await fits();
     failure='账号保存冲突';form().requestSubmit();
-    await waitFor(()=>dialog()?.textContent.includes(failure)&&!form().querySelector('[type=submit]').disabled,'账号失败无反馈或未解锁');
+    await waitFor(()=>toast(failure)&&!form().querySelector('[type=submit]').disabled,'账号失败无反馈或未解锁');
     assert.equal(form().elements.password.value,'only-test-password-12','失败丢失密码草稿');
     failure='';held=true;form().requestSubmit();form().requestSubmit();
     await waitFor(()=>release,'账号保存没有提交');const count=writes.length;

@@ -62,5 +62,19 @@ export async function run() {
   assert.equal(readsAffectedByWrite('/preferences/node-order')('/preferences/node-order'), true);
   assert.equal(readsAffectedByWrite('/tasks')('/tasks/other?view=status'), false);
   assert.equal(readsAffectedByWrite('/tasks/one/retry')('/tasks/one'), true);
+  for (const write of ['/network-diagnostics', '/network-diagnostics/ndg_one/stop', '/tasks/ndg_one/retry']) {
+    const matches = readsAffectedByWrite(write);
+    for (const key of ['/network-diagnostics?tool=ping', '/network-diagnostics/ndg_one', '/tasks?limit=50']) {
+      assert.ok(matches(key), `${write} must invalidate ${key}`);
+    }
+    for (const key of ['/agents', '/agents/node/sharing', '/preferences/node-order', '/metrics/node?limit=60', '/tasks/other', '/network-diagnostics-extra']) {
+      assert.ok(!matches(key), `${write} must preserve ${key}`);
+    }
+  }
+  const grant = readsAffectedByWrite('/agents/node/diagnostic-grants/person');
+  assert.ok(grant('/agents/node/diagnostic-grants'));
+  assert.ok(grant('/network-diagnostics/nodes'));
+  assert.ok(!grant('/agents/other/diagnostic-grants'));
+  assert.ok(!grant('/agents') && !grant('/metrics/node') && !grant('/preferences/node-order'));
   console.log('Read coordination: isolation, cancellation, fresh overlap, invalidation, recovery and capacity passed');
 }

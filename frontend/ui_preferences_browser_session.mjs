@@ -131,7 +131,7 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
       return Promise.resolve(new Response(JSON.stringify({error:'workspace denied'}), {status:403,headers:{'Content-Type':'application/json'}}));
     };
   })()`);
-  await route(readerPage, 'live-config', '.a-main [role=alert]');
+  await route(readerPage, 'live-config', '.a-toast.error[role=alert]');
   assert.equal(await evaluate(readerPage, 'window.deniedWorkspaceReads'), 1);
   assert.equal((await read(readerPage, reader)).values['live-config'].agent, fixture.shared);
 

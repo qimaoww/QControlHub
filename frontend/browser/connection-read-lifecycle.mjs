@@ -1,6 +1,6 @@
 import { startAnalytics } from '../analytics/app.js';
 import { accountStorage, setStorageAccount } from '../modules/account-storage.js';
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, waitFor, delay, toast } from './assertions.mjs';
 
 export async function testConnectionReadLifecycle() {
   window.dispatchEvent(new Event('pagehide'));
@@ -66,7 +66,7 @@ export async function testConnectionReadLifecycle() {
     refresh(); await waitFor(ready, 'duplicate confirmation did not finish');
     assert.equal(rows().length, 2, 'duplicate update appended another group');
     clockOffset = 361000; failure = 503; refresh();
-    await waitFor(() => main().textContent.includes('更新失败，保留上次结果'), 'old five-minute boundary discarded data');
+    await waitFor(() => toast('更新失败，保留上次结果'), 'old five-minute boundary discarded data');
     assert.equal(rows().length, 2); assert.ok(!main().textContent.includes('结果已过期'));
     failure = 0; clockOffset = 0; refresh(); await waitFor(ready, 'five-minute failure did not recover');
     historyGate = deferred(); const initialGate = historyGate;
@@ -95,9 +95,9 @@ export async function testConnectionReadLifecycle() {
     change('client_ip', ''); change('engine', 'xray'); change('engine', 'sing-box'); change('engine', ''); change('client_ip', '8.8.8.8');
     await waitFor(ready, 'cached filter did not confirm changes');
     assert.ok(rows().every(row => row.textContent.includes('8.8.8.8') && !row.textContent.includes('1.1.1.1')), 'IP cache contains another client');
-    failure = 503; refresh(); await waitFor(() => main().textContent.includes('更新失败，保留上次结果'), 'connection failure did not preserve history');
+    failure = 503; refresh(); await waitFor(() => toast('更新失败，保留上次结果'), 'connection failure did not preserve history');
     assert.equal(rows().length, 1, 'connection failure cleared valid rows');
-    failure = 403; refresh(); await waitFor(() => main().textContent.includes('连接查看权限已撤销'), 'connection denial did not render');
+    failure = 403; refresh(); await waitFor(() => toast('连接查看权限已撤销'), 'connection denial did not render');
     assert.equal(rows().length, 0, 'connection denial retained protected history');
     assert.equal(form().elements.agent_id.options.length, 1, 'denied node choices remained selectable');
     failure = 0; const afterDenial = historyReads(); refresh(); await waitFor(() => historyReads() > afterDenial && ready(), 'denied cache was reused after recovery');
@@ -137,7 +137,7 @@ export async function testConnectionReadLifecycle() {
     records = records.filter(r => r.agent_id !== removedTarget);
     directoryFailure = true;
     change('agent_id',removedTarget);
-    await waitFor(()=>main().textContent.includes('授权列表读取失败'),'directory failure lost its diagnostic');
+    await waitFor(()=>toast('授权列表读取失败'),'directory failure lost its diagnostic');
     assert.equal(form().elements.agent_id.value,removedTarget,'directory failure cleared the saved target');
     directoryFailure = false;
     refresh();

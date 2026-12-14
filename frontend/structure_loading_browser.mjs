@@ -107,7 +107,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     }
     assert.ok(await evaluate(page, `!document.querySelector('.a-top[data-loading-visible]') && ![...document.querySelectorAll('.a-main .a-skeleton-row')].some(row => row.checkVisibility())`), `${route}: no stale progress`);
     await screenshot(page, `structure-${route}-ready`);
-    assert.ok(await evaluate(page, `![...document.querySelectorAll('.a-main [role=alert]')].some(el => el.textContent.trim())`), `${route}: real reads finish without errors`);
+    assert.ok(await evaluate(page, `![...document.querySelectorAll('.a-main [role=alert],.a-toast.error')].some(el => el.textContent.trim())`), `${route}: real reads finish without errors`);
     record(`${mode}: ${route}: cold structure visible with real reads pending; API data completed in place`);
   }
   for (const [aliases,title] of [
@@ -120,7 +120,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   ]) for (const alias of aliases) {
     await evaluate(page, `location.hash=${JSON.stringify('#'+alias)}`);
     await wait(page, `document.querySelector('.a-top h1')?.textContent===${JSON.stringify(title)} && !!document.querySelector('.a-main .a-card,.a-nodes-page [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
-    assert.ok(await evaluate(page, `![...document.querySelectorAll('.a-main [role=alert]')].some(el=>el.textContent.trim())`), `${alias}: legacy entry completes`);
+    assert.ok(await evaluate(page, `![...document.querySelectorAll('.a-main [role=alert],.a-toast.error')].some(el=>el.textContent.trim())`), `${alias}: legacy entry completes`);
   }
   await evaluate(page, `location.hash='#tasks'`);
   await wait(page, `document.querySelector('.a-top h1')?.textContent==='任务' && !document.querySelector('[aria-busy=true]')`);
@@ -145,8 +145,8 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await call('Page.navigate', {url:`${base}/?structure=initial-failure#node-settings`}, page);
   await wait(page, `window.__held?.some(read=>read.path.endsWith('/agents')) && !!document.querySelector('.a-main [data-read-placeholder]')`);
   await evaluate(page, `window.__failRead={path:'/agents',status:503};window.__releaseReads()`);
-  await wait(page, `!!document.querySelector('.a-main [role=alert]')?.textContent`);
-  assert.ok(await evaluate(page, `!document.querySelector('.a-main').innerText.includes('保留上次数据') && !document.querySelector('.a-main').innerText.includes('暂无节点')`), 'failed initial read cannot claim retained or empty business data');
+  await wait(page, `!!document.querySelector('.a-toast.error')?.textContent && !document.querySelector('.a-main .a-notice')`);
+  assert.ok(await evaluate(page, `!document.querySelector('.a-toast.error').innerText.includes('保留上次数据') && !document.querySelector('.a-main').innerText.includes('暂无节点')`), 'failed initial read cannot claim retained or empty business data');
   await screenshot(page, 'structure-initial-failure');
   await evaluate(page, `window.__failRead=null;[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重新读取').click()`);
   await wait(page, `!!document.querySelector('.a-main [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
@@ -154,9 +154,9 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await call('Page.navigate', {url:`${base}/?structure=users-503#users`}, page);
   await wait(page, `window.__held?.some(read=>read.path.endsWith('/users')) && !!document.querySelector('.a-main [data-loading-visible] .a-skeleton-row')`);
   await evaluate(page, `window.__failRead={path:'/users',status:503};window.__releaseReads()`);
-  await wait(page, `!!document.querySelector('.a-read-error:not([hidden]) [role=alert]')`);
+  await wait(page, `!!document.querySelector('.a-read-error:not([hidden]) button') && !!document.querySelector('.a-toast.error')`);
   assert.ok(await evaluate(page, `!!document.querySelector('.a-main thead') && document.querySelector('.a-main').innerText.includes('尚未读取到数据') &&
-    !document.querySelector('.a-main [data-reading-table],.a-skeleton-row') && !document.querySelector('.a-main').innerText.includes('保留上次数据')`));
+    !document.querySelector('.a-main [data-reading-table],.a-skeleton-row') && !document.querySelector('.a-toast.error').innerText.includes('保留上次数据')`));
   await screenshot(page, 'structure-users-initial-failure');
   await evaluate(page, `window.__failRead=null; document.querySelector('.a-read-error:not([hidden]) button').click()`);
   await wait(page, `!!document.querySelector('.a-main tr[data-refresh-key]') && !document.querySelector('[aria-busy=true]')`);
@@ -181,7 +181,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   assert.ok(await evaluate(page, `window.__railAt >= 150 && document.documentElement.dataset.themeMotion==='off' &&
     getComputedStyle(document.querySelector('.a-top'),'::after').animationName==='none' && !document.querySelector('.a-skeleton-row')`), 'no early rail or refresh skeleton');
   await evaluate(page, `window.__failRead={path:'/users',status:503};window.__releaseReads()`);
-  await wait(page, `document.querySelector('.a-main').innerText.includes('保留上次数据')`);
+  await wait(page, `document.querySelector('.a-toast.error').innerText.includes('保留上次数据')`);
   assert.ok(await evaluate(page, `window.__oldRow.isConnected && !document.querySelector('[data-reading-table],.a-skeleton-row,.a-top[data-loading-visible]')`));
   await screenshot(page, 'structure-users-retained-failure');
   await call('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'reduce'}]}, page);
@@ -298,11 +298,11 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await evaluate(page, `[...document.querySelectorAll('.a-top button')].find(button=>button.textContent==='刷新').click()`);
   await wait(page, `window.__held.some(read => read.path.endsWith('/agents'))`);
   await evaluate(page, `window.__failRead = {path:'/agents',status:503};window.__releaseReads()`);
-  await wait(page, `!!document.querySelector('.a-main [role=alert]')?.textContent`);
+  await wait(page, `!!document.querySelector('.a-toast.error')?.textContent && !document.querySelector('.a-main .a-notice')`);
   assert.ok(await evaluate(page, `!!document.querySelector('.a-main [data-agent-id]')`), 'failed refresh retains authorized rows');
   await screenshot(page, 'structure-refresh-failure');
   await evaluate(page, `window.__failRead=null;[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重新读取').click()`);
-  await wait(page, `!document.querySelector('[aria-busy=true]') && ![...document.querySelectorAll('.a-main [role=alert]')].some(el=>el.textContent.trim())`);
+  await wait(page, `!document.querySelector('[aria-busy=true]') && ![...document.querySelectorAll('.a-main [role=alert],.a-toast.error')].some(el=>el.textContent.trim())`);
   record(`${mode}: refresh failure retains data and recovers without rebuilding page`);
   await call('Page.navigate', { url: `${base}/#node-settings` }, page);
   await wait(page, `!!document.querySelector('.a-main [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
@@ -366,7 +366,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await wait(page, `!${ruleRow}?.textContent.includes('正在读取节点')`);
   assert.ok(await evaluate(page, `!${ruleRow}.textContent.includes('节点已不可用') && window.__notificationTitle===document.querySelector('input[name=title]') && window.__notificationTitle.value==='选项晚到时保留的草稿'`), 'late targets update existing rule controls and labels without replacing the template draft');
   await evaluate(page, `document.querySelector('[data-panel-tab="deliveries"]').click()`);
-  await wait(page, `window.__notificationReads===2 && document.querySelector('.a-main').textContent.includes('隔离环境投递记录读取失败')`);
+  await wait(page, `window.__notificationReads===2 && [...document.querySelectorAll('.a-toast.error')].some(item=>item.textContent.includes('隔离环境投递记录读取失败'))`);
   assert.ok(await evaluate(page, `!!document.querySelector('[data-delivery-id="structure-delivery"]')`), 'failed poll preserves the pending record');
   await screenshot(page, 'structure-notification-poll-failure');
   for (let attempt = 0; attempt < 400; attempt++) {
@@ -374,7 +374,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     await delay(50);
   }
   await delay(3500);
-  assert.ok(await evaluate(page, `window.__notificationReads===3 && document.querySelector('[data-delivery-id="structure-delivery"]')?.closest('tr').textContent.includes('平台已接受') && ![...document.querySelectorAll('.a-main [role=alert]')].some(el=>el.textContent.trim())`), 'pending delivery polling recovers automatically after a transient failure and stops at the terminal result');
+  assert.ok(await evaluate(page, `window.__notificationReads===3 && document.querySelector('[data-delivery-id="structure-delivery"]')?.closest('tr').textContent.includes('平台已接受') && ![...document.querySelectorAll('.a-main [role=alert],.a-toast.error')].some(el=>el.textContent.trim())`), 'pending delivery polling recovers automatically after a transient failure and stops at the terminal result');
   await screenshot(page, 'structure-notification-poll-recovered');
   await call('Page.removeScriptToEvaluateOnNewDocument', {identifier:notificationScript.identifier}, page);
   record(`${mode}: late notification targets enable rule editing without replacing drafts; pending delivery polling retains rows through 503 and automatically reaches its terminal result`);

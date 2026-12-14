@@ -289,8 +289,11 @@ export function createDashboardTopologySection(ctx, {
           signal: AbortSignal.any([ctx.signal, controller.signal, AbortSignal.timeout(12000)]),
         });
         if (historyState === state && ctx.current()) state.data = data;
-      } catch {
-        if (!controller.signal.aborted && ctx.current()) state.error = true;
+      } catch (error) {
+        if (historyState === state && !controller.signal.aborted && ctx.current() && !error.intentionalCancellation) {
+          state.error = true;
+          if (!existing.error || force) ctx.announce(state.data ? "历史更新失败，保留上次数据" : "历史读取失败", "error");
+        }
       } finally {
         if (historyState === state && !controller.signal.aborted && ctx.current()) {
           state.busy = false;
@@ -1908,7 +1911,10 @@ export function createDashboardTopologySection(ctx, {
     }
     lastPaintSignature = sig;
 
-    if (statusNode.textContent !== nextStatus) statusNode.textContent = nextStatus;
+    if (statusNode.textContent !== nextStatus) {
+      statusNode.textContent = nextStatus;
+      if (failed) ctx.announce(nextStatus, "warn");
+    }
 
     const blank = !groups.length && !waiting && !failed && !denied;
     if (isStandalonePage) {
@@ -1924,7 +1930,7 @@ export function createDashboardTopologySection(ctx, {
         canExecuteProbes() && blank ? button("+ 新建监测组", () => probeController.openCreate(), {
           className: "a-topo-mini-btn", tone: "primary", "data-refresh-key": "add-probe-group",
         }) : null,
-        nextStatus ? keyed("head-status", statusNode) : null,
+        denied ? keyed("head-status", statusNode) : null,
       ]);
     }
 
@@ -1962,7 +1968,7 @@ export function createDashboardTopologySection(ctx, {
     }
 
     // ==================== #topology Standalone Console Mode ====================
-    if (failed) bodyChildren.push(keyed("read-failed", notice(nextStatus, "warn")));
+
 
     if (!filteredGroups.length) {
       bodyChildren.push(keyed("filter-empty", node("div", { className: "a-topo-empty-box" },

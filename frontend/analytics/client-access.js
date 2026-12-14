@@ -126,15 +126,15 @@ export async function clientAccessPage(ctx) {
     }
     if (controller.signal.aborted) return;
     controller.abort();
-    const message = notice('接入配置已变更，请关闭后重新打开');
+    ctx.announce('接入配置已变更，请关闭后重新打开', 'warn');
     if (editor) {
       box.querySelectorAll('.a-dialog-body :is(input,select,button), .a-dialog-footer button[type=submit]').forEach(control => {
         control.disabled = true;
         if (control.hasAttribute('aria-busy')) control.addEventListener('mutationend', () => { control.disabled = true; }, { once:true });
       });
-      content.prepend(message);
     } else {
-      content.replaceChildren(message);
+      content.replaceChildren();
+      box.close();
     }
   }
   function copy(value, control, check, error = "", active = current) {
@@ -192,7 +192,7 @@ export async function clientAccessPage(ctx) {
     function renderOutputs() {
       const exported = clientAccessExport(item, choice.value);
       outputs.replaceChildren(...exported.outputs.map(output => secret([output.name, output.format].filter(Boolean).join(' · '), output.value, !output.isURL, check, active, output)));
-      if (exported.error) outputs.append(notice(exported.error));
+      if (exported.error) ctx.announce(`接入参数不可用：${exported.error}`, 'error');
     }
     choice.addEventListener('change', () => {
       formatSelect.value = choice.value;

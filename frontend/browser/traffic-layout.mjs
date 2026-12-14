@@ -172,7 +172,7 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
     assert.ok(!button('同步配置端口').disabled, "cancel must unlock sync");
     testAPI.trafficPreviewFailure = true;
     dialog = await openSync();
-    await waitFor(() => !button('重新扫描',dialog).disabled && [...dialog.querySelectorAll('.a-notice')].some(item => item.textContent), "preview failure must allow retry");
+    await waitFor(() => !button('重新扫描',dialog).disabled && [...dialog.querySelectorAll('.a-toast.error')].some(item => item.textContent), "preview failure must allow retry");
     assert.ok(dialog.textContent.includes("服务器处理失败"), "Chinese preview error hidden");
     testAPI.trafficPreviewFailure = false;
     button('重新扫描',dialog).click();
@@ -188,7 +188,7 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
     testAPI.trafficSyncFailure = true;
     dialog.querySelector('[type=submit]').click();
     await waitFor(() => posts() === 1 && !dialog.querySelector('[type=submit]').disabled
-      && [...dialog.querySelectorAll('.a-notice')].some(item => item.textContent)
+      && [...dialog.querySelectorAll('.a-toast.error')].some(item => item.textContent)
       && dialog.textContent.includes("服务器处理失败"), "Chinese mutation error hidden");
     assert.equal(dialog.querySelectorAll('input[name^="port:"]:checked').length, 2, "failure lost selection");
     testAPI.trafficSyncFailure = false;
@@ -359,7 +359,8 @@ async function fitDialog(dialog) {
     if (control.closest('select[hidden]')) continue;
     control.scrollIntoView({block:'nearest'});
     const box=control.getBoundingClientRect();
-    assert.ok(box.left>=bounds.left-1&&box.right<=bounds.right+1&&box.top>=0&&box.bottom<=innerHeight+1,'quota control unreachable');
+    const frame = control.closest('.a-toast') ? {left:0, right:innerWidth} : bounds;
+    assert.ok(box.left>=frame.left-1&&box.right<=frame.right+1&&box.top>=0&&box.bottom<=innerHeight+1,'quota control unreachable');
   }
 }
 function trafficPageButton(label) {

@@ -1,7 +1,7 @@
 import { startAnalytics } from "../analytics/app.js";
 import { configDefaults } from "../modules/config-defaults.js";
 import { readableConfigSource } from '../modules/code-format.js';
-import { assert, delay, waitFor } from "./assertions.mjs";
+import { assert, delay, waitFor, toast } from "./assertions.mjs";
 
 const engines = ["mihomo", "xray", "sing-box", "ss-rust"];
 const change = (input, value) => { input.value = value; input.dispatchEvent(new Event("change", { bubbles: true })); };
@@ -295,7 +295,7 @@ export async function testArchiveEnginesRuntime(preview = false) {
         const before=records.tasks.length, beforeSaves=records.writes.length;
         if(engine==="mihomo"&&action==="validate") {
           agents[0].status="offline";deliveryForm.requestSubmit();await settled();
-          await waitFor(()=>deliveryForm.textContent.includes("离线"),"archive offline preflight lost reason");
+          await waitFor(()=>toast('离线'),"archive offline preflight lost reason");
           assert.equal(records.tasks.length,before);assert.equal(deliveryForm.elements.agent_id.value,"archive-node");
           agents[0].status="online";
         }

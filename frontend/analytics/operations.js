@@ -892,7 +892,6 @@ export async function tasksPage(ctx) {
   }
   taskTable.setLoading(true);
   const initialRead = readRegion(ctx, '任务', refresh, () => {}, {view:taskTable, clear:() => draw([])});
-  initialRead.element.classList.add('a-refresh-feedback');
   void initialRead.load();
   ctx.onRefresh(() => { captureTaskTimes([]); return initialRead.load(); });
   poll(ctx, () => initialRead.load({background:true}), pollDelay);

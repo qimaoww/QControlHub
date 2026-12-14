@@ -1,17 +1,25 @@
-import { formatDate } from "./appearance.js";
+import { panelTimeZone } from "./appearance.js";
 import { measurementNodeName, measurementText } from "./network-tools-privacy.js";
 
+import { measurementReport } from './measurement-reports.js';
 import { redactDiagnostic } from "../modules/errors.js";
+
+export function measurementTime(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '—';
+  return new Intl.DateTimeFormat('sv-SE',{timeZone:panelTimeZone(),year:'numeric',month:'2-digit',day:'2-digit',
+    hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(date);
+}
 
 // Export only the selected immutable measurement snapshot. Canvas drawing does
 // not capture the page, load remote media, or upload account/measurement data.
-export async function downloadMeasurementImage(session, rendered, maskIPs, canContinue = () => true) {
+export async function downloadMeasurementImage(session, maskIPs, canContinue = () => true, archiveTime) {
   const styles = getComputedStyle(document.documentElement);
   const theme = Object.fromEntries(["ink", "soft-ink", "paper", "border", "tint"].map(key => [key, styles.getPropertyValue(`--${key}`).trim()]));
   const family = getComputedStyle(document.body).fontFamily;
   const req = session.request, p = req.parameters;
   const tool = {ping:"Ping",traceroute:"NextTrace",mtr:"NextTrace MTR",iperf3:"iperf3"}[p.tool];
-  const states = {running:"执行中",preparing:"准备中",ready:"已就绪",stopping:"停止中",cleanup_pending:"等待确认资源回收",succeeded:"测量结束",failed:"失败",canceled:"已停止"};
+  const states = {running:"测量中",preparing:"准备中",ready:"已就绪",stopping:"停止中",cleanup_pending:"等待确认资源回收",succeeded:"已完成",failed:"失败",canceled:"已停止"};
   const state = value => states[value] || value;
   function endpointLines(ep) {
     return [measurementNodeName(ep, maskIPs), measurementText(ep.address, maskIPs)].filter(Boolean);
@@ -23,7 +31,7 @@ export async function downloadMeasurementImage(session, rendered, maskIPs, canCo
     return {type:"endpoints", items:[["来源", reverse ? second : first], ["目标", reverse ? first : second]]};
   }
   const blocks = [];
-  blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:state(session.state),time:formatDate(session.created_at, { relative: false }),private:maskIPs});
+  blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:state(session.state),time:archiveTime || measurementTime(session.created_at),private:maskIPs});
   const parameters = p.tool === "iperf3"
     ? [["测试时长",`${p.duration} s`],["并发流",String(p.streams)],["目标端口",String(p.port)],[p.protocol==="udp"?"UDP 数据报":"缓冲区",`${p.size} 字节`]]
     : [[p.tool==="mtr"?"轮数":p.tool==="traceroute"?"每跳探测":"探测次数",String(p.count)],["间隔",`${p.interval_ms} ms`],["单次超时",`${p.timeout_ms} ms`],[p.tool==="ping"?"ICMP 负载":"总包长",`${p.size} 字节`],
@@ -36,33 +44,48 @@ export async function downloadMeasurementImage(session, rendered, maskIPs, canCo
     const reverse=r.id.endsWith("-reverse");
     blocks.push({type:"direction",title:reverse?"回程":"去程",status:r.stage==="installing"?"正在安装诊断工具":state(r.state)});
     blocks.push(endpoints(reverse));
-    const host=rendered.querySelector(`[data-measurement-result="${CSS.escape(r.id)}"] [data-export-output]`);
-    // Read all DOM data and semantic colors before any asynchronous font work.
-    // Refreshing the measurement cannot alter this fixed export snapshot.
-    const pathStatus = host?.dataset.pathStatus;
-    if (pathStatus) blocks.push({type:"note", parts:[{text:pathStatus,color:theme["soft-ink"]}]});
-    const metrics=[...host?.querySelectorAll(".a-tools-metrics > div") || []].map(el=>({
-      label:el.querySelector("dt").textContent.trim(), value:el.querySelector(".a-tools-metric-value").textContent.trim(), unit:el.querySelector(".a-tools-metric-unit").textContent.trim(),
+    // Render each direction off-screen with the shared engine. The live DOM
+    // may be on a different direction, in graph mode or mid-poll.
+    const host = measurementReport(session, {
+      masked:() => maskIPs, view:{reverse}, preferences:new Map([['mtr_view','data']]),
+    });
+    const metrics = [...host.querySelectorAll('.mr-stat')].map(el => ({
+      label:el.firstChild.textContent, value:el.lastChild.firstChild.textContent,
+      unit:el.lastChild.querySelector('.a-muted')?.textContent || '',
     }));
-    if(metrics.length) blocks.push({type:"metrics",items:metrics});
+    if (metrics.length) blocks.push({type:'metrics',items:metrics});
+    const note = host.querySelector('.a-tools-foot');
+    if (note) blocks.push({type:'note',parts:[{text:note.textContent,color:theme['soft-ink']}]});
     const error = r.error || r.output?.error;
     if (error && session.state !== "canceled" && error !== "测量已停止") blocks.push({type:"note",parts:[{text:measurementText(redactDiagnostic(error),maskIPs),color:theme["soft-ink"]}]});
-    const tables=[...host?.querySelectorAll("table") || []];
-    for (const table of tables) {
-      const headings=[...table.querySelectorAll("thead th")].map(c=>c.textContent.trim());
-      const rows=[...table.querySelectorAll("tbody tr")].map(row=>[...row.cells].map(cell=>{
-        const stack=cell.firstElementChild?.classList.contains("a-stack")?cell.firstElementChild:null;
-        return [...(stack?stack.children:[cell])].map(el=>({text:measurementText(el.textContent.trim(),maskIPs),color:getComputedStyle(el.querySelector('[class*="a-trace-"]') || el).color}));
-      }));
-      const title=p.tool==="ping"?"延迟统计":p.tool==="traceroute"?"路由明细":p.tool==="mtr"?"逐跳统计":headings[0].includes("时间段")?"测速过程":"发送端与接收端汇总";
-      blocks.push({type:"table",title,headings,rows});
+    function table(title,headings,values) {
+      const rows = values.map(row => row.map(cell => [{text:measurementText(String(cell),maskIPs),color:theme.ink}]));
+      blocks.push({type:'table',title,headings,rows});
     }
-    if(!tables.length && !metrics.length) blocks.push({type:"note",parts:[{text:r.stage==="installing"?"正在安装诊断工具":r.state==="running"?"等待探测结果":"尚无结果",color:theme["soft-ink"]}]});
+    if (p.tool === 'ping') {
+      const row = host.querySelectorAll('.mr-ping')[Number(reverse)];
+      const columns = [1,3,4,5,6,7];
+      if (row) table('延迟统计',['平均延迟','最小 (ms)','最大 (ms)','标准差 (ms)','丢包','发 / 收'],
+        [columns.map(index => row.children[index].textContent)]);
+    } else if (p.tool === 'traceroute') {
+      const paths = [...host.querySelectorAll('.mr-path')];
+      if (paths.length) table('路由明细',['跳数','响应主机','归属','各次延迟 (ms)'],paths.map(path => [
+        path.closest('.mr-hop').firstChild.textContent,path.querySelector('b').textContent,
+        [...path.querySelectorAll('.a-muted')].map(n=>n.textContent).join(' · '),
+        [...path.querySelector('.mr-rtt').children].map(n=>n.textContent).join(' / '),
+      ]));
+    } else {
+      const data = host.querySelector('table');
+      if (data) table(p.tool === 'mtr' ? '逐跳统计' : '测速过程', [...data.querySelectorAll('th')].map(th=>th.textContent),
+        [...data.tBodies[0].rows].map(row => [...row.cells].map(c=>[...c.childNodes].map(n=>n.innerText || n.textContent).join(' '))));
+    }
+    if (!r.output && !error) blocks.push({type:'note',parts:[{text:r.stage==='installing'?'正在安装诊断工具':'尚无结果',color:theme['soft-ink']}]});
   }
   if(!measurements.length) blocks.push(endpoints(false), {type:"note",parts:[{text:session.state==="preparing"?"等待 Agent 执行":"尚无结果",color:theme["soft-ink"]}]});
   if(p.tool==="iperf3" && req.target_mode!=="ip") {
     const server=session.results?.[session.id+"-server"];
-    if(server) blocks.push({type:"note",parts:[{text:server.cleaned?"服务端已回收":["succeeded","failed","canceled","cleanup_pending","stopping"].includes(session.state)?"服务端回收尚未确认":server.state==="ready"?"服务端已就绪":"服务端准备中",color:theme["soft-ink"]}]});
+    if(server?.error) blocks.push({type:"note",parts:[{text:measurementText(redactDiagnostic(server.error),maskIPs),color:theme["soft-ink"]}]});
+    if(server && !server.cleaned) blocks.push({type:"note",parts:[{text:["succeeded","failed","canceled","cleanup_pending","stopping"].includes(session.state)?"服务端回收尚未确认":server.state==="ready"?"服务端已就绪":"服务端准备中",color:theme["soft-ink"]}]});
   }
   await document.fonts.ready;
   const width=1600,pad=48,content=width-2*pad;

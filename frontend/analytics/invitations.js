@@ -4,7 +4,7 @@ import { summaryStrip } from './summary-strip.js';
 import { nodeName } from './node-region.js';
 import { proxyIngressLabel } from "./proxy-ingresses.js";
 import { agentShareStatus, sharedPortsLabel } from '../modules/user-model.js';
-import { node, button, actions, stack, section, table, badge, muted, notice, field, filterbar, pathID, list } from './ui.js';
+import { node, button, actions, stack, section, table, badge, muted, field, filterbar, pathID, list } from './ui.js';
 import { bytes } from './operations.js';
 import { patch } from './live-dom.js';
 
@@ -47,7 +47,7 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
     }
   }
   let box = null, loading = false, drawDetails = () => {};
-  const feedback = notice('');
+  let readFailed = false;
   const own = () => list(model.access?.shares);
   const actionable = share => share?.enabled && ['pending', 'accepted'].includes(share.status);
   function close() {
@@ -76,7 +76,7 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
       const reload = button('重新读取', () => void read(draw), { disabled: model.pending || loading });
       const accept = share.status === 'pending' && button('接受邀请', () => void respond('accept', share, draw), { tone: 'primary', disabled: model.pending || loading || !list(share.engines).length });
       const reject = button(share.status === 'pending' ? '拒绝邀请' : '退出共享', () => void respond('reject', share, draw), { tone: 'danger', disabled: model.pending || loading });
-      patch(detail, stack(terms, notice(feedback.textContent), actions(reload, reject, accept, share.status==='accepted' && ctx.can('agents.read') && node('a',{className:'a-button primary',href:'#node-settings?instance='+pathID(share.agent_id)},'打开本人实例'))));
+      patch(detail, stack(terms, actions(reload, reject, accept, share.status==='accepted' && ctx.can('agents.read') && node('a',{className:'a-button primary',href:'#node-settings?instance='+pathID(share.agent_id)},'打开本人实例'))));
     }
     drawDetails = draw;
     draw();
@@ -92,7 +92,7 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
       nodes: new Set(active.map(share => share.agent_id)).size, instances: active.length } : {});
     if (!model.access) {
       if (loading) view.setLoading(true);
-      else if (feedback.textContent) { view.updateRows([]); view.setReadError(); }
+      else if (readFailed) { view.updateRows([]); view.setReadError(); }
       return;
     }
     const term = query.value.trim().toLowerCase();
@@ -118,10 +118,13 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
     try {
       const received = await ctx.api('/agent-access');
       if (!current() || serial !== model.serial || model.pending) return;
-      model.access = received; feedback.textContent = '';
+      model.access = received; readFailed = false;
     } catch (error) {
       if (current() && [403, 404].includes(error.status)) { model.access = null; model.openID = null; box?.close(); }
-      if (current() && error.name !== 'AbortError') feedback.textContent = error.message;
+      if (current() && error.name !== 'AbortError') {
+        readFailed = true;
+        ctx.announce(error.message, 'error');
+      }
     }
     finally {
       finish();
@@ -139,11 +142,11 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
         try {
           const received = await ctx.api(`/agent-access/${pathID(share.id)}/response`, { method: 'POST', body: { decision, revision: share.invitation_revision } });
           if (ctx.state.data !== data) return;
-          model.access = received; feedback.textContent = ''; model.openID = null;
+          model.access = received; readFailed = false; model.openID = null;
           if (current()) { box?.close(); box = null; ctx.announce('共享状态已更新'); }
-        } catch (error) { if (current() && error.name !== 'AbortError') feedback.textContent = error.message; }
+        } catch (error) { if (current() && error.name !== 'AbortError') ctx.announce(error.message, 'error'); }
       });
-    } catch (error) { if (current() && error.name !== 'AbortError') feedback.textContent = error.message; }
+    } catch (error) { if (current() && error.name !== 'AbortError') ctx.announce(error.message, 'error'); }
     finally {
       model.pending = false;
       notify();
@@ -157,7 +160,7 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
     if (previous && !model.pending) open(previous);
   });
   query.addEventListener('input', drawCards);
-  const result = stack(filterbar(search, null, {summary:stats.element}), section('我使用的共享与额度', stack(view, feedback)));
+  const result = stack(filterbar(search, null, {summary:stats.element}), section('我使用的共享与额度', view));
   result.refresh = () => Promise.all([readAgents(), read(drawDetails)]);
   return result;
 }

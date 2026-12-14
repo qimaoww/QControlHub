@@ -36,6 +36,9 @@ type metricSample struct {
 	networkKey       string
 	networkAt        time.Time
 	networkValid     bool
+	networkRateValid bool
+	networkRXBPS     uint64
+	networkTXBPS     uint64
 	interfaces       []string
 	interfaceDetails []core.HostNetworkInterface
 	interfacesKey    string

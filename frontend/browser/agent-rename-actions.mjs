@@ -1,4 +1,4 @@
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, waitFor, delay, toast } from './assertions.mjs';
 import { openNodeSettings, startNativeNodes } from './agent-detail-actions.mjs';
 
 export async function testAgentRenameActions({ testAPI, onlineAgent, populatedAgents }) {
@@ -15,7 +15,7 @@ export async function testAgentRenameActions({ testAPI, onlineAgent, populatedAg
   const before = writes();
   input.value = '   '; form.requestSubmit(); await idle(); assert.equal(writes(), before, '空白名称提交');
   input.value = '香港 & Tokyo <edge>'; testAPI.renameFailure = true; form.requestSubmit();
-  await waitFor(() => form.textContent.includes('服务暂不可用') && !submit.disabled, '改名失败未反馈或解锁');
+  await waitFor(() => toast('服务暂不可用') && !submit.disabled, '改名失败未反馈或解锁');
   assert.equal(input.value, '香港 & Tokyo <edge>', '改名失败丢失输入');
   testAPI.renameFailure = false; form.requestSubmit();
   await waitFor(() => box.querySelector('.a-dialog-head .a-probe-name').textContent.includes('香港 & Tokyo <edge>'), '改名后标题未更新');

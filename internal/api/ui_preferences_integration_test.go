@@ -43,7 +43,7 @@ func TestAccountUIPreferences(t *testing.T) {
 		"tcp":            {"expanded": "agt_0123456789abcdef", "algorithm": "cubic", "status": "attention", "search": "node"},
 		"traffic":        {"scope": "all"},
 		"live-config":    {"agent": "agt_0123456789abcdef", "engine": "mihomo", "view": "source"},
-		"network-tools":  {"tool": "mtr", "protocol_mtr": "udp", "target_mode": "ip", "provider": "NextTrace-API", "node1": "agt_0123456789abcdef/", "node2": "agt_0123456789abcdef/shr_0123456789abcdef", "advanced": true, "mask_export": false, "record_ping": "ndg_0123456789abcdef", "reverse_traceroute": "ndg_1234567890abcdef"},
+		"network-tools":  {"section": "records", "archive_date": "2026-12-14", "archive_node": "agt_0123456789abcdef", "archive_tool": "iperf3-udp", "archive_status": "unreached", "mtr_view": "data", "family": "IPv6", "tool": "mtr", "protocol_mtr": "udp", "target_mode": "ip", "provider": "NextTrace-API", "node1": "agt_0123456789abcdef/", "node2": "agt_0123456789abcdef/shr_0123456789abcdef", "advanced": true, "mask_export": false, "record_ping": "ndg_0123456789abcdef", "reverse_traceroute": "ndg_1234567890abcdef"},
 		"archive-config": {"agent": "agt_0123456789abcdef", "engine": "xray", "search": "archive"},
 		"tasks":          {"action": "network-diagnostic"},
 		"ip-quality":     {"mask_ip": true, "family": "6"},
@@ -87,6 +87,8 @@ func TestAccountUIPreferences(t *testing.T) {
 	for _, values := range []any{
 		map[string]any{"live-config": map[string]any{"engine": "unknown"}},
 		map[string]any{"live-config": map[string]any{"content": "secret"}},
+		map[string]any{"network-tools": map[string]any{"archive_date": "2026-02-30"}},
+		map[string]any{"network-tools": map[string]any{"archive_node": "../node"}},
 		map[string]any{"network-tools": map[string]any{"record_ping": "../other"}},
 		map[string]any{"network-tools": map[string]any{"node1": "../other"}},
 		map[string]any{"network-tools": map[string]any{"protocol_iperf3": "icmp"}},

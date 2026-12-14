@@ -18,7 +18,7 @@ const panelSettingsColumns = `revision,panel_name,panel_description,time_zone,ti
 	public_ip_probe_interval_seconds,core_log_minimum_level,core_log_retention_days,agent_core_log_max_mib,
 	agent_core_log_rotate_count,metric_retention_days,audit_retention_days,task_retention_days,config_revision_retention,
 	webhook_url,notify_task_failed,notify_agent_offline,notify_agent_online,notify_traffic_quota,updated_at,
-	default_agent_engines,cnip_source,client_connection_retention_days,acme_email`
+	default_agent_engines,cnip_source,client_connection_retention_days,acme_email,ip_quality_retention_days,tool_record_retention_days`
 
 func scanPanelSettings(row pgx.Row) (core.PanelSettings, error) {
 	var value core.PanelSettings
@@ -29,7 +29,7 @@ func scanPanelSettings(row pgx.Row) (core.PanelSettings, error) {
 		&value.PublicIPProbeIntervalSeconds, &value.CoreLogMinimumLevel, &value.CoreLogRetentionDays, &value.AgentCoreLogMaxMiB,
 		&value.AgentCoreLogRotateCount, &value.MetricRetentionDays, &value.AuditRetentionDays, &value.TaskRetentionDays, &value.ConfigRevisionRetention,
 		&value.WebhookURL, &value.NotifyTaskFailed, &value.NotifyAgentOffline, &value.NotifyAgentOnline, &value.NotifyTrafficQuota, &value.UpdatedAt,
-		&value.DefaultAgentEngines, &value.CNIPSource, &value.ClientConnectionRetentionDays, &value.ACMEEmail,
+		&value.DefaultAgentEngines, &value.CNIPSource, &value.ClientConnectionRetentionDays, &value.ACMEEmail, &value.IPQualityRetentionDays, &value.ToolRecordRetentionDays,
 	)
 	if err == nil && value.DefaultAgentEngines == nil {
 		value.DefaultAgentEngines = core.AllEngines()
@@ -180,6 +180,8 @@ func (s *Store) savePanelSettings(ctx context.Context, settings core.PanelSettin
 		settings.MetricRetentionDays = current.MetricRetentionDays
 		settings.AuditRetentionDays = current.AuditRetentionDays
 		settings.TaskRetentionDays = current.TaskRetentionDays
+		settings.IPQualityRetentionDays = current.IPQualityRetentionDays
+		settings.ToolRecordRetentionDays = current.ToolRecordRetentionDays
 		settings.ConfigRevisionRetention = current.ConfigRevisionRetention
 		settings.NotifyTaskFailed = current.NotifyTaskFailed
 		settings.NotifyAgentOffline = current.NotifyAgentOffline
@@ -212,7 +214,7 @@ func (s *Store) savePanelSettings(ctx context.Context, settings core.PanelSettin
 		settings.AgentCoreLogRotateCount, settings.MetricRetentionDays, settings.AuditRetentionDays, settings.TaskRetentionDays,
 		settings.ConfigRevisionRetention, settings.WebhookURL, settings.NotifyTaskFailed, settings.NotifyAgentOffline,
 		settings.NotifyAgentOnline, settings.NotifyTrafficQuota, settings.UpdatedAt,
-		settings.DefaultAgentEngines, settings.CNIPSource, settings.ClientConnectionRetentionDays, settings.ACMEEmail,
+		settings.DefaultAgentEngines, settings.CNIPSource, settings.ClientConnectionRetentionDays, settings.ACMEEmail, settings.IPQualityRetentionDays, settings.ToolRecordRetentionDays,
 	}
 	if expectedRevision > 0 {
 		where += fmt.Sprintf(" AND revision=$%d", len(args)+1)
@@ -225,7 +227,8 @@ func (s *Store) savePanelSettings(ctx context.Context, settings core.PanelSettin
 		public_ip_probe_interval_seconds=$15,core_log_minimum_level=$16,core_log_retention_days=$17,agent_core_log_max_mib=$18,
 		agent_core_log_rotate_count=$19,metric_retention_days=$20,audit_retention_days=$21,task_retention_days=$22,
 		config_revision_retention=$23,webhook_url=$24,notify_task_failed=$25,notify_agent_offline=$26,
-		notify_agent_online=$27,notify_traffic_quota=$28,updated_at=$29,default_agent_engines=$30,cnip_source=$31,client_connection_retention_days=$32,acme_email=$33 WHERE ` + where + ` RETURNING ` + panelSettingsColumns
+		notify_agent_online=$27,notify_traffic_quota=$28,updated_at=$29,default_agent_engines=$30,cnip_source=$31,client_connection_retention_days=$32,acme_email=$33,
+        ip_quality_retention_days=$34,tool_record_retention_days=$35 WHERE ` + where + ` RETURNING ` + panelSettingsColumns
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return core.PanelSettings{}, err

@@ -1,6 +1,6 @@
 import { clientAccessExport } from "../modules/client-access-model.js";
 import { startAnalytics } from "../analytics/app.js";
-import { assert, waitFor, delay } from "./assertions.mjs";
+import { assert, waitFor, delay, toast } from "./assertions.mjs";
 
 // Client exports shaped like a real fleet: several engines per node, long names,
 // single-line YAML, an offline node and a node that still needs an address.
@@ -353,9 +353,9 @@ async function testClientBatchClipboard(testAPI,button,dialog,rows,search,select
     const stale=dialog(),copy=button('复制',stale);
     testAPI.clientAccessEntries=testAPI.clientAccessEntries.map(entry=>({...entry,config_version:(entry.config_version||0)+1}));
     before=writes;copy.click();await waitFor(idle,'stale copy stayed busy');
-    assert.ok(!stale.querySelector('[name=export]') && stale.textContent.includes('接入配置已变更'),'version drift retained old exports');
+    assert.ok(!stale.querySelector('[name=export]') && !stale.open && toast('接入配置已变更','warn'),'version drift retained old exports');
     assert.equal(writes,before,'stale export reached clipboard');
-    stale.querySelector('[aria-label=关闭]').click();
+    await waitFor(() => !stale.isConnected, 'stale detail did not close');
     button('参数详情',rows()[0]).click();const revoked=dialog();
     testAPI.clientAccessEntries=[];button('复制',revoked).click();await waitFor(idle,'revoked copy stayed busy');
     assert.equal(writes,before,'revoked export reached clipboard');
@@ -371,7 +371,7 @@ async function testClientBatchClipboard(testAPI,button,dialog,rows,search,select
     testAPI.clientAccessEntries=[{...original[0],profiles:[{...row,error:'credential missing'}]}];await refresh();
     assert.ok(rows()[0].textContent.includes('不可用')&&button('复制',rows()[0]).disabled,'real generation failure hidden');
     button('参数详情',rows()[0]).click();
-    assert.ok(dialog().textContent.includes('credential missing'),'real generation failure lost');
+    assert.ok(toast('credential missing')?.closest('dialog[open]'),'real generation failure lost');
     dialog().querySelector('[aria-label=关闭]').click();
   } finally {
     testAPI.clientAccessEntries=original;search('');select('agent','');await refresh();

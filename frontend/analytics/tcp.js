@@ -161,7 +161,6 @@ export async function tcpPage(ctx) {
       groupPanels.forEach((panel, id) => { panel.hidden = key !== id; });
     }
     if (choices.length) selectGroup(choices[0][0]);
-    const error = notice('');
     const draftState = muted('');
     const capture = () => {
       if (submitting.has(id) || clearing || !ctx.current()) return drafts.get(id) || {};
@@ -173,7 +172,7 @@ export async function tcpPage(ctx) {
       draw(); reconcile();
       return values;
     };
-    const form = ctx.form([error, node('div', {className:'a-tcp-groups'}, nav.element, node('div', {className:'a-tcp-group-body'}, [...groupPanels.values()]))], '预览并提交', async () => {
+    const form = ctx.form([node('div', {className:'a-tcp-groups'}, nav.element, node('div', {className:'a-tcp-group-body'}, [...groupPanels.values()]))], '预览并提交', async () => {
       const settings = validateTCPSelection(capture(), rules);
       const task = await submit(id, 'configure-tcp', settings);
       if (!task) return;
@@ -189,8 +188,8 @@ export async function tcpPage(ctx) {
           form.elements.namedItem(`select:${rule.key}`).checked = Object.hasOwn(next, rule.key);
           if (Object.hasOwn(next, rule.key)) form.elements.namedItem(rule.key).value = next[rule.key];
         }
-        form.querySelectorAll('.a-notice').forEach(item => { item.textContent = ''; }); capture();
-      } catch (failure) { error.textContent = failure.message; }
+        capture();
+      } catch (failure) { ctx.announce(failure.message, 'error'); }
     }, { 'data-tcp-preset': preset.id }));
     let clearing = false;
     const reset = button('清空选择', async () => {
@@ -204,13 +203,13 @@ export async function tcpPage(ctx) {
         form.elements.namedItem(`select:${rule.key}`).checked = false;
         form.elements.namedItem(rule.key).value = currentAgent(id)?.metrics?.bbr?.parameters?.[rule.key] ?? '';
       }
-      form.querySelectorAll('.a-notice').forEach(item => { item.textContent = ''; }); clearing = false; capture();
+      clearing = false; capture();
       } finally { clearing = false; reconcile(); }
     }, { 'data-tcp-reset': '' });
     form.querySelector('fieldset').prepend(node('div',{className:'a-tcp-preset-bar'}, ...presetButtons, draftState, reset));
-    for (const rule of list(rules)) for (const type of ['input', 'change']) form.elements.namedItem(rule.key).addEventListener(type, () => { form.elements.namedItem(`select:${rule.key}`).checked = true; error.textContent = ''; form.querySelectorAll('.a-notice').forEach(item => { item.textContent = ''; }); capture(); });
+    for (const rule of list(rules)) for (const type of ['input', 'change']) form.elements.namedItem(rule.key).addEventListener(type, () => { form.elements.namedItem(`select:${rule.key}`).checked = true; capture(); });
     for (const rule of list(rules)) form.elements.namedItem(rule.key).addEventListener('blur', reconcile);
-    form.addEventListener('change', () => { form.querySelectorAll('.a-notice').forEach(item => { item.textContent = ''; }); capture(); });
+    form.addEventListener('change', () => { capture(); });
     const liveStatus = muted('');
     form.querySelector('fieldset').prepend(liveStatus);
     const box = nodeDialogContext(ctx,agent).dialog("TCP 参数调优", form, { wide: true, surface:"a-tcp-editor" });
@@ -411,6 +410,5 @@ export async function tcpPage(ctx) {
   ctx.onRefresh(refreshView);
   poll(ctx, () => refreshView({background:true}), 5000);
   void refreshView();
-  const feedback = node('div', {className:'a-refresh-feedback'}, agentRead.element, taskRead.element, rulesRead.element, orderRead.element);
-  return stack(toolbar, feedback, pageSize.status, node('div',{className:'a-tcp-table'},results,pages));
+  return stack(toolbar, agentRead.element, taskRead.element, rulesRead.element, orderRead.element, pageSize.status, node('div',{className:'a-tcp-table'},results,pages));
 }

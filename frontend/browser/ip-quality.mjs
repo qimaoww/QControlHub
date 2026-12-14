@@ -1,4 +1,4 @@
-import { assert, delay, waitFor } from "./assertions.mjs";
+import { assert, delay, waitFor, toast } from "./assertions.mjs";
 import { testIPQualityScenarios } from "./ip-quality-scenarios.mjs";
 import { testIPQualitySVG } from "./ip-quality-svg.mjs";
 import { testIPQualityRefresh } from "./ip-quality-refresh.mjs";
@@ -276,7 +276,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
   assert.ok(![...selectedDate().options].some(option => option.value === olderDay), "pruned date remains selectable");
   fixture.prunedBefore = ""; await latest();
   fixture.failed = true; await refresh();
-  assert.ok(main().textContent.includes("读取失败"), "read failure hidden");
+  assert.ok(toast('读取失败'), "read failure hidden");
   assert.ok(!document.body.textContent.includes("演示数据"), "read failure fabricated data");
   if (!readonly) assert.ok(run().disabled, "failed read allowed mutation");
   fixture.failed = false; await refresh();
@@ -295,7 +295,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
     await waitFor(() => releaseCreate && card().textContent.includes("任务创建中…"), "creation pending feedback missing");
     run().click(); assert.equal(fixture.calls.filter(call => call.path === "/ip-quality" && call.method === "POST").length, posts + 1, "duplicate creation submitted");
     releaseCreate();
-    await waitFor(() => card().textContent.includes(requestID), "creation failure lost request ID");
+    await waitFor(() => toast(requestID), "creation failure lost request ID");
     assert.ok(!run().disabled, "creation failure blocked retry");
     assert.equal(card().querySelectorAll("img.a-report-image").length, 2, "creation failure erased successful report");
     assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, "long error overflowed viewport");
@@ -304,7 +304,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
     await waitFor(() => card().textContent.includes("排队中，等待 Agent 领取"), "queued task missing");
     assert.equal(fixture.checks, 1); assert.ok(run().disabled, "pending task duplicable");
     assert.ok(card().textContent.includes("已排队"), "queue timing missing");
-    assert.ok(!card().textContent.includes(requestID), "successful creation retained prior error");
+    assert.ok(!toast(requestID), "successful creation retained prior error");
     assert.ok(card().textContent.includes("上次成功检测"));
     assert.equal(card().querySelector("time").dateTime, `${reportDay}T06:05:00Z`);
     assert.equal(card().querySelectorAll("img.a-report-image").length, 2);

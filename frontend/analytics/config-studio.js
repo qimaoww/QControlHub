@@ -36,7 +36,9 @@ const sameInstance = (left, right, engine) => left?.id === right?.id &&
 export function configStudio(ctx, { agent, engine, base, workspace, getDraft, accept, beforeDeploy, dirty, serviceState, inboundColumns, outboundColumns, readOnly = false, onAgent }) {
   let current = {...workspace, agent:{...workspace.agent}};
   const surface = node('div', {className:'a-stack'});
-  const receipt = notice(''); receipt.hidden = true;
+  const receipt = actions(button('重新读取状态', event => void ctx.mutate(event.currentTarget, reloadSaved)));
+  receipt.hidden = true;
+  let dismissReceipt;
   const trackedForms = new Map();
   const isChangedSnapshot = () => current.snapshot_task_id && current.config?.content !== current.saved_content;
   const deployment = deploymentStatus(ctx, { base, getConfig: () => current.config, isPreview:isChangedSnapshot, agent, engine, service:serviceState,
@@ -108,7 +110,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   function track(form, box, requiresTask = true, isDirty) {
     if (requiresTask && form.querySelector("button[type=submit]")) trackedForms.set(form,box);
     if (requiresTask) {
-      const hint = notice(configDeployBlockReason(agent,engine,ctx.can));
+      const hint = muted(configDeployBlockReason(agent,engine,ctx.can));
       hint.dataset.deployBlock = ''; hint.hidden = !hint.textContent; form.append(hint);
       if (!execute) form.querySelector('button[type=submit]').disabled = true;
     }
@@ -132,7 +134,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   }
   async function reloadSaved() {
     if (!await latest(ctx)) return;
-    receipt.hidden = true; draw();
+    dismissReceipt?.(); receipt.hidden = true; draw();
   }
   async function write(path, body, box, method = 'POST') {
     const candidate = {...body, ...(!agent.runtime?.[engine]?.installed ? {install_if_missing:true} : {})};
@@ -145,16 +147,15 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       if (error.name === 'AbortError' || error.deployPreflight) throw error;
       if (error.code === 'port_conflict') {
         const form = box.querySelector('form'), field = form.elements.namedItem(error.field || 'port');
-        error.message += ' 草稿已保留。';
+        error.message = `草稿已保留。${error.message}`;
         if(error.recoveryEngine && ctx.can('tasks.read') && !form.querySelector('[data-port-recovery]')) {
-          const feedback=notice(''),control=button('核对实例状态',async event=>{
+          const control=button('核对实例状态',async event=>{
             await ctx.mutate(event.currentTarget,async()=>{
-              feedback.textContent='正在核对实例状态…';
               await recoverConfigInstance(ctx,agent,error.recoveryEngine,()=>ctx.current()&&box.isConnected);
-              feedback.textContent='状态已核对，可继续提交；草稿已保留。';
+              if (ctx.current() && box.open) ctx.announce('状态已核对，可继续提交；草稿已保留。', 'ok');
             });
           });
-          const recovery=stack(feedback,actions(control));recovery.dataset.portRecovery='';form.append(recovery);
+          const recovery=actions(control);recovery.dataset.portRecovery='';form.append(recovery);
         }
         form.querySelector('button[type=submit]').addEventListener('mutationend', () => {
           if (!ctx.current() || !box.open || !field) return;
@@ -167,14 +168,14 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         box.conflictPending = true;
         submit.addEventListener('mutationend', () => { if (box.conflictPending) submit.disabled = true; }, {once:true});
         if (!form.querySelector('[data-conflict-recovery]')) {
-          const feedback = notice('尚未保存，当前草稿已保留。');
-          const preview = group('最新已保存配置',notice('请先读取最新配置。'));
+          error.message = `尚未保存，当前草稿已保留。${error.message}`;
+          const preview = group('最新已保存配置',muted('请先读取最新配置。'));
           let fresh;
           const adopt = button('在最新配置上继续编辑', () => {
             if (!fresh || !ctx.current() || !box.isConnected) return;
             box.mutationVersion = fresh.config?.version || 0;
             box.conflictPending = false; syncSubmit(form, box);
-            feedback.textContent = '已更新保存目标，当前草稿已保留，可修正后提交。';
+            ctx.announce('已更新保存目标，当前草稿已保留，可修正后提交。', 'ok');
             adopt.disabled = true;
           }, {disabled:true});
           const reload = button('核对最新配置', event => void ctx.mutate(event.currentTarget, async () => {
@@ -185,14 +186,15 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
             preview.querySelector('.a-disclosure-body').replaceChildren(code(result.config?.content || '尚无已保存配置'));
             preview.open = true; adopt.disabled = false;
           }));
-          const recovery = stack(feedback,preview,actions(reload,adopt));
+          const recovery = stack(preview,actions(reload,adopt));
           recovery.dataset.conflictRecovery = ''; form.append(recovery);
         }
       } else if (!error.status || error.status === 200 || error.status === 408 || error.status >= 500 || error.status === 409) {
         const form = box.querySelector('form'), submit = form.querySelector('button[type=submit]');
         box.submissionPending = true;
         submit.addEventListener('mutationend', () => { submit.disabled = true; }, { once: true });
-        form.append(notice('保存结果需重新核对，草稿已保留。请勿重复提交。'), actions(button(error.recoverConfigSubmission?'核对提交结果':'重新读取并核对', async event => {
+        error.message = `保存结果需重新核对，草稿已保留。请勿重复提交。${error.message}`;
+        form.append(actions(button(error.recoverConfigSubmission?'核对提交结果':'重新读取并核对', async event => {
           if(error.recoverConfigSubmission){await ctx.mutate(event.currentTarget,async()=>{const result=await error.recoverConfigSubmission();if(ctx.current()&&box.isConnected)await committed(result,box);});return;}
           if (!await ctx.confirm('重新读取已保存配置并放弃此弹窗草稿？请先核对任务记录，避免重复执行。', '重新读取配置') || !ctx.current()) return;
           await ctx.mutate(event.currentTarget, async () => { ctx.setDirty(false); box.close(); await reloadSaved(); });
@@ -212,12 +214,12 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       const fresh = await ctx.api(`${base}/workspace`);
       if (ctx.current() && sameSelection(current, saved)) {
         if (!sameSelection(fresh, saved)) throw new Error('配置已变化，请重新读取后核对部署状态。');
-        current = fresh; receipt.hidden = true; draw();
+        current = fresh; dismissReceipt?.(); receipt.hidden = true; draw();
       }
     } catch (error) {
       if (!ctx.current() || !sameSelection(current, saved) || error.name === 'AbortError') return;
-      receipt.replaceChildren('配置已保存且任务已提交，状态读取失败。', actions(button('重新读取状态', event => void ctx.mutate(event.currentTarget, reloadSaved))));
-      receipt.hidden = false; ctx.announce('配置已保存且任务已提交，状态读取失败。', 'error');
+      receipt.hidden = false;
+      dismissReceipt = ctx.announce(result.task?.id ? '配置已保存且任务已提交，状态读取失败。' : '配置已保存，状态读取失败。', 'error');
     }
   }
   function restrictions(target, selection) {
@@ -322,10 +324,10 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       if (!docs.hidden) docs.href = url;
       else docs.removeAttribute('href');
     }
-    const area = node('fieldset',{className:'a-form-fields a-stack'}), feedback=notice('');
+    const area = node('fieldset',{className:'a-form-fields a-stack'});
     const protocolHint = muted('保存后将切换协议，客户端需更新接入配置。'); protocolHint.hidden = true;
     let protocol, baseline, request=0, revision=0, box, initialInput=input;
-    let credentialSyncEpoch = 0, credentialSyncError = '', credentialGenerate;
+    let credentialSyncEpoch = 0, credentialGenerate, dismissCredentialError;
     const protocolDrafts = new Map();
     if (!ctx.current()) return;
     const regenerate=button('重新生成凭据',async event=>{
@@ -342,14 +344,14 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
           const rotateMLDSA = Boolean(updated.reality_mldsa65_seed || updated.reality_mldsa65_verify);
           for (const key of ['credential','secondary_credential','reality_private_key','reality_public_key','reality_short_id','reality_mldsa65_seed','reality_mldsa65_verify','wireguard_server_private_key','wireguard_server_public_key','wireguard_client_private_key','wireguard_client_public_key','wireguard_preshared_key','vless_decryption','vless_encryption','sudoku_client_key','snell_shadow_tls_password'])
             if (Object.hasOwn(generated,key) && (rotateMLDSA || !key.startsWith('reality_mldsa65_'))) updated[key] = generated[key];
-          render(updated);clearCredentialSyncError();ctx.setDirty(true);
+          render(updated);ctx.setDirty(true);
         }
       });
     });
     const native = input && operation === 'modify' && button('原生源码',async event=>{
       if (ctx.current()) await ctx.mutate(event.currentTarget,()=>inboundSource(input,box,chosen,()=>ctx.setDirty(JSON.stringify(read())!==JSON.stringify(baseline))));
     });
-    const form = ctx.form([protocolSelect,picker.view,area,protocolHint,intents(),feedback],'保存并部署',async values=>{
+    const form = ctx.form([protocolSelect,picker.view,area,protocolHint,intents()],'保存并部署',async values=>{
       if(!protocol || !baseline || protocol.key !== form.elements.protocol.value) throw new Error('请等待方案加载');
       const payload=read();
       if(!await preparing(values.intent))return;
@@ -374,11 +376,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     }
     function cancelCredentialSync() {
       credentialSyncEpoch++;
+      dismissCredentialError?.();
       if (form.dataset.credentialSyncing === 'true') setCredentialSyncing(false);
-    }
-    function clearCredentialSyncError() {
-      if (credentialSyncError && feedback.textContent === credentialSyncError) feedback.textContent = '';
-      credentialSyncError = '';
     }
     function read() {
       const values = new Map(Object.entries(baseline || {}).filter(([key]) => !form.elements.namedItem(key)).map(([key,value]) =>
@@ -508,14 +507,13 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       credentialControl?.addEventListener('input', event => {
         if (event === syncedInput) return;
         cancelCredentialSync();
-        if (isCompatibleMethodCredential(protocol, methodControl?.value, credentialControl.value)) clearCredentialSyncError();
       });
       methodControl?.addEventListener('change', async () => {
         if (!credentialControl) return;
+        dismissCredentialError?.();
         const syncId = ++credentialSyncEpoch;
         const selected = protocol, targetMethod = methodControl.value, originalCredential = credentialControl.value;
         if (isCompatibleMethodCredential(selected, targetMethod, originalCredential)) {
-          clearCredentialSyncError();
           setCredentialSyncing(false);
           return;
         }
@@ -528,12 +526,10 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
           credentialControl.value = generated.credential;
           syncedInput = new Event('input', { bubbles: true });
           credentialControl.dispatchEvent(syncedInput);
-          clearCredentialSyncError();
           ctx.announce(`已按 ${targetMethod} 重新生成${selected.credential_label || '密码'}`);
         } catch (error) {
           if (currentSync()) {
-            credentialSyncError = `${error.message}，请点击“生成”重试。`;
-            feedback.textContent = credentialSyncError;
+            dismissCredentialError = ctx.announce(`${error.message}，请点击“生成”重试。`, 'error');
           }
         } finally {
           if (syncId === credentialSyncEpoch) setCredentialSyncing(false);
@@ -565,7 +561,6 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       cancelCredentialSync();
       syncCredentialControls();
       if (native) native.disabled = true;
-      feedback.textContent = '正在读取协议方案…';
       try {
         let generated = protocolDrafts.get(selected.key) || (initialInput?.protocol === selected.key ? initialInput : null);
         if (!generated) {
@@ -583,7 +578,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         if (native) native.disabled = false;
         protocol = selected; render(generated);
         protocolHint.hidden = operation !== 'modify' || selected.key === input.protocol;
-        feedback.textContent = ''; form.dataset.configReady = "true"; syncCredentialControls();
+        form.dataset.configReady = "true"; syncCredentialControls();
       } catch (error) {
         if (epoch !== request || !ctx.current() || !box.isConnected || error.name === 'AbortError') return;
         baseline = previous;
@@ -593,14 +588,14 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
           if (native) native.disabled = false;
           form.dataset.configReady = "true"; syncCredentialControls();
         }
-        feedback.textContent = error.message;
+        ctx.announce(error.message, 'error');
       }
     }
     form.addEventListener('input', () => { revision++; });
     form.addEventListener('change', () => { revision++; });
     form.elements.protocol.addEventListener('change', () => {
       try { if (protocol && baseline) protocolDrafts.set(protocol.key, read()); }
-      catch (error) { form.elements.protocol.value = protocol.key; syncPicker(); feedback.textContent = error.message; return; }
+      catch (error) { form.elements.protocol.value = protocol.key; syncPicker(); ctx.announce(error.message, 'error'); return; }
       void choose();
     });
     box=ctx.dialog(title,form,{wide:true});
@@ -650,9 +645,9 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const config = current.config, fields = inbound ? list(current.catalog?.fields).filter(item => ['inbound','override'].includes(item.scope)) : commonConfigFields(engine,list(current.catalog?.fields));
     const drafts = new Map(), baseline = new Map();
     const mutation = field('操作','mutation','add',{options:[['add','添加'],['modify','修改'],['delete','删除']]}),
-      selector = field('配置项','key','',{options:[]}), fragment = field('字段片段','fragment','',{multiline:12,spellcheck:false}), feedback = notice('');
-    let epoch = 0, selected = '', selectedOperation = '', ready = false, box;
-    const form = ctx.form([mutation,selector,fragment,feedback,intents()], '保存并部署', async values => {
+      selector = field('配置项','key','',{options:[]}), fragment = field('字段片段','fragment','',{multiline:12,spellcheck:false}), emptyState = muted('');
+    let epoch = 0, selected = '', selectedOperation = '', ready = false, box, dismissFieldError;
+    const form = ctx.form([mutation,selector,fragment,emptyState,intents()], '保存并部署', async values => {
       if (!ready || values.key !== selected || values.mutation !== selectedOperation) throw new Error('配置项状态或操作已变化，请重新选择');
       if ([...drafts].some(([key,value])=>key!==selected && value!==baseline.get(key)) && !await ctx.confirm('其他配置项还有未保存草稿，保存当前项后将关闭编辑器，确定继续？','其他草稿尚未保存')) return;
       if (values.mutation === 'delete' && !await ctx.confirm(`删除配置项“${selected}”？${values.intent==='deploy'?'部署会重启当前实例内核。':''}`,'删除配置项',{tone:'danger',facts:[['配置项',selected],['内核',engine]]})) return;
@@ -667,8 +662,12 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     async function load() {
       capture(); const expected=++epoch, operation=form.elements.mutation.value, key=form.elements.key.value;
       selected=key; selectedOperation=operation; ready=false; form.dataset.configReady='false'; form.querySelector('button[type=submit]').disabled=true;
-      feedback.textContent=key?'正在读取配置项…':operation==='add'?'没有可添加的配置项':'尚无可操作的配置项';
-      fragment.hidden=!key; if(!key)return;
+      dismissFieldError?.();
+      emptyState.hidden = Boolean(key);
+      emptyState.textContent = operation === 'add' ? '没有可添加的配置项' : '尚无可操作的配置项';
+      fragment.hidden = !key;
+      if (!key) { fragment.removeAttribute('aria-busy'); return; }
+      fragment.setAttribute('aria-busy', 'true');
       try {
         const value=await ctx.api(`${base}/fields/${pathID(key)}${inbound?`?inbound=${pathID(inbound.tag)}`:''}`);
         if(expected!==epoch||!ctx.current()||!box.isConnected)return;
@@ -676,10 +675,14 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         if((operation==='add')===Boolean(value.present))throw new Error('配置项状态已变化，请重新读取');
         baseline.set(key,value.fragment||'');
         form.elements.fragment.value=operation==='delete'?value.fragment||'':drafts.get(key)??value.fragment??'';
-        form.elements.fragment.readOnly=operation==='delete'; feedback.textContent='';ready=true;form.dataset.configReady='true';
+        form.elements.fragment.readOnly=operation==='delete'; ready=true;form.dataset.configReady='true';
         form.querySelector('button[type=submit]').disabled=!execute;
-        feedback.textContent='';
-      } catch(error) { if(expected===epoch&&ctx.current()&&box.isConnected&&error.name!=='AbortError')feedback.textContent=error.message; }
+      } catch (error) {
+        if (expected === epoch && ctx.current() && box.isConnected && error.name !== 'AbortError' && !error.intentionalCancellation)
+          dismissFieldError = ctx.announce(error.message, 'error');
+      } finally {
+        if (expected === epoch) fragment.removeAttribute('aria-busy');
+      }
     }
     function choose() {
       capture(); const operation=form.elements.mutation.value;
@@ -956,7 +959,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         writable && button('添加出站', () => outboundObject(null,'add'), {glyph:'plus'}), `${outboundRows.length} 个出站目标`);
       outboundSection.classList.add('a-outbound-inventory');
     }
-    surface.replaceChildren(...[receipt,deployment.feedback,inboundSection,outboundSection].filter(Boolean));
+    surface.replaceChildren(...[receipt,inboundSection,outboundSection].filter(Boolean));
   }
   surface.commonFields = writable && button('通用配置项', () => commonEditor());
   draw();

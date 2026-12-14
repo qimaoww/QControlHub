@@ -64,7 +64,7 @@ export function nodeTimeZone(ctx, agent, canManage, form, canRetry = () => true)
     retry.disabled = pending || !canRetry();
     mode.dataset.timezoneMode = ''; input.dataset.timezoneInput = '';
     form.dataset.timezoneRevision = String(baseline.revision || 0);
-    state.textContent = busy ? mode.value === 'auto' ? '检测中' : '保存中' : failure || agentTimeZoneStatus({ ...agent, time_zone: latest });
+    state.textContent = agentTimeZoneStatus({ ...agent, time_zone: latest });
     effective.textContent = agentTimeZoneEffective(latest); effective.hidden = !effective.textContent;
     const clock = agentClockSyncPresentation(agent.metrics?.clock_sync);
     clockStatus.textContent = clock.status; clockOffset.textContent = clock.offset;

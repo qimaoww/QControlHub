@@ -1,5 +1,5 @@
 import { startAnalytics } from '../analytics/app.js';
-import { rowAction, assert, waitFor, delay } from './assertions.mjs';
+import { rowAction, assert, waitFor, delay, toast } from './assertions.mjs';
 
 export async function testLiveTaskRuntime(preview = false) {
   const nativeFetch = globalThis.fetch, nativeNow = Date.now, nativeTimeout = window.setTimeout, nativeClearTimeout = window.clearTimeout;
@@ -52,7 +52,7 @@ export async function testLiveTaskRuntime(preview = false) {
   document.head.append(styles); await new Promise((resolve,reject)=>{styles.onload=resolve;styles.onerror=reject;});
   const button = (text, root=document)=>[...root.querySelectorAll('button')].find(item=>item.textContent===text) || (root.matches?.('tr') && rowAction(root,text));
   const table = ()=>document.querySelector('[aria-label=任务]');
-  const readError = ()=>document.querySelector('.a-main .a-refresh-feedback [role=alert]');
+  const readError = () => toast('临时任务读取失败');
   const row = id=>document.querySelector(`[data-task-id="${id}"]`)?.closest('tr');
   const refresh = async predicate => { const before=reads; button('刷新',document.querySelector('.a-top')).click(); await waitFor(()=>reads>before,'任务刷新未读取'); if(predicate) await waitFor(predicate,'任务刷新结果未呈现'); await delay(20); };
   try {
@@ -165,7 +165,7 @@ export async function testLiveTaskRuntime(preview = false) {
     filter.value='';filter.dispatchEvent(new Event('change',{bubbles:true}));
     await waitFor(() => row('live-24')?.checkVisibility() && !row('live-25') && !empty().checkVisibility(), '清除筛选没有恢复任务');
     denied=true;await refresh(()=>!document.querySelector('[data-task-id]'));
-    assert.ok(document.querySelector('.a-main .a-refresh-feedback [role=alert]')?.textContent.includes('访问权限已变化'),'权限撤销没有说明');
+    assert.ok(toast('访问权限已变化'),'权限撤销没有说明');
     assert.ok(document.documentElement.scrollWidth<=innerWidth+1,'任务页面横向溢出');
     // The bootstrap settings supply the initial size and one dynamic poller.
     window.dispatchEvent(new Event('pagehide')); denied=false;tasks=Array.from({length:6},(_,index)=>task(index));

@@ -48,7 +48,6 @@ export async function trafficPage(ctx) {
   const engineFilter = field('内核', 'engine', initial.engine || '', { options: [['', '全部内核'], ...['mihomo', 'xray', 'sing-box', 'ss-rust']] });
   const statusFilter = field('状态', 'status', initial.status || '', { options: [['', '全部状态'], ['active', '已设置配额'], ['metering', '持续统计'], ['blocked', '已封禁'], ['waiting', '等待同步'], ['stopped', '服务已停止'], ['offline', '节点离线'], ['error', '监控异常']] });
   const controls = [search, scope, agentFilter, engineFilter, statusFilter];
-  const refreshStatus = muted('');
   let readSequence = 0, readController, lastError = false;
   const monthly = trafficMonth(ctx);
   const allItems = () => orderTrafficItems(mergeTrafficPorts(policies, endpoints), savedTrafficCardOrder(), ordering.ids());
@@ -133,7 +132,7 @@ export async function trafficPage(ctx) {
       if (!cached) data.analyticsTrafficSnapshot = { data, session, canRead: canReadNodes, epoch, at: Date.now(),
         agents: structuredClone(agents), policies: structuredClone(policies), endpoints: structuredClone(endpoints) };
       updateAgentFilter();
-      refreshStatus.textContent = ''; lastError = false;
+      lastError = false;
       if (details?.box.open) {
         const policy = mergeTrafficPorts(policies, endpoints).find(item => item.policy?.id === details.policyID)?.policy;
         if (policy) details.update(policy, byID.get(policy.agent_id));
@@ -151,8 +150,8 @@ export async function trafficPage(ctx) {
         draw();
       }
       if (!quiet) throw error;
-      refreshStatus.textContent = [401, 403, 404].includes(error.status) ? '流量访问权限已变化' : policiesReady && endpointsReady ? '刷新失败，保留上次数据' : policiesReady || endpointsReady ? '部分数据读取失败，保留已读取的数据' : '流量读取失败，请重试'; refreshStatus.title = error.message;
-      if (!lastError) ctx.announce(error.message, 'error');
+      const message = [401, 403, 404].includes(error.status) ? '流量访问权限已变化' : policiesReady && endpointsReady ? '刷新失败，保留上次数据' : policiesReady || endpointsReady ? '部分数据读取失败，保留已读取的数据' : '流量读取失败，请重试';
+      if (!lastError) ctx.announce(`${message}：${error.message}`, 'error');
       lastError = true; return false;
     }
   }
@@ -342,7 +341,7 @@ export async function trafficPage(ctx) {
   }
   showPlaceholder(savedView);
   results.root.hidden = true;
-  const content = stack(monthly.page, toolbar, advanced, manage, initialRead.element, pageSize.status, refreshStatus, firstRegion, results.root);
+  const content = stack(monthly.page, toolbar, advanced, manage, initialRead.element, pageSize.status, firstRegion, results.root);
   void monthly.load();
   void initialRead.load().finally(() => { if (ctx.current()) poller.start(); });
   content.classList.add('a-traffic-page');

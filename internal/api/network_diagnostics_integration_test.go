@@ -164,6 +164,7 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	alice.call("POST", "/network-diagnostics", wrong, 409, nil)
 	bob.call("GET", "/network-diagnostics/"+session.ID, nil, 404, nil)
 	bob.call("POST", "/network-diagnostics/"+session.ID+"/stop", nil, 404, nil)
+	alice.call("GET", "/network-diagnostics/records/"+session.ID, nil, 404, nil)
 	var task core.Task
 	alice.call("GET", "/tasks/"+session.ID, nil, 200, &task)
 	if task.Action != core.ActionNetworkDiagnostic {
@@ -200,6 +201,23 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	alice.call("GET", "/tasks/"+session.ID, nil, 200, &task)
 	if task.Status != core.TaskFailed {
 		t.Fatal("task terminal status diverged")
+	}
+	var page core.MeasurementPage
+	alice.call("GET", "/network-diagnostics/records?date=all&status=failed&tool=mtr&limit=1&node="+b.ID, nil, 200, &page)
+	if page.Total != 1 || len(page.Dates) != 1 || len(page.Records) != 1 || page.Records[0].ID != session.ID {
+		t.Fatalf("archive: %+v", page)
+	}
+	alice.call("GET", "/network-diagnostics/records?date=2026-02-30", nil, 400, nil)
+	alice.call("GET", "/network-diagnostics/records?limit=101", nil, 400, nil)
+	var masked core.DiagnosticSession
+	alice.call("GET", "/network-diagnostics/records/"+session.ID+"?hide_ip=true", nil, 200, &masked)
+	if masked.Request.Node1.Address != "192.0.*.*" || len(masked.Results) != 2 {
+		t.Fatalf("masked record: %+v", masked)
+	}
+	bob.call("GET", "/network-diagnostics/records/"+session.ID, nil, 404, nil)
+	admin.call("GET", "/network-diagnostics/records", nil, 200, &page)
+	if page.Total != 0 || len(page.Dates) != 0 {
+		t.Fatal("leaked shared user's archive")
 	}
 	// An explicit numeric custom target grants no execution or data access on
 	// any other managed node, and only the authorized source receives work.
@@ -267,6 +285,10 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	foreign, _ := testCreateBusinessKey(t, bob, permissions)
 	weak, _ := testCreateBusinessKey(t, alice, []core.Permission{core.PermissionTasksRead})
 	weak.call("GET", "/network-diagnostics", nil, 403, nil)
+	weak.call("GET", "/network-diagnostics/records", nil, 403, nil)
+	weak.call("GET", "/network-diagnostics/records/"+session.ID, nil, 403, nil)
+	key.call("GET", "/network-diagnostics/records/"+session.ID, nil, 200, nil)
+	foreign.call("GET", "/network-diagnostics/records/"+session.ID, nil, 404, nil)
 	keyed := request
 	keyed.RequestID = "key-created"
 	var keyedSession core.DiagnosticSession
@@ -315,6 +337,11 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 		}
 	}
 	alice.call("GET", "/network-diagnostics/"+retry.ID, nil, 403, nil)
+	alice.call("GET", "/network-diagnostics/records/"+session.ID, nil, 403, nil)
+	alice.call("GET", "/network-diagnostics/records?node="+b.ID, nil, 200, &page)
+	if page.Total != 0 || len(page.Dates) > 0 {
+		t.Fatal("revoked measurement remained visible")
+	}
 	alice.call("GET", "/tasks/"+retry.ID, nil, 404, nil)
 	for _, agent := range []core.Agent{a, b} {
 		commands, err := db.AgentDiagnosticCommands(ctx, agent.ID)
