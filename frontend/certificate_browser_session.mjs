@@ -304,7 +304,7 @@ try {
   const recipientDetail = `[data-certificate-detail="${cert.id}"]`;
   await wait(c, `!!document.querySelector(${JSON.stringify(recipientDetail)})`);
   await click(c, recipientDetail);
-  await wait(c,`!!document.querySelector('dialog.a-dialog[data-certificate-id="${cert.id}"]')`);
+  await wait(c,`!!document.querySelector('dialog.a-dialog[open][data-certificate-id="${cert.id}"] [data-cert-records="orders"]')`);
   await api(a,alice,'DELETE',`/certificates/${cert.id}/grants`,{username:'bob'},204);
   await wait(c,`!document.querySelector('dialog.a-dialog[open]:last-of-type') && !document.querySelector('[data-certificate-detail="${cert.id}"]')`);
   await api(c,recipient,'GET',`/certificates/${cert.id}`,undefined,404);

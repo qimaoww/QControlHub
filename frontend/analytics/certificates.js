@@ -167,8 +167,9 @@ export async function certificatesPage(ctx) {
     function schedulePoll() {
       clearTimeout(timer);
       if (!ctx.current() || !box.open || signal.aborted) return;
+      // Shared access can be revoked even when all orders are idle.
       // Terminal orders may still have pending DNS or HTTP cleanup.
-      const busy = !data || ['queued','pending','issuing','processing','retrying'].includes(data.certificate.status) ||
+      const busy = !data?.certificate.owned || ['queued','pending','issuing','processing','retrying'].includes(data.certificate.status) ||
         list(data.orders).some(order => order.stage === 'cleanup' || !['succeeded','failed','canceled'].includes(order.status));
       timer = setTimeout(poll, busy ? 3000 : 15000);
     }
