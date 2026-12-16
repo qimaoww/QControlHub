@@ -42,22 +42,12 @@ func collectClockSync(ctx context.Context) *core.ClockSyncStatus {
 	return &core.ClockSyncStatus{Status: "unavailable", CheckedAt: checkedAt}
 }
 
-func cloneClockSync(src *core.ClockSyncStatus) *core.ClockSyncStatus {
-	if src == nil {
-		return nil
-	}
-	copyStatus := *src
-	if src.OffsetMilliseconds != nil {
-		offset := *src.OffsetMilliseconds
-		copyStatus.OffsetMilliseconds = &offset
-	}
-	return &copyStatus
-}
-
+// Clock snapshots are shared with the session writer. Replace the entire
+// snapshot on refresh; never mutate it or its offset after publication.
 func (c *Client) cachedClockSync(ctx context.Context) *core.ClockSyncStatus {
 	c.clockSyncMu.Lock()
 	if c.clockSync != nil && time.Since(c.clockSync.CheckedAt) < 30*time.Second {
-		snap := cloneClockSync(c.clockSync)
+		snap := c.clockSync
 		c.clockSyncMu.Unlock()
 		return snap
 	}
@@ -68,7 +58,7 @@ func (c *Client) cachedClockSync(ctx context.Context) *core.ClockSyncStatus {
 	if c.clockSync == nil || !fresh.CheckedAt.Before(c.clockSync.CheckedAt) {
 		c.clockSync = fresh
 	}
-	snap := cloneClockSync(c.clockSync)
+	snap := c.clockSync
 	c.clockSyncMu.Unlock()
 	return snap
 }
@@ -78,7 +68,7 @@ func (c *Client) cachedClockSync(ctx context.Context) *core.ClockSyncStatus {
 // when stale.
 func (c *Client) cachedClockSyncSnapshot(ctx context.Context) *core.ClockSyncStatus {
 	c.clockSyncMu.Lock()
-	snap := cloneClockSync(c.clockSync)
+	snap := c.clockSync
 	needsRefresh := c.clockSync == nil || time.Since(c.clockSync.CheckedAt) >= 30*time.Second
 	if needsRefresh && !c.clockSyncRefreshing && ctx.Err() == nil {
 		c.clockSyncRefreshing = true

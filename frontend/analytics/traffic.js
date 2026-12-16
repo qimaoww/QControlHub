@@ -17,11 +17,18 @@ import { createPoller } from '../modules/poller.js';
 import { filterbar, node, button, dragHandle, actions, stack, section, statusBadge, field, muted, list, pathID } from './ui.js';
 import { bytes } from './operations.js';
 
+const quotaPercent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
+const largeQuotaPercent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1, notation: 'compact' });
+const endpointKey = value => `${value.agent_id}:${value.engine}:${value.port}:${value.protocol}:${value.owner_id}`;
+const listenerKey = value => `${value.agent_id}:${value.engine}:${value.port}`;
+
 export async function trafficPage(ctx) {
   const data = ctx.state.data, session = ctx.session;
   const epoch = data.analyticsTrafficEpoch = (data.analyticsTrafficEpoch || 0) + 1;
   const agents = [], endpoints = [];
-  let byID = new Map(), policiesReady = false, agentsReady = false, endpointsReady = false;
+  const duplicateNames = new Set();
+  const byID = new Map();
+  let policiesReady = false, agentsReady = false, endpointsReady = false;
   let details;
   const ordering = createNodeOrderSync((path, options = {}) => ctx.api(path, { ...options, body: options.body ? JSON.parse(options.body) : undefined }), accountStorage, ctx.current);
   const portOrdering = createNodeOrderSync((path, options = {}) => ctx.api(path, { ...options, body: options.body ? JSON.parse(options.body) : undefined }), accountStorage, ctx.current, true, { endpoint: "/preferences/traffic-order", key: trafficCardOrderKey,
@@ -30,7 +37,7 @@ export async function trafficPage(ctx) {
   const savedTrafficCardOrder = () => portOrdering.ids();
   const savedView = ctx.preferences?.get('traffic').view || 'cards';
   const policies = [], results = trafficTable(['节点 / 归属', '端口 / 协议', '状态', '累计流量', '累计接收', '累计发送', '操作'], {
-    view: savedView, canSwitch: () => !dragging.active(), onViewChange: (view, restoring) => {
+    view: savedView, describe: describePort, canSwitch: () => !dragging.active(), onViewChange: (view, restoring) => {
       pageSize.element.hidden = view !== 'list';
       if (firstRegion.isConnected) showPlaceholder(view);
       if (!restoring) ctx.preferences?.patch('traffic', { view });
@@ -53,7 +60,7 @@ export async function trafficPage(ctx) {
   const allItems = () => orderTrafficItems(mergeTrafficPorts(policies, endpoints), savedTrafficCardOrder(), ordering.ids());
   const dragging = bindNodeOrdering(ctx, results.root, {
     enabled: () => !document.querySelector('dialog.a-dialog[open]'),
-    order: () => allItems().filter(item => matchesFilter(item.policy || item.endpoint)).map(item => item.key),
+    order: () => visibleItems(allItems()).map(item => item.key),
     save: async ids => {
       const selected = new Set(ids), incoming = [...ids];
       const all = allItems(), identities = new Map(all.map(item => [item.key, trafficCardIdentity(item)]));
@@ -62,20 +69,54 @@ export async function trafficPage(ctx) {
     }, redraw: () => draw(), saved: '端口顺序已保存',
   });
   function currentFilters() { return Object.fromEntries(controls.map(root => { const input = root.querySelector('input,select'); return [input.name, input.value]; })); }
-  function matchesFilter(value) {
-    const filters = currentFilters(), agent = byID.get(value.agent_id);
-    const policy = policies.find(policy => policy.agent_id === value.agent_id && policy.engine === value.engine && policy.port === value.port);
-    return (filters.scope === 'all' || value.is_current_user === true) && (!filters.agent || value.agent_id === filters.agent) &&
-      (!filters.engine || value.engine === filters.engine) && (!filters.status || (policy ? policyStatusKey(policy, agent) : 'waiting') === filters.status) &&
-      [value.agent_id, agent?.name, value.name, value.engine, value.port].join(' ').toLowerCase().includes(filters.search.trim().toLowerCase());
+  function trafficFilter() {
+    const filters = currentFilters(), search = filters.search.trim().toLowerCase();
+    const byListener = new Map();
+    if (filters.status) {
+      for (const policy of policies) {
+        const key = listenerKey(policy);
+        if (!byListener.has(key)) byListener.set(key, policy);
+      }
+    }
+    return value => {
+      const agent = byID.get(value.agent_id);
+      if (filters.status) {
+        const policy = byListener.get(listenerKey(value));
+        if ((policy ? policyStatusKey(policy, agent) : 'waiting') !== filters.status) return false;
+      }
+      return (filters.scope === 'all' || value.is_current_user === true) && (!filters.agent || value.agent_id === filters.agent) &&
+        (!filters.engine || value.engine === filters.engine) &&
+        (!search || [value.agent_id, agent?.name, value.name, value.engine, value.port].join(' ').toLowerCase().includes(search));
+    };
+  }
+  function visibleItems(items) {
+    const matches = trafficFilter();
+    return items.filter(item => matches(item.policy || item.endpoint));
   }
   function keepObjects(target, received, key) {
     const old = new Map(target.map(value => [key(value), value]));
-    target.splice(0, target.length, ...received.map(value => {
+    target.length = 0;
+    for (const value of received) {
       const retained = old.get(key(value)) || {};
       for (const name of Object.keys(retained)) if (!(name in value)) delete retained[name];
-      return Object.assign(retained, value);
-    }));
+      target.push(Object.assign(retained, value));
+    }
+  }
+  function acceptAgents(nodes) {
+    keepObjects(agents, list(nodes), value => value.id);
+    byID.clear();
+    duplicateNames.clear();
+    const names = new Set();
+    for (const agent of agents) {
+      byID.set(agent.id, agent);
+      if (names.has(agent.name)) duplicateNames.add(agent.name);
+      names.add(agent.name);
+    }
+    agentsReady = true;
+  }
+  function acceptPorts(ports) {
+    keepObjects(endpoints, list(ports), endpointKey);
+    endpointsReady = true;
   }
   function updateAgentFilter() {
       if (!agentsReady) return;
@@ -107,45 +148,64 @@ export async function trafficPage(ctx) {
         updateAgentFilter();
         const available = policies.length > 0 || endpoints.length > 0 || policiesReady && endpointsReady;
         firstRegion.hidden = available; results.root.hidden = !available;
-        if (available) { firstRegion.remove(); draw(); }
+        if (available) {
+          firstRegion.remove();
+          if (!dragging.active() && !document.querySelector('dialog.a-dialog[open]')) draw();
+        }
       };
-      const optional = read => { void read.then(() => { if (ctx.current() && expected === readSequence) { updateAgentFilter(); draw(); } }).catch(() => {}); };
-      optional(ordering.load()); optional(portOrdering.load());
+      for (const order of [ordering, portOrdering]) {
+        const before = order.ids();
+        void order.load().then(({ ids }) => {
+          if (!ctx.current() || expected !== readSequence) return;
+          if (ids.length === before.length && ids.every((id, index) => id === before[index])) return;
+          if (order === ordering) updateAgentFilter();
+          draw();
+        }).catch(() => {});
+      }
+      // Show the first available section during startup. Once a complete view
+      // exists, replace it in one pass, never mixing old and new deployments.
+      const progressive = !cached && !(policiesReady && endpointsReady && agentsReady);
+      const acceptPolicies = page => {
+        keepObjects(policies, list(cached || canReadNodes ? page : page.policies), value => value.id);
+        policiesReady = true;
+        if (!cached && !canReadNodes) acceptAgents(page.agents);
+      };
+      const read = async (request, accept) => {
+        const value = await request;
+        if (progressive && ctx.current() && expected === readSequence) {
+          accept(value);
+          if (!policiesReady || !endpointsReady || !agentsReady) publish();
+        }
+        return value;
+      };
       const [page, ports, nodes] = await Promise.all(cached ? [cached.policies, cached.endpoints, cached.agents] : [
-        ctx.api(canReadNodes ? '/traffic-policies' : '/traffic-policies?view=page', { signal }).then(page => {
-          if (ctx.current() && expected === readSequence) {
-            keepObjects(policies, list(canReadNodes ? page : page.policies), value => value.id); policiesReady = true;
-            if (!canReadNodes) { keepObjects(agents, list(page.agents), value => value.id); byID = new Map(agents.map(agent => [agent.id, agent])); agentsReady = true; }
-            publish();
-          } return page;
-        }),
-        ctx.api('/traffic-endpoints', { signal }).then(ports => { if (ctx.current() && expected === readSequence) { keepObjects(endpoints, list(ports), value => `${value.agent_id}:${value.engine}:${value.port}:${value.protocol}:${value.owner_id}`); endpointsReady = true; publish(); } return ports; }),
-        canReadNodes ? ctx.api('/agents', { signal }).then(nodes => { if (ctx.current() && expected === readSequence) { keepObjects(agents, list(nodes), value => value.id); byID = new Map(agents.map(agent => [agent.id, agent])); agentsReady = true; publish(); } return nodes; }) : [],
+        read(ctx.api(canReadNodes ? '/traffic-policies' : '/traffic-policies?view=page', { signal }), acceptPolicies),
+        read(ctx.api('/traffic-endpoints', { signal }), acceptPorts),
+        canReadNodes ? read(ctx.api('/agents', { signal }), acceptAgents) : [],
       ]);
       if (!ctx.current() || expected !== readSequence) return false;
-      keepObjects(agents, list(cached || canReadNodes ? nodes : page.agents), value => value.id); byID = new Map(agents.map(agent => [agent.id, agent]));
-      keepObjects(policies, list(cached || canReadNodes ? page : page.policies), value => value.id);
-      keepObjects(endpoints, list(ports), value => `${value.agent_id}:${value.engine}:${value.port}:${value.protocol}:${value.owner_id}`);
-      policiesReady = endpointsReady = agentsReady = true;
+      if (!progressive) {
+        acceptPolicies(page);
+        acceptPorts(ports);
+        if (cached || canReadNodes) acceptAgents(nodes);
+      }
       publish();
       if (!ctx.current() || expected !== readSequence) return false;
       if (!cached) data.analyticsTrafficSnapshot = { data, session, canRead: canReadNodes, epoch, at: Date.now(),
         agents: structuredClone(agents), policies: structuredClone(policies), endpoints: structuredClone(endpoints) };
-      updateAgentFilter();
       lastError = false;
       if (details?.box.open) {
         const policy = mergeTrafficPorts(policies, endpoints).find(item => item.policy?.id === details.policyID)?.policy;
         if (policy) details.update(policy, byID.get(policy.agent_id));
         else details.unavailable();
       }
-      if (!dragging.active() && !document.querySelector('dialog.a-dialog[open]')) draw();
       return true;
     } catch (error) {
       if (!ctx.current() || expected !== readSequence || error.name === 'AbortError') return false;
       if ([401, 403, 404].includes(error.status)) {
         delete data.analyticsTrafficSnapshot;
         readSequence++; readController.abort();
-        agents.length = policies.length = endpoints.length = 0; byID.clear(); monthly.clear();
+        agents.length = policies.length = endpoints.length = 0; byID.clear(); duplicateNames.clear(); monthly.clear();
         if (details?.box.open) details.unavailable();
         draw();
       }
@@ -223,64 +283,79 @@ export async function trafficPage(ctx) {
   function draw(reset = false) {
     if (details?.box.open || dragging.active() || !policiesReady && !endpointsReady) return;
     const all = allItems();
-    const items = all.filter(item => matchesFilter(item.policy || item.endpoint));
-    results.update(items.map(item => {
-      const value = item.policy || item.endpoint, agent = byID.get(value.agent_id);
-      const writable = !!item.policy && trafficPolicyEditable(value, agent, ctx.can);
-      const sampledAt = value.last_collected_at || value.last_reported_at;
-      const rate = number => value.enforcement_available === false ? 0 : trafficRateForDisplay(number, sampledAt, agent?.status);
-      const controls = () => actions(
-        item.policy && button('统计详情', () => { details = trafficDetails(ctx, value, agent, { canManage: policy => trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can), change, edit }); }),
-        writable && button(value.quota_enabled === false ? '设置配额' : '编辑配额', () => edit(value)),
-        !item.policy && eligibleAgents([agent].filter(Boolean)).length > 0 && ctx.can('traffic.manage', agent) && button('设置配额', () => edit(null, value), { disabled: !policiesReady || !agentsReady }),
-        dragHandle(item.key, `端口 ${value.port}`));
-      const state = () => item.policy ? statusBadge(...policyStatus(value, agent)) : statusBadge(policiesReady ? '等待同步' : '正在读取配额…', 'warn');
-      const identity = () => node('span', {className:'a-record-line'}, nodeName(ctx, agent || { id: value.agent_id, name: value.agent_id, region_code: '' }, agents),
-        !value.is_current_user && muted(value.owner_name || '其他用户'), (value.shared_quota || value.share_id) && muted('共享实例'));
-      const cumulative = () => item.policy && value.used_bytes != null && Number.isFinite(Number(value.used_bytes)) ? bytes(value.used_bytes) : '—';
-      const quota = (compact = false) => {
-        const shared = value.shared_quota, source = shared || value;
-        const limit = Number(source.limit_bytes), used = Number(source.used_bytes);
-        const limited = item.policy && (shared || value.quota_enabled !== false) && Number.isFinite(limit) && limit > 0;
-        const available = limited && source.used_bytes != null && Number.isFinite(used) && used >= 0;
-        const percent = available ? used / limit * 100 : 0;
-        const formatted = percent > 0 && percent < 0.1 ? '不足0.1%' : `${percent.toLocaleString('zh-CN', { maximumFractionDigits: 1, notation: percent >= 10000 ? 'compact' : 'standard' })}%`;
-        const label = shared ? '共享配额' : '配额', usage = shared ? '共享已用' : '已用';
-        const track = metricTrack(percent, available);
-        if (available) {
-          track.removeAttribute('aria-hidden');
-          track.setAttribute('role', 'meter'); track.setAttribute('aria-label', `${label}用量`);
-          track.setAttribute('aria-valuemin', '0'); track.setAttribute('aria-valuemax', '100');
-          track.setAttribute('aria-valuenow', String(Math.min(100, percent)));
-          track.setAttribute('aria-valuetext', `${usage}${formatted}，${bytes(used)} / ${bytes(limit)}`);
-        }
-        const caption = limited ? `${label} ${bytes(limit)}` : shared ? '共享配额不限量' : item.policy ? '未设置配额' : '等待同步';
-        const usedText = available ? `${usage}${formatted}` : limited ? '用量待同步' : '';
-        const captions = node('span', {className:compact ? 'a-traffic-quota-caption' : 'a-stat-heading', title:[caption, usedText].filter(Boolean).join(' · ')}, muted(caption), muted(usedText));
-        return compact ? node('span', {className:'a-traffic-quota-line'}, captions, available && track) : stack(captions, track);
-      };
-      const transfer = (label, counter, speed) => stack(muted(label), node('b', {}, item.policy ? bytes(value[counter]) : '—'), muted(item.policy ? `当前 ${bytes(rate(value[speed]))}/s` : '等待采样'));
-      const [amount, unit = ''] = cumulative().split('\u00a0');
-      return { key: item.key, card: () => node('article', { className: 'a-card a-probe', 'data-traffic-key': item.key },
-        node('div', { className: 'a-probe-head' }, node('div', {},
-          node('div', { className: 'a-probe-name' }, nodeRegionFlag(ctx, agent), node('h2', {}, agent?.name || value.agent_id)),
-          actions(node('b', {}, String(value.port)), muted(`${value.engine} · ${protocolName(value.protocol)}`)),
-          !value.is_current_user && muted(value.owner_name || '其他用户'),
-          (value.shared_quota || value.share_id) && muted('共享实例')), node('div', {}, state())),
-        node('div', { className: 'a-stat' },
-          muted('累计流量'), actions(node('strong', {}, amount), muted(unit)),
-          quota(),
-          node('div', { className: 'a-probe-network' }, transfer('累计接收', 'received_bytes', 'receive_bps'), transfer('累计发送', 'sent_bytes', 'send_bps'))),
-        node('div', { className: 'a-probe-footer' }, controls())), cells: () => [
-        identity(),
-        node('span', {className:'a-record-line'}, node('strong', {className:'a-badge'}, String(value.port)), muted(`${value.engine} · ${protocolName(value.protocol)}`)),
-        state(),
-        node('span', {className:'a-record-line'}, node('strong', {}, cumulative()), quota(true)),
-        item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(rate(value.receive_bps))}/s`}, bytes(value.received_bytes)) : '—',
-        item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(rate(value.send_bps))}/s`}, bytes(value.sent_bytes)) : '—',
-        controls(),
-      ] };
-    }), reset, all.length ? '没有符合筛选条件的端口' : '暂无已部署端口，成功部署配置后显示流量监控');
+    results.update(visibleItems(all), reset, all.length ? '没有符合筛选条件的端口' : '暂无已部署端口，成功部署配置后显示流量监控');
+  }
+  function describePort(item, previous) {
+    const value = item.policy || item.endpoint, agent = byID.get(value.agent_id);
+    const writable = !!item.policy && trafficPolicyEditable(value, agent, ctx.can);
+    const canAdd = !item.policy && !!agent && eligibleAgents([agent]).length > 0 && ctx.can('traffic.manage', agent);
+    const sampledAt = value.last_collected_at || value.last_reported_at;
+    const rate = number => value.enforcement_available === false ? 0 : trafficRateForDisplay(number, sampledAt, agent?.status);
+    const receive = rate(value.receive_bps), send = rate(value.send_bps);
+    const status = item.policy ? policyStatus(value, agent) : [policiesReady ? '等待同步' : '正在读取配额…', 'warn'];
+    // Retained objects keep actions bound to the latest API fields. Compare
+    // only visible state, including rate expiry even if no new sample arrived.
+    const signature = JSON.stringify([
+      value.agent_id, agent?.name, duplicateNames.has(agent?.name), agent?.status, agent?.labels?.region_code, agent?.region_code,
+      value.port, value.engine, value.protocol, value.is_current_user, value.owner_name, !!value.share_id,
+      status, writable, canAdd, policiesReady, agentsReady, value.quota_enabled, value.limit_bytes, value.used_bytes,
+      !!value.shared_quota, value.shared_quota?.limit_bytes, value.shared_quota?.used_bytes,
+      value.received_bytes, value.sent_bytes, receive, send,
+    ]);
+    const resolved = !agent || Object.hasOwn(agent, 'region_code') || !ctx.can('agents.read');
+    if (resolved && previous?.value === value && previous.agent === agent && previous.signature === signature) return null;
+    const controls = () => actions(
+      item.policy && button('统计详情', () => { details = trafficDetails(ctx, value, agent, { canManage: policy => trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can), change, edit }); }),
+      writable && button(value.quota_enabled === false ? '设置配额' : '编辑配额', () => edit(value)),
+      canAdd && button('设置配额', () => edit(null, value), { disabled: !policiesReady || !agentsReady }),
+      dragHandle(item.key, `端口 ${value.port}`));
+    const state = () => statusBadge(...status);
+    const identity = () => node('span', {className:'a-record-line'}, nodeName(ctx, agent || { id: value.agent_id, name: value.agent_id, region_code: '' }, agents),
+      !value.is_current_user && muted(value.owner_name || '其他用户'), (value.shared_quota || value.share_id) && muted('共享实例'));
+    const cumulative = () => item.policy && value.used_bytes != null && Number.isFinite(Number(value.used_bytes)) ? bytes(value.used_bytes) : '—';
+    const quota = (compact = false) => {
+      const shared = value.shared_quota, source = shared || value;
+      const limit = Number(source.limit_bytes), used = Number(source.used_bytes);
+      const limited = item.policy && (shared || value.quota_enabled !== false) && Number.isFinite(limit) && limit > 0;
+      const available = limited && source.used_bytes != null && Number.isFinite(used) && used >= 0;
+      const percent = available ? used / limit * 100 : 0;
+      const formatter = percent >= 10000 ? largeQuotaPercent : quotaPercent;
+      const formatted = percent > 0 && percent < 0.1 ? '不足0.1%' : `${formatter.format(percent)}%`;
+      const label = shared ? '共享配额' : '配额', usage = shared ? '共享已用' : '已用';
+      const track = metricTrack(percent, available);
+      if (available) {
+        track.removeAttribute('aria-hidden');
+        track.setAttribute('role', 'meter'); track.setAttribute('aria-label', `${label}用量`);
+        track.setAttribute('aria-valuemin', '0'); track.setAttribute('aria-valuemax', '100');
+        track.setAttribute('aria-valuenow', String(Math.min(100, percent)));
+        track.setAttribute('aria-valuetext', `${usage}${formatted}，${bytes(used)} / ${bytes(limit)}`);
+      }
+      const caption = limited ? `${label} ${bytes(limit)}` : shared ? '共享配额不限量' : item.policy ? '未设置配额' : '等待同步';
+      const usedText = available ? `${usage}${formatted}` : limited ? '用量待同步' : '';
+      const captions = node('span', {className:compact ? 'a-traffic-quota-caption' : 'a-stat-heading', title:[caption, usedText].filter(Boolean).join(' · ')}, muted(caption), muted(usedText));
+      return compact ? node('span', {className:'a-traffic-quota-line'}, captions, available && track) : stack(captions, track);
+    };
+    const transfer = (label, counter, speed) => stack(muted(label), node('b', {}, item.policy ? bytes(value[counter]) : '—'), muted(item.policy ? `当前 ${bytes(speed)}/s` : '等待采样'));
+    const [amount, unit = ''] = cumulative().split('\u00a0');
+    return { snapshot: { value, agent, signature }, card: () => node('article', { className: 'a-card a-probe', 'data-traffic-key': item.key },
+      node('div', { className: 'a-probe-head' }, node('div', {},
+        node('div', { className: 'a-probe-name' }, nodeRegionFlag(ctx, agent), node('h2', {}, agent?.name || value.agent_id)),
+        actions(node('b', {}, String(value.port)), muted(`${value.engine} · ${protocolName(value.protocol)}`)),
+        !value.is_current_user && muted(value.owner_name || '其他用户'),
+        (value.shared_quota || value.share_id) && muted('共享实例')), node('div', {}, state())),
+      node('div', { className: 'a-stat' },
+        muted('累计流量'), actions(node('strong', {}, amount), muted(unit)),
+        quota(),
+        node('div', { className: 'a-probe-network' }, transfer('累计接收', 'received_bytes', receive), transfer('累计发送', 'sent_bytes', send))),
+      node('div', { className: 'a-probe-footer' }, controls())), cells: () => [
+      identity(),
+      node('span', {className:'a-record-line'}, node('strong', {className:'a-badge'}, String(value.port)), muted(`${value.engine} · ${protocolName(value.protocol)}`)),
+      state(),
+      node('span', {className:'a-record-line'}, node('strong', {}, cumulative()), quota(true)),
+      item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(receive)}/s`}, bytes(value.received_bytes)) : '—',
+      item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(send)}/s`}, bytes(value.sent_bytes)) : '—',
+      controls(),
+    ] };
   }
   // Partial results replace the placeholder before the node and policy reads settle.
   const initialRead = readRegion(ctx, '端口流量', () => reload({ initial: true }), () => {}, {
@@ -301,10 +376,10 @@ export async function trafficPage(ctx) {
       const control = event.currentTarget;
       if (control.disabled) return;
       control.disabled = true;
-      const box = trafficSync(ctx, { agentByID: id => byID.get(id), matches: matchesFilter, onSaved: () => reload({ quiet: true }) });
+      const box = trafficSync(ctx, { agentByID: id => byID.get(id), trafficFilter, onSaved: () => reload({ quiet: true }) });
       box.addEventListener('close', () => { control.disabled = false; }, { once: true });
     })] : []),
-    ...(ctx.can('traffic.manage') ? [button('批量操作', () => trafficBatch(ctx, policies.filter(policy => matchesFilter(policy) && trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can)), id => byID.get(id), () => reload({ quiet: true })))] : []));
+    ...(ctx.can('traffic.manage') ? [button('批量操作', () => trafficBatch(ctx, policies.filter(trafficFilter()).filter(policy => trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can)), id => byID.get(id), () => reload({ quiet: true })))] : []));
   const reset = [...toolbar.querySelectorAll('button')].find(button => button.textContent === '重置');
   reset?.replaceWith(button('重置', () => {
     const defaults = { search: '', scope: 'current', agent: '', engine: '', status: '' };

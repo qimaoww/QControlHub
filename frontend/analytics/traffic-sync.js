@@ -3,7 +3,7 @@ import { beginRead, dialogContext, loadingTable } from "./loading.js";
 import { node, button, actions, stack, table, field, badge, muted, list } from './ui.js';
 import { protocolName } from '../modules/traffic-model.js';
 
-export function trafficSync(ctx, { agentByID, matches, onSaved }) {
+export function trafficSync(ctx, { agentByID, trafficFilter, onSaved }) {
   const rows = node('div', { className: 'a-traffic-list' });
   let choices = [], snapshot = '', generation = 0, loading = false, request;
   const selected = new Set();
@@ -48,7 +48,7 @@ export function trafficSync(ctx, { agentByID, matches, onSaved }) {
     try {
       const preview = await local.api('/traffic-endpoints/sync', {signal});
       if (!ctx.current() || !box.open || expected !== generation) return;
-      choices = list(preview.candidates).filter(matches); snapshot = preview.snapshot || '';
+      choices = list(preview.candidates).filter(trafficFilter()); snapshot = preview.snapshot || '';
       rows.replaceChildren(table(['选择', '节点 / 归属', '端口 / 协议', '内核', '变更', '部署状态'], choices.map((entry, index) => {
         const toggle = field('同步', `port:${index}`, false, { type: 'checkbox', disabled: !!entry.blocked_reason, onchange(event) { event.target.checked ? selected.add(index) : selected.delete(index); selection(); } });
         return [toggle, stack(nodeName(ctx, agentByID(entry.agent_id) || {id:entry.agent_id, name:entry.agent_name || entry.agent_id, region_code:entry.region_code || ''}), muted(entry.owner_name || (entry.is_current_user ? '当前用户' : '其他用户')), muted(entry.share_id ? '共享实例' : '主实例')),

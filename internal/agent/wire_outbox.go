@@ -147,16 +147,12 @@ func (o *wireOutbox) stats() (heartbeatsCoalesced, metricsCoalesced uint64) {
 // timestamps sent within a session so unchanged sections can be omitted on
 // high-frequency WireMetrics pushes without losing control-plane state.
 type compactTelemetryState struct {
-	mu              sync.Mutex
-	hasBaseline     bool
-	resyncPending   bool
-	interfacesKnown bool
-	interfaces      []core.HostNetworkInterface
-	bbrKnown        bool
-	bbr             *core.SystemBBRStatus
-	clockKnown      bool
-	clockSync       *core.ClockSyncStatus
-	traffic         []core.PortTrafficUsage
+	mu            sync.Mutex
+	resyncPending bool
+	interfaces    []core.HostNetworkInterface
+	bbr           *core.SystemBBRStatus
+	clockSync     *core.ClockSyncStatus
+	traffic       []core.PortTrafficUsage
 }
 
 func newCompactTelemetryState() *compactTelemetryState {
@@ -189,30 +185,36 @@ func equalNetworkInterfaces(a, b []core.HostNetworkInterface) bool {
 	return true
 }
 
-func cloneSystemBBRStatus(src *core.SystemBBRStatus) *core.SystemBBRStatus {
-	if src == nil {
-		return nil
-	}
-	out := *src
-	out.AvailableAlgorithms = slices.Clone(src.AvailableAlgorithms)
-	out.Parameters = maps.Clone(src.Parameters)
-	out.Qdiscs = slices.Clone(src.Qdiscs)
-	out.ConfiguredParameters = maps.Clone(src.ConfiguredParameters)
-	return &out
-}
-
 func (s *compactTelemetryState) Invalidate() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hasBaseline = false
 	s.resyncPending = true
-	s.interfacesKnown = false
 	s.interfaces = nil
-	s.bbrKnown = false
 	s.bbr = nil
-	s.clockKnown = false
 	s.clockSync = nil
 	s.traffic = nil
+}
+
+// Call with the session lock held and a private copy of the host sample.
+// BBR and clock collectors publish immutable snapshots. Network interfaces
+// come from the host sampler, so keep an independent copy when they change.
+func (s *compactTelemetryState) compactSlowFields(m *core.HostMetrics) {
+	// A non-nil empty list explicitly clears a previously reported address.
+	if s.interfaces != nil && equalNetworkInterfaces(m.NetworkInterfaces, s.interfaces) {
+		m.NetworkInterfaces = nil
+	} else if m.NetworkInterfaces != nil {
+		s.interfaces = cloneNetworkInterfaces(m.NetworkInterfaces)
+	}
+	if equalBBRStatus(m.BBR, s.bbr) {
+		m.BBR = nil
+	} else if m.BBR != nil {
+		s.bbr = m.BBR
+	}
+	if equalClockSync(m.ClockSync, s.clockSync) {
+		m.ClockSync = nil
+	} else if m.ClockSync != nil {
+		s.clockSync = m.ClockSync
+	}
 }
 
 func (s *compactTelemetryState) RecordHeartbeat(msg core.WireMessage) {
@@ -221,21 +223,11 @@ func (s *compactTelemetryState) RecordHeartbeat(msg core.WireMessage) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hasBaseline = true
 	s.resyncPending = false
 	if m := msg.Heartbeat.Metrics; m != nil {
-		if m.NetworkInterfaces != nil {
-			s.interfaces = cloneNetworkInterfaces(m.NetworkInterfaces)
-			s.interfacesKnown = true
-		}
-		if m.BBR != nil {
-			s.bbr = cloneSystemBBRStatus(m.BBR)
-			s.bbrKnown = true
-		}
-		if m.ClockSync != nil {
-			s.clockSync = cloneClockSync(m.ClockSync)
-			s.clockKnown = true
-		}
+		// Update the baseline without stripping fields from the full heartbeat.
+		sample := *m
+		s.compactSlowFields(&sample)
 	}
 	s.traffic = msg.Heartbeat.TrafficUsage
 }
@@ -246,49 +238,13 @@ func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMe
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.hasBaseline {
-		s.hasBaseline = true
-		if msg.Metrics.NetworkInterfaces != nil {
-			s.interfaces = cloneNetworkInterfaces(msg.Metrics.NetworkInterfaces)
-			s.interfacesKnown = true
-		}
-		if msg.Metrics.BBR != nil {
-			s.bbr = cloneSystemBBRStatus(msg.Metrics.BBR)
-			s.bbrKnown = true
-		}
-		if msg.Metrics.ClockSync != nil {
-			s.clockSync = cloneClockSync(msg.Metrics.ClockSync)
-			s.clockKnown = true
-		}
-		s.traffic = msg.TrafficUsage
-		if s.resyncPending {
-			msg.TelemetryFullSync = true
-			s.resyncPending = false
-		}
-		return msg
+	if s.resyncPending {
+		msg.TelemetryFullSync = true
+		s.resyncPending = false
 	}
-	mCopy := *msg.Metrics
-	if s.interfacesKnown && equalNetworkInterfaces(mCopy.NetworkInterfaces, s.interfaces) {
-		mCopy.NetworkInterfaces = nil
-	} else if mCopy.NetworkInterfaces != nil {
-		s.interfaces = cloneNetworkInterfaces(mCopy.NetworkInterfaces)
-		s.interfacesKnown = true
-	}
-
-	if s.bbrKnown && mCopy.BBR != nil && equalBBRStatus(mCopy.BBR, s.bbr) {
-		mCopy.BBR = nil
-	} else if mCopy.BBR != nil {
-		s.bbr = cloneSystemBBRStatus(mCopy.BBR)
-		s.bbrKnown = true
-	}
-
-	if s.clockKnown && mCopy.ClockSync != nil && equalClockSync(mCopy.ClockSync, s.clockSync) {
-		mCopy.ClockSync = nil
-	} else if mCopy.ClockSync != nil {
-		s.clockSync = cloneClockSync(mCopy.ClockSync)
-		s.clockKnown = true
-	}
-	msg.Metrics = &mCopy
+	sample := *msg.Metrics
+	s.compactSlowFields(&sample)
+	msg.Metrics = &sample
 
 	previous := s.traffic
 	s.traffic = msg.TrafficUsage

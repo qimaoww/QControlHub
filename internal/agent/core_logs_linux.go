@@ -55,8 +55,7 @@ type CoreLogCollector struct {
 
 	mu                   sync.Mutex
 	filePublishMu        sync.Mutex
-	queued               []*core.CoreLogEntry
-	queuedPerSource      map[coreLogQueueSource]int
+	queued               coreLogQueue
 	pending              *core.CoreLogBatch
 	dropped              uint64
 	sources              []coreLogJournalSource

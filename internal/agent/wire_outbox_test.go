@@ -84,6 +84,38 @@ func TestCompactInterfaceClearOnWire(t *testing.T) {
 	}
 }
 
+func TestRepeatedHeartbeatKeepsFullSamplesAndTracksSnapshotReplacement(t *testing.T) {
+	state := newCompactTelemetryState()
+	sample := &core.HostMetrics{
+		NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{"192.0.2.1"}}},
+		BBR:               &core.SystemBBRStatus{Parameters: map[string]string{"algorithm": "bbr"}},
+		ClockSync:         &core.ClockSyncStatus{Status: "synchronized"},
+	}
+	heartbeat := core.WireMessage{Heartbeat: &core.HeartbeatRequest{Metrics: sample}}
+	state.RecordHeartbeat(heartbeat)
+	state.RecordHeartbeat(heartbeat)
+	if sample.BBR == nil || sample.ClockSync == nil || len(sample.NetworkInterfaces) != 1 {
+		t.Fatal("the baseline stripped fields from a full heartbeat")
+	}
+	// The sampler may reuse its address storage; BBR and clock publish new objects.
+	sample.NetworkInterfaces[0].Addresses[0] = "192.0.2.2"
+	sample.BBR = &core.SystemBBRStatus{Parameters: map[string]string{"algorithm": "cubic"}}
+	sample.ClockSync = &core.ClockSyncStatus{Status: "unsynchronized"}
+	frame := core.WireMessage{Metrics: sample}
+	changed := state.CompactMetrics(frame)
+	if changed.Metrics.BBR == nil || changed.Metrics.ClockSync == nil || len(changed.Metrics.NetworkInterfaces) != 1 {
+		t.Fatal("snapshot replacement was suppressed")
+	}
+	if next := state.CompactMetrics(frame); next.Metrics.BBR != nil || next.Metrics.ClockSync != nil || next.Metrics.NetworkInterfaces != nil {
+		t.Fatal("unchanged snapshot sent twice")
+	}
+	state.Invalidate()
+	state.RecordHeartbeat(heartbeat)
+	if next := state.CompactMetrics(frame); next.TelemetryFullSync || next.Metrics.BBR != nil || next.Metrics.ClockSync != nil || next.Metrics.NetworkInterfaces != nil {
+		t.Fatal("heartbeat did not restore the complete baseline")
+	}
+}
+
 func TestCompactTelemetryStateDiffing(t *testing.T) {
 	state := newCompactTelemetryState()
 	now := time.Now().UTC().Truncate(time.Second)

@@ -452,6 +452,25 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   assert.equal(first.querySelector('[data-column="累计流量"] strong').textContent, '—', 'unknown usage became zero');
   Object.assign(testAPI.trafficPolicies[0], original);
   await waitFor(() => first.querySelector('[role=meter]')?.getAttribute('aria-valuenow') === '88.8', 'quota fixture did not restore');
+  const policy = testAPI.trafficPolicies[1], shared = testAPI.trafficPolicies[6].shared_quota;
+  const sample = policy.last_collected_at;
+  const receive = () => item(1).querySelector('[data-column="累计接收"] [title]').title;
+  const refresh = async () => {
+    const button = [...document.querySelectorAll('button')].find(control => control.textContent === '刷新' && control.checkVisibility());
+    button.click();
+    await waitFor(() => !button.disabled, 'traffic refresh did not settle');
+  };
+  policy.last_collected_at = new Date(Date.now() - 60_000).toISOString();
+  shared.revoked = true;
+  await refresh();
+  assert.match(receive(), /0\sB\/s$/, 'a stale sample still displays a live rate');
+  assert.ok(item(6).textContent.includes('已撤销授权'), 'revocation without a counter change was missed');
+  policy.last_collected_at = new Date().toISOString();
+  delete shared.revoked;
+  await refresh();
+  assert.ok(receive().includes('KB/s'), 'a fresh sample with identical counters did not restore the rate');
+  assert.ok(!item(6).textContent.includes('已撤销授权'), 'shared quota status did not recover');
+  policy.last_collected_at = sample;
   await testTrafficPageSizes(testAPI);
   if(new URLSearchParams(location.search).has('preview')) { document.documentElement.dataset.trafficPreview = 'ready'; await new Promise(()=>{}); }
 }
