@@ -51,13 +51,13 @@ func trafficPoliciesForSession(policies []core.PortTrafficPolicy, heartbeatVerif
 	return prepared
 }
 
-func trafficPolicyHello(policies []core.PortTrafficPolicy, verified bool) core.WireMessage {
+func trafficPolicyHello(policies []core.PortTrafficPolicy, verified, watermarks bool) core.WireMessage {
 	return core.WireMessage{
 		Type:                   core.WireHello,
 		TrafficPolicies:        trafficPoliciesForSession(policies, verified),
 		TrafficPoliciesPending: !verified && hasSharedTrafficPolicies(policies),
 		CompactTelemetry:       true,
-		TrafficWatermarks:      true,
+		TrafficWatermarks:      verified && watermarks,
 		TopologyProbeReceipts:  true,
 	}
 }

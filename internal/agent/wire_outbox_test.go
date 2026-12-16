@@ -415,7 +415,14 @@ func TestTrafficWatermarkRoundTripAndFallback(t *testing.T) {
 	if !legacy.TrafficSampledAt.IsZero() || len(legacy.TrafficUsage) != len(current) {
 		t.Fatal("sent watermark without peer support")
 	}
+	// A control plane from before the handshake fix can advertise support
+	// while the first heartbeat is still being built. Exercise two early ticks.
+	state = newCompactTelemetryState()
 	state.watermarks = true
+	state.CompactMetrics(core.WireMessage{Metrics: &core.HostMetrics{}, TrafficUsage: previous})
+	if early := state.CompactMetrics(msg); !early.TrafficSampledAt.IsZero() || len(early.TrafficUsage) != len(current) {
+		t.Fatal("used a traffic watermark before sending the first heartbeat")
+	}
 	state.RecordHeartbeat(heartbeat)
 	idle := state.CompactMetrics(msg)
 	if len(idle.TrafficUsage) != 0 || !idle.TrafficSampledAt.Equal(current[0].CollectedAt) {

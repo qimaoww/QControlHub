@@ -156,8 +156,9 @@ type compactTelemetryState struct {
 	traffic       []core.PortTrafficUsage
 	// A sparse delta may differ from the full local collection. Only refer
 	// to rows that the peer actually received, never a coalesced sample.
-	lastSent   []core.PortTrafficUsage
-	watermarks bool
+	lastSent      []core.PortTrafficUsage
+	watermarks    bool
+	heartbeatSent bool
 }
 
 func newCompactTelemetryState() *compactTelemetryState {
@@ -235,6 +236,7 @@ func (s *compactTelemetryState) RecordHeartbeat(msg core.WireMessage) {
 		sample := *m
 		s.compactSlowFields(&sample)
 	}
+	s.heartbeatSent = true
 	s.traffic = msg.Heartbeat.TrafficUsage
 	s.lastSent = s.traffic
 }
@@ -258,7 +260,8 @@ func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMe
 	delta := changedTrafficUsage(previous, s.traffic)
 	msg.TrafficUsage = delta
 	if len(delta) > 0 {
-		if s.watermarks && !msg.TelemetryFullSync {
+		// Older servers may advertise support in the provisional hello.
+		if s.watermarks && s.heartbeatSent && !msg.TelemetryFullSync {
 			msg.TrafficUsage, msg.TrafficSampledAt = trafficwire.CompactSamples(s.lastSent, delta)
 		}
 		s.lastSent = delta

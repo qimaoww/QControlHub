@@ -91,7 +91,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	// report an oversized legacy set. Never send a truncated or empty fallback.
 	waitForTrafficHello := connection.Subprotocol() == trafficwire.Legacy && len(trafficPolicies) > core.LegacyTrafficPorts
 	if !waitForTrafficHello {
-		if err := writeWire(ctx, connection, trafficPolicyHello(trafficPolicies, false)); err != nil {
+		if err := writeWire(ctx, connection, trafficPolicyHello(trafficPolicies, false, false)); err != nil {
 			return
 		}
 	}
@@ -113,6 +113,8 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	var lastStoredMetrics *core.HostMetrics
 	var lastMetricsTrust store.PublicIPProbeTrust
 	var lastMetricsStoredAt time.Time
+	// Only heartbeat and metrics frames advance the peer's wire baseline.
+	// Policy pushes and task settlements do not replace that ordered sample.
 	var lastTrafficUsage []core.PortTrafficUsage
 	nowInit := time.Now()
 	allInboundBucket := newWSRateBucket(wsInboundGlobalRatePerSec, wsInboundGlobalBurst, nowInit)
@@ -242,7 +244,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 			if err != nil {
 				return err
 			}
-			if err := writeWire(ctx, connection, trafficPolicyHello(policies, heartbeatReceived)); err != nil {
+			if err := writeWire(ctx, connection, trafficPolicyHello(policies, heartbeatReceived, trafficWatermarks)); err != nil {
 				return err
 			}
 		}
@@ -302,12 +304,11 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	for {
 		select {
 		case <-trafficRefresh:
-			lastTrafficUsage = nil
 			policies, err := s.store.AgentPortTrafficPolicies(ctx, id)
 			if err != nil {
 				return
 			}
-			if err := writeWire(ctx, connection, trafficPolicyHello(policies, heartbeatReceived)); err != nil {
+			if err := writeWire(ctx, connection, trafficPolicyHello(policies, heartbeatReceived, trafficWatermarks)); err != nil {
 				return
 			}
 			if err := reconcileCertificateChallenges(); err != nil {
@@ -491,10 +492,10 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					if err != nil {
 						return
 					}
-					// Send even an empty policy set: a share may have been revoked
-					// while this Agent was disconnected.
-					if waitForTrafficHello || hasSharedTrafficPolicies(trafficPolicies) || hasSharedTrafficPolicies(policies) {
-						if err := writeWire(ctx, connection, trafficPolicyHello(policies, true)); err != nil {
+					// Acknowledge watermarks only after this connection's heartbeat.
+					// Even an empty set matters if a share was revoked offline.
+					if trafficWatermarks || waitForTrafficHello || hasSharedTrafficPolicies(trafficPolicies) || hasSharedTrafficPolicies(policies) {
+						if err := writeWire(ctx, connection, trafficPolicyHello(policies, true, trafficWatermarks)); err != nil {
 							return
 						}
 					}
@@ -568,16 +569,18 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 						_ = connection.Close(websocket.StatusPolicyViolation, "unexpected traffic watermark")
 						return
 					}
-					if telemetryResyncNeeded {
-						continue
-					}
-					usage, ok := trafficwire.ExpandSamples(lastTrafficUsage, message.TrafficUsage, message.TrafficSampledAt)
-					if !ok {
-						telemetryResyncNeeded = true
-						if err := writeWire(ctx, connection, core.WireMessage{Type: core.WireTelemetryResync}); err != nil {
-							return
+					// A missing traffic baseline must not discard independent host
+					// metrics or prevent this valid frame from renewing liveness.
+					var usage []core.PortTrafficUsage
+					if !telemetryResyncNeeded {
+						var ok bool
+						usage, ok = trafficwire.ExpandSamples(lastTrafficUsage, message.TrafficUsage, message.TrafficSampledAt)
+						if !ok {
+							telemetryResyncNeeded = true
+							if err := writeWire(ctx, connection, core.WireMessage{Type: core.WireTelemetryResync}); err != nil {
+								return
+							}
 						}
-						continue
 					}
 					message.TrafficUsage = usage
 				}
@@ -647,9 +650,6 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 						slog.Warn("flush task traffic result", "agent_id", id, "error", err)
 						return
 					}
-					// Settled task counters are not part of the telemetry stream.
-					// Never apply a later watermark to a task's subset of ports.
-					lastTrafficUsage = nil
 				}
 				if err := s.completeAgentTask(ctx, id, message.Result.TaskID, &message.Result.Result); err != nil {
 					slog.Warn("store task result", "agent_id", id, "task_id", message.Result.TaskID, "error", err)
