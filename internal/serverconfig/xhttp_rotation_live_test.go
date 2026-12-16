@@ -118,7 +118,7 @@ func TestXHTTPSplitMLDSARotationLive(t *testing.T) {
 						t.Fatal("export did not preserve the active download verification key")
 					}
 					port, echo := singBoxFreePort(t), singBoxEcho(t, network)
-					client["inbounds"] = []any{map[string]any{"tag": "payload", "protocol": "tunnel", "listen": "127.0.0.1", "port": port, "settings": map[string]any{"allowedNetwork": "tcp,udp", "rewriteAddress": "127.0.0.1", "rewritePort": echo}}}
+					client["inbounds"] = []any{map[string]any{"tag": "payload", "protocol": "tunnel", "listen": "127.0.0.1", "port": port, "settings": map[string]any{"network": "tcp,udp", "address": "127.0.0.1", "port": echo}}}
 					encoded, _ := json.Marshal(client)
 					clientLog := nativeWSOriginRun(t, core.EngineXray, binary, string(encoded), port, certPath)
 					if err := catalogEchoRoundTrip(network, port); err != nil {

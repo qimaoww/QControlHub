@@ -68,7 +68,7 @@ func buildClientAccessProfiles(engine core.Engine, inputs []serverconfig.Input, 
 	return profiles
 }
 
-func buildClientAccessProfile(engine core.Engine, input serverconfig.Input, candidates []clientAddressCandidate, serverName string, labels map[string]string) (clientAccessProfile, error) {
+func clientDialAddress(engine core.Engine, input serverconfig.Input, candidates []clientAddressCandidate, labels map[string]string) (string, string, bool) {
 	mode := core.SubStoreAddressModeAuto
 	if value, exists := labels[core.ClientProfileFamilyLabel(engine, input.Listen, input.Port)]; exists {
 		mode = normalizeClientAddressMode(value)
@@ -76,7 +76,6 @@ func buildClientAccessProfile(engine core.Engine, input serverconfig.Input, cand
 	address, overridden := strings.TrimSpace(labels[core.ClientProfileAddressLabel(engine, input.Listen, input.Port)]), false
 	if address != "" {
 		overridden = true
-		input.ClientAddress = ""
 	} else {
 		available := candidates
 		if domain := managedTLSClientDomain(input); domain != "" && strings.TrimSpace(labels["client_address"]) == "" {
@@ -89,6 +88,14 @@ func buildClientAccessProfile(engine core.Engine, input serverconfig.Input, cand
 	}
 	if normalized, err := serverconfig.NormalizeClientAddress(address); err == nil {
 		address = normalized
+	}
+	return address, mode, overridden
+}
+
+func buildClientAccessProfile(engine core.Engine, input serverconfig.Input, candidates []clientAddressCandidate, serverName string, labels map[string]string) (clientAccessProfile, error) {
+	address, mode, overridden := clientDialAddress(engine, input, candidates, labels)
+	if overridden {
+		input.ClientAddress = ""
 	}
 	name, nameOverridden := "", false
 	if value, exists := labels[core.ClientProfileNameLabel(engine, input.Listen, input.Port)]; exists {

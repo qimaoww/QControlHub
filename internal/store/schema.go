@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 114
+const currentSchemaVersion = 115
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -1353,6 +1353,40 @@ CREATE TABLE IF NOT EXISTS config_binding_receipts (
 CREATE INDEX IF NOT EXISTS config_binding_receipts_task_idx ON config_binding_receipts(task_id);
 CREATE INDEX IF NOT EXISTS config_binding_receipts_owner_idx ON config_binding_receipts(owner_id);
 
+
+-- A chain owns ordinary immutable deploy tasks. Only the last hop starts
+-- unblocked. Advance in the receipt transaction, including cancellation and
+-- dispatch failures, even if the submitting browser is no longer connected.
+CREATE TABLE IF NOT EXISTS port_forward_steps (
+ operation_id text NOT NULL,
+ position integer NOT NULL,
+ step_count integer NOT NULL,
+ tag text NOT NULL,
+ port integer NOT NULL,
+ task_id text NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+ request_hash text NOT NULL,
+ blocked boolean NOT NULL,
+ PRIMARY KEY (operation_id, position)
+);
+CREATE OR REPLACE FUNCTION advance_port_forward_chain() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE step port_forward_steps%ROWTYPE;
+BEGIN
+ SELECT * INTO step FROM port_forward_steps WHERE task_id=NEW.id;
+ IF NOT FOUND THEN RETURN NULL; END IF;
+ IF NEW.status='succeeded' THEN
+  UPDATE port_forward_steps SET blocked=false
+   WHERE operation_id=step.operation_id AND position=step.position-1;
+ ELSE
+  UPDATE tasks t SET status='canceled',finished_at=now(),config_content=NULL,error='downstream deployment did not succeed'
+   FROM port_forward_steps s WHERE s.operation_id=step.operation_id AND s.position<step.position
+   AND t.id=s.task_id AND t.status='pending';
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER port_forward_receipt AFTER UPDATE OF status ON tasks
+ FOR EACH ROW WHEN (NEW.action='deploy' AND OLD.status IN ('pending','running')
+ AND NEW.status IN ('succeeded','failed','canceled') AND pg_trigger_depth()=0)
+ EXECUTE FUNCTION advance_port_forward_chain();
 
 -- Diagnostic sessions have independent, renewable execution leases so an
 -- iperf listener never holds the ordinary single-task dispatch slot.

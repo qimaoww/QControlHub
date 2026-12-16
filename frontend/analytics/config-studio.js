@@ -9,6 +9,8 @@ import { recoverConfigInstance } from "./config-status-recovery.js";
 import { labels, numeric, booleans, multiline } from "./inbound-fields.js";
 import { bindAnalyticsCertificateSelector } from "./certificate-selector.js";
 import { bindInboundTransport } from "./inbound-tls.js";
+import { editForwardChain } from './forward-chain.js';
+import { bindForwardTarget } from './forward-target.js';
 import { readServerPlanInput, generatedFieldActions, isXHTTPGroup, isCompatibleMethodCredential } from "../modules/inbound-options-model.js";
 import { actionMenu } from './action-menu.js';
 import { inboundPresetPicker, segmentedField } from "./preset-picker.js";
@@ -90,7 +92,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   function syncSubmit(form, box) {
     form.querySelector('button[type=submit]')?.toggleAttribute('disabled',
       !execute || box.conflictPending || box.submissionPending || form.dataset.configReady === 'false' ||
-      form.dataset.credentialSyncing === 'true' || form.getAttribute('aria-busy') === 'true');
+      form.hasAttribute('data-forward-pending') || form.dataset.credentialSyncing === 'true' || form.getAttribute('aria-busy') === 'true');
   }
   async function latest(readCtx = ctx, selection) {
     if (dirty() && !await ctx.confirm('打开编辑工具会替换尚未保存的源码修改，确定继续？','打开编辑工具')) return false;
@@ -294,6 +296,25 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     if (multiple) picker.addEventListener('change',load);
     load();
   }
+  async function refreshForwardEntry(chosen, step) {
+    if (!ctx.current() || !sameSelection(current, chosen)) return;
+    deployment.configChanged();
+    try {
+      const fresh = await ctx.api(`${base}/workspace`);
+      if (!ctx.current() || !sameSelection(current, chosen)) return;
+      if (!sameInstance(chosen.agent, fresh.agent, engine) || fresh.config?.id !== step.config_id ||
+          fresh.config.version !== step.config_version || dirty()) throw new Error('配置已变化，请重新读取。');
+      current = fresh;
+      accept(fresh.config, fresh.source_content);
+      dismissReceipt?.();
+      receipt.hidden = true;
+      draw();
+    } catch (error) {
+      if (!ctx.current() || error.name === 'AbortError') return;
+      receipt.hidden = false;
+      dismissReceipt = ctx.announce('转发已提交，请重新读取入口配置。', 'error');
+    }
+  }
   function inboundEdit(row, operation = 'modify', selection) {
     const title = operation === 'add' ? '新增入站' : row.tag ? `修改入站 · ${row.tag}` : '修改入站';
     return preparedDialog(ctx, title, ['协议', '入站标签', '监听地址', '监听端口', '传输与 TLS'], local => inboundEditLoaded(local, row, operation, selection, title));
@@ -327,6 +348,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const area = node('fieldset',{className:'a-form-fields a-stack'});
     const protocolHint = muted('保存后将切换协议，客户端需更新接入配置。'); protocolHint.hidden = true;
     let protocol, baseline, request=0, revision=0, box, initialInput=input;
+    let forwardTarget;
     let credentialSyncEpoch = 0, credentialGenerate, dismissCredentialError;
     const protocolDrafts = new Map();
     if (!ctx.current()) return;
@@ -353,6 +375,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     });
     const form = ctx.form([protocolSelect,picker.view,area,protocolHint,intents()],'保存并部署',async values=>{
       if(!protocol || !baseline || protocol.key !== form.elements.protocol.value) throw new Error('请等待方案加载');
+      if (form.hasAttribute('data-forward-pending')) throw new Error('请选择可用的目标入站');
       const payload=read();
       if(!await preparing(values.intent))return;
       requireSelection(chosen);
@@ -385,6 +408,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       for (const control of form.querySelectorAll('[name]')) if (!control.disabled && (control.type !== 'checkbox' || control.checked)) values.set(control.name, control.value);
       if (unnamed && !values.get('tag')) values.set('tag', row.target_tag);
       const result = { ...baseline, ...readServerPlanInput(form, protocol, values) };
+      if (protocol.port_forward) result.forward_target = forwardTarget?.();
       if (protocol.uses_wireguard) {
         result.wireguard_additional_clients = (baseline.wireguard_additional_clients || []).map((peer, i) => ({
           ...peer, ...Object.fromEntries(['address','private_key','public_key','preshared_key'].map(key => [key, values.get(`wg_${i}_${key}`) || ''])),
@@ -538,6 +562,10 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       const tlsMode = form.elements.namedItem('tls_mode');
       if (tlsMode) segmentedField(tlsMode.closest('.a-field'), 'TLS 终止方式');
       bindInboundTransport(form, protocol, { requireManagedCertificate: operation === 'add' });
+      form.removeAttribute('data-forward-pending');
+      forwardTarget = protocol.port_forward ? bindForwardTarget(ctx, form, plan, {
+        configID: chosen.config?.id, originalTag: row?.target_tag, syncSubmit: () => syncSubmit(form, box),
+      }) : null;
       form.elements.namedItem('tls_static_page')?.addEventListener('change', event => {
         const page = (protocol.static_pages || []).find(page => page.key === event.target.value);
         if (page) form.elements.namedItem('tls_static_html').value = page.html;
@@ -576,7 +604,25 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         initialInput = null;
         area.disabled = false;
         if (native) native.disabled = false;
-        protocol = selected; render(generated);
+        protocol = selected;
+        // Snapshots and first-time installations use the single-workspace
+        // writer: a chain must be based on the saved, installed instance.
+        if (operation === 'add' && selected.port_forward && !chosen.snapshot_task_id && agent.runtime?.[engine]?.installed) {
+          trackedForms.delete(form);
+          form.dataset.configReady = 'true';
+          editForwardChain(ctx, box, {
+            agent, engine, plan:generated, protocol, docs, version:chosen.config?.version || 0,
+            beforeSubmit() {
+              requireSelection(chosen);
+              const reason = configDeployBlockReason(agent, engine, ctx.can);
+              if (reason) throw new Error(reason);
+              return beforeDeploy?.();
+            },
+            accepted:step => refreshForwardEntry(chosen, step),
+          });
+          return;
+        }
+        render(generated);
         protocolHint.hidden = operation !== 'modify' || selected.key === input.protocol;
         form.dataset.configReady = "true"; syncCredentialControls();
       } catch (error) {

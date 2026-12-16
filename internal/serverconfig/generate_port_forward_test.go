@@ -16,6 +16,7 @@ func TestPortForwardPlansGenerateNativeSyntaxAndRoundTrip(t *testing.T) {
 			input := Input{
 				Protocol: ProtocolPortForward, Tag: "forward-in", Listen: "0.0.0.0", Port: 28080,
 				Transport: "raw", TargetAddress: "10.20.30.40", TargetPort: 8080, Network: "tcp,udp",
+				ForwardTarget: &ForwardTarget{AgentID: "peer", Engine: core.EngineXray, ConfigID: "destination", Tag: "relay", Port: 8080, Protocol: ProtocolPortForward},
 			}
 			content, err := Generate(engine, input)
 			if err != nil {
@@ -29,6 +30,18 @@ func TestPortForwardPlansGenerateNativeSyntaxAndRoundTrip(t *testing.T) {
 				parsed.Port != input.Port || parsed.TargetAddress != input.TargetAddress || parsed.TargetPort != input.TargetPort || parsed.Network != input.Network {
 				t.Fatalf("Parse(%s) = %+v, %v\n%s", engine, parsed, ok, content)
 			}
+			private, form, err := MarshalPresetMetadata(engine, input, "")
+			if err != nil || private != "" || strings.Contains(content, "forward_target") {
+				t.Fatalf("reference should only live in form metadata: %v", err)
+			}
+			updated := parsed
+			updated.TargetPort++
+			if err := ApplyClientMetadata(&updated, form.String()); err != nil || updated.ForwardTarget != nil {
+				t.Fatalf("raw retarget retained a stale reference: %v", err)
+			}
+			if err := ApplyClientMetadata(&parsed, form.String()); err != nil || parsed.ForwardTarget == nil || *parsed.ForwardTarget != *input.ForwardTarget {
+				t.Fatalf("reference lost on hydration: %v", err)
+			}
 			switch engine {
 			case core.EngineMihomo:
 				for _, want := range []string{"type: tunnel", "target: 10.20.30.40:8080", "- tcp", "- udp"} {
@@ -37,7 +50,7 @@ func TestPortForwardPlansGenerateNativeSyntaxAndRoundTrip(t *testing.T) {
 					}
 				}
 			case core.EngineXray:
-				for _, want := range []string{`"protocol": "tunnel"`, `"allowedNetwork": "tcp,udp"`, `"rewriteAddress": "10.20.30.40"`, `"rewritePort": 8080`} {
+				for _, want := range []string{`"protocol": "tunnel"`, `"network": "tcp,udp"`, `"address": "10.20.30.40"`, `"port": 8080`} {
 					if !strings.Contains(content, want) {
 						t.Errorf("Xray port forward is missing %q:\n%s", want, content)
 					}
@@ -73,6 +86,7 @@ func TestPortForwardPlanDefaultsRegenerateAndValidate(t *testing.T) {
 	current.TargetAddress = "backend.example.com"
 	current.TargetPort = 9443
 	current.Network = "udp"
+	current.ForwardTarget = &ForwardTarget{AgentID: "peer", Port: 9443, Protocol: ProtocolPortForward}
 	regenerated, err := RegeneratePlan(protocol, current)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +94,8 @@ func TestPortForwardPlanDefaultsRegenerateAndValidate(t *testing.T) {
 	if regenerated.Tag == current.Tag || regenerated.Port == current.Port {
 		t.Fatalf("regeneration did not replace generated values: current=%+v regenerated=%+v", current, regenerated)
 	}
-	if regenerated.TargetAddress != current.TargetAddress || regenerated.TargetPort != current.TargetPort || regenerated.Network != current.Network {
+	if regenerated.TargetAddress != current.TargetAddress || regenerated.TargetPort != current.TargetPort || regenerated.Network != current.Network ||
+		regenerated.ForwardTarget == nil || *regenerated.ForwardTarget != *current.ForwardTarget {
 		t.Fatalf("regeneration discarded the selected target: current=%+v regenerated=%+v", current, regenerated)
 	}
 
@@ -101,5 +116,36 @@ func TestPortForwardPlanDefaultsRegenerateAndValidate(t *testing.T) {
 				t.Fatalf("Generate() error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestXrayForwardRuntimeAliases(t *testing.T) {
+	const source = `{"extra":9007199254740993,"inbounds":[
+		{"protocol":"tunnel","tag":"legacy","port":20001,"settings":{"allowedNetwork":"udp","rewriteAddress":"relay.test","rewritePort":8080}},
+		{"protocol":"dokodemo-door","tag":"mixed","port":20002,"settings":{"address":"peer.test","rewriteAddress":"ignored.test","port":0,"rewritePort":443,"network":"tcp","allowedNetwork":"udp"}},
+		{"protocol":"vmess","tag":"unrelated","port":20003,"settings":{"rewritePort":1234}}]}`
+	ports := DiscoverTrafficPorts(core.EngineXray, source)
+	if len(ports) != 3 || ports[0].Protocol != core.TrafficProtocolUDP || ports[1].Protocol != core.TrafficProtocolTCP {
+		t.Fatalf("listener networks do not match Xray precedence: %+v", ports)
+	}
+	for _, state := range []ManagedState{{}, {Disabled: []ManagedResource{{Section: "inbounds", Tag: "unrelated"}}}} {
+		runtime, err := CompileManagedConfig(core.EngineXray, source, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(runtime, `"extra":9007199254740993`) || (len(state.Disabled) == 0) != strings.Contains(runtime, `"rewritePort":1234`) {
+			t.Fatalf("runtime changed unrelated values: %s", runtime)
+		}
+		root, err := managedDocument(core.EngineXray, runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries := root["inbounds"].([]any)
+		first := mapValue(mapValue(entries[0])["settings"])
+		second := mapValue(mapValue(entries[1])["settings"])
+		if first["network"] != "udp" || first["address"] != "relay.test" || intValue(first["port"]) != 8080 ||
+			second["network"] != "tcp" || second["address"] != "peer.test" || intValue(second["port"]) != 443 {
+			t.Fatalf("incorrect runtime forward targets: %s", runtime)
+		}
 	}
 }

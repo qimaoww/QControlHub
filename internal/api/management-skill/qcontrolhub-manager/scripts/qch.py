@@ -290,6 +290,30 @@ def project_rows(rows, projection):
     return [projection(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
+def forward_option(row):
+    target = row.get("target")
+    if not isinstance(target, dict):
+        return {}
+    result = {"target": route_identity(target), "relay": target.get("protocol") == "port-forward"}
+    for source, output in ((target, result["target"]), (row, result)):
+        if type(source.get("port")) is int and 1 <= source["port"] <= 65535:
+            output["port"] = source["port"]
+    if allowed(row.get("network"), {"tcp", "udp", "tcp,udp"}):
+        result["network"] = row["network"]
+    return result
+
+
+def forward_step(row):
+    result = route_identity(row)
+    if type(row.get("blocked")) is bool:
+        result["blocked"] = row["blocked"]
+    if type(row.get("port")) is int and 1 <= row["port"] <= 65535:
+        result["port"] = row["port"]
+    if allowed(row.get("agent_status"), {"online", "offline"}):
+        result["agent_status"] = row["agent_status"]
+    return result
+
+
 def probe_endpoint(item):
     result = {}
     if matches(item.get("agent_id"), r"agt_[0-9a-f]{16}"):
@@ -426,6 +450,21 @@ def project(path, value, contract):
             return dashboard_probe_history(value) if probe[1] == "history" else dashboard_probe_pair(value)
         if path == "/panel-metrics":
             return panel_metrics(value)
+    if path == "/port-forward-instances":
+        return project_rows(value, forward_step)
+    if path == "/port-forward-chains/preview" and isinstance(value, dict):
+        result = {"changes": project_rows(value.get("changes"), lambda row: forward_step(row.get("node") or {})),
+                  "references": project_rows(value.get("references"), forward_option)}
+        if matches(value.get("plan_id"), r"[0-9a-f]{64}"):
+            result["plan_id"] = value["plan_id"]
+        return result
+    if path.startswith("/port-forward-chains") and isinstance(value, dict):
+        result = {"steps": project_rows(value.get("steps"), forward_step)}
+        if matches(value.get("operation_id"), r"fwd_[0-9a-f]{16}"):
+            result["operation_id"] = value["operation_id"]
+        return result
+    if path == "/port-forward-targets":
+        return project_rows(value, forward_option)
     if re.fullmatch(r"/metrics/agt_[0-9a-f]{16}", path):
         return project_rows(value, node_metric_sample)
     if path == "/preferences/ui" and isinstance(value, dict):

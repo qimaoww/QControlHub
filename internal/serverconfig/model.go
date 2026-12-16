@@ -87,7 +87,20 @@ type WireGuardClient struct {
 	Email        string `json:"email,omitempty"`
 }
 
+// ForwardTarget identifies one listener, never the entire downstream chain.
+// Port is the native listener port, not a public TLS or NAT override.
+type ForwardTarget struct {
+	AgentID    string      `json:"agent_id"`
+	Engine     core.Engine `json:"engine"`
+	InstanceID string      `json:"instance_id"`
+	ConfigID   string      `json:"config_id"`
+	Tag        string      `json:"tag"`
+	Port       int         `json:"port"`
+	Protocol   string      `json:"protocol"`
+}
+
 type Input struct {
+	ForwardTarget              *ForwardTarget    `json:"forward_target,omitempty"`
 	WireGuardAdditionalClients []WireGuardClient `json:"wireguard_additional_clients,omitempty"`
 
 	ProjectionSection string `json:"-"`

@@ -136,7 +136,11 @@ func trafficEntryProtocol(engine core.Engine, entry map[string]any, kind string,
 	}
 	if engine == core.EngineXray {
 		if settings, ok := entry["settings"].(map[string]any); ok {
-			protocol = trafficProtocol(settings["network"], protocol)
+			network := settings["network"]
+			if kind == "tunnel" || kind == "dokodemo-door" {
+				network = xrayForwardNetwork(settings)
+			}
+			protocol = trafficProtocol(network, protocol)
 		}
 		stream := mapValue(entry["streamSettings"])
 		if kind == "vless" || kind == "vmess" || kind == "trojan" {

@@ -187,6 +187,31 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 		mutationError("unknown server inbound protocol")
 		return
 	}
+	var forwardVersions map[string]int
+	if input.Operation != "delete" && input.Input.ForwardTarget != nil {
+		if input.Input.Protocol != serverconfig.ProtocolPortForward {
+			mutationError("只有端口转发可以选择目标入站")
+			return
+		}
+		if !s.sessionAllows(request, core.PermissionAgentConfigRead) {
+			writeError(w, http.StatusForbidden, "没有读取目标入站的权限")
+			return
+		}
+		hops, err := s.forwardHops(request, false)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		forwardVersions, err = resolveForwardTarget(hops, agent.ID, engine, input.OriginalTag, input.Input)
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "转发目标已变化或不可用，请重新选择")
+			return
+		}
+		if err != nil {
+			mutationError(err.Error())
+			return
+		}
+	}
 	if input.Operation != "delete" && input.Input.PanelCertificateID != "" {
 		if input.Input.TLSMode == "external" {
 			mutationError("外部反代请自行配置证书")
@@ -447,6 +472,7 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 	saved, task, err := s.store.SaveAgentConfigAndTask(request.Context(), core.Config{
 		AgentID: agent.ID, Name: name, Description: input.Description, Engine: engine, Content: content,
 	}, input.ExpectedVersion, store.ConfigMutationOptions{
+		ForwardVersions:    forwardVersions,
 		ExpectedInstanceID: input.ExpectedInstanceID, TaskID: request.Header.Get("X-Config-Task-ID"), Action: core.Action(input.Intent), ClientMetadata: &metadata, MainlandPolicies: desired,
 		InstallIfMissing: input.InstallIfMissing && !agent.Runtime[engine].Installed,
 	})

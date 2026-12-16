@@ -236,6 +236,9 @@ func (s *Store) createTaskTx(ctx context.Context, tx pgx.Tx, request core.TaskRe
 			}
 			return core.Task{}, fmt.Errorf("%w: engine capability is disabled on this Agent", ErrConflict)
 		}
+		if request.RequireInstalled && !runtime[request.Engine].Installed {
+			return core.Task{}, fmt.Errorf("%w: 内核未安装或状态未知", ErrConflict)
+		}
 		if reason := strings.TrimSpace(runtime[request.Engine].ManagedBlockReason(features, sharedRecipient)); reason != "" {
 			return core.Task{}, fmt.Errorf("%w: %s managed target cannot execute this operation: %s", ErrConflict, request.Engine, reason)
 		}

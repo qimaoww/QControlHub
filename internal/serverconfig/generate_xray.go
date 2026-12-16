@@ -58,9 +58,11 @@ func generateXray(input Input) (string, error) {
 		inbound["settings"] = map[string]any{"version": 2, "users": []any{map[string]any{"auth": input.Credential, "email": input.Username, "level": 0}}}
 	case ProtocolPortForward:
 		inbound["protocol"] = "tunnel"
+		// Xray 26.3.27 accepts but ignores rewriteAddress/rewritePort. The
+		// original keys also take precedence in cores supporting both forms.
 		inbound["settings"] = map[string]any{
-			"allowedNetwork": input.Network, "rewriteAddress": input.TargetAddress,
-			"rewritePort": input.TargetPort, "followRedirect": false, "userLevel": 0,
+			"network": input.Network, "address": input.TargetAddress,
+			"port": input.TargetPort, "followRedirect": false, "userLevel": 0,
 		}
 	}
 	if input.Protocol != ProtocolSS2022 && input.Protocol != ProtocolPortForward && input.Protocol != ProtocolWireGuard {
@@ -163,11 +165,7 @@ func parseXray(content string) (Input, bool) {
 	input.Method, input.Credential = stringValue(settings["method"]), stringValue(settings["password"])
 	if input.Protocol == ProtocolPortForward {
 		input.TargetAddress, input.TargetPort = xrayForwardTarget(settings)
-		network := settings["allowedNetwork"]
-		if settings["network"] != nil {
-			network = settings["network"]
-		}
-		input.Network = networkListValue(network)
+		input.Network = networkListValue(xrayForwardNetwork(settings))
 		if input.Network == "" {
 			input.Network = "tcp"
 		}
@@ -304,6 +302,13 @@ func xrayStreamNetwork(stream map[string]any) string {
 	return strings.ToLower(stringValue(network))
 }
 
+func xrayForwardNetwork(settings map[string]any) any {
+	if settings["network"] != nil {
+		return settings["network"]
+	}
+	return settings["allowedNetwork"]
+}
+
 func xrayForwardTarget(settings map[string]any) (string, int) {
 	address, port := stringValue(settings["rewriteAddress"]), intValue(settings["rewritePort"])
 	if settings["address"] != nil {
@@ -313,4 +318,49 @@ func xrayForwardTarget(settings map[string]any) (string, int) {
 		port = legacy
 	}
 	return address, port
+}
+
+// Translate only the runtime copy. Existing revisions and handwritten presets
+// retain their native spelling, including explicit overrides in mixed sources.
+func xrayForwardRuntime(source string) (string, error) {
+	if !strings.Contains(source, "rewriteAddress") && !strings.Contains(source, "rewritePort") && !strings.Contains(source, "allowedNetwork") {
+		return source, nil
+	}
+	root, err := managedDocument(core.EngineXray, source)
+	if err != nil {
+		return "", err
+	}
+	changed := false
+	inbounds, _ := root["inbounds"].([]any)
+	for _, value := range inbounds {
+		inbound := mapValue(value)
+		if inbound["protocol"] != "tunnel" && inbound["protocol"] != "dokodemo-door" {
+			continue
+		}
+		settings := mapValue(inbound["settings"])
+		for _, alias := range xrayForwardAliases {
+			if alias.active(settings) {
+				settings[alias.key] = settings[alias.name]
+				delete(settings, alias.name)
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return source, nil
+	}
+	encoded, err := json.Marshal(root)
+	return string(encoded), err
+}
+
+type xrayForwardAlias struct {
+	key, name string
+}
+
+var xrayForwardAliases = []xrayForwardAlias{
+	{"address", "rewriteAddress"}, {"port", "rewritePort"}, {"network", "allowedNetwork"},
+}
+
+func (a xrayForwardAlias) active(settings map[string]any) bool {
+	return settings[a.name] != nil && (settings[a.key] == nil || a.key == "port" && intValue(settings[a.key]) == 0)
 }

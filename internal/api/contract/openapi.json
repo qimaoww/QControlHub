@@ -843,6 +843,250 @@
         },
         "type": "object"
       },
+      "api_forwardChange": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "type": "string"
+          },
+          "node": {
+            "$ref": "#/components/schemas/api_forwardNode"
+          },
+          "target_address": {
+            "type": "string"
+          },
+          "target_port": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "api_forwardDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "network": {
+            "enum": [
+              "tcp",
+              "udp",
+              "tcp,udp"
+            ],
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/api_forwardNode"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/serverconfig_ForwardTarget"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "原样使用 /port-forward-targets 的 target，地址、端口使用该行外层 address、port。省略或 null 为手动目标。"
+          },
+          "target_address": {
+            "type": "string"
+          },
+          "target_port": {
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "nodes",
+          "network",
+          "target_address",
+          "target_port"
+        ],
+        "type": "object"
+      },
+      "api_forwardInstance": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "agent_name": {
+            "type": "string"
+          },
+          "agent_status": {
+            "type": "string"
+          },
+          "allowed_ports": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "engine": {
+            "$ref": "#/components/schemas/core_Engine"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "ports": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "unavailable": {
+            "type": "string"
+          },
+          "version": {
+            "description": "并发校验标识；编辑时回传最新读取值；不在界面展示内部编号。",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "api_forwardNode": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "engine": {
+            "$ref": "#/components/schemas/core_Engine"
+          },
+          "expected_version": {
+            "description": "来自 /port-forward-instances。无配置为 0；省略或 null 按 0 校验。",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "instance_id": {
+            "description": "主实例为空、null 或省略；共享实例须提供分配 ID。",
+            "type": "string"
+          },
+          "listen": {
+            "type": "string"
+          },
+          "port": {
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "engine",
+          "tag",
+          "listen",
+          "port"
+        ],
+        "type": "object"
+      },
+      "api_forwardOption": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "agent_name": {
+            "type": "string"
+          },
+          "agent_status": {
+            "type": "string"
+          },
+          "network": {
+            "enum": [
+              "tcp",
+              "udp",
+              "tcp,udp"
+            ],
+            "type": "string"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/serverconfig_ForwardTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "port": {
+            "description": "下一跳接入端口，含客户端或 TLS 公网端口覆盖。",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "protocol_name": {
+            "type": "string"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/serverconfig_ForwardTarget"
+          },
+          "transport": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "api_forwardPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/api_forwardChange"
+            },
+            "type": "array"
+          },
+          "plan_id": {
+            "type": "string"
+          },
+          "references": {
+            "items": {
+              "$ref": "#/components/schemas/api_forwardOption"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "api_forwardSubmission": {
+        "additionalProperties": false,
+        "properties": {
+          "draft": {
+            "$ref": "#/components/schemas/api_forwardDraft"
+          },
+          "operation_id": {
+            "pattern": "^fwd_[0-9a-f]{16}$",
+            "type": "string"
+          },
+          "plan_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "draft",
+          "operation_id",
+          "plan_id"
+        ],
+        "type": "object"
+      },
       "api_nodeProxyReport": {
         "additionalProperties": false,
         "properties": {
@@ -7107,6 +7351,45 @@
         },
         "type": "object"
       },
+      "serverconfig_ForwardTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "config_id": {
+            "type": "string"
+          },
+          "engine": {
+            "$ref": "#/components/schemas/core_Engine"
+          },
+          "instance_id": {
+            "description": "主实例为空或省略，共享实例须与目标的实际分配 ID 一致。",
+            "type": "string"
+          },
+          "port": {
+            "description": "入站监听端口，可能不同于实际接入端口。",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "config_id",
+          "engine",
+          "tag",
+          "protocol",
+          "port"
+        ],
+        "type": "object"
+      },
       "serverconfig_Input": {
         "additionalProperties": false,
         "properties": {
@@ -7143,6 +7426,16 @@
           },
           "flow": {
             "type": "string"
+          },
+          "forward_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/serverconfig_ForwardTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "listen": {
             "type": "string"
@@ -7844,6 +8137,65 @@
             "type": "string"
           },
           "username": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "store_ForwardChain": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/store_ForwardStep"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "store_ForwardStep": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "blocked": {
+            "description": "pending 且 blocked 时尚待下游生效。下游失败后未执行的上游任务为 canceled。",
+            "type": "boolean"
+          },
+          "config_id": {
+            "type": "string"
+          },
+          "config_version": {
+            "type": "integer"
+          },
+          "engine": {
+            "$ref": "#/components/schemas/core_Engine"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "succeeded",
+              "failed",
+              "canceled"
+            ],
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "task_id": {
             "type": "string"
           }
         },
@@ -12092,6 +12444,15 @@
                   "client_port": 1,
                   "credential": "example",
                   "flow": "example",
+                  "forward_target": {
+                    "agent_id": null,
+                    "config_id": null,
+                    "engine": null,
+                    "instance_id": null,
+                    "port": null,
+                    "protocol": null,
+                    "tag": null
+                  },
                   "listen": "example",
                   "listener_proxy": "example",
                   "listener_routing_mark": 1,
@@ -12262,6 +12623,15 @@
                   "client_port": 1,
                   "credential": "example",
                   "flow": "example",
+                  "forward_target": {
+                    "agent_id": "example",
+                    "config_id": "example",
+                    "engine": "mihomo",
+                    "instance_id": "example",
+                    "port": 1,
+                    "protocol": "example",
+                    "tag": "example"
+                  },
                   "listen": "example",
                   "listener_proxy": "example",
                   "listener_routing_mark": 1,
@@ -12523,7 +12893,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "add 或结构化 modify 使用完整预设输入；凭据必须通过协议校验。"
+                    "description": "add 或结构化 modify 使用完整预设输入。port-forward 手填时省略 forward_target 或设为 null；选择已有入站时需 agent-config.read，原样传入 /port-forward-targets 的 target 及对应 address、port 作为 target_address、target_port。network 为 tcp、udp 或 tcp,udp，须与链路兼容。目标变化或不可用返回 409；循环或网络不兼容返回 400。"
                   },
                   "install_if_missing": {
                     "default": false,
@@ -13970,6 +14340,7 @@
                       "client_port": 1,
                       "credential": "example",
                       "flow": "example",
+                      "forward_target": null,
                       "listen": "example",
                       "listener_proxy": "example",
                       "listener_routing_mark": 1,
@@ -14416,6 +14787,7 @@
                       "client_port": 1,
                       "credential": "example",
                       "flow": "example",
+                      "forward_target": null,
                       "listen": "example",
                       "listener_proxy": "example",
                       "listener_routing_mark": 1,
@@ -25589,6 +25961,802 @@
           "any": false,
           "permissions": [
             "panel-metrics.read"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
+    "/api/v1/port-forward-chains": {
+      "post": {
+        "description": "传入原预览 draft 和 plan_id，预先保存唯一 operation_id。逐台复核版本与实例，事务保存并创建部署任务。202 仅表示已受理，断线后按操作 ID 查询；同 ID 同请求返回原操作，内容不同或版本变化返回 409。引用的已有链路不写入。",
+        "operationId": "submitForwardChain_api_v1_port-forward-chains",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "draft": {
+                  "network": "tcp",
+                  "nodes": [
+                    {
+                      "agent_id": "agt_0000000000000001",
+                      "engine": "xray",
+                      "expected_version": 0,
+                      "instance_id": "",
+                      "listen": "0.0.0.0",
+                      "port": 21001,
+                      "tag": "entry"
+                    },
+                    {
+                      "agent_id": "agt_0000000000000002",
+                      "engine": "sing-box",
+                      "expected_version": 1,
+                      "instance_id": "",
+                      "listen": "0.0.0.0",
+                      "port": 24443,
+                      "tag": "relay"
+                    }
+                  ],
+                  "target_address": "destination.example.test",
+                  "target_port": 443
+                },
+                "operation_id": "fwd_0123456789abcdef",
+                "plan_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "draft": {
+                    "$ref": "#/components/schemas/api_forwardDraft"
+                  },
+                  "operation_id": {
+                    "pattern": "^fwd_[0-9a-f]{16}$",
+                    "type": "string"
+                  },
+                  "plan_id": {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "draft",
+                  "operation_id",
+                  "plan_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "operation_id": "example",
+                  "steps": [
+                    {
+                      "agent_id": "example",
+                      "blocked": false,
+                      "config_id": "example",
+                      "config_version": 1,
+                      "engine": "mihomo",
+                      "instance_id": "example",
+                      "port": 1,
+                      "status": "pending",
+                      "tag": "example",
+                      "task_id": "example"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/store_ForwardChain"
+                }
+              }
+            },
+            "description": "已存在的操作和逐台回执"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "operation_id": "example",
+                  "steps": [
+                    {
+                      "agent_id": "example",
+                      "blocked": false,
+                      "config_id": "example",
+                      "config_version": 1,
+                      "engine": "mihomo",
+                      "instance_id": "example",
+                      "port": 1,
+                      "status": "pending",
+                      "tag": "example",
+                      "task_id": "example"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/store_ForwardChain"
+                }
+              }
+            },
+            "description": "已受理，按 Location 查询进度",
+            "headers": {
+              "Location": {
+                "required": true,
+                "schema": {
+                  "format": "uri-reference",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "一次保存端口转发链并从下游开始部署",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "write",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agent-config.read",
+            "agent-config.write",
+            "tasks.execute"
+          ],
+          "write": true
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "agent-config.read",
+            "agent-config.write",
+            "tasks.execute"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
+    "/api/v1/port-forward-chains/preview": {
+      "post": {
+        "description": "按入口至最后一台新中转的顺序提交 nodes，不可重复节点。返回逐台新增转发、只读引用与 plan_id；不写入配置、不创建任务。运行时占用须由部署确认。",
+        "operationId": "previewForwardChain_api_v1_port-forward-chains_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "network": "tcp",
+                "nodes": [
+                  {
+                    "agent_id": "agt_0000000000000001",
+                    "engine": "xray",
+                    "expected_version": 0,
+                    "instance_id": "",
+                    "listen": "0.0.0.0",
+                    "port": 21001,
+                    "tag": "entry"
+                  },
+                  {
+                    "agent_id": "agt_0000000000000002",
+                    "engine": "sing-box",
+                    "expected_version": 1,
+                    "instance_id": "",
+                    "listen": "0.0.0.0",
+                    "port": 24443,
+                    "tag": "relay"
+                  }
+                ],
+                "target_address": "destination.example.test",
+                "target_port": 443
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "network": {
+                    "enum": [
+                      "tcp",
+                      "udp",
+                      "tcp,udp"
+                    ],
+                    "type": "string"
+                  },
+                  "nodes": {
+                    "items": {
+                      "$ref": "#/components/schemas/api_forwardNode"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "target": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/serverconfig_ForwardTarget"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "原样使用 /port-forward-targets 的 target，地址、端口使用该行外层 address、port。省略或 null 为手动目标。"
+                  },
+                  "target_address": {
+                    "type": "string"
+                  },
+                  "target_port": {
+                    "maximum": 65535,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "nodes",
+                  "network",
+                  "target_address",
+                  "target_port"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "changes": [
+                    {
+                      "agent_name": "example",
+                      "node": {
+                        "agent_id": null,
+                        "engine": null,
+                        "expected_version": null,
+                        "instance_id": null,
+                        "listen": null,
+                        "port": null,
+                        "tag": null
+                      },
+                      "target_address": "example",
+                      "target_port": 1
+                    }
+                  ],
+                  "plan_id": "example",
+                  "references": [
+                    {
+                      "address": "example",
+                      "agent_name": "example",
+                      "agent_status": "example",
+                      "network": "tcp",
+                      "next": null,
+                      "port": 1,
+                      "protocol_name": "example",
+                      "region_code": "example",
+                      "target": {
+                        "agent_id": null,
+                        "config_id": null,
+                        "engine": null,
+                        "instance_id": null,
+                        "port": null,
+                        "protocol": null,
+                        "tag": null
+                      },
+                      "transport": "example"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/api_forwardPreview"
+                }
+              }
+            },
+            "description": "本次新增的监听及只读下游"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "只读预览整条转发链",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "write",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agent-config.read",
+            "agent-config.write",
+            "tasks.execute"
+          ],
+          "write": true
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "agent-config.read",
+            "agent-config.write",
+            "tasks.execute"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
+    "/api/v1/port-forward-chains/{id}": {
+      "get": {
+        "description": "按入口至下游返回各保存版本及部署任务。所有任务 succeeded 才表示整链部署成功。无权查看任一项或回执过期返回 404，不代表未受理。",
+        "operationId": "getForwardChain_api_v1_port-forward-chains_{id}",
+        "parameters": [
+          {
+            "description": "实际资源标识，按 URL 编码；不能以名称代替 ID。",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "operation_id": "example",
+                  "steps": [
+                    {
+                      "agent_id": "example",
+                      "blocked": false,
+                      "config_id": "example",
+                      "config_version": 1,
+                      "engine": "mihomo",
+                      "instance_id": "example",
+                      "port": 1,
+                      "status": "pending",
+                      "tag": "example",
+                      "task_id": "example"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/store_ForwardChain"
+                }
+              }
+            },
+            "description": "已存在的操作和逐台回执"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "查询转发链各实例的部署回执",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agent-config.read",
+            "tasks.read"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "agent-config.read",
+            "tasks.read"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
+    "/api/v1/port-forward-chains/{id}/retry": {
+      "post": {
+        "description": "传入最靠近终点的失败或取消任务 failed_task_id。核对引用和保存版本后，仅为失败和未执行节点创建新任务，不重复保存。执行中、任务已更换或版本变化返回 409，重新查询原操作。",
+        "operationId": "retryForwardChain_api_v1_port-forward-chains_{id}_retry",
+        "parameters": [
+          {
+            "description": "实际资源标识，按 URL 编码；不能以名称代替 ID。",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "failed_task_id": "tsk_0123456789abcdef"
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "failed_task_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "failed_task_id"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "operation_id": "example",
+                  "steps": [
+                    {
+                      "agent_id": "example",
+                      "blocked": false,
+                      "config_id": "example",
+                      "config_version": 1,
+                      "engine": "mihomo",
+                      "instance_id": "example",
+                      "port": 1,
+                      "status": "pending",
+                      "tag": "example",
+                      "task_id": "example"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/store_ForwardChain"
+                }
+              }
+            },
+            "description": "已受理，按 Location 查询进度",
+            "headers": {
+              "Location": {
+                "required": true,
+                "schema": {
+                  "format": "uri-reference",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "从转发链失败节点继续部署",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "write",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agent-config.read",
+            "agent-config.write",
+            "tasks.execute"
+          ],
+          "write": true
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "agent-config.read",
+            "agent-config.write",
+            "tasks.execute"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
+    "/api/v1/port-forward-instances": {
+      "get": {
+        "description": "仅返回当前账号可见且内核支持转发的主实例及共享实例。ports 为已保存的监听端口，不代表运行时占用情况；离线或未确认内核已安装的实例不可新增；unavailable 非空时不可写入。",
+        "operationId": "listForwardInstances_api_v1_port-forward-instances",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "address": "example",
+                    "agent_id": "example",
+                    "agent_name": "example",
+                    "agent_status": "example",
+                    "allowed_ports": [
+                      1
+                    ],
+                    "engine": "mihomo",
+                    "instance_id": "example",
+                    "ports": [
+                      1
+                    ],
+                    "region_code": "example",
+                    "unavailable": "example",
+                    "version": 1
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/api_forwardInstance"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "列出可用于端口转发的实例及保存版本",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agent-config.read"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "agent-config.read"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
+    "/api/v1/port-forward-targets": {
+      "get": {
+        "description": "仅当前工作区已保存且启用、有接入地址和唯一固定端口标识的入站，不代表已经部署。target.instance_id 主实例为空，target.port 为监听端口，外层 port 为实际接入端口。target.protocol 为 port-forward 时可继续转发；每层引用下一跳，不限制层数。保存后地址和端口不会自动跟随变更。",
+        "operationId": "listPortForwardTargets_api_v1_port-forward-targets",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "address": "example",
+                    "agent_name": "example",
+                    "agent_status": "example",
+                    "network": "tcp",
+                    "next": {
+                      "agent_id": "example",
+                      "config_id": "example",
+                      "engine": null,
+                      "instance_id": "example",
+                      "port": 1,
+                      "protocol": "example",
+                      "tag": "example"
+                    },
+                    "port": 1,
+                    "protocol_name": "example",
+                    "region_code": "example",
+                    "target": {
+                      "agent_id": "example",
+                      "config_id": "example",
+                      "engine": "mihomo",
+                      "instance_id": "example",
+                      "port": 1,
+                      "protocol": "example",
+                      "tag": "example"
+                    },
+                    "transport": "example"
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/api_forwardOption"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "列出端口转发可选入站",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agent-config.read"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "agent-config.read"
           ]
         },
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"

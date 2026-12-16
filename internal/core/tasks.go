@@ -138,6 +138,8 @@ type TaskRequest struct {
 	MutationTaskID string `json:"-"`
 	// The server's bundled Agent build, set only for conditional upgrade requests.
 	SkipUpgradeVersion string `json:"-"`
+	// Chain deployments require an installed core even if the heartbeat changed after preview.
+	RequireInstalled bool `json:"-"`
 	// Only controlled configuration submissions and their retries may request installation.
 	InstallIfMissing      bool        `json:"-"`
 	ExpectedConfigVersion int         `json:"expected_config_version,omitempty"`
