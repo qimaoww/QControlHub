@@ -718,7 +718,7 @@ func TestDashboardProbeFollowsConfiguredNodeIPBehindNAT(t *testing.T) {
 }
 
 func TestTopologyProbeReceiptReplayAcrossWSSReconnect(t *testing.T) {
-	db, ctx, admin, _, _ := newConfigScopeAPIFixture(t)
+	db, ctx, admin, _ := newConfigScopeAccounts(t)
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	httpServer := httptest.NewServer(admin.handler)

@@ -50,8 +50,22 @@ var configScopeTemplate struct {
 	users map[string]core.User
 }
 
-// Clone the migrated API users, not their sessions. Every fixture still logs
-// in through a new handler. Schema-only runners create their own users.
+// Only independent clones run concurrently. Keep dependent protocol steps
+// serial within a scope, and release the slot after database cleanup.
+var configScopeSlots = make(chan struct{}, 2)
+
+func parallelConfigScope(t *testing.T) {
+	t.Helper()
+	if os.Getenv("QCH_TEST_API_FIXTURE_TEMPLATE") != "1" {
+		return
+	}
+	t.Parallel()
+	configScopeSlots <- struct{}{}
+	t.Cleanup(func() { <-configScopeSlots })
+}
+
+// Clone the migrated API users, not their sessions. Each requested session
+// logs in through a new fixture handler. Schema-only runners create their own users.
 func configScopeFixtureDatabase(ctx context.Context, baseURL string) (string, func(context.Context) error, map[string]core.User, error) {
 	clone := os.Getenv("QCH_TEST_API_FIXTURE_TEMPLATE") == "1"
 	databaseURL, cleanup, err := configScopeTemplate.Isolate(ctx, baseURL, clone, prepareConfigScopeTemplate)
@@ -133,7 +147,15 @@ func TestConfigScopeFixtureIsolation(t *testing.T) {
 				t.Fatalf("fixture node ownership changed: %+v", agents)
 			}
 			// A later clone must still contain the pristine users and no nodes.
-			_, _, thirdAdmin, thirdAlice, thirdBob := newConfigScopeAPIFixture(t)
+			third, thirdContext, thirdAdmin, accounts := newConfigScopeAccounts(t)
+			for name, id := range map[string]string{"alice": accounts.aliceID, "bob": accounts.bobID} {
+				user, err := third.UserForSession(thirdContext, id)
+				if err != nil || user.Username != name || user.LastLoginAt != nil {
+					t.Fatalf("expected a pristine account for %s before login: %v", name, err)
+				}
+			}
+			thirdAlice := loginConfigScopeUser(thirdAdmin, "alice", accounts.aliceID)
+			thirdBob := loginConfigScopeUser(thirdAdmin, "bob", accounts.bobID)
 			thirdAlice.call("GET", "/auth/session", nil, http.StatusOK, nil)
 			thirdBob.call("GET", "/auth/session", nil, http.StatusOK, nil)
 			thirdAdmin.call("GET", "/agents", nil, http.StatusOK, &agents)

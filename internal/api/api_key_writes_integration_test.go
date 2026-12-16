@@ -94,7 +94,7 @@ func TestAPIKeyImportAndDiagnosticIntegration(t *testing.T) {
 }
 
 func TestAPIKeyCannotRedirectRetainedNotificationCredentials(t *testing.T) {
-	db, ctx, admin, _, _ := newConfigScopeAPIFixture(t)
+	db, ctx, admin, _ := newConfigScopeAccounts(t)
 	key, created := testCreateBusinessKey(t, admin, []core.Permission{core.PermissionSettingsRead, core.PermissionSettingsManage})
 	var current struct {
 		Configuration notify.Configuration `json:"configuration"`
@@ -204,7 +204,7 @@ func TestAPIKeyBusinessWritesAndIsolation(t *testing.T) {
 }
 
 func TestAPIKeyTaskRevocationAndCompoundCapabilities(t *testing.T) {
-	db, ctx, admin, _, _ := newConfigScopeAPIFixture(t)
+	db, ctx, admin, _ := newConfigScopeAccounts(t)
 	host := enrollConfigScopeAPIAgent(t, ctx, db)
 	var config core.Config
 	admin.call("PUT", "/agents/"+host.ID+"/configs/mihomo", configScopeAPIConfig(t, 21901), 200, &config)
@@ -232,7 +232,7 @@ func TestAPIKeyTaskRevocationAndCompoundCapabilities(t *testing.T) {
 }
 
 func TestAPIKeyCannotExpandOrActivateAlternateAccount(t *testing.T) {
-	_, _, admin, _, _ := newConfigScopeAPIFixture(t)
+	_, _, admin, _ := newConfigScopeAccounts(t)
 	var alternate core.User
 	admin.call("POST", "/users", core.UserRequest{Username: "alternate-key-target", Role: core.RoleUser, Password: "isolated-account-password", Permissions: []core.Permission{core.PermissionAgentsRead}}, 201, &alternate)
 	key, _ := testCreateBusinessKey(t, admin, []core.Permission{core.PermissionUsersManage, core.PermissionSettingsManage, core.PermissionAgentsRead})
@@ -261,7 +261,7 @@ func TestAPIKeyCannotExpandOrActivateAlternateAccount(t *testing.T) {
 }
 
 func TestAPIKeyContractIsUsableWithoutSecretReading(t *testing.T) {
-	_, _, admin, _, _ := newConfigScopeAPIFixture(t)
+	_, _, admin, _ := newConfigScopeAccounts(t)
 	key, _ := testCreateBusinessKey(t, admin, []core.Permission{core.PermissionAgentsRead})
 	var document map[string]any
 	body := key.call("GET", "/openapi.json", nil, 200, &document)
@@ -272,7 +272,7 @@ func TestAPIKeyContractIsUsableWithoutSecretReading(t *testing.T) {
 }
 
 func TestAPIKeyRevocationAtCommitRollsBackBusinessWrite(t *testing.T) {
-	db, ctx, _, _, _ := newConfigScopeAPIFixture(t)
+	db, ctx, _, _ := newConfigScopeAccounts(t)
 	server := New(db, configScopeFixtureConfig())
 	reached, release := make(chan struct{}), make(chan struct{})
 	notified := make(chan struct{}, 1)

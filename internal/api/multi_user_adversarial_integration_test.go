@@ -34,11 +34,12 @@ func TestInFlightAccountMutationCannotKeepOldAuthority(t *testing.T) {
 	for _, change := range []string{"demote", "disable", "purge", "revoke-regrant"} {
 		for _, operation := range []string{"task", "archive", "node-config", "allocation", "metadata", "client-preferences", "template"} {
 			t.Run(change+"/"+operation, func(t *testing.T) {
-				db, ctx, admin, alice, _ := newConfigScopeAPIFixture(t)
+				parallelConfigScope(t)
+				db, ctx, admin, accounts := newConfigScopeAccounts(t)
 				const password = "inflight account password fixture"
 				var actor core.User
 				admin.call("POST", "/users", core.UserRequest{Username: "inflight-admin", Role: core.RoleAdmin, Password: password}, http.StatusCreated, &actor)
-				client, _ := managementLogin(t, alice.handler, actor.Username, password, http.StatusOK)
+				client, _ := managementLogin(t, admin.handler, actor.Username, password, http.StatusOK)
 				agent := enrollConfigScopeAPIAgent(t, ctx, db)
 				path, method := "/tasks", "POST"
 				var input any = core.TaskRequest{AgentID: agent.ID, Engine: core.EngineMihomo, Action: core.ActionStatus}
@@ -59,7 +60,7 @@ func TestInFlightAccountMutationCannotKeepOldAuthority(t *testing.T) {
 					path = "/templates"
 					input = map[string]any{"name": "inflight", "engine": "mihomo", "content": "mixed-port: 21001\n"}
 				case "allocation":
-					path, method = "/users/"+alice.userID+"/agent-access", "PUT"
+					path, method = "/users/"+accounts.aliceID+"/agent-access", "PUT"
 					var access core.AgentAccess
 					admin.call("GET", path, nil, http.StatusOK, &access)
 					input = core.AgentAccessRequest{Isolated: true, Revision: access.Revision, Shares: []core.AgentShareRequest{{AgentID: agent.ID, Engines: []core.Engine{core.EngineMihomo}, Ports: []int{21001}}}}
@@ -124,13 +125,13 @@ func TestInFlightAccountMutationCannotKeepOldAuthority(t *testing.T) {
 				if err != nil || len(tasks) != 0 {
 					t.Fatalf("rejected request queued work: %+v %v", tasks, err)
 				}
-				access, err := db.UserAgentAccess(ctx, alice.userID)
+				access, err := db.UserAgentAccess(ctx, accounts.aliceID)
 				if err != nil || len(access.Shares) != 0 {
 					t.Fatalf("rejected request changed allocations: %+v %v", access, err)
 				}
 				client.call("GET", "/auth/session", nil, http.StatusUnauthorized, nil)
 				if change == "revoke-regrant" {
-					fresh, _ := managementLogin(t, alice.handler, actor.Username, password, http.StatusOK)
+					fresh, _ := managementLogin(t, admin.handler, actor.Username, password, http.StatusOK)
 					fresh.call("POST", "/tasks", core.TaskRequest{AgentID: agent.ID, Engine: core.EngineMihomo, Action: core.ActionStatus}, http.StatusCreated, nil)
 				}
 			})

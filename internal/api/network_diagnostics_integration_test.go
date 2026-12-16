@@ -17,7 +17,7 @@ func diagnosticTestParameters() core.DiagnosticParameters {
 // A quiet probe may have no new result to wake the control plane. Renew its
 // command over the socket with time to spare before the Agent's watchdog.
 func TestNetworkDiagnosticRenewsQuietCommand(t *testing.T) {
-	db, ctx, admin, _, _ := newConfigScopeAPIFixture(t)
+	db, ctx, admin, _ := newConfigScopeAccounts(t)
 	features := []string{core.AgentFeatureNetworkDiagnostics}
 	agent, key := enrollWSSAgentForUser(t, ctx, admin, db, "quiet-mtr", features)
 	caps := core.DiagnosticCapabilities{

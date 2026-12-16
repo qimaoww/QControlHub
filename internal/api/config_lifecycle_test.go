@@ -19,6 +19,7 @@ func TestCatalogInboundLifecycle(t *testing.T) {
 	for _, engine := range core.AllEngines() {
 		for _, shared := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/shared=%v", engine, shared), func(t *testing.T) {
+				parallelConfigScope(t)
 				db, ctx, admin, owner, recipient := newConfigScopeAPIFixture(t)
 				node, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "lifecycle", engine)
 				node.Features = append(node.Features, core.AgentFeatureXHTTP, core.AgentFeatureXHTTPTLS, core.AgentFeatureInstanceStatus, core.AgentFeatureManagedTLS, core.AgentFeatureManagedTLSCertificates, core.AgentFeatureManagedTLSH2)
@@ -152,6 +153,7 @@ func TestOutboundLifecycleAcrossNativeEnginesAndScopes(t *testing.T) {
 	for _, engine := range []core.Engine{core.EngineXray, core.EngineSingBox, core.EngineMihomo} {
 		for _, shared := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/shared=%v", engine, shared), func(t *testing.T) {
+				parallelConfigScope(t)
 				db, ctx, admin, owner, recipient := newConfigScopeAPIFixture(t)
 				node, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "outbound lifecycle", engine)
 				client, foreign := owner, recipient
@@ -282,6 +284,7 @@ func TestOutboundReadEditFromScopedNativeSnapshot(t *testing.T) {
 	for _, engine := range []core.Engine{core.EngineXray, core.EngineSingBox, core.EngineMihomo} {
 		for _, shared := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/shared=%v", engine, shared), func(t *testing.T) {
+				parallelConfigScope(t)
 				db, ctx, _, owner, recipient := newConfigScopeAPIFixture(t)
 				node, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "outbound read", engine)
 				client, foreign := owner, recipient
