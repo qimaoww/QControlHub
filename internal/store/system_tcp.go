@@ -50,28 +50,32 @@ func (s *Store) LatestSystemTCPTasks(ctx context.Context, agentID string) ([]cor
 // before the live snapshot, so the comparison and enqueue cannot straddle a
 // newer sample. The baseline is a precondition, never an Agent instruction.
 func checkSystemTCPTask(ctx context.Context, tx pgx.Tx, request core.TaskRequest, ownerID string) error {
-	var busy, online bool
+	var busy bool
+	var now time.Time
+	var lastSeen *time.Time
+	var offlineSeconds int
 	var status *core.SystemBBRStatus
 	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tasks
 		WHERE agent_id=$1 AND action IN ('enable-bbr','disable-bbr','configure-tcp')
 		  AND status IN ('pending','running') AND owner_id<>$2),
-		last_seen > clock_timestamp()-`+agentOfflineThresholdSQL+`*interval '1 second',
+		clock_timestamp(),last_seen,`+agentOfflineThresholdSQL+`,
 		CASE WHEN $3 THEN (SELECT metrics->'bbr' FROM agent_live_state WHERE agent_id=agents.id) END
-		FROM agents WHERE id=$1`, request.AgentID, ownerID, request.ExpectedTCPParameters != nil).Scan(&busy, &online, &status)
+		FROM agents WHERE id=$1`, request.AgentID, ownerID, request.ExpectedTCPParameters != nil).Scan(&busy, &now, &lastSeen, &offlineSeconds, &status)
 	if err != nil {
 		return err
 	}
 	if busy {
 		return fmt.Errorf("%w: another system TCP task is pending or running", ErrConflict)
 	}
-	if !online {
+	offlineAfter := time.Duration(offlineSeconds) * time.Second
+	if lastSeen == nil || !lastSeen.After(now.Add(-offlineAfter)) {
 		return fmt.Errorf("%w: Agent is offline; reconnect before changing system BBR", ErrConflict)
 	}
 	if request.ExpectedTCPParameters == nil {
 		return nil
 	}
-	now := time.Now()
-	if status == nil || !status.Available || status.Persistence == "error" || status.CollectedAt.Before(now.Add(-90*time.Second)) || status.CollectedAt.After(now.Add(30*time.Second)) {
+	maxAge := max(90*time.Second, offlineAfter)
+	if status == nil || !status.Available || status.Persistence == "error" || status.CollectedAt.Before(now.Add(-maxAge)) || status.CollectedAt.After(now.Add(30*time.Second)) {
 		return fmt.Errorf("%w: 节点调优状态不可用，请刷新后重新核对", ErrConflict)
 	}
 	for key, value := range request.ExpectedTCPParameters {

@@ -100,6 +100,19 @@ func TestSystemTCPAPIAndTaskLifecycle(t *testing.T) {
 	input.ExpectedTCPParameters["net.core.default_qdisc"] = "fq_codel"
 	call("POST", "/tasks", "tcp-admin", input, 409)
 	input.ExpectedTCPParameters["net.ipv4.tcp_ecn"] = "2"
+	// The same cached sample must be stale at the default threshold, but
+	// valid at the owner's longer threshold even with a slow Agent clock.
+	metrics.CollectedAt = time.Now().UTC().Add(-5 * time.Minute)
+	metrics.BBR.CollectedAt = metrics.CollectedAt.Add(-120 * time.Second)
+	if err := db.Heartbeat(ctx, agent.ID, beat); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", "/tasks", "tcp-admin", input, 409)
+	settings := core.DefaultPanelSettings()
+	settings.AgentOfflineThresholdSeconds = 180
+	if _, err := db.SavePanelSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
 	var task core.Task
 	if err := json.Unmarshal(call("POST", "/tasks", "tcp-admin", input, 201).Body.Bytes(), &task); err != nil {
 		t.Fatal(err)
