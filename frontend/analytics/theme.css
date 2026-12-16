@@ -771,6 +771,13 @@ body:has(.a-top) > .a-toast-region {
   .a-traffic-filters > .a-field:first-child,
   .a-traffic-page > .a-filterbar .a-traffic-filters > .a-field { grid-column: 1 / -1; }
   .a-traffic-page > .a-filterbar > .a-actions { justify-content: flex-start; }
+  .a-traffic-page .a-summary-strip { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); width:100%; }
+  body.analytics .a-traffic-page .a-summary-strip > .nm-stat { flex-direction:column; gap:4px; padding:5px 2px; white-space:normal; }
+  .a-traffic-page .nm-stat > strong { max-width:100%; overflow-wrap:anywhere; }
+  .a-traffic-results td[data-column="累计流量"] .a-record-line,
+  .a-traffic-results .a-traffic-quota-line,
+  .a-traffic-results .a-traffic-quota-caption { flex-direction:column; align-items:stretch; }
+  .a-traffic-results .a-traffic-quota-line .a-probe-track { flex:none; width:100%; }
 }
 
 .a-traffic-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 24px; margin: 0; }
@@ -778,7 +785,7 @@ body:has(.a-top) > .a-toast-region {
 .a-traffic-facts dt { color: var(--soft-ink); font-size: var(--text-label); margin-bottom: 4px; }
 .a-traffic-facts dd { margin: 0; overflow-wrap: anywhere; }
 .a-traffic-page .a-table-scroll td:last-child > .a-actions { flex-wrap: wrap; }
-@media (min-width:641px) {
+@media (width > 96rem) {
   .a-traffic-results .a-traffic-list table { min-width:920px; }
   .a-traffic-results .a-traffic-list.a-table-scroll td { height:var(--record-height); padding-block:5px; white-space:nowrap; }
   .a-traffic-results .a-traffic-list.a-table-scroll td:last-child { width:224px; }
@@ -787,6 +794,7 @@ body:has(.a-top) > .a-toast-region {
 @media (max-width: 40rem) { .a-traffic-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 @media (max-width: 96rem) {
+  .a-traffic-results .a-record-line { flex-wrap:wrap; white-space:normal; overflow-wrap:anywhere; }
   .a-traffic-list table, .a-traffic-list tbody { display: block; min-width: 0; }
   .a-traffic-list thead { display: none; }
   .a-traffic-list tbody tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 16px; border-bottom: 1px solid var(--border); }

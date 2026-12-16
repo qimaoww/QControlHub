@@ -390,6 +390,20 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   assert.equal(document.querySelector('.a-traffic-page .a-filter-fields .a-field select')?.name,'agent','traffic node filter must be first');
   [...document.querySelectorAll('.a-main button')].find(button => button.textContent === '列表').click();
   inspectQuotas();
+  const inspectNarrowValues = () => {
+    if (!matchMedia('(max-width: 96rem)').matches) return;
+    const list = document.querySelector('.a-traffic-results .a-traffic-list');
+    assert.ok(list.scrollWidth <= list.clientWidth + 1, 'traffic list requires horizontal scrolling');
+    const values = document.querySelectorAll(`
+      .a-traffic-page .a-summary-strip, .a-traffic-page .nm-stat strong,
+      .a-traffic-list [data-column="累计流量"] strong, .a-traffic-quota-caption .a-muted
+    `);
+    for (const value of values) {
+      if (!value.textContent) continue;
+      assert.ok(value.clientWidth > 0 && value.scrollWidth <= value.clientWidth + 1, `clipped traffic value: ${value.textContent}`);
+    }
+  };
+  inspectNarrowValues();
   const rows=()=>document.querySelectorAll('.a-traffic-list tbody tr');
   assert.equal(rows().length,30,'dense traffic must page rather than create every row');
   assert.ok(document.querySelector('.a-main').textContent.includes('第 1 / 3 页'),'dense count missing');
@@ -447,6 +461,7 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   await waitFor(() => first.querySelector('[role=meter]')?.getAttribute('aria-valuetext').includes('亿%'), 'large quota usage did not refresh');
   assert.equal(first.querySelector('[role=meter]').getAttribute('aria-valuenow'), '100', 'over-quota fill exceeded its track');
   assert.ok(first.scrollWidth <= first.clientWidth && document.documentElement.scrollWidth <= innerWidth, 'large usage overflowed the record');
+  inspectNarrowValues();
   testAPI.trafficPolicies[0].used_bytes = undefined;
   await waitFor(() => !first.querySelector('[role=meter]') && first.textContent.includes('用量待同步'), 'unknown usage fabricated a percentage');
   assert.equal(first.querySelector('[data-column="累计流量"] strong').textContent, '—', 'unknown usage became zero');
