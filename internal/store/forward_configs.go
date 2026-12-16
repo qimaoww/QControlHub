@@ -59,6 +59,12 @@ func projectForwardListeners(ctx context.Context, config core.Config, state serv
 		// Unsupported native configurations have no selectable listeners.
 		return nil, nil
 	}
+	// An explicit empty array means discovery succeeded with no native
+	// entries. Legacy null indexes and unselectable ports still require the
+	// source revision; neither proves that every port is free.
+	if len(inventory) == 0 {
+		return []forwardListener{}, nil
+	}
 	inputs := serverconfig.ParseAll(config.Engine, config.Content)
 	projection := serverconfig.InboundProjection(inputs)
 	disabled := make(map[serverconfig.ManagedResource]bool, len(state.Disabled))
@@ -325,6 +331,8 @@ func (s *Store) ForwardInstanceConfigs(ctx context.Context) ([]ForwardConfig, er
 			}
 			if len(listeners) > 0 {
 				item.NativePorts = listeners[0].NativePorts
+			} else if listeners != nil {
+				item.NativePorts = []int{}
 			}
 		}
 		if item.NativePorts == nil {

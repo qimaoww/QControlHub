@@ -139,3 +139,41 @@ func TestForwardChainRollbackAndConcurrentReplay(t *testing.T) {
 		t.Fatalf("cancel left a blocked task: %v", err)
 	}
 }
+
+func TestForwardPickerExplicitEmptyInventory(t *testing.T) {
+	database := os.Getenv("QCH_TEST_DATABASE_URL")
+	if database == "" {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := context.Background()
+	schema, err := testdb.IsolatePostgres(ctx, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer schema.Close(ctx)
+	db, err := OpenWithConfigKey(ctx, schema.URL, true, strings.Repeat("t", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	config, err := db.SaveAgentConfig(ctx, core.Config{AgentID: agent.ID, Engine: core.EngineMihomo, Name: "outbound only", Content: "proxies: []\nrules: ['MATCH,DIRECT']\n"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	picker, err := db.ForwardInstanceConfigs(ctx)
+	if err != nil || len(picker) != 1 || picker[0].NativePorts == nil || len(picker[0].NativePorts) != 0 || picker[0].Config.Content != "" {
+		t.Fatalf("empty inventory fetched configuration body: %v", err)
+	}
+	legacy, err := db.encryptContent("null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE config_forward_inventory SET content=$2 WHERE config_id=$1`, config.ID, legacy); err != nil {
+		t.Fatal(err)
+	}
+	picker, err = db.ForwardInstanceConfigs(ctx)
+	if err != nil || len(picker) != 1 || picker[0].Config.Content != config.Content || picker[0].NativePorts != nil {
+		t.Fatalf("legacy null index treated as verified empty: %v", err)
+	}
+}
