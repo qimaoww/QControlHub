@@ -183,7 +183,7 @@ func TestClientAccessGenerationFailuresStayVisible(t *testing.T) {
 		if address != "" {
 			broken.Credential = ""
 		}
-		profiles := buildClientAccessProfiles(core.EngineXray, []serverconfig.Input{broken}, []clientAddressCandidate{{address: address}}, "", nil)
+		profiles := buildClientAccessProfiles(core.EngineXray, []serverconfig.Input{broken}, []serverconfig.ClientAddressCandidate{{Address: address}}, "", nil)
 		if len(profiles) != 1 || profiles[0].Tag != plan.Tag || profiles[0].Port != plan.Port || profiles[0].Error == "" || profiles[0].Profile.URI != "" {
 			t.Fatalf("generation failure silently disappeared: %+v", profiles)
 		}

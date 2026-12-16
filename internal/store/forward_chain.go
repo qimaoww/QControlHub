@@ -12,6 +12,7 @@ import (
 // ForwardWrite is prepared from the authorized saved revision, never from
 // client-supplied native configuration. The order is entry to last new relay.
 type ForwardWrite struct {
+	Address    string
 	Config     core.Config
 	Input      serverconfig.Input
 	InstanceID string
@@ -120,9 +121,10 @@ func (s *Store) SaveForwardChain(ctx context.Context, id, hash string, writes []
 	if locked.RowsAffected() != int64(len(writes)) {
 		return ForwardChain{}, ErrConflict
 	}
-	if err := checkForwardVersions(ctx, tx, references, core.Config{}); err != nil {
-		return ForwardChain{}, err
-	}
+	// Build the complete revision set first. A new listener can turn an
+	// existing manual address into an edge even when it is saved last.
+	savedConfigs := make([]core.Config, len(writes))
+	sources := make(map[string]int, len(writes))
 	var nextID string
 	for i := len(writes) - 1; i >= 0; i-- {
 		item := writes[i]
@@ -144,6 +146,15 @@ func (s *Store) SaveForwardChain(ctx context.Context, id, hash string, writes []
 			return ForwardChain{}, err
 		}
 		nextID = saved.ID
+		savedConfigs[i] = saved
+		sources[saved.ID] = saved.Version
+	}
+	if err := s.validateForwardSources(ctx, tx, sources, references, nil); err != nil {
+		return ForwardChain{}, err
+	}
+	ctx = context.WithValue(ctx, validatedForwardKey{}, sources)
+	for i := len(writes) - 1; i >= 0; i-- {
+		item, saved := writes[i], savedConfigs[i]
 		task, err := s.createTaskTx(ctx, tx, core.TaskRequest{
 			AgentID: saved.AgentID, Engine: saved.Engine, ConfigID: saved.ID, ExpectedConfigVersion: saved.Version,
 			ExpectedInstanceID: &item.InstanceID, Action: core.ActionDeploy, RequireInstalled: true,
@@ -169,7 +180,7 @@ func (s *Store) SaveForwardChain(ctx context.Context, id, hash string, writes []
 
 // Retry only the failed hop and its canceled predecessors, using exactly the
 // saved versions. The failed task ID is the compare-and-swap token for retries.
-func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string, versions map[string]int) (ForwardChain, error) {
+func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string) (ForwardChain, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return ForwardChain{}, err
@@ -197,9 +208,17 @@ func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string, 
 	if err := lockAgentUser(ctx, tx); err != nil {
 		return ForwardChain{}, err
 	}
-	if err := checkForwardVersions(ctx, tx, versions, core.Config{}); err != nil {
+	sources := make(map[string]int, len(chain.Steps))
+	for _, step := range chain.Steps {
+		sources[step.ConfigID] = step.ConfigVersion
+	}
+	if err := s.validateForwardSources(ctx, tx, sources, nil, nil); err != nil {
 		return ForwardChain{}, err
 	}
+	if err := checkAppliedForwardSteps(ctx, tx, id); err != nil {
+		return ForwardChain{}, err
+	}
+	ctx = context.WithValue(ctx, validatedForwardKey{}, sources)
 	for i := last; i >= 0; i-- {
 		step := chain.Steps[i]
 		if step.Status == core.TaskSucceeded {
@@ -230,6 +249,36 @@ func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string, 
 	return chain, nil
 }
 
+const forwardAppliedSQL = `EXISTS (SELECT 1 FROM agent_engine_ownership o WHERE NOT t.shared_instance
+	  AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=t.owner_id AND o.config_id=t.config_id
+	  AND o.config_version=t.config_version AND NOT o.uncertain AND NOT o.config_uncertain)
+	 OR EXISTS (SELECT 1 FROM agent_shared_instance_ownership o JOIN agent_shares g ON g.id=o.share_id
+	  WHERE t.shared_instance AND g.enabled AND g.status='accepted' AND t.engine=ANY(g.engines)
+	  AND o.share_id=t.shared_traffic_id AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=t.owner_id
+	  AND o.config_id=t.config_id AND o.config_version=t.config_version AND NOT o.uncertain AND NOT o.config_uncertain)`
+
+// Check the whole applied suffix in a single snapshot, including a newer
+// task on the same revision which may still be pending or have failed.
+func checkAppliedForwardSteps(ctx context.Context, tx pgx.Tx, id string) error {
+	var stale bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+ SELECT 1 FROM port_forward_steps s JOIN tasks t ON t.id=s.task_id
+ WHERE s.operation_id=$1 AND t.status='succeeded' AND (
+ NOT (`+forwardAppliedSQL+`) OR (SELECT latest.status FROM tasks latest WHERE
+ latest.agent_id=t.agent_id AND latest.engine=t.engine AND latest.owner_id=t.owner_id
+ AND latest.config_id=t.config_id AND latest.config_version=t.config_version
+ AND latest.action='deploy' AND latest.shared_instance=t.shared_instance
+ AND latest.shared_traffic_id=t.shared_traffic_id ORDER BY latest.created_at DESC,latest.id DESC LIMIT 1)
+ IS DISTINCT FROM 'succeeded'))`, id).Scan(&stale)
+	if err != nil {
+		return err
+	}
+	if stale {
+		return errForwardStale
+	}
+	return nil
+}
+
 // A receipt unblocks the next task, but it may sit in the queue for a while.
 // Do not activate an outdated snapshot or point it at a replaced deployment.
 func checkForwardDispatch(ctx context.Context, tx pgx.Tx, taskID string, installed bool) error {
@@ -242,13 +291,7 @@ func checkForwardDispatch(ctx context.Context, tx pgx.Tx, taskID string, install
 	 WHERE s.task_id=$1 AND (s.blocked OR NOT $2::boolean OR c.version IS DISTINCT FROM current_task.config_version
 	 OR (s.position+1<s.step_count AND (t.status IS DISTINCT FROM 'succeeded'
 	 OR NOT EXISTS(SELECT 1 FROM agents WHERE id=t.agent_id AND revoked_at IS NULL)
-	 OR NOT (EXISTS (SELECT 1 FROM agent_engine_ownership o WHERE NOT t.shared_instance
-	  AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=t.owner_id AND o.config_id=t.config_id
-	  AND o.config_version=t.config_version AND NOT o.uncertain AND NOT o.config_uncertain)
-	 OR EXISTS (SELECT 1 FROM agent_shared_instance_ownership o JOIN agent_shares g ON g.id=o.share_id
-	  WHERE t.shared_instance AND g.enabled AND g.status='accepted' AND t.engine=ANY(g.engines)
-	  AND o.share_id=t.shared_traffic_id AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=t.owner_id
-	  AND o.config_id=t.config_id AND o.config_version=t.config_version AND NOT o.uncertain AND NOT o.config_uncertain)))))
+	 OR NOT (`+forwardAppliedSQL+`))))
 	)`, taskID, installed).Scan(&stale)
 	if err != nil {
 		return err

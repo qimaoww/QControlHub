@@ -351,6 +351,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     let forwardTarget;
     let credentialSyncEpoch = 0, credentialGenerate, dismissCredentialError;
     const protocolDrafts = new Map();
+    const interruptedCredentials = new Set();
     if (!ctx.current()) return;
     const regenerate=button('重新生成凭据',async event=>{
       const control=event.currentTarget;
@@ -375,6 +376,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     });
     const form = ctx.form([protocolSelect,picker.view,area,protocolHint,intents()],'保存并部署',async values=>{
       if(!protocol || !baseline || protocol.key !== form.elements.protocol.value) throw new Error('请等待方案加载');
+      if (form.dataset.credentialSyncing === 'true') throw new Error('请等待凭据生成');
       if (form.hasAttribute('data-forward-pending')) throw new Error('请选择可用的目标入站');
       const payload=read();
       if(!await preparing(values.intent))return;
@@ -577,6 +579,10 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         }
       }));
     }
+    function resumeCredentialSync() {
+      if (!interruptedCredentials.delete(protocol.key)) return;
+      form.elements.namedItem('method')?.dispatchEvent(new Event('change'));
+    }
     async function choose() {
       const epoch = ++request;
       const selected = protocols.find(item => item.key === form.elements.protocol.value);
@@ -586,6 +592,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       baseline = null;
       form.dataset.configReady = "false";
       area.disabled = true;
+      if (protocol && form.dataset.credentialSyncing === 'true') interruptedCredentials.add(protocol.key);
       cancelCredentialSync();
       syncCredentialControls();
       if (native) native.disabled = true;
@@ -625,6 +632,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         render(generated);
         protocolHint.hidden = operation !== 'modify' || selected.key === input.protocol;
         form.dataset.configReady = "true"; syncCredentialControls();
+        resumeCredentialSync();
       } catch (error) {
         if (epoch !== request || !ctx.current() || !box.isConnected || error.name === 'AbortError') return;
         baseline = previous;
@@ -633,6 +641,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
           area.disabled = false;
           if (native) native.disabled = false;
           form.dataset.configReady = "true"; syncCredentialControls();
+          resumeCredentialSync();
         }
         ctx.announce(error.message, 'error');
       }
@@ -652,7 +661,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const version = agent.runtime?.[engine]?.instance?.version || formatCoreVersion(agent.runtime?.[engine]?.version, engine);
     head?.lastElementChild?.before(badge([engine, version].filter(Boolean).join(' ')), docs);
     const footer = form.querySelector(':scope > .a-actions');
-    footer?.prepend(...[regenerate, native, button('取消', () => box.querySelector('[aria-label=关闭]')?.click())].filter(Boolean));
+    const cancel = !footer?.querySelector('.a-form-cancel') && button('取消', () => box.querySelector('[aria-label=关闭]')?.click());
+    footer?.prepend(...[regenerate, native, cancel].filter(Boolean));
     track(form,box); await choose();
   }
   function inboundSource(target,parent,selection,restoreDirty) {

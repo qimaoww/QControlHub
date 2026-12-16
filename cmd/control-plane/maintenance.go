@@ -11,7 +11,6 @@ import (
 )
 
 func janitor(ctx context.Context, dataStore *store.Store) {
-	go runDashboardProbes(ctx, dataStore)
 	ticker := time.NewTicker(store.MetricSampleInterval)
 	defer ticker.Stop()
 	pruneCounter := 0

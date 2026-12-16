@@ -78,15 +78,19 @@ type forwardKey struct {
 	engine  core.Engine
 }
 
-func (s *Server) forwardWorkspaces(r *http.Request, display bool) ([]forwardWorkspace, []forwardHop, error) {
+func (s *Server) forwardWorkspaces(r *http.Request, nodes []forwardNode) ([]forwardWorkspace, map[string]core.Agent, error) {
 	agents, err := s.store.ListAgents(r.Context())
 	if err != nil {
 		return nil, nil, err
 	}
-	if display {
+	if nodes == nil {
 		s.resolveAgentRegions(r, agents)
 	}
-	configs, err := s.store.ForwardConfigs(r.Context())
+	var ids []string
+	for _, node := range nodes {
+		ids = append(ids, node.AgentID)
+	}
+	configs, err := s.store.ForwardConfigs(r.Context(), ids...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -95,13 +99,11 @@ func (s *Server) forwardWorkspaces(r *http.Request, display bool) ([]forwardWork
 		byKey[forwardKey{item.Config.AgentID, item.Config.Engine}] = item
 	}
 	var workspaces []forwardWorkspace
-	var hops []forwardHop
+	byID := make(map[string]core.Agent, len(agents))
 	for _, agent := range agents {
+		byID[agent.ID] = agent
 		for _, engine := range agent.Capabilities {
 			item := byKey[forwardKey{agent.ID, engine}]
-			if !display && item.Config.ID != "" {
-				hops = append(hops, workspaceForwardHops(agent, item)...)
-			}
 			if protocol, ok := serverconfig.FindProtocol(engine, serverconfig.ProtocolPortForward); !ok || !protocol.PortForward {
 				continue
 			}
@@ -124,7 +126,7 @@ func (s *Server) forwardWorkspaces(r *http.Request, display bool) ([]forwardWork
 					instance.Unavailable = "共享实例暂无可用端口或额度"
 				}
 			}
-			instance.Address, _, _ = clientDialAddress(engine, serverconfig.Input{}, clientAddressCandidates(agent), agent.Labels)
+			instance.Address, _, _ = serverconfig.ClientDialAddress(engine, serverconfig.Input{}, serverconfig.ClientAddressCandidates(agent), agent.Labels)
 			if item.Config.ID != "" {
 				inventory, err := serverconfig.DiscoverNativeInbounds(engine, item.Config.Content)
 				if err != nil {
@@ -141,11 +143,11 @@ func (s *Server) forwardWorkspaces(r *http.Request, display bool) ([]forwardWork
 			workspaces = append(workspaces, forwardWorkspace{agent, item, instance})
 		}
 	}
-	return workspaces, hops, nil
+	return workspaces, byID, nil
 }
 
 func (s *Server) listForwardInstances(w http.ResponseWriter, r *http.Request) {
-	workspaces, _, err := s.forwardWorkspaces(r, true)
+	workspaces, _, err := s.forwardWorkspaces(r, nil)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -258,12 +260,7 @@ func (s *Server) retryForwardChain(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	versions, err := s.checkForwardRetry(r, chain)
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	chain, err = s.store.RetryForwardChain(r.Context(), chain.OperationID, input.FailedTaskID, versions)
+	chain, err = s.store.RetryForwardChain(r.Context(), chain.OperationID, input.FailedTaskID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -273,62 +270,12 @@ func (s *Server) retryForwardChain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, chain)
 }
 
-func (s *Server) checkForwardRetry(r *http.Request, chain store.ForwardChain) (map[string]int, error) {
-	hops, err := s.forwardHops(r, false)
-	if err != nil {
-		return nil, err
-	}
-	// The entry itself need not have a public address. Read its exact saved
-	// binding, then recheck all referenced endpoints before dispatching again.
-	first := chain.Steps[0]
-	config, err := s.store.AgentConfig(r.Context(), first.AgentID, first.Engine)
-	if err != nil {
-		return nil, err
-	}
-	if config.ID != first.ConfigID || config.Version != first.ConfigVersion {
-		return nil, store.ErrConflict
-	}
-	metadata, err := s.store.ConfigClientMetadata(r.Context(), config.ID, config.Version)
-	if err != nil {
-		return nil, err
-	}
-	for _, in := range serverconfig.ParseAll(first.Engine, config.Content) {
-		if in.Tag != first.Tag || in.Port != first.Port || in.Protocol != serverconfig.ProtocolPortForward {
-			continue
-		}
-		if err := serverconfig.ApplyClientMetadata(&in, metadata[first.Tag]); err != nil {
-			return nil, store.ErrConflict
-		}
-		versions, err := resolveForwardTarget(hops, first.AgentID, first.Engine, first.Tag, &in)
-		if err != nil {
-			return nil, store.ErrConflict
-		}
-		versions[first.ConfigID] = first.ConfigVersion
-		for _, step := range chain.Steps {
-			if versions[step.ConfigID] != step.ConfigVersion {
-				return nil, store.ErrConflict
-			}
-			if step.Status == core.TaskSucceeded {
-				deployed, err := s.store.ConfigManagementDeployment(r.Context(), step.ConfigID, step.ConfigVersion)
-				if err != nil {
-					return nil, err
-				}
-				if deployed.State != "applied" {
-					return nil, store.ErrConflict
-				}
-			}
-		}
-		return versions, nil
-	}
-	return nil, store.ErrConflict
-}
-
 func (s *Server) prepareForwardChain(r *http.Request, draft forwardDraft) (forwardPreview, []store.ForwardWrite, map[string]int, error) {
 	preview := forwardPreview{References: []forwardOption{}}
 	if len(draft.Nodes) == 0 || (draft.Network != "tcp" && draft.Network != "udp" && draft.Network != "tcp,udp") {
 		return preview, nil, nil, fmt.Errorf("%w: 请选择入口和网络", store.ErrInvalid)
 	}
-	workspaces, hops, err := s.forwardWorkspaces(r, false)
+	workspaces, agents, err := s.forwardWorkspaces(r, draft.Nodes)
 	if err != nil {
 		return preview, nil, nil, err
 	}
@@ -368,43 +315,22 @@ func (s *Server) prepareForwardChain(r *http.Request, draft forwardDraft) (forwa
 		Protocol: serverconfig.ProtocolPortForward, Transport: "raw", Tag: last.Tag, Port: last.Port,
 		Network: draft.Network, ForwardTarget: draft.Target, TargetAddress: address, TargetPort: draft.TargetPort,
 	}
-	versions, err := resolveForwardTarget(hops, last.AgentID, last.Engine, "", &input)
-	if errors.Is(err, store.ErrConflict) {
-		return preview, nil, nil, err
-	}
-	if err != nil {
-		return preview, nil, nil, fmt.Errorf("%w: %v", store.ErrInvalid, err)
-	}
-	byTarget := make(map[serverconfig.ForwardTarget]forwardHop, len(hops))
-	for _, hop := range hops {
-		byTarget[hop.option.Target] = hop
-	}
-	endAddress, endPort := input.TargetAddress, input.TargetPort
-	for target := draft.Target; target != nil; {
-		if seen[target.AgentID] {
-			return preview, nil, nil, fmt.Errorf("%w: 转发链不能引用本次写入的节点", store.ErrInvalid)
-		}
-		hop := byTarget[*target]
-		preview.References = append(preview.References, hop.option)
-		endAddress, endPort = hop.nextAddress, hop.nextPort
-		target = hop.next
-	}
 	writes := make([]store.ForwardWrite, len(draft.Nodes))
 	preview.Changes = make([]forwardChange, len(draft.Nodes))
 	for i := len(draft.Nodes) - 1; i >= 0; i-- {
 		node := draft.Nodes[i]
 		ws := index[forwardKey{node.AgentID, node.Engine}]
 		input.Tag, input.Listen, input.Port = node.Tag, node.Listen, node.Port
-		address, _, _ := clientDialAddress(node.Engine, input, clientAddressCandidates(ws.agent), cloneClientLabels(ws.agent.Labels, ws.config.Preferences))
-		localTarget := i == len(draft.Nodes)-1 && draft.Target == nil && (strings.EqualFold(endAddress, "localhost") || net.ParseIP(endAddress).IsLoopback())
-		if endPort == node.Port && (localTarget || strings.EqualFold(address, endAddress) || endAddress == node.Listen) {
+		address, _, _ := serverconfig.ClientDialAddress(node.Engine, input, serverconfig.ClientAddressCandidates(ws.agent), serverconfig.CloneClientLabels(ws.agent.Labels, ws.config.Preferences))
+		localTarget := i == len(draft.Nodes)-1 && (strings.EqualFold(draft.TargetAddress, "localhost") || net.ParseIP(draft.TargetAddress).IsLoopback())
+		if draft.Target == nil && draft.TargetPort == node.Port && (localTarget || strings.EqualFold(address, draft.TargetAddress) || draft.TargetAddress == node.Listen) {
 			return preview, nil, nil, fmt.Errorf("%w: 转发目标不能回到本链路的监听端口", store.ErrInvalid)
 		}
 		cfg, err := s.forwardConfig(r, ws.config.Config, input)
 		if err != nil {
 			return preview, nil, nil, err
 		}
-		writes[i] = store.ForwardWrite{Config: cfg, Input: input, InstanceID: node.InstanceID}
+		writes[i] = store.ForwardWrite{Config: cfg, Input: input, InstanceID: node.InstanceID, Address: address}
 		preview.Changes[i] = forwardChange{Node: node, AgentName: ws.agent.Name, TargetAddress: input.TargetAddress, TargetPort: input.TargetPort}
 		if i == 0 {
 			break
@@ -419,6 +345,22 @@ func (s *Server) prepareForwardChain(r *http.Request, draft forwardDraft) (forwa
 			Tag: node.Tag, Port: node.Port, Protocol: serverconfig.ProtocolPortForward, ConfigID: cfg.ID,
 		}
 	}
+	references, versions, err := s.store.PreviewForwardTargets(r.Context(), writes)
+	if err != nil {
+		return preview, nil, nil, err
+	}
+	for i := range references {
+		o := &references[i]
+		if seen[o.Target.AgentID] {
+			return preview, nil, nil, fmt.Errorf("%w: 转发链不能引用本次写入的节点", store.ErrInvalid)
+		}
+		agent, ok := agents[o.Target.AgentID]
+		if !ok || !slices.Contains(agent.Capabilities, o.Target.Engine) {
+			return preview, nil, nil, store.ErrConflict
+		}
+		o.AgentName, o.AgentStatus, o.RegionCode = agent.Name, agent.Status, agent.RegionCode
+	}
+	preview.References = references
 	preview.PlanID = forwardHash([]any{draft, preview.Changes, versions})
 	return preview, writes, versions, nil
 }

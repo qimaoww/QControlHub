@@ -1,3 +1,4 @@
+import { positionElement } from './motion.js';
 import { node, button, icon, field, muted, empty } from './ui.js';
 import { nodeName } from './node-region.js';
 import { beginRead, skeletonBlock } from './loading.js';
@@ -15,6 +16,9 @@ const label = entry => tools[entry.tool === 'iperf3' ? `iperf3-${entry.protocol}
 export function measurementParameters(request, masked, byteLimit) {
   const p = request.parameters;
   const fields = [['来源地址',request.node1.address],['目标地址',request.node2.address],['协议',p.protocol.toUpperCase()]];
+  if (request.nodes?.length > 2) {
+    fields.splice(0,2,...request.nodes.map((ep,index) => [`节点 ${index+1}`,ep.address]));
+  }
   if (p.protocol !== 'icmp') fields.push(['目标端口',p.port]);
   if (p.tool === 'iperf3') fields.push(['时长',`${p.duration} s`],['并发流',p.streams],['带宽',p.bandwidth ? `${p.bandwidth} bit/s` : '默认'],['方向',p.reverse ? '反向' : '正向']);
   else fields.push([p.tool === 'mtr' ? '轮数' : '探测次数',p.count],['间隔',`${p.interval_ms} ms`],['单次超时',`${p.timeout_ms} ms`]);
@@ -40,11 +44,10 @@ export function measurementMenu(trigger, panel, signal, alignEnd = false) {
     if (!panel.matches(':popover-open')) return;
     const anchor = trigger.getBoundingClientRect();
     const left = Math.max(8, Math.min(alignEnd ? anchor.right - panel.offsetWidth : anchor.left, innerWidth - panel.offsetWidth - 12));
-    panel.style.left = `${left}px`;
     const above = anchor.top > innerHeight - anchor.bottom && innerHeight - anchor.bottom < 200;
     const available = above ? anchor.top : innerHeight - anchor.bottom;
-    panel.style.maxHeight = `${Math.max(80, Math.min(available - 18, innerHeight * .7))}px`;
-    panel.style.top = `${above ? anchor.top - panel.offsetHeight - 8 : anchor.bottom + 8}px`;
+    positionElement(panel, {left, maxHeight: Math.max(80, Math.min(available - 18, innerHeight * .7))});
+    positionElement(panel, {top: above ? anchor.top - panel.offsetHeight - 8 : anchor.bottom + 8});
   }
   panel.addEventListener('beforetoggle', event => {
     if (event.newState === 'open') requestAnimationFrame(position);
@@ -230,7 +233,7 @@ export function measurementArchive(ctx, options) {
       {'data-date':item.date,'aria-current':String(index === i)})));
   }
   function recordRow(entry) {
-    const core = entry.status === 'succeeded' ? metricValue(entry) : statuses[entry.status];
+    const core = entry.status !== 'succeeded' ? statuses[entry.status] : entry.nodes?.length > 2 ? `${entry.nodes.length - 1} 段` : metricValue(entry);
     return measurementRow(entry,time(entry).slice(0,5),endpoints(entry),core,selected?.id === entry.id,() => {
       rows.hidePopover();
       selected = entry;
@@ -301,7 +304,14 @@ export function measurementArchive(ctx, options) {
       }
     } catch (error) {
       if (read.current()) {
-        if (error.status === 404) clearReport();
+        if ([401,403,404].includes(error.status)) {
+          clearReport();
+          const missingSelection = picked && error.status === 404;
+          selected = undefined;
+          picked = false;
+          clearRows();
+          if (missingSelection) return refresh();
+        }
         failure(error,refresh);
       }
     } finally { read.finish(); }
@@ -340,13 +350,19 @@ export function measurementArchive(ctx, options) {
       if (!read.current()) return;
       const batch = result.records.filter(entry => entry.date === date);
       const count = result.dates.find(d => d.date === date)?.count || 0;
-      // Preserve a selection beyond the first batch across a manual refresh.
+      // Restore the previously visible pages and one shifted boundary.
+      // For a larger burst keep the ID pinned and reauthorize it via detail
+      // rather than walking an unbounded amount of newly arrived history.
       let loaded = 1;
-      while (selected?.date === date && loaded < page && batch.length < count && !batch.some(entry => entry.id === selected.id)) {
-        const next = await list(date,++loaded,read.signal);
+      const keep = picked && selected?.date === date;
+      while (keep && loaded <= page && batch.length < count && !batch.some(e => e.id === selected.id)) {
+        const next = await list(date,loaded + 1,read.signal);
         if (!read.current()) return;
+        if (next.total !== count || !next.records.length || next.records.some(item => batch.some(e => e.id === item.id))) break;
+        loaded++;
         batch.push(...next.records);
       }
+      const pinned = keep && batch.length < count ? selected : undefined;
       if (expired) {
         pinnedDate = '';
         remember('archive_date','');
@@ -358,7 +374,7 @@ export function measurementArchive(ctx, options) {
       entries = batch;
       clock = new Intl.DateTimeFormat('zh-CN',{timeZone:result.timezone,hour12:false,timeStyle:'medium'});
       // Follow newly finished runs until the reader explicitly picks a report.
-      const previous = picked && entries.find(entry => entry.id === selected?.id);
+      const previous = keep && (entries.find(entry => entry.id === selected.id) || pinned);
       picked = Boolean(previous);
       selected = previous || entries[0];
       if (total < 2 && rows.matches(':popover-open')) rows.hidePopover();

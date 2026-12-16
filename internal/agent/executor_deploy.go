@@ -28,6 +28,21 @@ func replaceAgentMetadata(destination, content string) error {
 	return err
 }
 
+// A backup may exist even when the rename never happened. Only this error
+// means that the new bytes are already visible to a subsequent service start.
+var errConfigReplaced = errors.New("sync configuration directory after replacement")
+
+func rollbackFailedWrite(destination, backup string, writeErr error) error {
+	if !errors.Is(writeErr, errConfigReplaced) {
+		return nil
+	}
+	_, err := rollbackDeploy(destination, backup)
+	if err != nil {
+		return fmt.Errorf("rollback after configuration replacement: %w", err)
+	}
+	return nil
+}
+
 func atomicWriteFile(destination, content string, defaultMetadata fileMetadata, keepBackup bool) (string, error) {
 	if destination == "" || !filepath.IsAbs(destination) {
 		return "", errors.New("configuration destination must be an absolute path")
@@ -120,7 +135,7 @@ func atomicWriteFile(destination, content string, defaultMetadata fileMetadata, 
 		return backup, err
 	}
 	if err := syncRootDirectory(root); err != nil {
-		return backup, fmt.Errorf("sync configuration directory: %w", err)
+		return backup, fmt.Errorf("%w: %w", errConfigReplaced, err)
 	}
 	return backup, nil
 }

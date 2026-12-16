@@ -442,6 +442,9 @@ func (m *tlsFrontendManager) writeConfig(path, content string, private bool) err
 		metadata.mode = 0600
 	}
 	backup, err := atomicDeployWithDefaultMetadata(path, content, metadata)
+	if rollbackErr := rollbackFailedWrite(path, backup, err); rollbackErr != nil {
+		return errors.Join(err, rollbackErr)
+	}
 	if backup != "" {
 		_ = os.Remove(backup)
 	}

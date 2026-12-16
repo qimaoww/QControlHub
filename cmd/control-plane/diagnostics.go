@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/pprof"
@@ -50,17 +49,9 @@ func startDiagnosticListener(ctx context.Context) {
 		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       30 * time.Second,
 	}
-	go func() {
-		<-ctx.Done()
-		shutdownContext, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdownContext); err != nil {
-			slog.Warn("diagnostic listener shutdown", "error", err)
-		}
-	}()
 	slog.Warn("diagnostic profiling listener enabled", "address", address,
 		"note", "profiling endpoints are unauthenticated; keep this bound to a loopback address")
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := serveUntilStopped(ctx, server, server.ListenAndServe, 5*time.Second); err != nil {
 		slog.Error("diagnostic listener stopped", "error", err)
 	}
 }

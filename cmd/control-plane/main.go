@@ -7,10 +7,12 @@ import (
 	"crypto/tls"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -160,32 +162,72 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go janitor(ctx, dataStore)
-	go recordAgentMetricSamples(ctx, dataStore)
-	go certificateMaintenance(ctx, dataStore)
-	go cleanDeletedAgents(ctx, dataStore)
-	go backfillClientConnectionLogs(ctx, dataStore)
-	go maintainClientConnectionRollups(ctx, dataStore)
-	go apiServer.MonitorAgentPresence(ctx)
-	go apiServer.MonitorPanelMetrics(ctx)
-	startDiagnosticListener(ctx)
-	go func() {
-		<-ctx.Done()
-		shutdownContext, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := server.Shutdown(shutdownContext); err != nil {
-			slog.Error("graceful shutdown", "error", err)
-		}
-	}()
+	var workers sync.WaitGroup
+	for _, worker := range []func(context.Context, *store.Store){janitor, runDashboardProbes, recordAgentMetricSamples, certificateMaintenance, cleanDeletedAgents, backfillClientConnectionLogs, maintainClientConnectionRollups} {
+		workers.Go(func() { worker(ctx, dataStore) })
+	}
+	workers.Go(func() { apiServer.MonitorAgentPresence(ctx) })
+	workers.Go(func() { apiServer.MonitorPanelMetrics(ctx) })
+	workers.Go(func() { startDiagnosticListener(ctx) })
 
 	slog.Info("QControlHub control plane starting", "version", version, "listen", server.Addr, "tls", certFile != "", "behind_tls_proxy", behindTLSProxy)
-	if certFile != "" {
-		err = server.ListenAndServeTLS(certFile, keyFile)
-	} else {
-		err = server.ListenAndServe()
-	}
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+	err = serveUntilStopped(ctx, server, func() error {
+		if certFile != "" {
+			return server.ListenAndServeTLS(certFile, keyFile)
+		}
+		return server.ListenAndServe()
+	}, 10*time.Second)
+	stop() // also stop workers when listen fails before a signal arrives
+	join, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err = errors.Join(err, waitForWorkers(join, &workers)); err != nil {
 		slog.Error("control plane stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+func waitForWorkers(ctx context.Context, workers *sync.WaitGroup) error {
+	done := make(chan struct{})
+	go func() { workers.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Shutdown closes the listener before it drains HTTP requests and does not
+// track hijacked WebSockets. Keep the database open until both have stopped.
+func serveUntilStopped(ctx context.Context, server *http.Server, listen func() error, timeout time.Duration) error {
+	requests, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+	server.BaseContext = func(net.Listener) context.Context { return requests }
+	var handlers sync.WaitGroup
+	handler := server.Handler
+	server.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handlers.Add(1)
+		defer handlers.Done()
+		handler.ServeHTTP(w, r)
+	})
+	served := make(chan error, 1)
+	go func() { served <- listen() }()
+	select {
+	case err := <-served:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := server.Shutdown(shutdown); err != nil {
+		cancelRequests()
+		return errors.Join(err, server.Close())
+	}
+	// No new handlers can start after a successful Shutdown. Remaining
+	// handlers have taken ownership of their connections (Agent WebSockets).
+	cancelRequests()
+	if err := <-served; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return waitForWorkers(shutdown, &handlers)
 }

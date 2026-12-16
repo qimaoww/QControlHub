@@ -180,11 +180,13 @@ func (m *tlsFrontendManager) nativeHandoff(ctx context.Context, service, candida
 	if err != nil {
 		return err
 	}
+	// Cleanup has its own retryable manifest. Its failure must not make a
+	// committed handoff look reversible to the deployment coordinator.
+	if operation == "cleanup" {
+		return m.cleanupRetiredTLS(ctx, previous)
+	}
 	deployment, exists := previous[service]
 	if !exists && (operation != "release" || len(incoming) == 0 || len(incoming[0]) == 0) {
-		if operation == "commit" {
-			return m.cleanupRetiredTLS(ctx, previous)
-		}
 		return nil
 	}
 	next := tlsDeployments{}
@@ -274,9 +276,6 @@ func (m *tlsFrontendManager) nativeHandoff(ctx context.Context, service, candida
 		next[service] = deployment
 	case "restore", "commit":
 		if deployment.NativeHandoff == nil {
-			if operation == "commit" {
-				return m.cleanupRetiredTLS(ctx, previous)
-			}
 			return nil
 		}
 		if operation == "restore" {
@@ -309,8 +308,8 @@ func (m *tlsFrontendManager) nativeHandoff(ctx context.Context, service, candida
 		defer cancel()
 		return errors.Join(err, m.sync(recovery, previous))
 	}
-	if operation == "release" {
-		return nil
+	if operation == "restore" {
+		return m.cleanupRetiredTLS(ctx, next)
 	}
-	return m.cleanupRetiredTLS(ctx, next)
+	return nil
 }

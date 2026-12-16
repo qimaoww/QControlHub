@@ -1,7 +1,7 @@
 import { panelTimeZone } from "./appearance.js";
 import { measurementNodeName, measurementText } from "./network-tools-privacy.js";
 
-import { measurementReport } from './measurement-reports.js';
+import { measurementReport, measurementUnreached, pingDirections, unreached } from './measurement-reports.js';
 import { redactDiagnostic } from "../modules/errors.js";
 
 export function measurementTime(value) {
@@ -24,14 +24,14 @@ export async function downloadMeasurementImage(session, maskIPs, canContinue = (
   function endpointLines(ep) {
     return [measurementNodeName(ep, maskIPs), measurementText(ep.address, maskIPs)].filter(Boolean);
   }
-  function endpoints(reverse) {
-    const first = endpointLines(req.node1);
-    const second = endpointLines(req.node2);
+  function endpoints(reverse, from = req.node1, to = req.node2) {
+    const first = endpointLines(from);
+    const second = endpointLines(to);
     reverse = reverse || p.reverse;
     return {type:"endpoints", items:[["来源", reverse ? second : first], ["目标", reverse ? first : second]]};
   }
   const blocks = [];
-  blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:state(session.state),time:archiveTime || measurementTime(session.created_at),private:maskIPs});
+  blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:measurementUnreached(session) ? "未到达" : state(session.state),time:archiveTime || measurementTime(session.created_at),private:maskIPs});
   const parameters = p.tool === "iperf3"
     ? [["测试时长",`${p.duration} s`],["并发流",String(p.streams)],["目标端口",String(p.port)],[p.protocol==="udp"?"UDP 数据报":"缓冲区",`${p.size} 字节`]]
     : [[p.tool==="mtr"?"轮数":p.tool==="traceroute"?"每跳探测":"探测次数",String(p.count)],["间隔",`${p.interval_ms} ms`],["单次超时",`${p.timeout_ms} ms`],[p.tool==="ping"?"ICMP 负载":"总包长",`${p.size} 字节`],
@@ -39,11 +39,15 @@ export async function downloadMeasurementImage(session, maskIPs, canContinue = (
   if (p.reverse) parameters.push(["方向","反向测速"]);
   if (session.byte_limit>0) parameters.push(["共享流量预算",`${session.byte_limit/1048576} MiB`]);
   blocks.push({type:"facts",items:parameters});
-  const measurements=Object.values(session.results || {}).filter(r=>!r.id.endsWith("-server"));
-  for (const r of measurements) {
-    const reverse=r.id.endsWith("-reverse");
-    blocks.push({type:"direction",title:reverse?"回程":"去程",status:r.stage==="installing"?"正在安装诊断工具":state(r.state)});
-    blocks.push(endpoints(reverse));
+  const measurements = p.tool === 'ping' ? pingDirections(session) : Object.values(session.results || {})
+    .filter(r => !r.id.endsWith('-server')).map(result => ({result,reverse:result.id.endsWith('-reverse')}));
+  for (const [index, direction] of measurements.entries()) {
+    const {reverse, first, second, result:r} = direction;
+    const title = direction.label || (reverse ? '回程' : '去程');
+    const status = !r ? '尚无结果' : r.stage === 'installing' ? '正在安装诊断工具'
+      : r.state === 'succeeded' && unreached(r.output) ? '未到达' : state(r.state);
+    blocks.push({type:'direction',title,status},endpoints(reverse,first,second));
+    if (!r) continue;
     // Render each direction off-screen with the shared engine. The live DOM
     // may be on a different direction, in graph mode or mid-poll.
     const host = measurementReport(session, {
@@ -63,7 +67,7 @@ export async function downloadMeasurementImage(session, maskIPs, canContinue = (
       blocks.push({type:'table',title,headings,rows});
     }
     if (p.tool === 'ping') {
-      const row = host.querySelectorAll('.mr-ping')[Number(reverse)];
+      const row = host.querySelectorAll('.mr-ping')[index];
       const columns = [1,3,4,5,6,7];
       if (row) table('延迟统计',['平均延迟','最小 (ms)','最大 (ms)','标准差 (ms)','丢包','发 / 收'],
         [columns.map(index => row.children[index].textContent)]);

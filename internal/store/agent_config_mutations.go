@@ -270,5 +270,8 @@ func (s *Store) saveAgentConfigTx(ctx context.Context, tx pgx.Tx, input core.Con
 			return core.Config{}, err
 		}
 	}
+	if err := s.indexForwardListeners(ctx, tx, saved); err != nil {
+		return core.Config{}, err
+	}
 	return saved, nil
 }

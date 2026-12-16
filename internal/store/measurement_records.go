@@ -44,11 +44,7 @@ func (s *Store) MeasurementRecords(ctx context.Context, q MeasurementQuery) (cor
 	access := diagnosticSessionAccessClause(ctx, &args)
 	rows, err := s.pool.Query(ctx, `WITH visible AS (
         SELECT ds.id,ds.created_at,to_char(ds.created_at AT TIME ZONE $1,'YYYY-MM-DD') AS day,
-        CASE WHEN ds.state='succeeded' AND EXISTS (
-            SELECT 1 FROM jsonb_each(ds.document->'results') AS receipt
-            WHERE receipt.value#>>'{output,reached}'='false' OR
-                COALESCE(receipt.value#>>'{output,path_end,reason}',receipt.value#>>'{output,StopReason,reason}') IN ('unreachable','max_hops')
-        ) THEN 'unreached' ELSE ds.state END AS status
+        ds.measurement_status AS status
         FROM network_diagnostic_sessions ds WHERE ds.state IN ('succeeded','failed','canceled')
         AND dependent_task_id IS NULL AND NOT `+diagnosticIsTopologyProbe+` AND `+access+`
         AND ($3='' OR ds.document#>>'{request,parameters,tool}'=$3)
@@ -96,11 +92,17 @@ func measurementRecord(d core.DiagnosticSession, day, status string) core.Measur
 	if strings.Contains(req.Node1.Address, ":") {
 		record.Family = "IPv6"
 	}
+	if len(req.Nodes) > 2 {
+		// Segment latencies are not an end-to-end measurement.
+		record.Nodes = req.Nodes
+		return record
+	}
+	if status == "unreached" && (p.Tool == "ping" || p.Tool == "mtr") {
+		return record
+	}
 	key := "-forward"
 	if p.Tool == "iperf3" {
 		key = "-client"
-	} else if len(req.Nodes) > 2 {
-		key = "-f0"
 	}
 	type sample struct {
 		Rate    *float64 `json:"bits_per_second"`
@@ -108,9 +110,13 @@ func measurementRecord(d core.DiagnosticSession, day, status string) core.Measur
 		Bytes   float64  `json:"bytes"`
 	}
 	var output struct {
-		Average *float64 `json:"avg_ms"`
-		Hops    [][]struct{ TTL int }
-		Stats   []struct {
+		Average    *float64                `json:"avg_ms"`
+		Received   *int                    `json:"received"`
+		Reached    *bool                   `json:"reached"`
+		PathEnd    struct{ Reason string } `json:"path_end"`
+		StopReason struct{ Reason string }
+		Hops       [][]struct{ TTL int }
+		Stats      []struct {
 			Average  *float64 `json:"avg_ms"`
 			Received int      `json:"received"`
 		}
@@ -128,7 +134,9 @@ func measurementRecord(d core.DiagnosticSession, day, status string) core.Measur
 	}
 	switch p.Tool {
 	case "ping":
-		record.Value, record.Unit = output.Average, "ms"
+		if (output.Received == nil || *output.Received > 0) && (output.Reached == nil || *output.Reached) {
+			record.Value, record.Unit = output.Average, "ms"
+		}
 	case "traceroute":
 		var hops float64
 		for _, row := range output.Hops {
@@ -140,7 +148,8 @@ func measurementRecord(d core.DiagnosticSession, day, status string) core.Measur
 			record.Value, record.Unit = &hops, "跳"
 		}
 	case "mtr":
-		if n := len(output.Stats); n > 0 && output.Stats[n-1].Received > 0 {
+		reached := output.PathEnd.Reason == "destination_reached" || output.StopReason.Reason == "destination_reached" || output.Reached != nil && *output.Reached
+		if n := len(output.Stats); reached && n > 0 && output.Stats[n-1].Received > 0 {
 			record.Value, record.Unit = output.Stats[n-1].Average, "ms"
 		}
 	case "iperf3":

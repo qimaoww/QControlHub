@@ -178,3 +178,22 @@ func defaultPresetListen(engine core.Engine, listen string) string {
 	}
 	return listen
 }
+
+// InboundProjection joins native inventory and editable inputs by source
+// location, not tag alone. Both the workspace and forwarding must agree.
+func InboundProjection(inputs []Input) func(NativeInbound) *int {
+	type sourceLocation struct {
+		section string
+		index   int
+	}
+	projections := make(map[sourceLocation]int, len(inputs))
+	for index, input := range inputs {
+		projections[sourceLocation{input.ProjectionSection, input.ProjectionIndex}] = index
+	}
+	return func(inbound NativeInbound) *int {
+		if index, ok := projections[sourceLocation{inbound.Section, inbound.SourceIndex}]; ok && inputs[index].Port == inbound.Port {
+			return &index
+		}
+		return nil
+	}
+}

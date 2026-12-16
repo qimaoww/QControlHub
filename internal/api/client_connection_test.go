@@ -16,7 +16,7 @@ func TestPresetClientAddressOptionsMatchActualExports(t *testing.T) {
 	}
 	input.ClientAddress = "preset.example.test"
 	inputs := []serverconfig.Input{input}
-	candidates := []clientAddressCandidate{{address: "192.0.2.1", family: "ipv4"}, {address: "2001:db8::1", family: "ipv6"}}
+	candidates := []serverconfig.ClientAddressCandidate{{Address: "192.0.2.1", Family: "ipv4"}, {Address: "2001:db8::1", Family: "ipv6"}}
 	for _, manual := range []string{"", "profile.example.test"} {
 		labels := map[string]string{}
 		expected := input.ClientAddress

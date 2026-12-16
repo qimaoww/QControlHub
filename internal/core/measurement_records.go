@@ -13,20 +13,21 @@ type MeasurementDay struct {
 }
 
 type MeasurementRecord struct {
-	ID            string             `json:"id"`
-	CreatedAt     time.Time          `json:"created_at"`
-	Date          string             `json:"date"`
-	Tool          string             `json:"tool"`
-	Protocol      string             `json:"protocol"`
-	Node1         DiagnosticEndpoint `json:"node1"`
-	Node2         DiagnosticEndpoint `json:"node2"`
-	Regions       map[string]string  `json:"regions,omitempty"`
-	Bidirectional bool               `json:"bidirectional"`
-	Reverse       bool               `json:"reverse"`
-	Family        string             `json:"family"`
-	Status        string             `json:"status"`
-	Value         *float64           `json:"value,omitempty"`
-	Unit          string             `json:"unit,omitempty"`
+	ID            string               `json:"id"`
+	CreatedAt     time.Time            `json:"created_at"`
+	Date          string               `json:"date"`
+	Tool          string               `json:"tool"`
+	Protocol      string               `json:"protocol"`
+	Node1         DiagnosticEndpoint   `json:"node1"`
+	Node2         DiagnosticEndpoint   `json:"node2"`
+	Nodes         []DiagnosticEndpoint `json:"nodes,omitempty"`
+	Regions       map[string]string    `json:"regions,omitempty"`
+	Bidirectional bool                 `json:"bidirectional"`
+	Reverse       bool                 `json:"reverse"`
+	Family        string               `json:"family"`
+	Status        string               `json:"status"`
+	Value         *float64             `json:"value,omitempty"`
+	Unit          string               `json:"unit,omitempty"`
 }
 
 type MeasurementPage struct {

@@ -23,38 +23,38 @@ func TestClientAddressCandidatesFollowManagedObservedAndInterfacePriority(t *tes
 		},
 	}
 
-	candidates := clientAddressCandidates(agent)
+	candidates := serverconfig.ClientAddressCandidates(agent)
 	if len(candidates) != 4 {
 		t.Fatalf("client address candidates = %+v", candidates)
 	}
-	if candidates[0].address != "Node.Example.COM." || candidates[0].source != "手动设置" {
+	if candidates[0].Address != "Node.Example.COM." || candidates[0].Source != "手动设置" {
 		t.Fatalf("managed client address = %+v", candidates[0])
 	}
-	if candidates[1].source != "节点公网域名" || candidates[2].source != "节点公网 IP" || candidates[3].source != "已验证连接来源 · IPv4" {
+	if candidates[1].Source != "节点公网域名" || candidates[2].Source != "节点公网 IP" || candidates[3].Source != "已验证连接来源 · IPv4" {
 		t.Fatalf("client address sources = %+v", candidates)
 	}
 
 	delete(agent.Labels, "client_address")
 	delete(agent.Labels, "public_host")
 	delete(agent.Labels, "public_ip")
-	candidates = clientAddressCandidates(agent)
-	if len(candidates) != 1 || candidates[0].address != "93.184.216.34" || candidates[0].source != "已验证连接来源 · IPv4" {
+	candidates = serverconfig.ClientAddressCandidates(agent)
+	if len(candidates) != 1 || candidates[0].Address != "93.184.216.34" || candidates[0].Source != "已验证连接来源 · IPv4" {
 		t.Fatalf("restored automatic candidates = %+v", candidates)
 	}
 
 	agent.Metrics.ObservedPublicIP = "2001:4860:4860::8888"
-	if changed := clientAddressCandidates(agent); len(changed) != 1 || changed[0].address != "2001:4860:4860::8888" || changed[0].source != "已验证连接来源 · IPv6" {
+	if changed := serverconfig.ClientAddressCandidates(agent); len(changed) != 1 || changed[0].Address != "2001:4860:4860::8888" || changed[0].Source != "已验证连接来源 · IPv6" {
 		t.Fatalf("changed WSS source candidates = %+v", changed)
 	}
 
 	agent.Metrics.ObservedPublicIP = "172.69.135.152"
-	if candidates := clientAddressCandidates(agent); len(candidates) != 0 {
+	if candidates := serverconfig.ClientAddressCandidates(agent); len(candidates) != 0 {
 		t.Fatalf("Cloudflare WSS relay surfaced as a client candidate = %+v", candidates)
 	}
 
 	// A private interface address must never become a node candidate.
 	agent.Metrics.ObservedPublicIP = "198.51.100.9"
-	candidates = clientAddressCandidates(agent)
+	candidates = serverconfig.ClientAddressCandidates(agent)
 	if len(candidates) != 0 {
 		t.Fatalf("private interface or special-purpose observation surfaced = %+v", candidates)
 	}
@@ -64,8 +64,8 @@ func TestClientAddressCandidatesFollowManagedObservedAndInterfacePriority(t *tes
 	agent.Metrics.NetworkInterfaces = []core.HostNetworkInterface{{
 		Name: "eth0", Addresses: []string{"93.184.216.34"},
 	}}
-	candidates = clientAddressCandidates(agent)
-	if len(candidates) != 1 || candidates[0].address != "93.184.216.34" || candidates[0].source != "Agent 默认路由接口 eth0" {
+	candidates = serverconfig.ClientAddressCandidates(agent)
+	if len(candidates) != 1 || candidates[0].Address != "93.184.216.34" || candidates[0].Source != "Agent 默认路由接口 eth0" {
 		t.Fatalf("public interface fallback = %+v", candidates)
 	}
 }
@@ -80,23 +80,23 @@ func TestClientAddressCandidatesIncludeProbedDualStackAddresses(t *testing.T) {
 			PublicIPv6:       "2001:4860:4860::8888",
 		},
 	}
-	candidates := clientAddressCandidates(agent)
+	candidates := serverconfig.ClientAddressCandidates(agent)
 	if len(candidates) != 3 {
 		t.Fatalf("probed candidates = %+v", candidates)
 	}
-	if candidates[0].address != "198.35.26.96" || candidates[0].source != "Agent 探测（来源未知） · IPv4" {
+	if candidates[0].Address != "198.35.26.96" || candidates[0].Source != "Agent 探测（来源未知） · IPv4" {
 		t.Fatalf("probed IPv4 candidate = %+v", candidates[0])
 	}
-	if candidates[1].address != "2001:4860:4860::8888" || candidates[1].source != "Agent 探测（来源未知） · IPv6" {
+	if candidates[1].Address != "2001:4860:4860::8888" || candidates[1].Source != "Agent 探测（来源未知） · IPv6" {
 		t.Fatalf("probed IPv6 candidate = %+v", candidates[1])
 	}
-	if candidates[2].address != "93.184.216.34" || candidates[2].source != "已验证连接来源 · IPv4" {
+	if candidates[2].Address != "93.184.216.34" || candidates[2].Source != "已验证连接来源 · IPv4" {
 		t.Fatalf("observed candidate = %+v", candidates[2])
 	}
 
 	// A probed address that equals the observation must not duplicate it.
 	agent.Metrics.PublicIPv4 = "93.184.216.34"
-	candidates = clientAddressCandidates(agent)
+	candidates = serverconfig.ClientAddressCandidates(agent)
 	if len(candidates) != 2 {
 		t.Fatalf("deduplicated candidates = %+v", candidates)
 	}
@@ -104,9 +104,9 @@ func TestClientAddressCandidatesIncludeProbedDualStackAddresses(t *testing.T) {
 
 func TestBuildClientAccessAddressOptionsKeepsBothFamilies(t *testing.T) {
 	input := serverconfig.Input{Tag: "vless-in", Protocol: serverconfig.ProtocolVLESS, Port: 443, Credential: "123e4567-e89b-42d3-a456-426614174000", TLSEnabled: true, Transport: "tcp"}
-	candidates := []clientAddressCandidate{
-		{address: "198.51.100.10", source: "IPv4", family: core.SubStoreAddressModeIPv4},
-		{address: "2001:db8::10", source: "IPv6", family: core.SubStoreAddressModeIPv6},
+	candidates := []serverconfig.ClientAddressCandidate{
+		{Address: "198.51.100.10", Source: "IPv4", Family: core.SubStoreAddressModeIPv4},
+		{Address: "2001:db8::10", Source: "IPv6", Family: core.SubStoreAddressModeIPv6},
 	}
 	label := core.ClientProfileNameLabel(core.EngineXray, input.Listen, input.Port)
 	options := buildClientAccessAddressOptions(core.EngineXray, []serverconfig.Input{input}, candidates, "edge.example.com", map[string]string{label: "Tokyo"})
@@ -131,17 +131,17 @@ func TestClientAddressCandidatesRejectCloudflareProbesAndKeepFallbacks(t *testin
 			Name: "eth0", Addresses: []string{"198.35.26.96", "2001:4860:4860::8888"},
 		}},
 	}}
-	candidates := clientAddressCandidates(agent)
+	candidates := serverconfig.ClientAddressCandidates(agent)
 	if len(candidates) != 3 {
 		t.Fatalf("Cloudflare probes did not fall back cleanly: %+v", candidates)
 	}
-	if candidates[0].address != "198.35.26.96" || candidates[0].source != "Agent 默认路由接口 eth0" {
+	if candidates[0].Address != "198.35.26.96" || candidates[0].Source != "Agent 默认路由接口 eth0" {
 		t.Fatalf("IPv4 interface fallback = %+v", candidates[0])
 	}
-	if candidates[1].address != "2001:4860:4860::8888" || candidates[1].source != "Agent 默认路由接口 eth0" {
+	if candidates[1].Address != "2001:4860:4860::8888" || candidates[1].Source != "Agent 默认路由接口 eth0" {
 		t.Fatalf("IPv6 interface fallback = %+v", candidates[1])
 	}
-	if candidates[2].address != "93.184.216.34" || candidates[2].source != "已验证连接来源 · IPv4" {
+	if candidates[2].Address != "93.184.216.34" || candidates[2].Source != "已验证连接来源 · IPv4" {
 		t.Fatalf("verified WSS fallback = %+v", candidates[2])
 	}
 }
@@ -151,7 +151,7 @@ func TestClientAddressCandidatesRejectUnauditedProbeAndCloudflareInterface(t *te
 		PublicIPv4: "198.35.26.96", PublicIPv4Source: "untrusted-source",
 		NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{"104.22.17.83", "2606:4700::1111"}}},
 	}}
-	if candidates := clientAddressCandidates(agent); len(candidates) != 0 {
+	if candidates := serverconfig.ClientAddressCandidates(agent); len(candidates) != 0 {
 		t.Fatalf("unaudited or Cloudflare automatic source surfaced = %+v", candidates)
 	}
 }
@@ -170,20 +170,20 @@ func TestClientAddressCandidatesKeepManualConnectionAheadOfAutomaticFamilies(t *
 		},
 	}
 
-	candidates := clientAddressCandidates(agent)
+	candidates := serverconfig.ClientAddressCandidates(agent)
 	if len(candidates) != 4 {
 		t.Fatalf("manual and automatic candidates = %+v", candidates)
 	}
-	if candidates[0].address != "node.example.com" || candidates[0].source != "手动设置" {
+	if candidates[0].Address != "node.example.com" || candidates[0].Source != "手动设置" {
 		t.Fatalf("manual client address priority = %+v", candidates[0])
 	}
-	if candidates[1].address != "93.184.216.34" || candidates[1].source != "节点公网 IP" {
+	if candidates[1].Address != "93.184.216.34" || candidates[1].Source != "节点公网 IP" {
 		t.Fatalf("manual public IP priority = %+v", candidates[1])
 	}
-	if candidates[2].address != "198.35.26.96" || candidates[2].source != "Agent 探测（来源未知） · IPv4" {
+	if candidates[2].Address != "198.35.26.96" || candidates[2].Source != "Agent 探测（来源未知） · IPv4" {
 		t.Fatalf("probe fallback priority = %+v", candidates[2])
 	}
-	if candidates[3].address != "2001:4860:4860::8888" || candidates[3].source != "Agent 默认路由接口 eth0" {
+	if candidates[3].Address != "2001:4860:4860::8888" || candidates[3].Source != "Agent 默认路由接口 eth0" {
 		t.Fatalf("interface fallback priority = %+v", candidates[3])
 	}
 }
@@ -201,8 +201,8 @@ func TestClientAddressCandidatesRejectNonRoutableInterfaceAddresses(t *testing.T
 			},
 		},
 	}
-	candidates := clientAddressCandidates(agent)
-	if len(candidates) != 1 || candidates[0].address != "93.184.216.34" || candidates[0].source != "已验证连接来源 · IPv4" {
+	candidates := serverconfig.ClientAddressCandidates(agent)
+	if len(candidates) != 1 || candidates[0].Address != "93.184.216.34" || candidates[0].Source != "已验证连接来源 · IPv4" {
 		t.Fatalf("non-routable interfaces leaked into candidates = %+v", candidates)
 	}
 
@@ -211,8 +211,8 @@ func TestClientAddressCandidatesRejectNonRoutableInterfaceAddresses(t *testing.T
 	agent.Metrics.NetworkInterfaces = []core.HostNetworkInterface{{
 		Name: "eth0", Addresses: []string{"2001:4860:4860::8888"},
 	}}
-	candidates = clientAddressCandidates(agent)
-	if len(candidates) != 1 || candidates[0].address != "2001:4860:4860::8888" || candidates[0].source != "Agent 默认路由接口 eth0" {
+	candidates = serverconfig.ClientAddressCandidates(agent)
+	if len(candidates) != 1 || candidates[0].Address != "2001:4860:4860::8888" || candidates[0].Source != "Agent 默认路由接口 eth0" {
 		t.Fatalf("public interface IPv6 did not surface = %+v", candidates)
 	}
 }
@@ -228,31 +228,31 @@ func TestClientAddressCandidatesPriorityAndDedup(t *testing.T) {
 			}},
 		},
 	}
-	candidates := clientAddressCandidates(agent)
+	candidates := serverconfig.ClientAddressCandidates(agent)
 	// probe IPv4, probe IPv6, then the distinct route-interface address, and
 	// finally the verified WSS value.
 	if len(candidates) != 4 {
 		t.Fatalf("priority candidates = %+v", candidates)
 	}
-	if candidates[0].address != "198.35.26.96" || candidates[0].source != "Agent 探测（来源未知） · IPv4" {
+	if candidates[0].Address != "198.35.26.96" || candidates[0].Source != "Agent 探测（来源未知） · IPv4" {
 		t.Fatalf("probe IPv4 candidate = %+v", candidates[0])
 	}
-	if candidates[1].address != "2001:4860:4860::8888" || candidates[1].source != "Agent 探测（来源未知） · IPv6" {
+	if candidates[1].Address != "2001:4860:4860::8888" || candidates[1].Source != "Agent 探测（来源未知） · IPv6" {
 		t.Fatalf("probe IPv6 candidate = %+v", candidates[1])
 	}
-	if candidates[2].address != "8.8.8.8" || candidates[2].source != "Agent 默认路由接口 eth0" {
+	if candidates[2].Address != "8.8.8.8" || candidates[2].Source != "Agent 默认路由接口 eth0" {
 		t.Fatalf("route-interface candidate = %+v", candidates[2])
 	}
-	if candidates[3].address != "93.184.216.34" || candidates[3].source != "已验证连接来源 · IPv4" {
+	if candidates[3].Address != "93.184.216.34" || candidates[3].Source != "已验证连接来源 · IPv4" {
 		t.Fatalf("verified WSS fallback source = %+v", candidates[3])
 	}
 }
 
 func TestBuildClientAccessAddressOptionsPinsManualAddress(t *testing.T) {
 	input := serverconfig.Input{Tag: "vless-in", Protocol: serverconfig.ProtocolVLESS, Port: 443, Credential: "123e4567-e89b-42d3-a456-426614174000", TLSEnabled: true, Transport: "tcp"}
-	candidates := []clientAddressCandidate{
-		{address: "198.51.100.10", source: "IPv4", family: core.SubStoreAddressModeIPv4},
-		{address: "2001:db8::10", source: "IPv6", family: core.SubStoreAddressModeIPv6},
+	candidates := []serverconfig.ClientAddressCandidate{
+		{Address: "198.51.100.10", Source: "IPv4", Family: core.SubStoreAddressModeIPv4},
+		{Address: "2001:db8::10", Source: "IPv6", Family: core.SubStoreAddressModeIPv6},
 	}
 	addressLabel := core.ClientProfileAddressLabel(core.EngineXray, input.Listen, input.Port)
 	shared := buildClientAccessAddressOptions(core.EngineXray, []serverconfig.Input{input}, candidates, "edge.example.com", map[string]string{addressLabel: "198.51.100.10"})

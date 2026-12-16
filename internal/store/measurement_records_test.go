@@ -76,3 +76,49 @@ func TestMeasurementRetentionIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestDiagnosticListKeepsActiveAndFiltersUnreached(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	owner := scopeForConfig(ctx).OwnerID
+	_, err := db.pool.Exec(ctx, `INSERT INTO network_diagnostic_sessions(id,owner_id,owner_admin,request_id,node1,node2,document,state,deadline,created_at)
+		SELECT 'ndg_'||i,$1,true,'test-'||i,$2,'',jsonb_build_object('id','ndg_'||i,'state',state,'deadline',now()-interval '1 minute',
+		'bind_addresses',jsonb_build_object('internal','192.0.2.3'), 'request',jsonb_build_object('target_mode','ip','node1',jsonb_build_object('agent_id',$2::text,'instance_id',''),
+		'parameters',jsonb_build_object('tool','ping')), 'results',jsonb_build_object('ndg_'||i||'-forward',jsonb_build_object('output','{"received":0,"avg_ms":0}'::jsonb))),
+		state,now()-interval '1 minute',now()-i*interval '1 minute'
+		FROM generate_series(1,32) i, LATERAL (SELECT CASE WHEN i=32 THEN 'running' ELSE 'succeeded' END AS state) s`, owner, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := db.ListDiagnosticsForTool(ctx, "ping", true)
+	if err != nil || len(list) != 31 || list[30].ID != "ndg_32" || list[30].State != "cleanup_pending" || list[30].BindAddresses != nil {
+		t.Fatalf("active session missing or unfiltered: len=%d err=%v", len(list), err)
+	}
+	page, err := db.MeasurementRecords(ctx, MeasurementQuery{Page: 2, Limit: 5, Status: "unreached"})
+	if err != nil || page.Total != 31 || len(page.Records) != 5 || page.Records[0].Value != nil {
+		t.Fatalf("bad archive page: %+v, %v", page, err)
+	}
+}
+
+func TestPurgeDiagnosticHistoryDoesNotTransferWorkOrReplayKeys(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	admin := WithUserManagementAuth(WithConfigScope(ctx, "", true), "", 0, true)
+	owner, _ := sharedTestUser(t, db, ctx, "diagnostic-owner")
+	_, err := db.pool.Exec(ctx, `INSERT INTO network_diagnostic_sessions(id,owner_id,owner_admin,request_id,node1,node2,document,state,deadline)
+		VALUES ('ndg_other','',true,'same','a','b','{}','succeeded',now()),
+		('ndg_moved',$1,false,'same','a','b','{"id":"ndg_moved","state":"running"}','running',now()),
+		('ndg_pruned',$1,false,'pruned','a','b','{"topology_probe":false}','succeeded',now())`, owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.PurgeUser(admin, owner.ID); err != nil {
+		t.Fatal(err)
+	}
+	var ok bool
+	err = db.pool.QueryRow(ctx, `SELECT count(*)=2 AND bool_and(owner_id='' AND NOT owner_admin AND request_id IS NULL AND
+		CASE WHEN id='ndg_moved' THEN state='stopping' AND document->>'state'=state AND document->>'owner_id'=''
+		ELSE NOT document ? 'id' END) FROM network_diagnostic_sessions WHERE id<>'ndg_other'`).Scan(&ok)
+	if err != nil || !ok {
+		t.Fatalf("retired diagnostic history: %t, %v", ok, err)
+	}
+}

@@ -270,20 +270,11 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 // Link a row to an actual projection only after resolving a unique source
 // identity. An index is a response-local reference, never an operation target.
 func workspaceInboundRows(inventory []serverconfig.NativeInbound, inputs []serverconfig.Input) []configInboundRowResource {
-	type sourceLocation struct {
-		section string
-		index   int
-	}
-	projections := make(map[sourceLocation]int, len(inputs))
-	for index, input := range inputs {
-		projections[sourceLocation{input.ProjectionSection, input.ProjectionIndex}] = index
-	}
+	projection := serverconfig.InboundProjection(inputs)
 	rows := make([]configInboundRowResource, 0, len(inventory))
 	for _, inbound := range inventory {
 		row := configInboundRowResource{NativeInbound: inbound}
-		if index, ok := projections[sourceLocation{inbound.Section, inbound.SourceIndex}]; ok && inputs[index].Port == inbound.Port {
-			row.ProjectionIndex = &index
-		}
+		row.ProjectionIndex = projection(inbound)
 		rows = append(rows, row)
 	}
 	return rows

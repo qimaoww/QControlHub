@@ -198,8 +198,8 @@ func (s *Server) workspaceExporter(ctx context.Context, agent core.Agent, config
 			return nil, err
 		}
 	}
-	labels := cloneClientLabels(agent.Labels, preferences)
-	candidates := clientAddressCandidates(agent)
+	labels := serverconfig.CloneClientLabels(agent.Labels, preferences)
+	candidates := serverconfig.ClientAddressCandidates(agent)
 	serverName := firstLabel(agent, "tls_server_name", "server_name")
 	return func(input serverconfig.Input) (string, string, error) {
 		item, err := buildClientAccessProfile(config.Engine, input, candidates, serverName, labels)

@@ -165,6 +165,12 @@ func writeError(w http.ResponseWriter, status int, message string) {
 		body["code"] = "not_found"
 	case http.StatusConflict:
 		body["code"] = "conflict"
+	case http.StatusUnprocessableEntity:
+		body["code"] = "unprocessable_entity"
+	case http.StatusBadGateway:
+		body["code"] = "bad_gateway"
+	case http.StatusGatewayTimeout:
+		body["code"] = "gateway_timeout"
 	case http.StatusTooManyRequests:
 		body["code"] = "rate_limited"
 	case http.StatusServiceUnavailable:

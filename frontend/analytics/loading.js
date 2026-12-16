@@ -1,3 +1,4 @@
+import { positionElement } from './motion.js';
 import { node, actions, button, table, stack, field } from './ui.js';
 
 // One live announcement and one rail per route or dialog. The live region is
@@ -28,7 +29,7 @@ function readHeader(header) {
     const left = Math.max(title.getBoundingClientRect().right, extras.getBoundingClientRect().right);
     const right = actions.getBoundingClientRect().left - 12;
     hint.textContent = `正在读取${slow.label}…`;
-    hint.style.right = `${header.getBoundingClientRect().right - right}px`;
+    positionElement(hint, {right:header.getBoundingClientRect().right - right});
     hint.hidden = false;
     if (right - left < hint.offsetWidth + 12) hint.hidden = true;
   }

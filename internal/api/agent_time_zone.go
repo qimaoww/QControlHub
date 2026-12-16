@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/qimaoww/qcontrolhub/internal/serverconfig"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -33,8 +34,8 @@ func agentTimeZoneAddress(agent core.Agent) netip.Addr {
 		}
 		return address.Unmap()
 	}
-	for _, candidate := range publicInterfaceAddresses(agent.Metrics.NetworkInterfaces) {
-		address, parseErr := netip.ParseAddr(candidate.address)
+	for _, candidate := range serverconfig.PublicInterfaceAddresses(agent.Metrics.NetworkInterfaces) {
+		address, parseErr := netip.ParseAddr(candidate.Address)
 		if parseErr == nil && netpolicy.IsPublicAddress(address) && !netpolicy.IsCloudflareAddress(address) {
 			return address.Unmap()
 		}

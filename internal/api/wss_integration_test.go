@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"github.com/qimaoww/qcontrolhub/internal/serverconfig"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -583,21 +584,21 @@ func TestWSSAgentLifecycleWithPostgreSQL(t *testing.T) {
 		t.Fatalf("set managed client address: %v", err)
 	}
 	managedAgent, err := dataStore.GetAgent(ctx, enrolled.AgentID)
-	if candidates := clientAddressCandidates(managedAgent); err != nil || len(candidates) == 0 || candidates[0].address != "managed.example.test" || candidates[0].source != "手动设置" {
+	if candidates := serverconfig.ClientAddressCandidates(managedAgent); err != nil || len(candidates) == 0 || candidates[0].Address != "managed.example.test" || candidates[0].Source != "手动设置" {
 		t.Fatalf("managed client address did not take priority: candidates=%+v error=%v", candidates, err)
 	}
 	if err := dataStore.SetAgentClientAddress(ctx, enrolled.AgentID, ""); err != nil {
 		t.Fatalf("restore automatic client address: %v", err)
 	}
 	automaticAgent, err := dataStore.GetAgent(ctx, enrolled.AgentID)
-	if candidates := clientAddressCandidates(automaticAgent); err != nil || len(candidates) != 2 || candidates[0].address != "198.35.26.96" || candidates[0].source != "Agent 默认路由接口 eth0" || candidates[1].address != "93.184.216.34" || candidates[1].source != "已验证连接来源 · IPv4" {
+	if candidates := serverconfig.ClientAddressCandidates(automaticAgent); err != nil || len(candidates) != 2 || candidates[0].Address != "198.35.26.96" || candidates[0].Source != "Agent 默认路由接口 eth0" || candidates[1].Address != "93.184.216.34" || candidates[1].Source != "已验证连接来源 · IPv4" {
 		t.Fatalf("automatic client address did not prefer route interface then verified WSS: candidates=%+v error=%v", candidates, err)
 	}
 	if err := dataStore.UpdateAgentObservedPublicIP(ctx, enrolled.AgentID, ""); err != nil {
 		t.Fatalf("clear unavailable WSS public observation: %v", err)
 	}
 	fallbackAgent, err := dataStore.GetAgent(ctx, enrolled.AgentID)
-	if candidates := clientAddressCandidates(fallbackAgent); err != nil || len(candidates) == 0 || candidates[0].address != "198.35.26.96" || candidates[0].source != "Agent 默认路由接口 eth0" {
+	if candidates := serverconfig.ClientAddressCandidates(fallbackAgent); err != nil || len(candidates) == 0 || candidates[0].Address != "198.35.26.96" || candidates[0].Source != "Agent 默认路由接口 eth0" {
 		t.Fatalf("unavailable public source did not retain the default-route fallback: candidates=%+v error=%v", candidates, err)
 	}
 	// A direct Cloudflare edge observation must never be stored as the Agent

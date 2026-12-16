@@ -101,7 +101,7 @@ func (g *generator) annotateModel(name string, schema object) {
 	case "store.ForwardStep":
 		fields["status"] = object{"type": "string", "enum": []string{"pending", "running", "succeeded", "failed", "canceled"}}
 		fields["blocked"].(object)["description"] = "pending 且 blocked 时尚待下游生效。下游失败后未执行的上游任务为 canceled。"
-	case "api.forwardOption":
+	case "store.ForwardOption":
 		fields["network"] = object{"type": "string", "enum": []string{"tcp", "udp", "tcp,udp"}}
 		fields["port"] = object{"type": "integer", "minimum": 1, "maximum": 65535, "description": "下一跳接入端口，含客户端或 TLS 公网端口覆盖。"}
 	case "api.sessionInfo":
@@ -269,13 +269,13 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			fields := copySchema["properties"].(object)
 			fields["operation"] = object{"type": "string", "enum": []string{"add", "modify", "delete"}}
 			fields["intent"] = object{"type": "string", "enum": []string{"validate", "deploy"}, "description": "两种操作均保存配置、创建版本和任务。validate 校验候选，deploy 校验并尝试部署。"}
-			fields["expected_version"] = object{"type": "integer", "minimum": 0, "description": "首次创建为 0。已有配置中新增、修改或删除均提交当前保存版本，过期返回 409。"}
+			fields["expected_version"] = object{"type": "integer", "minimum": 0, "description": "必填，省略、null 或负数返回 400；首次创建为 0，兼容旧客户端省略时按 0 校验。null 或负数返回 400。已有配置中新增、修改或删除均提交当前保存版本，过期返回 409。"}
 			fields["expected_instance_id"] = object{"type": []string{"string", "null"}, "description": "空字符串校验主实例，shr_ ID 校验共享实例。旧接口省略或 null 时按授权隐式选择。显式 ID 不匹配返回 409。"}
 			fields["original_tag"].(object)["description"] = "modify 和 delete 提供当前唯一的目标标识；add 省略或为空。"
 			fields["fragment"].(object)["description"] = "仅 modify 允许。原生片段替换，要求 original_tag，不与预设 input 同时提交。"
 			fields["input"].(object)["description"] = "add 或结构化 modify 使用完整预设输入。port-forward 手填时省略 forward_target 或设为 null；选择已有入站时需 agent-config.read，原样传入 /port-forward-targets 的 target 及对应 address、port 作为 target_address、target_port。network 为 tcp、udp 或 tcp,udp，须与链路兼容。目标变化或不可用返回 409；循环或网络不兼容返回 400。"
 			media["example"] = object{"operation": "delete", "expected_instance_id": "", "expected_version": 1, "original_tag": "retired-listener", "intent": "validate"}
-			required = []string{"operation", "intent", "expected_version"}
+			required = []string{"operation", "intent"}
 		case "putPageSize":
 			copySchema["properties"].(object)["revision"] = object{"type": "integer", "minimum": 0}
 			required = []string{"page_size", "revision"}
@@ -406,7 +406,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "传入最靠近终点的失败或取消任务 failed_task_id。核对引用和保存版本后，仅为失败和未执行节点创建新任务，不重复保存。执行中、任务已更换或版本变化返回 409，重新查询原操作。"
 	case "listPortForwardTargets":
 		op["summary"] = "列出端口转发可选入站"
-		op["description"] = "仅当前工作区已保存且启用、有接入地址和唯一固定端口标识的入站，不代表已经部署。target.instance_id 主实例为空，target.port 为监听端口，外层 port 为实际接入端口。target.protocol 为 port-forward 时可继续转发；每层引用下一跳，不限制层数。保存后地址和端口不会自动跟随变更。"
+		op["description"] = "仅当前工作区已保存且启用、有接入地址和唯一固定端口标识的入站，不代表已经部署。target.instance_id 主实例为空，target.port 为监听端口，外层 port 为实际接入端口。target.protocol 为 port-forward 时可继续转发；每层引用下一跳，不限制层数。保存后地址和端口不会自动跟随变更。验证或部署时重新核对所选链；目标失效返回 409。手填地址仅在同一传输协议下唯一匹配时参与成环检查。"
 	case "saveServerInbound":
 		op["description"] = "add 创建入站，modify 编辑现有入站，delete 删除入站。validate 和 deploy 均保存配置并受理异步任务。按 task.id 查询 /tasks/{id}，终态与已部署版本需分别核对。"
 	case "saveManagedOutbound", "saveConfigField", "savePresetSource":
@@ -415,14 +415,16 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "保存节点级地址来源，或更新独立端口的显示参数。指定网卡/公网探测不回退到其他来源。通过 GET /agents 查询对应节点的 labels 和 node_ips；读取 node_ips 需要指标读取权限。"
 	case "listMeasurementRecords":
 		op["summary"] = "按日期查询测量记录"
-		op["description"] = "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。node 匹配任一参与节点 ID。hide_ip=true 脱敏。"
+		op["description"] = "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。node 匹配任一参与节点 ID。多跳返回 nodes，各段时延不作为端到端数值；未到达时不返回目标时延。hide_ip=true 脱敏。"
 	case "getMeasurementRecord":
 		op["summary"] = "按记录 ID 读取完整测量结果"
 		op["description"] = "仅当前账号且仍持有各端点及实例授权。hide_ip=true 脱敏，复用参数先读取未脱敏记录。"
 	case "pruneMeasurements":
 		op["summary"] = "立即清理当前账号已到期的 IP 质量和工具测量记录"
 		op["description"] = "按已保存的独立保留天数执行。先 GET /settings 读取 revision；冲突返回 409，成功返回分别删除的条数，不清理任务。"
-	case "listTasks", "listDiagnostics":
+	case "listDiagnostics":
+		op["description"] = "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。"
+	case "listTasks":
 		op["description"] = "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。"
 	case "diagnosticNodes":
 		op["description"] = "node_ips 与节点页一致，用于拓扑和工具测量；capabilities.addresses 是 Agent 本地可绑定地址。"

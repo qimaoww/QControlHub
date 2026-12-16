@@ -808,8 +808,7 @@ func exchangeEchoes(ctx context.Context, conn net.PacketConn, c core.DiagnosticC
 			report.Min = ms
 		}
 		report.Max = max(report.Max, ms)
-	}
-	if report.Received > 0 {
+		// Preserve completed samples even if a later socket operation fails.
 		report.Reached = true
 		report.Avg = sum / float64(report.Received)
 		report.Stddev = math.Sqrt(math.Max(0, sum2/float64(report.Received)-report.Avg*report.Avg))

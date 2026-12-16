@@ -23,10 +23,11 @@ func (s *Store) DeliverNotification(ctx context.Context, sender *notify.Sender, 
 	defer tx.Rollback(ctx)
 	var d NotificationDelivery
 	var authorization string
+	var rawEvent []byte
 	err = tx.QueryRow(ctx, `SELECT d.id,d.owner_id,d.rule_id,d.channel_id,d.event,d.resource_owner,d.attempts,d.principal_stamp
  FROM notification_deliveries d WHERE ((d.status='pending' AND d.next_at<=now()) OR (d.status='sending' AND d.lease_until<now()))
  AND NOT EXISTS(SELECT 1 FROM notification_deliveries busy WHERE busy.owner_id=d.owner_id AND busy.channel_id=d.channel_id AND busy.id<>d.id AND ((busy.status='sending' AND busy.lease_until>now()) OR (busy.status='pending' AND busy.attempts>0 AND busy.next_at>now()) OR busy.updated_at>now()-interval '3 seconds' AND busy.attempts>0))
- ORDER BY d.next_at,d.id FOR UPDATE OF d SKIP LOCKED LIMIT 1`).Scan(&d.ID, &d.Owner, &d.RuleID, &d.ChannelID, &d.Event, &d.ResourceOwner, &d.Attempts, &authorization)
+ ORDER BY d.next_at,d.id FOR UPDATE OF d SKIP LOCKED LIMIT 1`).Scan(&d.ID, &d.Owner, &d.RuleID, &d.ChannelID, &rawEvent, &d.ResourceOwner, &d.Attempts, &authorization)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -48,9 +49,30 @@ func (s *Store) DeliverNotification(ctx context.Context, sender *notify.Sender, 
 	if busy {
 		return false, nil
 	}
+	// A malformed saved event or configuration must not monopolize the
+	// oldest queue slot. No network delivery has been attempted yet.
+	deferPreparation := func(stage string, cause error) (bool, error) {
+		if ctx.Err() != nil || tx.Conn().PgConn().TxStatus() != 'T' {
+			return false, cause
+		}
+		_, updateErr := tx.Exec(ctx, `UPDATE notification_deliveries SET preparation_failures=preparation_failures+1,
+			status=CASE WHEN preparation_failures>=4 THEN 'failed' ELSE 'pending' END,
+			next_at=now()+interval '15 seconds'*(1<<LEAST(preparation_failures,4)),
+			error=$2,lease_until=NULL,lease_id='',updated_at=now() WHERE id=$1`, d.ID, "通知准备失败："+stage)
+		if updateErr != nil {
+			return false, errors.Join(cause, updateErr)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return false, errors.Join(cause, err)
+		}
+		return true, s.retainBackgroundFailure(ctx, d.Owner, "通知准备", fmt.Sprintf("delivery:%d/channel:%s", d.ID, d.ChannelID), stage, cause)
+	}
+	if err := json.Unmarshal(rawEvent, &d.Event); err != nil {
+		return deferPreparation("读取事件", err)
+	}
 	c, err := s.notificationConfig(ctx, tx, d.Owner, false)
 	if err != nil {
-		return false, err
+		return deferPreparation("读取渠道配置", err)
 	}
 	var channel *notify.Channel
 	for _, ch := range c.Channels {
@@ -94,7 +116,7 @@ func (s *Store) DeliverNotification(ctx context.Context, sender *notify.Sender, 
 	}
 	settings, err := s.panelSettingsForOwner(ctx, tx, d.Owner)
 	if err != nil {
-		return false, err
+		return deferPreparation("读取面板设置", err)
 	}
 	template, ok := c.Templates[d.Event.Type]
 	if !ok {
@@ -110,11 +132,11 @@ func (s *Store) DeliverNotification(ctx context.Context, sender *notify.Sender, 
 		d.Event.Message = "这是使用已保存渠道配置发送的测试消息。"
 	} else if !d.Event.Test {
 		if err = notify.ValidateTemplate(template); err != nil {
-			return false, err
+			return deferPreparation("校验模板", err)
 		}
 		d.Event.RegionCode, regionAgent, err = s.notificationAgentRegion(ctx, tx, d.Owner, d.Event, resolveRegion != nil)
 		if err != nil {
-			return false, err
+			return deferPreparation("读取节点区域", err)
 		}
 	}
 	if _, configured := channel.Secrets["secret"]; channel.ID == "legacy-webhook" && !configured {
@@ -124,7 +146,7 @@ func (s *Store) DeliverNotification(ctx context.Context, sender *notify.Sender, 
 		channel.Secrets["secret"] = legacySecret
 	}
 	d.Lease = rand.Text()
-	_, err = tx.Exec(ctx, `UPDATE notification_deliveries SET status='sending',attempts=attempts+1,lease_until=now()+interval '30 seconds',lease_id=$2,updated_at=now() WHERE id=$1`, d.ID, d.Lease)
+	_, err = tx.Exec(ctx, `UPDATE notification_deliveries SET status='sending',attempts=attempts+1,preparation_failures=0,lease_until=now()+interval '30 seconds',lease_id=$2,updated_at=now() WHERE id=$1`, d.ID, d.Lease)
 	if err != nil {
 		return false, err
 	}

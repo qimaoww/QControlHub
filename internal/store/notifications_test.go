@@ -810,3 +810,33 @@ func TestNotificationUpdateKeepsNewLeaseResult(t *testing.T) {
 		t.Fatalf("late response changed cache: %+v %v", got, err)
 	}
 }
+
+func TestFailedNotificationPreparationDoesNotStarveQueue(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	if _, err := db.pool.Exec(ctx, `INSERT INTO notification_deliveries(owner_id,rule_id,channel_id,dedupe,event)
+		VALUES ('','bad','first','1','[]'),('','removed','second','2','{}')`); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 1; attempt <= 5; attempt++ {
+		if sent, err := db.DeliverNotification(ctx, nil, ""); err != nil || !sent {
+			t.Fatalf("prepare %d: %t %v", attempt, sent, err)
+		}
+		var status string
+		var deferred bool
+		var failures, attempts int
+		if err := db.pool.QueryRow(ctx, `SELECT status, next_at>now(), preparation_failures,attempts FROM notification_deliveries WHERE rule_id='bad'`).Scan(&status, &deferred, &failures, &attempts); err != nil || !deferred || failures != attempt || attempts != 0 || (attempt == 5) != (status == "failed") {
+			t.Fatalf("%d: %s %t %d %d %v", attempt, status, deferred, failures, attempts, err)
+		}
+		if attempt == 1 {
+			if handled, err := db.DeliverNotification(ctx, nil, ""); err != nil || !handled {
+				t.Fatalf("other channel blocked: %v", err)
+			}
+		}
+		if _, err := db.pool.Exec(ctx, `UPDATE notification_deliveries SET next_at=now() WHERE rule_id='bad'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if handled, err := db.DeliverNotification(ctx, nil, ""); err != nil || handled {
+		t.Fatalf("exhausted preparation retried: %v", err)
+	}
+}

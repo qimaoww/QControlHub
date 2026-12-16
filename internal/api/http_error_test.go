@@ -57,3 +57,14 @@ func TestStoreSchemaErrorResponseAndSafeCorrelationLog(t *testing.T) {
 		}
 	}
 }
+
+func TestErrorStatusCodesAndCorrelation(t *testing.T) {
+	for status, code := range map[int]string{422: "unprocessable_entity", 502: "bad_gateway", 504: "gateway_timeout"} {
+		recorder := httptest.NewRecorder()
+		writeError(recorder, status, "fixture")
+		var body map[string]string
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil || recorder.Code != status || body["code"] != code || body["request_id"] == "" || recorder.Header().Get("X-Request-ID") != body["request_id"] {
+			t.Fatalf("status %d: %v %v", status, body, err)
+		}
+	}
+}
