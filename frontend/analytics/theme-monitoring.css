@@ -512,6 +512,10 @@ body[data-page=api] .a-dialog :is(.a-badge,.a-check span,h2) { min-width:0; over
 .a-tcp-batch .a-table-scroll :is(th,td):last-child { width:42%; }
 .a-tcp-batch .a-table-scroll .a-probe-name { min-width:0; max-width:100%; white-space:normal; }
 .a-tcp-batch .a-table-scroll .a-button { justify-self:start; }
+@media (width < 30rem) {
+  .a-tcp-batch .a-table-scroll .a-probe-name { flex-wrap:wrap; row-gap:4px; }
+  .a-tcp-batch .a-table-scroll .a-probe-name strong { white-space:normal; }
+}
 .a-tcp-targets { display:grid; gap:6px; }
 .a-tcp-targets .a-check { width:100%; padding:9px 12px; border:1px solid #e4e4e7; border-radius:8px; }
 .a-tcp-targets .a-check:has(:checked) { border-color:#71717a; }

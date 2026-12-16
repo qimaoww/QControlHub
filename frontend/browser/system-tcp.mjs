@@ -191,6 +191,8 @@ export async function testSystemTCPRuntime({ mode, testAPI, initialAnchor }, pre
     assert.ok(card('bravo') && !card(), '算法筛选失败');
     await waitFor(()=>testAPI.uiPreferences?.values?.tcp?.algorithm === 'cubic','筛选未记入账号偏好');
     filter.value = ''; filter.dispatchEvent(new Event('change',{bubbles:true}));
+  }
+  {
     const batch = document.querySelector('[data-tcp-batch]');
     batch.click();
     const sheet = document.querySelector('dialog.a-tcp-batch[open]');
@@ -213,6 +215,18 @@ export async function testSystemTCPRuntime({ mode, testAPI, initialAnchor }, pre
     assert.ok(orderReads() - beforeBatch < 2, '批量提交为每个节点重新读取排序偏好');
     const receipt = sheet.querySelector('[data-tcp-retry]').closest('.a-table-scroll');
     assert.ok(receipt.scrollWidth <= receipt.clientWidth + 1, '下发结果需横向滚动才能核对节点');
+    if (mode === 'bbr-mobile') {
+      const originalWidth = receipt.style.width;
+      receipt.style.width = '284px'; // 320px viewport minus the sheet and table insets.
+      try {
+        const names = receipt.querySelectorAll('tbody .a-probe-name strong');
+        assert.equal(names.length, 2);
+        for (const name of names) {
+          assert.ok(name.clientWidth > 0 && name.scrollWidth <= name.clientWidth + 1, '窄屏回执无法辨认节点名称');
+        }
+        assert.ok(receipt.scrollWidth <= receipt.clientWidth + 1, '窄屏回执横向溢出');
+      } finally { receipt.style.width = originalWidth; }
+    }
     assert.ok(fleetReads() - beforeFleet <= 2, '批量预检按节点刷新全量列表');
     assert.ok(testAPI.tcpMutations.at(-1).expected_tcp_parameters['net.core.rmem_max']);
     await tcpSettle();
