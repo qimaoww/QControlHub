@@ -36183,31 +36183,26 @@
                 "example": {
                   "days": [
                     {
-                      "agent_id": "example",
-                      "day": "example",
+                      "policy_id": "trf_0000000000000001",
+                      "agent_id": "agt_0000000000000001",
+                      "name": "edge",
                       "engine": "mihomo",
-                      "first_reported_at": "2026-11-10T12:00:00Z",
-                      "last_reported_at": "2026-11-10T12:00:00Z",
-                      "month_undated_received_bytes": 1,
-                      "month_undated_sent_bytes": 1,
-                      "name": "example",
-                      "peak_receive_bps": 1,
+                      "port": 443,
+                      "protocol": "tcp",
+                      "day": "2026-11-10",
+                      "received_bytes": 1024,
+                      "sent_bytes": 512,
+                      "used_bytes": 1536,
                       "peak_sampled": false,
-                      "peak_send_bps": 1,
-                      "policy_id": "example",
-                      "port": 1,
-                      "protocol": "example",
-                      "received_bytes": 1,
+                      "peak_receive_bps": 0,
+                      "peak_send_bps": 0,
                       "sample_count": 1,
-                      "sent_bytes": 1,
-                      "undated_received_bytes": 1,
-                      "undated_sent_bytes": 1,
-                      "undated_since": "example",
-                      "used_bytes": 1
+                      "first_reported_at": "2026-11-10T12:00:00Z",
+                      "last_reported_at": "2026-11-10T12:00:00Z"
                     }
                   ],
-                  "month": null,
-                  "timezone": "example"
+                  "month": "2026-11",
+                  "timezone": "UTC"
                 },
                 "schema": {
                   "properties": {
@@ -36217,16 +36212,27 @@
                       },
                       "type": "array"
                     },
-                    "month": {},
+                    "month": {
+                      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+                      "type": "string"
+                    },
                     "timezone": {
+                      "enum": [
+                        "UTC"
+                      ],
                       "type": "string"
                     }
                   },
+                  "required": [
+                    "month",
+                    "timezone",
+                    "days"
+                  ],
                   "type": "object"
                 }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "指定 UTC 月份内所有可见策略的每日用量，按日期、节点、端口和策略排序。"
           },
           "400": {
             "$ref": "#/components/responses/error400"

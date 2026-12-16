@@ -449,6 +449,23 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}}}
 	}
 	switch handler {
+	case "listPortTrafficUsage":
+		// The handler streams a single document, so there is no writeJSON
+		// call from which to infer the envelope or its individual day type.
+		reported := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+		day := core.PortTrafficDailyUsage{
+			PolicyID: "trf_0000000000000001", AgentID: "agt_0000000000000001", Name: "edge",
+			Engine: core.EngineMihomo, Port: 443, Protocol: core.TrafficProtocolTCP, Day: reported.Format(time.DateOnly),
+			ReceivedBytes: 1024, SentBytes: 512, UsedBytes: 1536, SampleCount: 1, FirstReportedAt: reported, LastReportedAt: reported,
+		}
+		response["200"] = object{"description": "指定 UTC 月份内所有可见策略的每日用量，按日期、节点、端口和策略排序。", "content": object{"application/json": object{
+			"schema": object{"type": "object", "required": []string{"month", "timezone", "days"}, "properties": object{
+				"month":    object{"type": "string", "pattern": `^[0-9]{4}-(0[1-9]|1[0-2])$`},
+				"timezone": object{"type": "string", "enum": []string{"UTC"}},
+				"days":     object{"type": "array", "items": g.named("core.PortTrafficDailyUsage")},
+			}},
+			"example": object{"month": reported.Format("2006-01"), "timezone": "UTC", "days": []core.PortTrafficDailyUsage{day}},
+		}}}
 	case "getSettings", "putSettings":
 		response["200"].(object)["content"].(object)["application/json"].(object)["example"] = core.DefaultPanelSettings()
 	case "listMeasurementRecords":
