@@ -10,6 +10,20 @@ import (
 )
 
 func (s *Store) ListPortTrafficDailyUsage(ctx context.Context, agentID, policyID string, month time.Time) ([]core.PortTrafficDailyUsage, error) {
+	result := make([]core.PortTrafficDailyUsage, 0)
+	err := s.VisitPortTrafficDailyUsage(ctx, agentID, policyID, month, func(item core.PortTrafficDailyUsage) error {
+		result = append(result, item)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// VisitPortTrafficDailyUsage reads the complete month in one snapshot. The
+// visitor runs while rows are open and can stop the read by returning an error.
+func (s *Store) VisitPortTrafficDailyUsage(ctx context.Context, agentID, policyID string, month time.Time, visit func(core.PortTrafficDailyUsage) error) error {
 	start := time.Date(month.UTC().Year(), month.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
 	end := start.AddDate(0, 1, 0)
 	where := "usage_date >= $1::date AND usage_date < $2::date"
@@ -50,12 +64,11 @@ func (s *Store) ListPortTrafficDailyUsage(ctx context.Context, agentID, policyID
 			WINDOW day AS (PARTITION BY policy_id,usage_date)
 			ORDER BY policy_id,usage_date,usage.last_reported_at DESC,reset_generation DESC
 		)
-		SELECT * FROM daily ORDER BY usage_date,agent_id,port,policy_id LIMIT 100000`, args...)
+		SELECT * FROM daily ORDER BY usage_date,agent_id,port,policy_id`, args...)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
-	result := make([]core.PortTrafficDailyUsage, 0)
 	for rows.Next() {
 		var item core.PortTrafficDailyUsage
 		var day time.Time
@@ -64,10 +77,12 @@ func (s *Store) ListPortTrafficDailyUsage(ctx context.Context, agentID, policyID
 			&item.ReceivedBytes, &item.SentBytes, &item.UsedBytes, &item.UndatedSince, &item.UndatedReceivedBytes, &item.UndatedSentBytes, &item.MonthUndatedReceivedBytes, &item.MonthUndatedSentBytes, &item.PeakSampled, &item.PeakReceiveBPS, &item.PeakSendBPS,
 			&item.SampleCount, &item.FirstReportedAt, &item.LastReportedAt,
 		); err != nil {
-			return nil, err
+			return err
 		}
 		item.Day = day.UTC().Format(time.DateOnly)
-		result = append(result, item)
+		if err := visit(item); err != nil {
+			return err
+		}
 	}
-	return result, rows.Err()
+	return rows.Err()
 }

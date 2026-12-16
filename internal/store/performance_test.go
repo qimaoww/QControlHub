@@ -33,6 +33,51 @@ func (trace *queryBudget) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceB
 
 func (*queryBudget) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
+func TestFleetReadQueryBudgets(t *testing.T) {
+	base := openPerformanceStore(t)
+	ctx := WithConfigScope(context.Background(), "", true)
+	if _, err := base.pool.Exec(ctx, `
+		INSERT INTO agents(id,name,os,arch,capabilities,public_key,last_seen,enrolled_at)
+		SELECT 'agt_fleet_'||i,'fleet','linux','amd64','[]',decode(repeat(md5(i::text),2),'hex'),now(),now()
+		FROM generate_series(1,100) i;
+		INSERT INTO dashboard_probe_pairs(id,owner_id,group_name,node1_agent_id,node1_address,node2_agent_id,node2_address,parameters)
+		SELECT 'pair-'||i,'','group-'||i,'agt_fleet_'||i,'192.0.2.1','agt_fleet_'||(i+50),'192.0.2.2','{}'
+		FROM generate_series(1,50) i`); err != nil {
+		t.Fatal(err)
+	}
+	trace := &queryBudget{}
+	config := base.pool.Config()
+	config.ConnConfig.Tracer = trace
+	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	measured := &Store{pool: pool, cryptor: base.cryptor}
+	nodes, err := measured.DiagnosticNodes(ctx)
+	if got := trace.queries.Swap(0); err != nil || len(nodes) != 100 || got != 1 {
+		t.Fatalf("diagnostic nodes=%d queries=%d: %v", len(nodes), got, err)
+	}
+	pairs, err := measured.ListDashboardProbePairs(ctx)
+	if got := trace.queries.Swap(0); err != nil || len(pairs) != 50 || got != 3 {
+		t.Fatalf("probe groups=%d queries=%d: %v", len(pairs), got, err)
+	}
+	for _, pair := range pairs {
+		if !pair.Availability.Node1Granted || !pair.Availability.Node2Granted {
+			t.Fatalf("missing endpoint in %s", pair.ID)
+		}
+	}
+	agents, err := measured.ListTrafficAgents(ctx, true)
+	if got := trace.queries.Swap(0); err != nil || len(agents) != 100 || got != 1 || trace.batches.Load() != 0 {
+		t.Fatalf("traffic agents=%d queries=%d batches=%d: %v", len(agents), got, trace.batches.Load(), err)
+	}
+	err = measured.MaintainAccountData(ctx, time.Now(), false)
+	if got := trace.queries.Swap(0); err != nil || got != 1 {
+		t.Fatalf("idle account maintenance queries=%d: %v", got, err)
+	}
+}
+
 func TestRemoteDatabaseQueryBudgets(t *testing.T) {
 	base := openPerformanceStore(t)
 	agentID, usages := seedPerformanceAgent(t, base, 64)

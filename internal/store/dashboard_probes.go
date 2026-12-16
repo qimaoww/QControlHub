@@ -9,12 +9,12 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
-	"github.com/qimaoww/qcontrolhub/internal/netpolicy"
 )
 
 const (
@@ -59,7 +59,6 @@ type probeEndpointMeta struct {
 	exists      bool
 	name        string
 	region      string
-	ownerID     string
 	online      bool
 	granted     bool
 	hasDiagFeat bool
@@ -70,60 +69,18 @@ type probeEndpointMeta struct {
 	metrics     core.HostMetrics
 }
 
-func loadProbeEndpointMeta(ctx context.Context, ex storeExecutor, agentID, instanceID string, now time.Time) (probeEndpointMeta, error) {
-	if agentID == "" {
-		return probeEndpointMeta{}, nil
+func (endpoint diagnosticEndpointData) probeMeta() probeEndpointMeta {
+	node := endpoint.node
+	meta := probeEndpointMeta{
+		exists: node.AgentID != "", granted: endpoint.granted, name: node.Name, online: node.Online,
+		region: endpoint.region, hasDiagFeat: endpoint.hasDiagFeat, metrics: endpoint.metrics,
+		nodeIPs: node.NodeIPs, addresses: node.Capabilities.Addresses,
 	}
-	if err := diagnosticEndpointAccess(ctx, ex, core.DiagnosticEndpoint{AgentID: agentID, InstanceID: instanceID}); err != nil {
-		return probeEndpointMeta{}, err
+	if ping, ok := node.Capabilities.Tools["ping"]; ok {
+		meta.hasPing = ping.Error == "" && (ping.Version != "" || ping.AutoInstall)
+		meta.pingError = ping.Error
 	}
-	var meta probeEndpointMeta
-	var labelsJSON, featuresJSON, capsJSON, metricsJSON []byte
-	var observed string
-	var lastSeen time.Time
-	var offlineThreshold int
-	err := ex.QueryRow(ctx, `
-		SELECT a.name, a.owner_id, a.labels, a.features, a.last_seen, `+strings.ReplaceAll(agentOfflineThresholdSQL, "agents.", "a.")+`, COALESCE(c.capabilities, '{}'::jsonb), COALESCE(ls.metrics,'{}'::jsonb), a.observed_public_ip
-		FROM agents a
-		LEFT JOIN agent_live_state ls ON ls.agent_id=a.id
-		LEFT JOIN network_diagnostic_capabilities c ON c.agent_id = a.id
-		WHERE a.id = $1 AND a.revoked_at IS NULL`, agentID).Scan(
-		&meta.name, &meta.ownerID, &labelsJSON, &featuresJSON, &lastSeen, &offlineThreshold, &capsJSON, &metricsJSON, &observed,
-	)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return meta, ErrNotFound
-	}
-	if err != nil {
-		return meta, err
-	}
-	meta.exists = true
-	meta.online = lastSeen.After(now.Add(-time.Duration(offlineThreshold) * time.Second))
-	labels, metrics, err := probeNodeAddressData(labelsJSON, metricsJSON, observed)
-	if err != nil {
-		return meta, err
-	}
-	meta.metrics = metrics
-	meta.nodeIPs = netpolicy.ResolveNodeIPs(metrics, labels)
-	meta.region = strings.ToUpper(strings.TrimSpace(labels["region_code"]))
-	var features []string
-	if len(featuresJSON) > 0 {
-		_ = json.Unmarshal(featuresJSON, &features)
-	}
-	meta.hasDiagFeat = slices.Contains(features, core.AgentFeatureNetworkDiagnostics)
-	var caps core.DiagnosticCapabilities
-	if len(capsJSON) > 0 {
-		_ = json.Unmarshal(capsJSON, &caps)
-	}
-	meta.addresses = caps.Addresses
-	if pingTool, ok := caps.Tools["ping"]; ok {
-		if pingTool.Error == "" && (pingTool.Version != "" || pingTool.AutoInstall) {
-			meta.hasPing = true
-		} else {
-			meta.pingError = pingTool.Error
-		}
-	}
-	meta.granted = true
-	return meta, nil
+	return meta
 }
 
 func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []probeEndpointMeta) {
@@ -241,21 +198,33 @@ func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []p
 }
 
 func validateDashboardProbePathTx(ctx context.Context, tx pgx.Tx, req core.DashboardProbePairRequest, checkAddresses bool) error {
-	metas := make([]probeEndpointMeta, len(req.Nodes))
-	for i, ep := range req.Nodes {
-		if req.TargetMode == "ip" && i > 0 {
-			break
-		}
-		if !checkAddresses {
+	nodes := req.Nodes
+	if req.TargetMode == "ip" {
+		nodes = nodes[:1]
+	}
+	if !checkAddresses {
+		for _, ep := range nodes {
 			if err := diagnosticEndpointAccess(ctx, tx, ep); err != nil {
 				return err
 			}
-			continue
 		}
-		m, err := loadProbeEndpointMeta(ctx, tx, ep.AgentID, ep.InstanceID, time.Now())
-		if err != nil {
+		return nil
+	}
+	selection := make(map[diagnosticEndpointKey]struct{}, len(nodes))
+	for _, ep := range nodes {
+		selection[diagnosticEndpointKey{ep.AgentID, ep.InstanceID}] = struct{}{}
+	}
+	byEndpoint, err := selectedDiagnosticEndpoints(ctx, tx, selection)
+	if err != nil {
+		return err
+	}
+	metas := make([]probeEndpointMeta, len(req.Nodes))
+	for i, ep := range nodes {
+		data := byEndpoint[diagnosticEndpointKey{ep.AgentID, ep.InstanceID}]
+		if err := data.checkAccess(); err != nil {
 			return err
 		}
+		m := data.probeMeta()
 		if !m.hasDiagFeat {
 			return fmt.Errorf("%w: 所选节点 Agent 需升级后支持网络诊断", ErrConflict)
 		}
@@ -264,10 +233,7 @@ func validateDashboardProbePathTx(ctx context.Context, tx pgx.Tx, req core.Dashb
 		}
 		metas[i] = m
 	}
-	if !checkAddresses {
-		return nil
-	}
-	_, err := resolveProbePath(req.Nodes, metas, req.Bidirectional, req.TargetMode == "ip")
+	_, err = resolveProbePath(req.Nodes, metas, req.Bidirectional, req.TargetMode == "ip")
 	return err
 }
 
@@ -760,26 +726,17 @@ func (s *Store) listDashboardProbePairs(ctx context.Context, filterID string) ([
 		return nil, err
 	}
 
-	now := time.Now().UTC()
-	metaCache := map[string]probeEndpointMeta{}
-	getMeta := func(agentID, instanceID string) (probeEndpointMeta, error) {
-		if agentID == "" {
-			return probeEndpointMeta{}, nil
+	selection := make(map[diagnosticEndpointKey]struct{})
+	for _, pair := range pairs {
+		for i, ep := range pair.Nodes {
+			if ep.AgentID != "" && !(pair.TargetMode == "ip" && i == len(pair.Nodes)-1) {
+				selection[diagnosticEndpointKey{ep.AgentID, ep.InstanceID}] = struct{}{}
+			}
 		}
-		key := agentID + "\x00" + instanceID
-		if cached, ok := metaCache[key]; ok {
-			return cached, nil
-		}
-		meta, metaErr := loadProbeEndpointMeta(ctx, s.pool, agentID, instanceID, now)
-		// Keep the saved group visible, but do not disclose current IPs or
-		// metrics after access to a shared endpoint has been withdrawn.
-		if errors.Is(metaErr, ErrForbidden) {
-			meta = probeEndpointMeta{exists: true}
-		} else if metaErr != nil && !errors.Is(metaErr, ErrNotFound) {
-			return meta, metaErr
-		}
-		metaCache[key] = meta
-		return meta, nil
+	}
+	byEndpoint, err := selectedDiagnosticEndpoints(ctx, s.pool, selection)
+	if err != nil {
+		return nil, err
 	}
 
 	for index := range pairs {
@@ -793,17 +750,13 @@ func (s *Store) listDashboardProbePairs(ctx context.Context, filterID string) ([
 				p.ActiveState = latest.State
 			}
 		}
-		eps := pairEndpoints(*p)
+		eps := p.Nodes
 		metas := make([]probeEndpointMeta, len(eps))
 		for i, ep := range eps {
 			if p.TargetMode == "ip" && i == len(eps)-1 {
 				continue
 			}
-			m, err := getMeta(ep.AgentID, ep.InstanceID)
-			if err != nil {
-				return nil, err
-			}
-			metas[i] = m
+			metas[i] = byEndpoint[diagnosticEndpointKey{ep.AgentID, ep.InstanceID}].probeMeta()
 		}
 		evaluateDashboardProbeAvailability(p, metas)
 	}
@@ -1123,16 +1076,33 @@ func (s *Store) RunDueDashboardProbes(ctx context.Context, now time.Time) error 
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	var failures []error
-	for _, item := range candidates {
-		if ctx.Err() != nil {
-			return errors.Join(append(failures, ctx.Err())...)
-		}
-		if err := s.runScheduledDashboardProbe(ctx, item.id, item.ownerID, now); err != nil {
-			failures = append(failures, err)
-		}
+	// Each group gets its own transaction. A busy host should not consume
+	// the whole tick while unrelated groups wait behind it. Never parallelize
+	// on a caller's pinned connection or transaction.
+	workers := min(4, len(candidates))
+	if ctx.Value(requestTransactionKey{}) != nil || ctx.Value(sessionConnectionKey{}) != nil {
+		workers = 1
 	}
-	return errors.Join(failures...)
+	jobs := make(chan int, len(candidates))
+	for i := range candidates {
+		jobs <- i
+	}
+	close(jobs)
+	failures := make([]error, len(candidates))
+	var group sync.WaitGroup
+	for range workers {
+		group.Go(func() {
+			for i := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				item := candidates[i]
+				failures[i] = s.runScheduledDashboardProbe(ctx, item.id, item.ownerID, now)
+			}
+		})
+	}
+	group.Wait()
+	return errors.Join(append(failures, ctx.Err())...)
 }
 
 func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.Time) error {

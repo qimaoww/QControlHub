@@ -13,18 +13,16 @@ import (
 func janitor(ctx context.Context, dataStore *store.Store) {
 	ticker := time.NewTicker(store.MetricSampleInterval)
 	defer ticker.Stop()
-	pruneCounter := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			operationContext, cancel := context.WithTimeout(ctx, 15*time.Second)
-			pruneCounter++
 			if err := dataStore.ExpireDiagnosticSessions(operationContext); err != nil {
 				slog.Error("expire network diagnostics", "error", err)
 			}
-			if err := dataStore.MaintainAccountData(operationContext, time.Now().UTC(), pruneCounter%60 == 0); err != nil {
+			if err := dataStore.MaintainAccountData(operationContext, time.Now().UTC(), false); err != nil {
 				slog.Error("maintain account data", "error", err)
 			}
 			if err := dataStore.CleanupNonces(operationContext); err != nil {
@@ -43,6 +41,26 @@ func janitor(ctx context.Context, dataStore *store.Store) {
 				slog.Error("queue daily IP quality checks", "error", err)
 			}
 			cancel()
+		}
+	}
+}
+
+// Retention can span many accounts and partitions. Keep it single-flight
+// with its own deadline so lease recovery and scheduled jobs still run.
+func pruneAccountHistory(ctx context.Context, dataStore *store.Store) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			pruneCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+			err := dataStore.PruneAccountData(pruneCtx, time.Now().UTC())
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.Error("prune account history", "error", err)
+			}
 		}
 	}
 }

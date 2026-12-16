@@ -153,6 +153,9 @@ func (s *Store) SaveForwardChain(ctx context.Context, id, hash string, writes []
 		return ForwardChain{}, err
 	}
 	ctx = context.WithValue(ctx, validatedForwardKey{}, sources)
+	taskIDs := make([]string, len(writes))
+	tags := make([]string, len(writes))
+	ports := make([]int, len(writes))
 	for i := len(writes) - 1; i >= 0; i-- {
 		item, saved := writes[i], savedConfigs[i]
 		task, err := s.createTaskTx(ctx, tx, core.TaskRequest{
@@ -162,10 +165,15 @@ func (s *Store) SaveForwardChain(ctx context.Context, id, hash string, writes []
 		if err != nil {
 			return ForwardChain{}, err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO port_forward_steps(operation_id,position,step_count,task_id,tag,port,request_hash,blocked)
-		 VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, id, i, len(writes), task.ID, item.Input.Tag, item.Input.Port, hash, i < len(writes)-1); err != nil {
-			return ForwardChain{}, mapError(err)
-		}
+		taskIDs[i], tags[i], ports[i] = task.ID, item.Input.Tag, item.Input.Port
+	}
+	// Tasks and dependency gates become visible together at commit. Only
+	// the tail starts unblocked; positions in stored chains are zero-based.
+	if _, err = tx.Exec(ctx, `INSERT INTO port_forward_steps(operation_id,position,step_count,task_id,tag,port,request_hash,blocked)
+		SELECT $1,ord-1,$2::int,task_id,tag,port,$3,ord<$2::int
+		FROM unnest($4::text[],$5::text[],$6::int[]) WITH ORDINALITY AS steps(task_id,tag,port,ord)`,
+		id, len(writes), hash, taskIDs, tags, ports); err != nil {
+		return ForwardChain{}, mapError(err)
 	}
 	chain, err := readForwardChain(ctx, tx, id)
 	if err != nil {

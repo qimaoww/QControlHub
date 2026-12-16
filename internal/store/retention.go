@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
@@ -89,10 +90,40 @@ func (s *Store) pruneDashboardProbeSamples(ctx context.Context, now time.Time) e
 	return nil
 }
 
-// MaintainAccountData applies each account's policy only to its own records.
-// Host logs and metrics follow the Agent owner; task/revision/audit policy
-// follows the record owner, including work performed on a shared Agent.
+// MaintainAccountData recovers expired leases. Only owners with a running
+// task can have work here; do not scan historical tables on every tick.
 func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bool) error {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT owner_id FROM tasks
+		WHERE status='running' AND action<>'network-diagnostic' AND started_at IS NOT NULL ORDER BY owner_id`)
+	if err != nil {
+		return err
+	}
+	owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, owner := range owners {
+		account := WithConfigScope(ctx, owner, true)
+		settings, err := s.PanelSettings(account)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		failures = append(failures, s.RequeueStaleTasks(account,
+			time.Duration(settings.TaskStaleTimeoutSeconds)*time.Second,
+			time.Duration(settings.InstallTaskStaleTimeoutSeconds)*time.Second, settings.TaskMaxAttempts))
+	}
+	if prune {
+		failures = append(failures, s.PruneAccountData(ctx, now))
+	}
+	return errors.Join(failures...)
+}
+
+// PruneAccountData applies each account's retention policy independently of
+// lease recovery. Host logs and metrics follow the Agent owner; other records
+// follow their own owner, including work performed on a shared Agent.
+func (s *Store) PruneAccountData(ctx context.Context, now time.Time) error {
 	rows, err := s.pool.Query(ctx, `SELECT owner_id FROM (
 		SELECT ''::text AS owner_id UNION SELECT owner_id FROM user_panel_settings
 		UNION SELECT owner_id FROM agents UNION SELECT owner_id FROM configs
@@ -102,17 +133,8 @@ func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bo
 	if err != nil {
 		return err
 	}
-	var owners []string
-	for rows.Next() {
-		var owner string
-		if err := rows.Scan(&owner); err != nil {
-			rows.Close()
-			return err
-		}
-		owners = append(owners, owner)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		return err
 	}
 	var failures []error
@@ -132,12 +154,6 @@ func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bo
 		}
 		if settings.CoreLogRetentionDays > longestLogRetention {
 			longestLogRetention = settings.CoreLogRetentionDays
-		}
-		failures = append(failures, s.RequeueStaleTasks(account,
-			time.Duration(settings.TaskStaleTimeoutSeconds)*time.Second,
-			time.Duration(settings.InstallTaskStaleTimeoutSeconds)*time.Second, settings.TaskMaxAttempts))
-		if !prune {
-			continue
 		}
 		if settings.ClientConnectionRetentionDays > 0 {
 			failures = append(failures, s.PruneClientConnections(account, now.Add(-time.Duration(settings.ClientConnectionRetentionDays)*24*time.Hour)))
@@ -160,31 +176,29 @@ func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bo
 		failures = append(failures, err)
 		logPolicies = append(logPolicies, logRetentionPolicy{owner, now.Add(-time.Duration(settings.CoreLogRetentionDays) * 24 * time.Hour)})
 	}
-	if prune {
-		failures = append(failures, s.pruneDashboardProbeSamples(ctx, now))
-		failures = append(failures, s.PruneClientConnectionLocations(ctx))
-		cutoff := now.Add(-time.Duration(longestLogRetention) * 24 * time.Hour)
-		// Drop fully expired partitions before applying per-owner cutoffs to
-		// the remaining days. Deleting those rows first rewrites every index
-		// and emits WAL for data that the partition drop would remove anyway.
-		_, err = s.PruneCoreLogPartitions(ctx, cutoff)
-		failures = append(failures, err)
-		for _, policy := range logPolicies {
-			account := WithConfigScope(ctx, policy.owner, true)
-			args := []any{policy.cutoff}
-			where := workspaceOwnerClause(account, "agent.owner_id", &args)
-			_, err = s.pool.Exec(account, `DELETE FROM core_logs log USING agents agent
+	failures = append(failures, s.pruneDashboardProbeSamples(ctx, now))
+	failures = append(failures, s.PruneClientConnectionLocations(ctx))
+	cutoff := now.Add(-time.Duration(longestLogRetention) * 24 * time.Hour)
+	// Drop fully expired partitions before applying per-owner cutoffs to
+	// the remaining days. Deleting those rows first rewrites every index
+	// and emits WAL for data that the partition drop would remove anyway.
+	_, err = s.PruneCoreLogPartitions(ctx, cutoff)
+	failures = append(failures, err)
+	for _, policy := range logPolicies {
+		account := WithConfigScope(ctx, policy.owner, true)
+		args := []any{policy.cutoff}
+		where := workspaceOwnerClause(account, "agent.owner_id", &args)
+		_, err = s.pool.Exec(account, `DELETE FROM core_logs log USING agents agent
 				WHERE log.agent_id=agent.id AND log.received_at<$1`+where, args...)
-			failures = append(failures, err)
-		}
-		_, err = s.PruneCoreLogBatches(ctx, cutoff)
 		failures = append(failures, err)
-		_, err = s.DropLegacyCoreLogs(ctx, now)
-		failures = append(failures, err)
-		// The journal can have a backlog after downtime. Do not let it take
-		// the shared maintenance deadline before unrelated retention runs.
-		failures = append(failures, s.pruneClientConnectionCache(ctx, now))
 	}
+	_, err = s.PruneCoreLogBatches(ctx, cutoff)
+	failures = append(failures, err)
+	_, err = s.DropLegacyCoreLogs(ctx, now)
+	failures = append(failures, err)
+	// The journal can have a backlog after downtime. Do not let it take
+	// the shared maintenance deadline before unrelated retention runs.
+	failures = append(failures, s.pruneClientConnectionCache(ctx, now))
 	return errors.Join(failures...)
 }
 

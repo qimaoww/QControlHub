@@ -66,39 +66,140 @@ func diagnosticEndpointAccess(ctx context.Context, ex storeExecutor, endpoint co
 	return nil
 }
 
+type diagnosticEndpointKey struct {
+	agentID, instanceID string
+}
+
+type diagnosticEndpointData struct {
+	node            core.DiagnosticNode
+	granted         bool
+	hasDiagFeat     bool
+	hasCapabilities bool
+	independentPing bool
+	region          string
+	metrics         core.HostMetrics
+}
+
+// A nil selection lists the caller's default instance on each visible host.
+// Saved probe paths instead require the exact (agent, instance) pair, even
+// when the caller can also access a different instance on the same host.
+func loadDiagnosticEndpoints(ctx context.Context, ex requestExecutor, selection map[diagnosticEndpointKey]struct{}) ([]diagnosticEndpointData, error) {
+	scope := scopeForConfig(ctx)
+	args := []any{scope.OwnerID, scope.Admin, core.AgentFeatureNetworkDiagnostics, core.AgentFeatureIndependentTopologyPing}
+	instance := `CASE WHEN $2 OR a.owner_id=$1 THEN '' ELSE COALESCE(sh.id,'') END`
+	join := ""
+	if selection != nil {
+		if len(selection) == 0 {
+			return nil, nil
+		}
+		agents := make([]string, 0, len(selection))
+		instances := make([]string, 0, len(selection))
+		for key := range selection {
+			agents = append(agents, key.agentID)
+			instances = append(instances, key.instanceID)
+		}
+		args = append(args, agents, instances)
+		join = ` JOIN unnest($5::text[], $6::text[]) requested(agent_id,instance_id) ON requested.agent_id=a.id `
+		instance = `requested.instance_id`
+	}
+	where := agentAccessClause(ctx, "a.id", &args)
+	rows, err := ex.Query(ctx, `
+		SELECT a.id, ep.instance_id, permitted.granted, a.name, a.labels, a.features ? $3, a.features ? $4,
+		       a.last_seen, `+agentOfflineThresholdForOwnerSQL("a.owner_id", rootOfflineThresholdSQL)+`,
+		       c.capabilities, ls.metrics, a.observed_public_ip
+		FROM agents a `+join+`
+		LEFT JOIN agent_shares sh ON sh.agent_id=a.id AND sh.user_id=$1 AND sh.enabled AND sh.status='accepted'
+		LEFT JOIN network_diagnostic_grants g ON g.share_id=sh.id AND g.enabled AND cardinality(sh.engines)>0
+		CROSS JOIN LATERAL (SELECT `+instance+` AS instance_id) ep
+		CROSS JOIN LATERAL (SELECT CASE WHEN ep.instance_id='' THEN $2 OR a.owner_id=$1 OR starts_with($1,'token_')
+		                            ELSE COALESCE(g.share_id=ep.instance_id,false) END AS granted) permitted
+		LEFT JOIN agent_live_state ls ON ls.agent_id=a.id AND permitted.granted
+		LEFT JOIN network_diagnostic_capabilities c ON c.agent_id=a.id AND permitted.granted
+		WHERE a.revoked_at IS NULL`+where+` ORDER BY a.enrolled_at DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []diagnosticEndpointData
+	now := time.Now()
+	for rows.Next() {
+		var item diagnosticEndpointData
+		var labelsJSON, capsJSON, metricsJSON []byte
+		var observed, name string
+		var lastSeen time.Time
+		var threshold int
+		node := &item.node
+		if err := rows.Scan(&node.AgentID, &node.InstanceID, &item.granted, &name, &labelsJSON, &item.hasDiagFeat, &item.independentPing,
+			&lastSeen, &threshold, &capsJSON, &metricsJSON, &observed); err != nil {
+			return nil, err
+		}
+		if !item.granted {
+			// A withdrawn grant is distinct from a missing node. Return identity only.
+			result = append(result, diagnosticEndpointData{node: *node})
+			continue
+		}
+		labels, metrics, err := probeNodeAddressData(labelsJSON, metricsJSON, observed)
+		if err != nil {
+			return nil, err
+		}
+		item.metrics = metrics
+		item.region = strings.ToUpper(strings.TrimSpace(labels["region_code"]))
+		node.Name = name
+		node.Online = lastSeen.After(now.Add(-time.Duration(threshold) * time.Second))
+		node.NodeIPs = netpolicy.ResolveNodeIPs(metrics, labels)
+		node.Context = "节点网络"
+		item.hasCapabilities = len(capsJSON) > 0
+		if item.hasCapabilities {
+			if !item.hasDiagFeat {
+				capsJSON = []byte(`{"tools":{},"providers":{},"addresses":[]}`)
+			}
+			if err := json.Unmarshal(capsJSON, &node.Capabilities); err != nil {
+				return nil, err
+			}
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+func selectedDiagnosticEndpoints(ctx context.Context, ex requestExecutor, selection map[diagnosticEndpointKey]struct{}) (map[diagnosticEndpointKey]diagnosticEndpointData, error) {
+	endpoints, err := loadDiagnosticEndpoints(ctx, ex, selection)
+	if err != nil {
+		return nil, err
+	}
+	result := make(map[diagnosticEndpointKey]diagnosticEndpointData, len(endpoints))
+	for _, endpoint := range endpoints {
+		result[diagnosticEndpointKey{endpoint.node.AgentID, endpoint.node.InstanceID}] = endpoint
+	}
+	return result, nil
+}
+
+func (data diagnosticEndpointData) checkAccess() error {
+	if data.node.AgentID == "" {
+		return ErrNotFound
+	}
+	if data.granted {
+		return nil
+	}
+	if data.node.InstanceID == "" {
+		return ErrForbidden
+	}
+	return fmt.Errorf("%w: 共享实例未获节点网络诊断授权", ErrForbidden)
+}
+
 func (s *Store) DiagnosticNodes(ctx context.Context) ([]core.DiagnosticNode, error) {
 	if err := requireTaskPermission(ctx, s.pool, core.ActionStatus, false); err != nil {
 		return nil, err
 	}
-	agents, err := s.ListAgents(ctx)
+	endpoints, err := loadDiagnosticEndpoints(ctx, s.pool, nil)
 	if err != nil {
 		return nil, err
 	}
-	result := []core.DiagnosticNode{}
-	for _, a := range agents {
-		n := core.DiagnosticNode{AgentID: a.ID, Name: a.Name, NodeIPs: a.NodeIPs, Online: a.Status == "online", Context: "节点网络"}
-		var sh string
-		if err := s.pool.QueryRow(ctx, `SELECT id FROM agent_shares WHERE agent_id=$1 AND user_id=$2 AND enabled AND status='accepted'`, a.ID, scopeForConfig(ctx).OwnerID).Scan(&sh); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
+	result := make([]core.DiagnosticNode, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		if endpoint.granted {
+			result = append(result, endpoint.node)
 		}
-		if a.OwnerID != scopeForConfig(ctx).OwnerID && !scopeForConfig(ctx).Admin {
-			n.InstanceID = sh
-		}
-		if err = diagnosticEndpointAccess(ctx, s.pool, core.DiagnosticEndpoint{AgentID: a.ID, InstanceID: n.InstanceID}); err != nil {
-			continue
-		}
-		var b []byte
-		if err = s.pool.QueryRow(ctx, `SELECT capabilities FROM network_diagnostic_capabilities WHERE agent_id=$1`, a.ID).Scan(&b); err == nil {
-			if !slices.Contains(a.Features, core.AgentFeatureNetworkDiagnostics) {
-				b = []byte(`{"tools":{},"providers":{},"addresses":[]}`)
-			}
-			if err = json.Unmarshal(b, &n.Capabilities); err != nil {
-				return nil, err
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-		result = append(result, n)
 	}
 	return result, nil
 }
@@ -277,15 +378,25 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		}
 	}
 	slices.Sort(ids)
-	var err error
-	for _, id := range ids {
-		var found string
-		if err = tx.QueryRow(ctx, `SELECT id FROM agents WHERE id=$1 AND revoked_at IS NULL FOR UPDATE`, id).Scan(&found); err != nil {
-			return fail(mapError(err))
-		}
+	locked, err := tx.Exec(ctx, `SELECT id FROM agents WHERE id=ANY($1::text[]) AND revoked_at IS NULL ORDER BY id FOR UPDATE`, ids)
+	if err != nil {
+		return fail(err)
+	}
+	if locked.RowsAffected() != int64(len(ids)) {
+		return fail(ErrNotFound)
+	}
+	// Read grants and live state after acquiring all locks. Replays must be
+	// authorized too, but need not have currently healthy endpoints.
+	selection := make(map[diagnosticEndpointKey]struct{}, len(endpoints))
+	for _, ep := range endpoints {
+		selection[diagnosticEndpointKey{ep.AgentID, ep.InstanceID}] = struct{}{}
+	}
+	byEndpoint, err := selectedDiagnosticEndpoints(ctx, tx, selection)
+	if err != nil {
+		return fail(err)
 	}
 	for _, ep := range endpoints {
-		if err = diagnosticEndpointAccess(ctx, tx, *ep); err != nil {
+		if err := byEndpoint[diagnosticEndpointKey{ep.AgentID, ep.InstanceID}].checkAccess(); err != nil {
 			return fail(err)
 		}
 	}
@@ -307,42 +418,28 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	independentPingAgents := map[string]bool{}
 	var firstIs6 bool
 	for idx, ep := range endpoints {
-		var caps, labelsRaw, metricsRaw []byte
-		var observed string
-		var fresh bool
-		var features []byte
-		if err = tx.QueryRow(ctx, `SELECT a.name,a.last_seen>now()-(`+strings.ReplaceAll(agentOfflineThresholdSQL, "agents.", "a.")+`)*interval '1 second',c.capabilities,a.features,a.labels,COALESCE(ls.metrics,'{}'::jsonb),a.observed_public_ip FROM agents a JOIN network_diagnostic_capabilities c ON c.agent_id=a.id LEFT JOIN agent_live_state ls ON ls.agent_id=a.id WHERE a.id=$1`, ep.AgentID).Scan(&ep.Name, &fresh, &caps, &features, &labelsRaw, &metricsRaw, &observed); err != nil {
+		data := byEndpoint[diagnosticEndpointKey{ep.AgentID, ep.InstanceID}]
+		if !data.hasCapabilities {
 			return fail(fmt.Errorf("%w: 节点需要支持网络诊断的 Agent", ErrConflict))
 		}
-		var agentFeatures []string
-		if err = json.Unmarshal(features, &agentFeatures); err != nil {
-			return fail(err)
-		}
-		independentPingAgents[ep.AgentID] = slices.Contains(agentFeatures, core.AgentFeatureIndependentTopologyPing)
-		if !slices.Contains(agentFeatures, core.AgentFeatureNetworkDiagnostics) {
+		if !data.hasDiagFeat {
 			return fail(fmt.Errorf("%w: 请升级 Agent 后执行网络诊断", ErrConflict))
 		}
-		if !fresh {
+		if !data.node.Online {
 			return fail(fmt.Errorf("%w: 节点离线", ErrConflict))
 		}
-		var c core.DiagnosticCapabilities
-		if err = json.Unmarshal(caps, &c); err != nil {
-			return fail(err)
-		}
+		ep.Name = data.node.Name
+		independentPingAgents[ep.AgentID] = data.independentPing
+		c := data.node.Capabilities
 		metas[idx].addresses = c.Addresses
-		var labels map[string]string
-		if dashboardPairID == "" && json.Unmarshal(labelsRaw, &labels) == nil {
-			if code := AgentRegionCode(core.Agent{Labels: labels}); code != "" {
+		if dashboardPairID == "" {
+			if code := AgentRegionCode(core.Agent{Labels: map[string]string{"region_code": data.region}}); code != "" {
 				regions[ep.AgentID] = code
 			}
 		}
 		if dashboardPairID != "" || ep.UseNodeIP {
-			labels, metrics, e := probeNodeAddressData(labelsRaw, metricsRaw, observed)
-			if e != nil {
-				return fail(e)
-			}
-			metas[idx].metrics = metrics
-			metas[idx].nodeIPs = netpolicy.ResolveNodeIPs(metrics, labels)
+			metas[idx].metrics = data.metrics
+			metas[idx].nodeIPs = data.node.NodeIPs
 		}
 		// A one-off request must run against the literal the caller saw. Only
 		// saved monitoring groups follow a changed address between executions.

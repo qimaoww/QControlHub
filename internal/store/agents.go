@@ -11,8 +11,26 @@ import (
 )
 
 func (s *Store) ListAgents(ctx context.Context) ([]core.Agent, error) {
+	return s.listAgents(ctx, nil)
+}
+
+// ListAgentsByID applies the same grants and shared runtime as ListAgents,
+// but an empty selection must never turn into a fleet-wide request.
+func (s *Store) ListAgentsByID(ctx context.Context, ids []string) ([]core.Agent, error) {
+	if len(ids) == 0 {
+		return []core.Agent{}, nil
+	}
+	return s.listAgents(ctx, ids)
+}
+
+func (s *Store) listAgents(ctx context.Context, ids []string) ([]core.Agent, error) {
 	args := []any{}
-	where := agentAccessClause(ctx, "agents.id", &args)
+	where := ""
+	if ids != nil {
+		args = append(args, ids)
+		where = ` AND agents.id=ANY($1::text[])`
+	}
+	where += agentAccessClause(ctx, "agents.id", &args)
 	query := scopedAgentsSQL(ctx, &args)
 	rows, err := s.pool.Query(ctx, query+where+` ORDER BY enrolled_at DESC`, args...)
 	if err != nil {
@@ -89,12 +107,16 @@ const agentSelectFromSQL = ` FROM agents WHERE revoked_at IS NULL`
 var listAgentsSQLBase = agentColumnsSQL + `,'{}'::text[]` + agentSelectFromSQL
 
 func scopedAgentsSQL(ctx context.Context, args *[]any) string {
+	return agentColumnsSQL + `,` + sharedEnginesSQL(ctx, args) + agentSelectFromSQL
+}
+
+func sharedEnginesSQL(ctx context.Context, args *[]any) string {
 	if scopeForConfig(ctx).Admin {
-		return listAgentsSQLBase
+		return `'{}'::text[]`
 	}
 	*args = append(*args, scopeForConfig(ctx).OwnerID)
-	return agentColumnsSQL + fmt.Sprintf(`,COALESCE((SELECT engines FROM agent_shares
-		WHERE agent_id=agents.id AND user_id=$%d AND enabled AND status='accepted'),'{}'::text[])`, len(*args)) + agentSelectFromSQL
+	return fmt.Sprintf(`COALESCE((SELECT engines FROM agent_shares
+		WHERE agent_id=agents.id AND user_id=$%d AND enabled AND status='accepted'),'{}'::text[])`, len(*args))
 }
 
 func scanAgents(ctx context.Context, rows pgx.Rows) ([]core.Agent, error) {

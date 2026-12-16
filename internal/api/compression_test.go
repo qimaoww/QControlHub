@@ -45,7 +45,9 @@ func TestResponseCompressionEncodesLargeJSON(t *testing.T) {
 	recorder := serveCompressed(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, payload)
+		_, _ = io.WriteString(w, payload[:1])
+		_, _ = io.WriteString(w, payload[1:compressMinBytes])
+		_, _ = io.WriteString(w, payload[compressMinBytes:])
 	}, "gzip, deflate, br")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status=%d", recorder.Code)
