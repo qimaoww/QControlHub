@@ -26573,7 +26573,7 @@
     },
     "/api/v1/port-forward-instances": {
       "get": {
-        "description": "仅返回当前账号可见且内核支持转发的主实例及共享实例。ports 为已保存的监听端口，不代表运行时占用情况；离线实例不可新增。",
+        "description": "仅返回当前账号可见且内核支持转发的主实例及共享实例。ports 为已保存的监听端口，不代表运行时占用情况；离线或未确认内核已安装的实例不可新增；unavailable 非空时不可写入。",
         "operationId": "listForwardInstances_api_v1_port-forward-instances",
         "responses": {
           "200": {

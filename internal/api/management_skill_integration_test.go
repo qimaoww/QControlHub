@@ -162,7 +162,10 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	var endpoints []core.DiagnosticEndpoint
 	for _, node := range []struct{ name, addr string }{{"skill-node-a", "192.0.2.10"}, {"skill-node-b", "192.0.2.20"}} {
 		agent, _ := ownedConfigScopeAPIAgent(t, ctx, db, admin, node.name)
-		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{Features: append(agent.Features, core.AgentFeatureNetworkDiagnostics)}); err != nil {
+		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{
+			Features: append(agent.Features, core.AgentFeatureNetworkDiagnostics),
+			Runtime:  map[core.Engine]core.RuntimeState{core.EngineMihomo: {Installed: true}},
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if err := db.UpdateDiagnosticCapabilities(ctx, agent.ID, &core.DiagnosticCapabilities{

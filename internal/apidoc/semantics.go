@@ -391,7 +391,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "按唯一入站定位公网端口。只读返回可见成员的当前及目标模式、保存与部署版本、阻碍和待执行阶段核验项。无保存、签发、安装或服务变更。"
 	case "listForwardInstances":
 		op["summary"] = "列出可用于端口转发的实例及保存版本"
-		op["description"] = "仅返回当前账号可见且内核支持转发的主实例及共享实例。ports 为已保存的监听端口，不代表运行时占用情况；离线实例不可新增。"
+		op["description"] = "仅返回当前账号可见且内核支持转发的主实例及共享实例。ports 为已保存的监听端口，不代表运行时占用情况；离线或未确认内核已安装的实例不可新增；unavailable 非空时不可写入。"
 	case "previewForwardChain":
 		op["summary"] = "只读预览整条转发链"
 		op["description"] = "按入口至最后一台新中转的顺序提交 nodes，不可重复节点。返回逐台新增转发、只读引用与 plan_id；不写入配置、不创建任务。运行时占用须由部署确认。"

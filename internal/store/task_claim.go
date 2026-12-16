@@ -286,11 +286,6 @@ func (s *Store) openTaskExecutionTx(ctx context.Context, tx pgx.Tx, task *core.T
 	if denied {
 		return ErrForbidden
 	}
-	if claiming && task.Action == core.ActionDeploy {
-		if err := checkForwardDispatch(ctx, tx, task.ID); err != nil {
-			return err
-		}
-	}
 	if task.Action == core.ActionMigrateTLS {
 		return s.openTLSMigrationTx(ctx, tx, task, features)
 	}
@@ -298,6 +293,11 @@ func (s *Store) openTaskExecutionTx(ctx context.Context, tx pgx.Tx, task *core.T
 		var runtime map[core.Engine]core.RuntimeState
 		if err := tx.QueryRow(ctx, `SELECT runtime FROM agents WHERE id=$1`, task.AgentID).Scan(&runtime); err != nil {
 			return err
+		}
+		if claiming && task.Action == core.ActionDeploy {
+			if err := checkForwardDispatch(ctx, tx, task.ID, runtime[task.Engine].Installed); err != nil {
+				return err
+			}
 		}
 		if reason := runtime[task.Engine].ManagedBlockReason(features, task.SharedInstance); reason != "" {
 			return fmt.Errorf("%w: %s", ErrConflict, reason)

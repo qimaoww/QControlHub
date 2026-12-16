@@ -146,7 +146,7 @@ func (s *Store) SaveForwardChain(ctx context.Context, id, hash string, writes []
 		nextID = saved.ID
 		task, err := s.createTaskTx(ctx, tx, core.TaskRequest{
 			AgentID: saved.AgentID, Engine: saved.Engine, ConfigID: saved.ID, ExpectedConfigVersion: saved.Version,
-			ExpectedInstanceID: &item.InstanceID, Action: core.ActionDeploy,
+			ExpectedInstanceID: &item.InstanceID, Action: core.ActionDeploy, RequireInstalled: true,
 		}, 0)
 		if err != nil {
 			return ForwardChain{}, err
@@ -207,7 +207,7 @@ func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string, 
 		}
 		task, err := s.createTaskTx(ctx, tx, core.TaskRequest{
 			AgentID: step.AgentID, Engine: step.Engine, ConfigID: step.ConfigID, ExpectedConfigVersion: step.ConfigVersion,
-			ExpectedInstanceID: &step.InstanceID, Action: core.ActionDeploy,
+			ExpectedInstanceID: &step.InstanceID, Action: core.ActionDeploy, RequireInstalled: true,
 		}, 0)
 		if err != nil {
 			return ForwardChain{}, err
@@ -232,14 +232,14 @@ func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string, 
 
 // A receipt unblocks the next task, but it may sit in the queue for a while.
 // Do not activate an outdated snapshot or point it at a replaced deployment.
-func checkForwardDispatch(ctx context.Context, tx pgx.Tx, taskID string) error {
+func checkForwardDispatch(ctx context.Context, tx pgx.Tx, taskID string, installed bool) error {
 	var stale bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (
 	 SELECT 1 FROM port_forward_steps s JOIN tasks current_task ON current_task.id=s.task_id
 	 LEFT JOIN configs c ON c.id=current_task.config_id AND c.deleted_at IS NULL
 	 LEFT JOIN port_forward_steps d ON d.operation_id=s.operation_id AND d.position=s.position+1
 	 LEFT JOIN tasks t ON t.id=d.task_id
-	 WHERE s.task_id=$1 AND (s.blocked OR c.version IS DISTINCT FROM current_task.config_version
+	 WHERE s.task_id=$1 AND (s.blocked OR NOT $2::boolean OR c.version IS DISTINCT FROM current_task.config_version
 	 OR (s.position+1<s.step_count AND (t.status IS DISTINCT FROM 'succeeded'
 	 OR NOT EXISTS(SELECT 1 FROM agents WHERE id=t.agent_id AND revoked_at IS NULL)
 	 OR NOT (EXISTS (SELECT 1 FROM agent_engine_ownership o WHERE NOT t.shared_instance
@@ -249,7 +249,7 @@ func checkForwardDispatch(ctx context.Context, tx pgx.Tx, taskID string) error {
 	  WHERE t.shared_instance AND g.enabled AND g.status='accepted' AND t.engine=ANY(g.engines)
 	  AND o.share_id=t.shared_traffic_id AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=t.owner_id
 	  AND o.config_id=t.config_id AND o.config_version=t.config_version AND NOT o.uncertain AND NOT o.config_uncertain)))))
-	)`, taskID).Scan(&stale)
+	)`, taskID, installed).Scan(&stale)
 	if err != nil {
 		return err
 	}

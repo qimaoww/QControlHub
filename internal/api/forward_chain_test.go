@@ -151,6 +151,70 @@ func TestForwardChainDeployAndResume(t *testing.T) {
 	}
 }
 
+func TestForwardChainRequiresInstalledRelays(t *testing.T) {
+	db, ctx, _, alice, _ := newConfigScopeAPIFixture(t)
+	entry, _ := ownedConfigScopeAPIAgent(t, ctx, db, alice, "entry")
+	relay, _ := ownedConfigScopeAPIAgent(t, ctx, db, alice, "relay")
+	if err := db.SetAgentClientAddress(ctx, relay.ID, "relay.example.test"); err != nil {
+		t.Fatal(err)
+	}
+	const root = "/port-forward-chains"
+	draft := forwardDraft{Nodes: []forwardNode{
+		{AgentID: entry.ID, Engine: core.EngineMihomo, Tag: "entry", Listen: "0.0.0.0", Port: 21001},
+		{AgentID: relay.ID, Engine: core.EngineMihomo, Tag: "relay", Listen: "0.0.0.0", Port: 21002},
+	}, Network: "tcp", TargetAddress: "target.example.test", TargetPort: 443}
+	var preview forwardPreview
+	alice.call("POST", root+"/preview", draft, 200, &preview)
+	setInstalled := func(installed bool) {
+		t.Helper()
+		if err := db.Heartbeat(ctx, relay.ID, core.HeartbeatRequest{Features: relay.Features,
+			Runtime: map[core.Engine]core.RuntimeState{core.EngineMihomo: {Installed: installed}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The relay still advertises this capability after the binary is removed.
+	setInstalled(false)
+	var instances []forwardInstance
+	alice.call("GET", "/port-forward-instances", nil, 200, &instances)
+	var blocked bool
+	for _, instance := range instances {
+		if instance.AgentID == relay.ID && instance.Engine == core.EngineMihomo {
+			blocked = instance.Unavailable != ""
+		}
+	}
+	if !blocked {
+		t.Error("missing relay core was selectable")
+	}
+	alice.call("POST", root+"/preview", draft, 409, nil)
+	request := forwardSubmission{Draft: draft, OperationID: "fwd_ffeeddccbbaa0011", PlanID: preview.PlanID}
+	alice.call("POST", root, request, 409, nil)
+	alice.call("GET", root+"/"+request.OperationID, nil, 404, nil)
+	if configs, err := db.ForwardConfigs(ctx); err != nil || len(configs) != 0 {
+		t.Fatalf("unexpected saved configurations: %d, %v", len(configs), err)
+	}
+
+	setInstalled(true)
+	var chain store.ForwardChain
+	alice.call("POST", root, request, 202, &chain)
+	setInstalled(false)
+	if task, err := db.ClaimTask(ctx, relay.ID); err != nil || task != nil {
+		t.Fatalf("dispatch after uninstall: %+v %v", task, err)
+	}
+	status := root + "/" + request.OperationID
+	alice.call("GET", status, nil, 200, &chain)
+	if chain.Steps[0].Status != core.TaskCanceled || chain.Steps[1].Status != core.TaskFailed {
+		t.Fatalf("missing core did not stop the chain: %+v", chain)
+	}
+	retry := map[string]string{"failed_task_id": chain.Steps[1].TaskID}
+	alice.call("POST", status+"/retry", retry, 409, nil)
+	setInstalled(true)
+	alice.call("POST", status+"/retry", retry, 202, &chain)
+	for i := len(chain.Steps) - 1; i >= 0; i-- {
+		step := chain.Steps[i]
+		completeConfigScopeAPITask(t, ctx, db, core.Task{ID: step.TaskID, AgentID: step.AgentID})
+	}
+}
+
 func TestForwardChainManualAndStalePreview(t *testing.T) {
 	db, ctx, _, alice, _ := newConfigScopeAPIFixture(t)
 	var nodes []forwardNode

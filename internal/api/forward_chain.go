@@ -109,7 +109,11 @@ func (s *Server) forwardWorkspaces(r *http.Request, display bool) ([]forwardWork
 				AgentID: agent.ID, AgentName: agent.Name, AgentStatus: agent.Status, RegionCode: agent.RegionCode,
 				Engine: engine, Version: item.Config.Version, Ports: []int{},
 			}
-			instance.Unavailable = agent.Runtime[engine].ManagedBlockReason(agent.Features, agent.SharedAllocation != nil)
+			runtime := agent.Runtime[engine]
+			instance.Unavailable = runtime.ManagedBlockReason(agent.Features, agent.SharedAllocation != nil)
+			if !runtime.Installed && instance.Unavailable == "" {
+				instance.Unavailable = "内核未安装或状态未知"
+			}
 			if !slices.Contains(agent.Features, core.AgentFeatureIndependentEgress) {
 				instance.Unavailable = "请先升级节点"
 			}

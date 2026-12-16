@@ -31,6 +31,12 @@ func TestForwardChainRollbackAndConcurrentReplay(t *testing.T) {
 	entry, _ := enrollTaskTestAgent(t, ctx, db)
 	relay, _ := enrollTaskTestAgent(t, ctx, db)
 	const engine = core.EngineMihomo
+	for _, agent := range []core.Agent{entry, relay} {
+		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{Features: agent.Features,
+			Runtime: map[core.Engine]core.RuntimeState{engine: {Installed: true}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const operation = "fwd_0000000000000001"
 	writes := []ForwardWrite{
 		{Config: core.Config{AgentID: entry.ID, Name: "entry", Engine: engine}, Input: serverconfig.Input{
