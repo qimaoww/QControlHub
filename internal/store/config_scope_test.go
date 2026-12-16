@@ -9,34 +9,48 @@ import (
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
-	"github.com/qimaoww/qcontrolhub/internal/testdb"
 )
 
 func isolatedConfigScopeStore(t *testing.T) (*Store, context.Context, string) {
 	t.Helper()
-	databaseURL := os.Getenv("QCH_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("QCH_TEST_DATABASE_URL is not configured")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
-	schema, err := testdb.IsolatePostgres(ctx, databaseURL)
-	if err != nil {
-		t.Fatal(err)
+	db, databaseURL := openIsolatedStore(t, ctx, testEncryptionKey("config-scope"))
+	return db, ctx, databaseURL
+}
+
+func TestConfigScopeStoreFixtureIsolation(t *testing.T) {
+	modes := []string{"schema"}
+	if os.Getenv("QCH_TEST_STORE_FIXTURE_TEMPLATE") == "1" {
+		modes = append(modes, "template")
 	}
-	t.Cleanup(func() {
-		cleanup, done := context.WithTimeout(context.Background(), 10*time.Second)
-		defer done()
-		if err := schema.Close(cleanup); err != nil {
-			t.Error(err)
-		}
-	})
-	db, err := OpenWithConfigKey(ctx, schema.URL, true, testEncryptionKey("config-scope"))
-	if err != nil {
-		t.Fatal(err)
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "schema" {
+				t.Setenv("QCH_TEST_STORE_FIXTURE_TEMPLATE", "")
+			}
+			first, ctx, _ := isolatedConfigScopeStore(t)
+			var firstDatabase string
+			if err := first.pool.QueryRow(ctx, `SELECT current_database()`).Scan(&firstDatabase); err != nil {
+				t.Fatal(err)
+			}
+			enrollTaskTestAgent(t, ctx, first)
+			if _, err := first.pool.Exec(ctx, `CREATE TABLE fixture_marker (id integer)`); err != nil {
+				t.Fatal(err)
+			}
+
+			second, ctx, _ := isolatedConfigScopeStore(t)
+			var secondDatabase string
+			var hasMarker, hasAgents bool
+			if err := second.pool.QueryRow(ctx, `SELECT current_database(), to_regclass('fixture_marker') IS NOT NULL,
+				EXISTS (SELECT 1 FROM agents)`).Scan(&secondDatabase, &hasMarker, &hasAgents); err != nil {
+				t.Fatal(err)
+			}
+			if (firstDatabase != secondDatabase) != (mode == "template") || hasMarker || hasAgents {
+				t.Fatalf("unexpected %s isolation: same database=%t marker=%t agents=%t", mode, firstDatabase == secondDatabase, hasMarker, hasAgents)
+			}
+		})
 	}
-	t.Cleanup(db.Close)
-	return db, ctx, schema.URL
 }
 
 func TestConfigOwnerIsolationWithPostgreSQL(t *testing.T) {

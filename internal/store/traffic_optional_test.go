@@ -3,32 +3,17 @@ package store
 import (
 	"context"
 	"errors"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
-	"github.com/qimaoww/qcontrolhub/internal/testdb"
 )
 
 func optionalTrafficTestStore(t *testing.T) (context.Context, *Store) {
 	t.Helper()
-	databaseURL := os.Getenv("QCH_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("requires PostgreSQL")
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	t.Cleanup(cancel)
-	schema, err := testdb.IsolatePostgres(ctx, databaseURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { schema.Close(context.Background()) })
-	db, err := Open(ctx, schema.URL, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(db.Close)
+	db, _ := openIsolatedStore(t, ctx, "")
 	return ctx, db
 }
 

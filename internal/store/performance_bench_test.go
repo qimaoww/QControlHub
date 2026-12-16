@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/qimaoww/qcontrolhub/internal/core"
-	"github.com/qimaoww/qcontrolhub/internal/testdb"
 )
 
 // Delay actual PostgreSQL protocol writes, including prepare and transaction
@@ -33,26 +31,8 @@ func (conn *delayedDatabaseConn) Write(data []byte) (int, error) {
 
 func openPerformanceStore(tb testing.TB) *Store {
 	tb.Helper()
-	databaseURL := os.Getenv("QCH_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		tb.Skip("QCH_TEST_DATABASE_URL is not configured")
-	}
-	ctx := context.Background()
-	schema, err := testdb.IsolatePostgres(ctx, databaseURL)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	tb.Cleanup(func() {
-		if err := schema.Close(ctx); err != nil {
-			tb.Error(err)
-		}
-	})
-	dataStore, err := OpenWithConfigKey(ctx, schema.URL, true, "performance-test-key-not-for-production")
-	if err != nil {
-		tb.Fatal(err)
-	}
-	tb.Cleanup(dataStore.Close)
-	return dataStore
+	db, _ := openIsolatedStore(tb, context.Background(), "performance-test-key-not-for-production")
+	return db
 }
 
 func seedPerformanceAgent(tb testing.TB, dataStore *Store, ports int) (string, []core.PortTrafficUsage) {

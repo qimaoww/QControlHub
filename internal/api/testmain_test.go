@@ -31,7 +31,7 @@ func TestMain(tests *testing.M) {
 	}
 	code := tests.Run()
 	cleanupContext, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
-	if err := closeConfigScopeTemplate(cleanupContext); err != nil {
+	if err := configScopeTemplate.Close(cleanupContext); err != nil {
 		fmt.Fprintf(os.Stderr, "clean API fixture template: %v\n", err)
 		code = 1
 	}
