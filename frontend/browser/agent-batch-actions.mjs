@@ -78,7 +78,11 @@ export async function testAgentBatchActions(fixture) {
   const row = id => choose(id).closest('tr');
   const change = (name, value) => { form.elements[name].value = value; form.elements[name].dispatchEvent(new Event('change', { bubbles: true })); };
   const idle = () => waitFor(() => !document.querySelector('#app[aria-busy=true]'), '批量操作未结束');
-  const refresh = async () => { await delay(2100); };
+  const refresh = async () => {
+    const before = testAPI.calls.length;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => testAPI.calls.slice(before).some(call => call.path === '/agents'), '恢复可见后未重新读取节点');
+  };
   const writes = () => testAPI.pendingTasks.length;
   const submit = form.querySelector('[type=submit]');
   const confirm = async () => {
