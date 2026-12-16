@@ -66,7 +66,7 @@ func (s *Server) listAgents(w http.ResponseWriter, request *http.Request) {
 		return
 	case "":
 	default:
-		writeError(w, http.StatusBadRequest, "invalid agent view")
+		writeError(w, http.StatusBadRequest, "不支持的节点视图")
 		return
 	}
 	list := s.store.ListAgents

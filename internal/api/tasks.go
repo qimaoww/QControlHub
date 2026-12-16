@@ -42,11 +42,11 @@ func (s *Server) listTasks(w http.ResponseWriter, request *http.Request) {
 		View:                  query.Get("view"),
 	}
 	if filter.View != "" && filter.View != "summary" && filter.View != "status" {
-		writeError(w, http.StatusBadRequest, "invalid task view")
+		writeError(w, http.StatusBadRequest, "不支持的任务视图")
 		return
 	}
 	if !utf8.ValidString(filter.AgentID) || strings.ContainsRune(filter.AgentID, 0) {
-		writeError(w, http.StatusBadRequest, "invalid agent ID")
+		writeError(w, http.StatusBadRequest, "invalid agent_id filter")
 		return
 	}
 	if raw := query.Get("task_ids"); raw != "" {
@@ -161,7 +161,7 @@ func (s *Server) getTask(w http.ResponseWriter, request *http.Request) {
 		read = s.store.GetTaskState
 	case "":
 	default:
-		writeError(w, http.StatusBadRequest, "invalid task view")
+		writeError(w, http.StatusBadRequest, "不支持的任务视图")
 		return
 	}
 	task, err := read(request.Context(), request.PathValue("id"))
