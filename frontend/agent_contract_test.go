@@ -82,11 +82,14 @@ func TestAgentBatchAndEnrollmentSafetyContracts(t *testing.T) {
 			`const options = readOptions(values)`,
 			`if (!await ctx.confirm(`,
 			`const fresh = list(await ctx.api('/agents'))`,
-			`for (const id of targets)`,
-			`const reason = eligibility(agents.find(agent => agent.id === id), options)`,
-			`disabled: busy || Boolean(result && eligibility`,
-			`if (busy || !row.result?.error) return`,
+			`await dispatch(box,targets,`,
+			`const reason = eligibility(byID.get(id), options)`,
+			`disabled: busy || Boolean(result?.error && eligibility`,
+			`if (busy || !row.result?.error || row.result.uncertain) return`,
 			`已提交 ${submitted}，提交失败 ${failed}`,
+		},
+		"analytics/batch-progress.js": {
+			`for (const target of targets)`, `if (!active() || stopping) break;`, `await send(target);`,
 		},
 		"analytics/nodes.js": {
 			`if (!ctx.current() || !box.isConnected) return`,

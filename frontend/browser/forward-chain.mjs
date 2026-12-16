@@ -40,6 +40,12 @@ function chainFixture() {
       if (path === '/port-forward-instances') return instances;
       if (path === '/port-forward-targets') return targets;
       if (path === `${api}/preview`) {
+        if (mock.conflict) {
+          mock.conflict = false;
+          mock.stale = structuredClone(body);
+          lookup('sg').version++;
+          throw Object.assign(new Error('配置已更新'),{status:409});
+        }
         const changes = body.nodes.map((node, index) => {
           const next = body.nodes[index+1];
           return {node, agent_name:lookup(node.agent_id).agent_name, target_address:next ? lookup(next.agent_id).address : body.target_address,
@@ -198,12 +204,20 @@ export async function testForwardChain(scene) {
       if (!find('[data-agent="jp"]')) click('[data-choice=node]');
       click('[data-agent="jp"]');
       assert(!mock.writes.length,'draft edits changed a workspace');
+      mock.conflict = true;
+      click(primary);
+      await waitFor(() => mock.stale && !test.root.hasAttribute('aria-busy') && !find(primary)?.disabled, '冲突后未返回草稿');
+      assert(!mock.writes.length && find(point(3)).textContent.includes('443'),'冲突后自动保存或丢失目标');
       mock.lost = true;
     }
     click(primary);
     await wait('.a-forward-change');
     assert(mock.preview.nodes.length === 3 && mock.preview.nodes[1].instance_id === 'shared' && mock.preview.target_port === 443 &&
       mock.preview.target.port === 30443 && !mock.writes.length,'preview confused a reference with a write');
+    if (mock.stale) {
+      mock.stale.nodes[1].expected_version++;
+      assert(JSON.stringify(mock.preview) === JSON.stringify(mock.stale),'冲突后未更新版本或丢失节点输入');
+    }
     if (scene === 'preview') return;
     click(primary);
     await waitFor(() => test.topDialog()?.dataset.forwardView === 'waiting' && !test.root.hasAttribute('aria-busy'),'chain was not accepted');

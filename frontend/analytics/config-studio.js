@@ -9,7 +9,6 @@ import { recoverConfigInstance } from "./config-status-recovery.js";
 import { labels, numeric, booleans, multiline } from "./inbound-fields.js";
 import { bindAnalyticsCertificateSelector } from "./certificate-selector.js";
 import { bindInboundTransport } from "./inbound-tls.js";
-import { editForwardChain } from './forward-chain.js';
 import { bindForwardTarget } from './forward-target.js';
 import { readServerPlanInput, generatedFieldActions, isXHTTPGroup, isCompatibleMethodCredential } from "../modules/inbound-options-model.js";
 import { actionMenu } from './action-menu.js';
@@ -615,6 +614,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         // Snapshots and first-time installations use the single-workspace
         // writer: a chain must be based on the saved, installed instance.
         if (operation === 'add' && selected.port_forward && !chosen.snapshot_task_id && agent.runtime?.[engine]?.installed) {
+          const { editForwardChain } = await import('./forward-chain.js');
+          if (epoch !== request || !ctx.current() || !box.open) return;
           trackedForms.delete(form);
           form.dataset.configReady = 'true';
           editForwardChain(ctx, box, {

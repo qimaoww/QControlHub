@@ -782,13 +782,18 @@ window.fetch = async (input, options = {}) => {
       testAPI.pendingTasks.push({
         payload,
         ok: (value) => {
-          testAPI.taskStates.set(value.id, { id: value.id, status: "pending" });
+          testAPI.taskStates.set(value.id, { id: value.id, agent_id: payload.agent_id, status: "pending" });
           resolve(json(value));
         },
-        fail: (message) => resolve(json({ error: message }, 503)),
+        fail: (message, status = 503) => resolve(json({ error: message }, status)),
         skip: () => resolve(json(null, 204)),
       });
     });
+  }
+  if (method === 'GET' && path === '/tasks' && url.searchParams.get('view') === 'status') {
+    const ids = url.searchParams.get('task_ids').split(',');
+    assert.ok(ids.length <= 100, '任务状态查询超过分组上限');
+    return json(ids.map(id => testAPI.taskStates.get(id)).filter(Boolean));
   }
   if (method === "GET" && /^\/tasks\/[^/]+$/.test(path) && mode === "uninstall-writeonly")
     return json({ error: "tasks.read permission required" }, 403);
@@ -798,5 +803,5 @@ window.fetch = async (input, options = {}) => {
   return json([]);
 };
 
-  return { mode, testAPI, onlineAgent, populatedAgents };
+  return { mode, testAPI, onlineAgent, populatedAgents, initialAnchor };
 }

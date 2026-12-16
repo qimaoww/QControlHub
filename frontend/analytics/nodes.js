@@ -10,7 +10,7 @@ import { nodeAddress } from './node-address.js';
 import { openNodeBatch } from "./node-batch.js";
 import { bindNodeOrdering } from "./node-ordering.js";
 import { patch, poll } from "./live-dom.js";
-import { nodeRegion, nodeRegionFields, nodeRegionFlag, nodeName, nodeDialogContext } from './node-region.js';
+import { duplicateNodeNames, nodeRegion, nodeRegionFields, nodeRegionFlag, nodeName, nodeDialogContext } from './node-region.js';
 import { nodeMetrics } from './node-metrics.js';
 import { telemetryStore, binaryBytes as bytes } from './node-telemetry.js';
 import { nodeMonitor } from './node-monitor.js';
@@ -39,6 +39,7 @@ export async function nodesPage(context) {
   const ordering = createNodeOrderSync((path, options = {}) => ctx.api(path, { ...options, body: options.body ? JSON.parse(options.body) : undefined }), accountStorage, ctx.current);
   let agents = [], preference = null, loaded = false;
   let loadSequence = 0, renderSignature;
+  let rowSignatures = new Map(), duplicateNames = new Set();
   const dialogUpdates = new Set();
   const actionBusy = new Set();
   const uninstallTasks = ctx.state.data.coreUninstallTasks ||= {};
@@ -56,11 +57,11 @@ export async function nodesPage(context) {
       monitor.sync(results, agents);
       hydrateVisible();
     } else {
-      renderSignature = undefined;
+      rowSignatures.delete(expandedID);
       draw(true);
     }
   });
-  const monitor = nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,peers:()=>agents,
+  const monitor = nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,peers:()=>duplicateNames,
     expanded:()=>expandedID, toggle:toggleDetails,
     openHistory:a=>nodeMetrics(nodeDialogContext(ctx,a),a)});
   const visiblePlots = new Set();
@@ -108,7 +109,10 @@ export async function nodesPage(context) {
   bindPreferenceFields(ctx, 'nodes', [search], { restore: () => draw(true) });
   const dragging = bindNodeOrdering(ctx, results, {
     enabled: () => true,
-    order: () => shownAgents().map(agent => agent.id), save: ids => ordering.save(ids), redraw: () => draw(true),
+    order: () => shownAgents().map(agent => agent.id), save: ids => ordering.save(ids),
+    // Preview reorders the live DOM before a save. On cancellation the model
+    // is unchanged, but the displayed order must still be reconciled.
+    redraw: () => { renderSignature = undefined; draw(true); },
   });
   let view = 'cards', controlsLayout;
   const paging = recordPages(() => draw(true));
@@ -149,7 +153,8 @@ export async function nodesPage(context) {
   const shownAgents = () => {
     const query = search.querySelector('input').value.trim().toLowerCase();
     const ordered = orderNodesBySavedOrder(agents, ordering.ids());
-    return ordered.filter(agent => (filter==='all' || agent.status===filter) && [agent.name, agent.id, ...addressRows(agent).map(row => row.value)].some(value => String(value || '').toLowerCase().includes(query)));
+    return ordered.filter(agent => (filter==='all' || agent.status===filter) && (!query ||
+      [agent.name, agent.id, ...addressRows(agent).map(row => row.value)].some(value => String(value || '').toLowerCase().includes(query))));
   };
   function dragControl(agent) { return dragHandle(agent.id, agent.name); }
   function regionFlag(agent) {
@@ -282,23 +287,44 @@ export async function nodesPage(context) {
       cardToggle.setAttribute('aria-pressed', String(view === 'cards'));
       listToggle.setAttribute('aria-pressed', String(view === 'list'));
     }
-    // Only retain the current projection, within this page/account lifetime.
-    // Include permissions and formatted time (including relative
-    // age), so unchanged payloads never suppress a visible state transition.
-    const signature = JSON.stringify([view, controlsLayout, wideList.matches, Boolean(agents.length), shown,
-      ctx.can('agents.read'), ctx.can('agent-config.read'), ctx.can('metrics.read'), shown.map(agent => [canManage(agent), date(agent.last_seen)])]);
-    // Legacy responses without a resolved region still need their lookup's
-    // normal retry/update path. Current API lists always include region_code.
-    const regionsResolved = shown.every(agent => Object.hasOwn(agent, 'region_code') || geoRegionDetails(agent.labels?.region_code) || !ctx.can('agents.read'));
-    if (regionsResolved && renderSignature === signature) { hydrateVisible(); return; }
-    if(!shown.length){results.replaceChildren(node('p',{className:'a-empty'},agents.length?'没有符合条件的节点':'暂无节点，添加 QAgent 后显示资源状态'));renderSignature = signature;return;}
-    const fresh=view==='cards'
-      ? node('div',{className:'nm-grid'},shown.map(monitor.card))
-      : monitor.table(shown);
-    if(results.firstElementChild?.className===fresh.className)patch(results.firstElementChild,fresh);
-    else results.replaceChildren(fresh);
-    syncPlots();
+    // Reconcile the list structure only on a page, order, permission or layout
+    // change. Otherwise build controls only for changed rows in the viewport.
+    const cards = view === 'cards';
+    const signature = JSON.stringify([view, controlsLayout, wideList.matches, Boolean(agents.length), expandedID,
+      hideAddresses, ctx.can('agents.read'), ctx.can('agent-config.read'), ctx.can('metrics.read'), shown.map(a => a.id)]);
+    duplicateNames = duplicateNodeNames(agents);
+    const next = new Map();
+    const changed = [];
+    for (const agent of shown) {
+      const key = JSON.stringify([monitor.signature(agent,cards),addressRows(agent),manualConnectionAddressNote(agent.labels)]);
+      const needsRegion = ctx.can('agents.read') && !Object.hasOwn(agent,'region_code') && !geoRegionDetails(agent.labels?.region_code);
+      if (needsRegion || rowSignatures.get(agent.id) !== key) changed.push(agent);
+      next.set(agent.id,key);
+    }
+    if (renderSignature !== signature) {
+      if (!shown.length) {
+        results.replaceChildren(node('p',{className:'a-empty'},agents.length?'没有符合条件的节点':'暂无节点，添加 QAgent 后显示资源状态'));
+      } else {
+        const fresh = cards ? node('div',{className:'nm-grid'},shown.map(monitor.card)) : monitor.table(shown);
+        if (results.firstElementChild?.className === fresh.className) patch(results.firstElementChild,fresh);
+        else results.replaceChildren(fresh);
+      }
+    } else if (changed.length) {
+      const rows = results.querySelectorAll(cards ? '.nm-grid > article' : 'tbody > tr.nm-row');
+      const byID = new Map([...rows].map(row => [cards ? row.dataset.agentId : row.dataset.refreshKey,row]));
+      for (const agent of changed) {
+        const row = byID.get(agent.id);
+        if (cards) patch(row,monitor.card(agent));
+        else {
+          const [head,detail] = monitor.listRows(agent);
+          patch(row,head);
+          if (detail) patch(row.nextElementSibling,detail);
+        }
+      }
+    } else { hydrateVisible(); return; }
+    rowSignatures = next;
     renderSignature = signature;
+    syncPlots();
   }
 
   function commandContent(created) {

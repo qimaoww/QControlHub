@@ -1,7 +1,7 @@
 import { actions, button, field, icon, muted, node, pathID } from './ui.js';
-import { nodeName, nodeRegionFlag } from './node-region.js';
+import { duplicateNodeNames, nodeName, nodeRegionFlag } from './node-region.js';
 import { resourceField } from './resource-picker.js';
-import { readRegion, skeletonBlock } from './loading.js';
+import { beginRead, readRegion, skeletonBlock } from './loading.js';
 import { previewForwardChain } from './forward-receipt.js';
 
 const compactLayout = '(max-width: 699px), (max-height: 540px) and (orientation: landscape)';
@@ -94,7 +94,7 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
   let manual = {address:'', port:0};
   const available = () => ctx.current() && !acceptedWrite;
   const targetsForDraft = () => referenceLookup(byTarget, new Set(writes.map(item => item.peer.agent_id)), network);
-  const duplicateNames = new Set();
+  let duplicateNames = new Set();
   const name = item => nodeName(ctx, asAgent(item), duplicateNames.has(peerName(item)) ? peers : []);
   let peers = [];
   function dirty() {
@@ -124,13 +124,10 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
   };
   ctx.setDirty(false);
   const loading = skeletonBlock(4);
-  const reader = readRegion(ctx, '转发节点', signal => Promise.all([
+  const loadPeers = signal => Promise.all([
     ctx.api('/port-forward-instances', {signal}), ctx.api('/port-forward-targets', {signal}),
-  ]), ([rows, targets]) => {
-    const entry = rows.find(peer => peer.agent_id === agent.id && peer.engine === engine &&
-      peer.instance_id === (agent.shared_allocation?.id || ''));
-    if (!entry || entry.version !== version) throw new Error('入口实例或配置已变化，请重新打开。');
-    if (entry.unavailable || entry.agent_status !== 'online') throw new Error(entry.unavailable || '入口节点离线');
+  ]);
+  function setPeers(rows, targets) {
     instances = rows;
     options = targets;
     byTarget = new Map(options.map(item => [identity(item.target), item]));
@@ -138,11 +135,14 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       const peer = asAgent(item.target ? {...item, agent_id:item.target.agent_id} : item);
       return [peer.id, peer];
     })).values()];
-    const names = new Set();
-    for (const peer of peers) {
-      if (names.has(peer.name)) duplicateNames.add(peer.name);
-      names.add(peer.name);
-    }
+    duplicateNames = duplicateNodeNames(peers);
+  }
+  const reader = readRegion(ctx, '转发节点', loadPeers, ([rows, targets]) => {
+    const entry = rows.find(peer => peer.agent_id === agent.id && peer.engine === engine &&
+      peer.instance_id === (agent.shared_allocation?.id || ''));
+    if (!entry || entry.version !== version) throw new Error('入口实例或配置已变化，请重新打开。');
+    if (entry.unavailable || entry.agent_status !== 'online') throw new Error(entry.unavailable || '入口节点离线');
+    setPeers(rows, targets);
     writes.push({peer:entry, listen:plan.listen, port:freePort(entry, plan.port), tag:plan.tag});
     showChain();
   }, {view:loading});
@@ -155,7 +155,7 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
     return ids;
   }
   function valid(item) {
-    return item.tag.trim() && item.listen.trim() && !portError(item);
+    return item.tag.trim() && item.listen.trim() && !portError(item) && !item.unavailable;
   }
   function canPreview() {
     return target && writes.every(valid) && (target.target ? refs.length : target.address && portOK(target.port));
@@ -490,6 +490,47 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       });
     } finally { selecting = false; }
   }
+  // Only rebase on the same allocation. Never carry a draft to a replacement
+  // share, silently pick a different target, or resubmit a superseded plan.
+  async function recheckDraft() {
+    if (!available()) return;
+    showChain();
+    const finish = beginRead(ctx,'核对转发节点',content);
+    content.inert = header.inert = preview.disabled = true;
+    try {
+      const [rows, targets] = await loadPeers(ctx.signal);
+      if (!available()) return;
+      setPeers(rows,targets);
+      for (const item of writes) {
+        const {agent_id, engine, instance_id} = item.peer;
+        const peer = rows.find(row => row.agent_id === agent_id && row.engine === engine && row.instance_id === instance_id);
+        if (peer) item.peer = peer;
+        item.unavailable = !peer ? '原实例已不可用，请重新选择。' : peer.unavailable || (peer.agent_status !== 'online' ? '节点离线' : '');
+      }
+      if (target?.target) {
+        const updated = byTarget.get(identity(target.target));
+        const path = updated && targetsForDraft()(updated);
+        refs = [];
+        if (path && updated.address === target.address && updated.port === target.port) {
+          target = updated;
+          for (let hop = path; hop; hop = hop.next) refs.push(hop.option);
+        } else {
+          target = null;
+          ctx.announce('引用目标已变化，请重新选择。','warn');
+        }
+      }
+      const invalid = writes.findIndex(item => !valid(item));
+      selected = invalid < 0 ? Math.min(selected,writes.length) : invalid;
+      showChain();
+      ctx.announce(writes[invalid]?.unavailable || '已保留输入，请重新预览变更。','warn');
+    } finally {
+      finish();
+      if (available()) {
+        content.inert = header.inert = false;
+        preview.disabled = !canPreview();
+      }
+    }
+  }
   async function submitPreview() {
     if (!canPreview() || !available()) return;
     const draft = {
@@ -501,12 +542,15 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
     try {
       const result = await ctx.api('/port-forward-chains/preview', {method:'POST',body:draft});
       if (!available()) return;
-      previewForwardChain(ctx, {screen, draft, result, beforeSubmit, peers, back:() => showChain(),
+      previewForwardChain(ctx, {screen, draft, result, beforeSubmit, peers, recheckDraft, back:() => showChain(),
         close:() => box.close(), accepted:step => {
           acceptedWrite = true;
           ctx.setDirty(false);
           void accepted(step);
         }});
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      await recheckDraft();
     } finally {
       content.inert = header.inert = false;
     }

@@ -3,5 +3,9 @@
   "frontend/analytics/theme-shell.css",
   "frontend/analytics/theme-controls.css",
   "frontend/analytics/theme-forms.css",
+  "frontend/analytics/theme-tables.css",
+  "frontend/analytics/theme-nodes.css",
+  "frontend/analytics/theme-workspace.css",
+  "frontend/analytics/theme-monitoring.css",
   "frontend/analytics/theme-source.css"
 ]

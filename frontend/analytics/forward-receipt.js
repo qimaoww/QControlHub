@@ -12,7 +12,7 @@ const join = (...fields) => fields.filter(Boolean).join(' · ');
 
 // Keep the preview and the immutable operation ID together. A lost POST
 // response is recovered by ID, not by creating a second set of listeners.
-export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, peers, back, close, accepted}) {
+export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, peers, back, close, accepted, recheckDraft}) {
   const submission = {draft, plan_id:result.plan_id, operation_id:`fwd_${requestID().slice(0,16)}`};
   const path = `${root}/${pathID(submission.operation_id)}`;
   const canRead = ctx.can('tasks.read');
@@ -166,6 +166,11 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
         value = await ctx.api(root,{method:'POST',body:submission});
       } catch (error) {
         if (!ctx.current()) return;
+        if (error.status === 409 && recheckDraft) {
+          dispose();
+          await recheckDraft();
+          return;
+        }
         if (error.status && error.status < 500 && error.status !== 408) throw error;
         if (!canRead) throw new Error('提交结果待核实。再次提交将使用原操作标识。');
         summary.textContent = '正在核对提交结果';

@@ -552,12 +552,24 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
   const content = stack(heading,
     context, timing, failure, diagnosis, previousAttempts, output);
   const box = ctx.dialog(title, content, { wide: true });
-  box.classList.add("a-task-dialog");
+  box.classList.add("a-task-dialog", "a-task-receipt");
   let reading = false;
   const controller = new AbortController();
   const signal = AbortSignal.any([ctx.signal, controller.signal]);
   const stop = () => { detailPoller.stop(); controller.abort(); };
   const active = () => ctx.current() && box.open;
+  let chain;
+  async function readChain(value) {
+    if (!value.forward_operation_id) { chain?.clear(); return; }
+    if (!chain) {
+      const { forwardTaskReceipt } = await import('./forward-tasks.js');
+      if (!active()) return;
+      chain = forwardTaskReceipt(ctx, signal, active);
+      timing.after(chain.panel);
+      retry.after(chain.retry);
+    }
+    await chain.read(value);
+  }
   const refresh = button("刷新结果", () => void initialRead.load());
   refresh.addEventListener('mutationend', () => { refresh.disabled = task.status === 'denied'; });
   const retry = button('重试任务', event => retryTask(ctx, task, event.currentTarget, taskAgent(ctx, task, targetAgent)), {tone:'primary', hidden:true});
@@ -565,8 +577,9 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
     await copyText([taskID, failure.textContent, output.textContent].filter(Boolean).join("\n\n"));
     ctx.announce("日志已复制");
   }));
-  content.append(node('footer', {className:'a-actions a-ops-footer'}, refresh, copy, retry));
+  box.append(node('footer', {className:'a-actions a-ops-footer'}, refresh, copy, retry));
   function clearDetail(label, message) {
+    chain?.clear();
     for (const history of historyDialogs) history.close();
     previousAttempts.replaceChildren();
     output.textContent = ""; output.hidden = true;
@@ -595,6 +608,8 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
         if (!active()) return;
         requireMatch(state);
         if (diagnosticSignature && ['status', 'attempt', 'finished_at', 'error'].every(key => state[key] === task[key])) {
+          if (chain || state.forward_operation_id) await readChain(state);
+          if (!active()) return;
           const error = errorSummary();
           if (failure.textContent !== error) failure.textContent = error;
           return;
@@ -659,6 +674,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
         output.hidden = !text;
         if(follow)output.scrollTop=output.scrollHeight;
       }
+      if (chain || task.forward_operation_id) await readChain(task);
     } catch (error) {
       if (active() && [403, 404].includes(error.status)) clearDetail("无权读取", "无权读取此任务。");
       throw error;
@@ -681,7 +697,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
 }
 
 export async function tasksPage(ctx) {
-  const taskListPath = (values) => query("/tasks", { ...values, exclude_topology_probes: "true" });
+  const taskListPath = (values) => query("/tasks", { ...values, view:"summary", exclude_topology_probes: "true" });
   const defaultPageSize = () => {
     const value = ctx.state.data.settings?.task_page_size;
     return panelSettingOptions.task_page_size.includes(value) ? value : panelDefaults.task_page_size;

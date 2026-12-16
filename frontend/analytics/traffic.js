@@ -181,7 +181,7 @@ export async function trafficPage(ctx) {
       const [page, ports, nodes] = await Promise.all(cached ? [cached.policies, cached.endpoints, cached.agents] : [
         read(ctx.api(canReadNodes ? '/traffic-policies' : '/traffic-policies?view=page', { signal }), acceptPolicies),
         read(ctx.api('/traffic-endpoints', { signal }), acceptPorts),
-        canReadNodes ? read(ctx.api('/agents', { signal }), acceptAgents) : [],
+        canReadNodes ? read(ctx.api('/agents?view=picker', { signal }), acceptAgents) : [],
       ]);
       if (!ctx.current() || expected !== readSequence) return false;
       if (!progressive) {

@@ -36,8 +36,8 @@ export function taskRetryState(task) {
   }
   return {
     missingConfigVersion,
-    canRetry: finished && !missingConfigVersion && task.action !== "panel-failure",
-    canEditRetry: finished && Boolean(task.config_id) && ["validate", "deploy"].includes(task.action),
+    canRetry: finished && !task.forward_chain && !missingConfigVersion && task.action !== "panel-failure",
+    canEditRetry: finished && !task.forward_chain && Boolean(task.config_id) && ["validate", "deploy"].includes(task.action),
     diagnostic,
   };
 }
@@ -53,6 +53,8 @@ export function taskRenderSignature(items, agents) {
         item.action,
         item.status,
         item.attempt,
+        item.forward_chain,
+        item.forward_operation_id,
         item.config_id,
         item.config_version,
         item.core_version,
