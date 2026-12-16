@@ -144,25 +144,38 @@ func (e *Executor) sharedInstanceStatus(ctx context.Context, engine core.Engine,
 }
 
 func (e *Executor) deploymentStatus(ctx context.Context, engine core.Engine, spec EngineSpec, shareID string) core.SharedInstanceStatus {
+	status, _, _ := e.inspectDeployment(ctx, engine, spec, shareID, false)
+	return status
+}
+
+// Use the very same configuration bytes for deployment identity and active
+// listener validation. Never carry the contents over to another heartbeat.
+func (e *Executor) inspectDeployment(ctx context.Context, engine core.Engine, spec EngineSpec, shareID string, checkListeners bool) (core.SharedInstanceStatus, string, error) {
 	result := core.SharedInstanceStatus{Engine: engine, ShareID: shareID, Status: "unknown"}
 	var err error
 	result.Status, err = serviceStatusWithManager(ctx, e.serviceManager(), spec.Service)
 	if err != nil {
 		result.Status, result.Reason = "unknown", "实例服务状态查询失败"
 	}
-	if state, stateErr := readSharedDeploymentState(spec); stateErr == nil {
+	state, stateErr := readSharedDeploymentState(spec)
+	var content string
+	var readErr error
+	if (stateErr == nil && !state.Applying) || (checkListeners && result.Status == "active") {
+		content, readErr = readConfigurationFile(spec.ConfigPath)
+	}
+	if stateErr == nil {
 		result.TaskID = state.TaskID
 		if err == nil {
 			result.Reason = state.Reason
 		}
-		if content, readErr := readConfigurationFile(spec.ConfigPath); !state.Applying && readErr == nil && configurationDigest(content) == state.Digest {
+		if !state.Applying && readErr == nil && configurationDigest(content) == state.Digest {
 			result.ConfigID, result.ConfigVersion, result.AppliedTaskID = state.ConfigID, state.ConfigVersion, state.AppliedTaskID
 		} else if result.Reason == "" {
 			result.Reason = "实例配置文件与部署版本不一致，请重新部署"
 		}
 	}
 	result.ObservedAt = time.Now().UTC()
-	return result
+	return result, content, readErr
 }
 
 // A status task may bootstrap pre-sidecar deployments, but only by reproducing

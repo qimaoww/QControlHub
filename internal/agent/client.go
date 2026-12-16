@@ -65,6 +65,7 @@ type hostMetricsSampler interface {
 }
 
 type Client struct {
+	handshakeTimeout         time.Duration
 	diagnostics              *networkdiag.Manager
 	diagnosticRefreshMu      sync.Mutex
 	diagnosticCapabilitiesMu sync.RWMutex

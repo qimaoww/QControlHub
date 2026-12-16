@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode"
@@ -26,26 +27,71 @@ import (
 
 const ssRustGLIBCFixture = "printf \"%s: /lib/libc.so.6: version `GLIBC_2.39' not found (required by %s)\\n\" \"$0\" \"$0\" >&2\nexit 1\n"
 
+// Aligned tar members with different executable prefixes share the same
+// trailing payload and end records. XZ supports concatenated streams.
+const ssRustTarBlock = 512
+const ssRustPayloadBytes = 2 << 20
+const ssRustEndMarker = "\nPADDING\n"
+
+var ssRustArchiveTail = sync.OnceValues(func() ([]byte, error) {
+	padding := make([]byte, ssRustPayloadBytes)
+	if _, err := rand.Read(padding); err != nil {
+		return nil, err
+	}
+	var archive bytes.Buffer
+	writer := tar.NewWriter(&archive)
+	payload := hex.EncodeToString(padding) + ssRustEndMarker
+	if err := writer.WriteHeader(&tar.Header{Name: "ssserver", Mode: 0755, Size: int64(len(payload))}); err != nil {
+		return nil, err
+	}
+	start := archive.Len()
+	if _, err := io.WriteString(writer, payload); err != nil {
+		return nil, err
+	}
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+	return compressSSRustFixture(archive.Bytes()[start:])
+})
+
+func compressSSRustFixture(data []byte) ([]byte, error) {
+	var buffer bytes.Buffer
+	writer, err := xz.NewWriter(&buffer)
+	if err != nil {
+		return nil, err
+	}
+	if _, err = writer.Write(data); err != nil {
+		return nil, err
+	}
+	if err = writer.Close(); err != nil {
+		return nil, err
+	}
+	return buffer.Bytes(), nil
+}
+
 func ssRustArchiveFixture(t *testing.T, body string) []byte {
 	t.Helper()
-	padding := make([]byte, 2<<20)
-	if _, err := rand.Read(padding); err != nil {
-		t.Fatal(err)
-	}
-	script := []byte("#!/bin/sh\n" + body + "\nexit 0\n: <<'PADDING'\n" + hex.EncodeToString(padding) + "\nPADDING\n")
-	var buffer bytes.Buffer
-	xzWriter, err := xz.NewWriter(&buffer)
+	tail, err := ssRustArchiveTail()
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer := tar.NewWriter(xzWriter)
-	if err := writer.WriteHeader(&tar.Header{Name: "ssserver", Mode: 0755, Size: int64(len(script)), Typeflag: tar.TypeReg}); err != nil {
+	var prefix bytes.Buffer
+	script := "#!/bin/sh\n" + body + "\nexit 0\n: <<'PADDING'\n"
+	// Align the variable prefix so the trailing tar padding is constant.
+	script += strings.Repeat(" ", ssRustTarBlock-len(script)%ssRustTarBlock)
+	writer := tar.NewWriter(&prefix)
+	size := int64(len(script) + hex.EncodedLen(ssRustPayloadBytes) + len(ssRustEndMarker))
+	if err := writer.WriteHeader(&tar.Header{Name: "ssserver", Mode: 0755, Size: size, Typeflag: tar.TypeReg}); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = writer.Write(script)
-	_ = writer.Close()
-	_ = xzWriter.Close()
-	return buffer.Bytes()
+	if _, err := io.WriteString(writer, script); err != nil {
+		t.Fatal(err)
+	}
+	head, err := compressSSRustFixture(prefix.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(head, tail...)
 }
 
 func ssRustFixtureUpdater(t *testing.T, gnu, musl []byte, mutate func(*githubRelease)) (*CoreUpdater, *[]string) {

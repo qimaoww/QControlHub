@@ -128,8 +128,8 @@ func (e *Executor) verifyAccountingDeployment(ctx context.Context, spec EngineSp
 // Only the authenticated allocation selects this root-owned configuration and
 // service. An engine name alone must never select another user's counters.
 func (e *Executor) sharedAccounting(ctx context.Context, engine core.Engine, shareID string) (nativeAccountingSnapshot, error) {
-	lock := e.sharedAccountingLock(engine, shareID)
-	if !lock.TryRLock() {
+	lock := e.tryReadSharedAccounting(engine, shareID)
+	if lock == nil {
 		return nativeAccountingSnapshot{}, errSharedAccountingTransition
 	}
 	defer lock.RUnlock()

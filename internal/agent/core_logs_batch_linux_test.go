@@ -83,6 +83,11 @@ func TestCoreLogCollectorKeepsBatchUntilAcknowledged(t *testing.T) {
 	if first == nil || len(first.Entries) != 2 || !strings.HasPrefix(first.ID, "log_") {
 		t.Fatalf("first batch = %+v", first)
 	}
+	snapshot := collector.pendingBatch()
+	first.Entries[0].Message = "modified copy"
+	if snapshot != collector.pendingBatch() || snapshot.Entries[0].Message != "first" {
+		t.Fatal("wire retry must reuse an immutable snapshot")
+	}
 	retry := collector.NextBatch()
 	if retry == nil || retry.ID != first.ID || len(retry.Entries) != 2 {
 		t.Fatalf("retry batch = %+v", retry)
@@ -92,6 +97,10 @@ func TestCoreLogCollectorKeepsBatchUntilAcknowledged(t *testing.T) {
 	}
 	if !collector.Acknowledge(first.ID) || collector.NextBatch() != nil {
 		t.Fatal("acknowledged batch remained queued")
+	}
+	collector.append(core.CoreLogEntry{Engine: core.EngineXray, Level: "info", Message: "third", LoggedAt: time.Now()})
+	if collector.pendingBatch() == snapshot || snapshot.Entries[0].Message != "first" {
+		t.Fatal("new batch overwrote an in-flight wire snapshot")
 	}
 }
 

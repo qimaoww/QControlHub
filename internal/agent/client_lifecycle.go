@@ -424,7 +424,11 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	// Bound the entire handshake, including a proxy/server that accepts TCP
 	// but never returns HTTP headers. The established session keeps ctx, not
 	// this short-lived context, so healthy long-running connections survive.
-	handshakeContext, handshakeCancel := context.WithTimeout(ctx, webSocketHandshakeTimeout)
+	timeout := c.handshakeTimeout
+	if timeout <= 0 {
+		timeout = webSocketHandshakeTimeout
+	}
+	handshakeContext, handshakeCancel := context.WithTimeout(ctx, timeout)
 	defer handshakeCancel()
 	handshake, err := http.NewRequestWithContext(handshakeContext, http.MethodGet, c.websocketURL, nil)
 	if err != nil {
@@ -646,7 +650,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 		if sentLogBatch != "" || c.logs == nil {
 			return
 		}
-		if batch := c.logs.NextBatch(); batch != nil {
+		if batch := c.logs.pendingBatch(); batch != nil {
 			if outbox.TryEnqueueLogs(core.WireMessage{Type: core.WireCoreLogs, CoreLogs: batch}) {
 				sentLogBatch = batch.ID
 			}

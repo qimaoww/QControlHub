@@ -325,10 +325,12 @@ func TestRunRetriesTransientHandshakeFailures(t *testing.T) {
 }
 
 func TestRunRecoversAfterHandshakeTimeout(t *testing.T) {
-	if testing.Short() {
-		t.Skip("exercises the real 30-second handshake deadline")
+	if webSocketHandshakeTimeout != 30*time.Second {
+		t.Fatalf("default handshake deadline: %v", webSocketHandshakeTimeout)
 	}
 	client := reconnectTestClient(t)
+	// Stall a real HTTP upgrade, without spending the production deadline on it.
+	client.handshakeTimeout = time.Second
 	if err := saveCredentials(client.config.StatePath, client.creds); err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +364,7 @@ func TestRunRecoversAfterHandshakeTimeout(t *testing.T) {
 	case <-recovered:
 	case err := <-finished:
 		t.Fatalf("Run stopped after the stalled handshake: %v", err)
-	case <-time.After(40 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("Agent did not reconnect after its handshake deadline")
 	}
 	if attempts.Load() != 2 || ctx.Err() != nil {

@@ -171,10 +171,16 @@ func (collector *CoreLogCollector) signalReady() {
 }
 
 func (collector *CoreLogCollector) NextBatch() *core.CoreLogBatch {
+	return cloneCoreLogBatch(collector.pendingBatch())
+}
+
+// The wire writer only reads this snapshot. Neither overflow nor an ACK may
+// recycle its backing array: a previous connection may still be encoding it.
+func (collector *CoreLogCollector) pendingBatch() *core.CoreLogBatch {
 	collector.mu.Lock()
 	defer collector.mu.Unlock()
 	if collector.pending != nil {
-		return cloneCoreLogBatch(collector.pending)
+		return collector.pending
 	}
 	if collector.dropped > 0 {
 		slog.Warn("managed core log lines dropped from full in-memory queue", "count", collector.dropped)
@@ -195,7 +201,7 @@ func (collector *CoreLogCollector) NextBatch() *core.CoreLogBatch {
 		collector.queued.remove(oldest)
 	}
 	collector.pending = &core.CoreLogBatch{ID: batchID, Entries: entries}
-	return cloneCoreLogBatch(collector.pending)
+	return collector.pending
 }
 
 func (collector *CoreLogCollector) Acknowledge(batchID string) bool {

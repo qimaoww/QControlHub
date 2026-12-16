@@ -394,14 +394,13 @@ func (e *Executor) SharedInstanceStatuses(ctx context.Context) []core.SharedInst
 			}
 			// The heartbeat may stop an unsafe service. Inspect a settled
 			// configuration while holding the same lock as lifecycle operations.
-			lock := e.sharedAccountingLock(engine, entry.Name())
-			if !lock.TryRLock() {
+			lock := e.tryReadSharedAccounting(engine, entry.Name())
+			if lock == nil {
 				continue
 			}
-			observation := e.deploymentStatus(ctx, engine, spec, entry.Name())
+			observation, content, readErr := e.inspectDeployment(ctx, engine, spec, entry.Name(), true)
 			status := observation.Status
 			if status == "active" {
-				content, readErr := readConfigurationFile(spec.ConfigPath)
 				if readErr == nil {
 					var endpoints []core.PortTrafficEndpoint
 					endpoints, readErr = serverconfig.SharedTrafficEndpoints(engine, content)
