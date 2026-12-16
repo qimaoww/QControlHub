@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 // This loads the distributed files and exercises their transport against the
@@ -31,7 +32,7 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	db, ctx, admin, _, other := newConfigScopeAPIFixture(t)
 	key, created := testCreateBusinessKey(t, admin, []core.Permission{
 		core.PermissionConfigsRead, core.PermissionConfigsWrite, core.PermissionPreferencesRead, core.PermissionPreferencesWrite,
-		core.PermissionAgentsRead, core.PermissionAgentConfigRead, core.PermissionTasksRead, core.PermissionTasksExecute, core.PermissionPanelMetricsRead, core.PermissionMetricsRead,
+		core.PermissionAgentsRead, core.PermissionAgentConfigRead, core.PermissionAgentConfigWrite, core.PermissionTasksRead, core.PermissionTasksExecute, core.PermissionPanelMetricsRead, core.PermissionMetricsRead,
 	})
 	root := installReleaseSkill(t, ctx, key)
 	checkReleaseCatalog(t, ctx, python, root)
@@ -180,6 +181,30 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	var targets []forwardOption
 	if json.Unmarshal(raw, &targets) != nil || len(targets) != 1 || targets[0].Port != 21001 || targets[0].Target.AgentID != endpoints[0].AgentID || !bytes.Contains(raw, []byte(`"tag_sha256"`)) {
 		t.Fatal("release client lost the scoped forwarding target")
+	}
+	raw = run(base, "GET", "/port-forward-instances", nil, true)
+	rejectText(raw, "target.example.test", "skill-node-a")
+	if !bytes.Contains(raw, []byte(endpoints[0].AgentID)) {
+		t.Fatal("forwarding instance missing from release client")
+	}
+	draft := forwardDraft{Nodes: []forwardNode{{AgentID: endpoints[0].AgentID, Engine: core.EngineMihomo, ExpectedVersion: 1, Tag: "private-forward", Listen: "0.0.0.0", Port: 21002}}, Network: "tcp", TargetAddress: "destination.example.test", TargetPort: 443}
+	raw = run(base, "POST", "/port-forward-chains/preview", draft, true)
+	rejectText(raw, "private-forward", "destination.example.test", "skill-node-a")
+	var proposal forwardPreview
+	if json.Unmarshal(raw, &proposal) != nil || len(proposal.PlanID) != 64 || len(proposal.Changes) != 1 {
+		t.Fatal("release client did not return the forward plan")
+	}
+	submission := forwardSubmission{OperationID: "fwd_0102030405060708", PlanID: proposal.PlanID, Draft: draft}
+	raw = run(base, "POST", "/port-forward-chains", submission, true)
+	rejectText(raw, "private-forward", "destination.example.test", "skill-node-a")
+	var chain store.ForwardChain
+	if json.Unmarshal(raw, &chain) != nil || chain.OperationID != submission.OperationID || len(chain.Steps) != 1 {
+		t.Fatal("missing chain receipt")
+	}
+	completeConfigScopeAPITask(t, ctx, db, core.Task{AgentID: endpoints[0].AgentID, ID: chain.Steps[0].TaskID})
+	raw = run(base, "GET", "/port-forward-chains/"+submission.OperationID, nil, true)
+	if !bytes.Contains(raw, []byte("succeeded")) {
+		t.Fatal("missing deployment result")
 	}
 	tagFile := filepath.Join(t.TempDir(), "listener-tag")
 	run(base, "GET", "/port-forward-targets", nil, true, "--field", "/0/target/tag", "--download", tagFile)

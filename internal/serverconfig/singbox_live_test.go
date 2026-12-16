@@ -388,6 +388,13 @@ func singBoxEcho(t *testing.T, network string) int {
 		}()
 		return listener.Addr().(*net.TCPAddr).Port
 	}
+	port, _ := udpEchoServer(t)
+	return port
+}
+
+func udpEchoServer(t *testing.T) (int, <-chan struct{}) {
+	t.Helper()
+	received := make(chan struct{}, 1)
 	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -400,10 +407,14 @@ func singBoxEcho(t *testing.T, network string) int {
 			if err != nil {
 				return
 			}
+			select {
+			case received <- struct{}{}:
+			default:
+			}
 			_, _ = listener.WriteTo(data[:n], addr)
 		}
 	}()
-	return listener.LocalAddr().(*net.UDPAddr).Port
+	return listener.LocalAddr().(*net.UDPAddr).Port, received
 }
 
 func singBoxEchoRoundTrip(network string, port int) error {

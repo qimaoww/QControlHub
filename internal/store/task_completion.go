@@ -363,5 +363,18 @@ func (s *Store) CompleteTask(ctx context.Context, agentID, taskID string, result
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	var upstream string
+	if action == core.ActionDeploy && status == core.TaskSucceeded {
+		err := tx.QueryRow(ctx, `SELECT t.agent_id FROM port_forward_steps done
+		 JOIN port_forward_steps next ON next.operation_id=done.operation_id AND next.position=done.position-1
+		 JOIN tasks t ON t.id=next.task_id WHERE done.task_id=$1 AND t.status='pending' AND NOT next.blocked`, taskID).Scan(&upstream)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.signalTaskReadyAfterCommit(ctx, upstream)
+	return nil
 }

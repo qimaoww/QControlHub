@@ -134,7 +134,7 @@ func TestCrossCoreCatalogConnectionsLive(t *testing.T) {
 								echo, port := singBoxEcho(t, network), singBoxFreePort(t)
 								client := map[string]any{"inbounds": []any{map[string]any{"type": "direct", "listen": "127.0.0.1", "listen_port": port, "network": network, "override_address": "127.0.0.1", "override_port": echo}}, "outbounds": []any{out}}
 								if clientEngine == core.EngineXray {
-									client["inbounds"] = []any{map[string]any{"tag": "local", "protocol": "tunnel", "listen": "127.0.0.1", "port": port, "settings": map[string]any{"allowedNetwork": "tcp,udp", "rewriteAddress": "127.0.0.1", "rewritePort": echo}}}
+									client["inbounds"] = []any{map[string]any{"tag": "local", "protocol": "tunnel", "listen": "127.0.0.1", "port": port, "settings": map[string]any{"network": "tcp,udp", "address": "127.0.0.1", "port": echo}}}
 								}
 								if clientEngine == core.EngineMihomo {
 									client = map[string]any{"listeners": []any{map[string]any{"type": "tunnel", "name": "payload", "listen": "127.0.0.1", "port": port, "network": []string{"tcp", "udp"}, "target": fmt.Sprintf("127.0.0.1:%d", echo)}}, "proxies": []any{out}, "rules": []string{"MATCH,peer"}}
@@ -158,6 +158,24 @@ func TestCrossCoreCatalogConnectionsLive(t *testing.T) {
 	}
 }
 
+// A looped UDP packet can look like a successful echo at the entry. Verify
+// the datagram actually reached the independent destination as well.
+func forwardEcho(t *testing.T, network string) int {
+	t.Helper()
+	if network != "udp" {
+		return singBoxEcho(t, network)
+	}
+	port, received := udpEchoServer(t)
+	t.Cleanup(func() {
+		select {
+		case <-received:
+		default:
+			t.Error("forwarded UDP payload never reached the target")
+		}
+	})
+	return port
+}
+
 func TestPortForwardChainLive(t *testing.T) {
 	directory := os.Getenv("QCH_TEST_MANAGED_CORE_DIR")
 	if directory == "" {
@@ -165,7 +183,7 @@ func TestPortForwardChainLive(t *testing.T) {
 	}
 	for _, network := range []string{"tcp", "udp"} {
 		t.Run(network, func(t *testing.T) {
-			port := singBoxEcho(t, network)
+			port := forwardEcho(t, network)
 			for _, engine := range []core.Engine{core.EngineMihomo, core.EngineSingBox, core.EngineXray} {
 				input := Input{Protocol: ProtocolPortForward, Tag: "relay", Listen: "127.0.0.1", Port: singBoxFreePort(t),
 					TargetAddress: "127.0.0.1", TargetPort: port, Network: "tcp,udp"}
@@ -200,7 +218,7 @@ func TestPortForwardCatalogConnectionsLive(t *testing.T) {
 					t.Fatal("missing target accepted")
 				}
 				input.Listen, input.Port = "127.0.0.1", singBoxFreePort(t)
-				input.TargetAddress, input.TargetPort, input.Network = "127.0.0.1", singBoxEcho(t, network), "tcp,udp"
+				input.TargetAddress, input.TargetPort, input.Network = "127.0.0.1", forwardEcho(t, network), "tcp,udp"
 				source, err := Generate(engine, input)
 				if err != nil {
 					t.Fatal(err)

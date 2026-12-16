@@ -133,6 +133,14 @@ func managedReferencesAt(value any, target, parent string) bool {
 }
 
 func CompileManagedConfig(engine core.Engine, source string, state ManagedState, processMode ...bool) (string, error) {
+	runtime, err := compileEnabledObjects(engine, source, state, processMode...)
+	if err != nil || engine != core.EngineXray {
+		return runtime, err
+	}
+	return xrayForwardRuntime(runtime)
+}
+
+func compileEnabledObjects(engine core.Engine, source string, state ManagedState, processMode ...bool) (string, error) {
 	if len(state.Disabled) == 0 {
 		return source, nil
 	}

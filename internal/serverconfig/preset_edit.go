@@ -125,14 +125,10 @@ func alignXrayPresetKeys(current, before, after map[string]any) {
 	}
 	settings := mapValue(current["settings"])
 	oldSettings, newSettings := mapValue(before["settings"]), mapValue(after["settings"])
-	if settings["address"] != nil {
-		alignPresetKey(oldSettings, newSettings, "rewriteAddress", "address")
-	}
-	if intValue(settings["port"]) != 0 {
-		alignPresetKey(oldSettings, newSettings, "rewritePort", "port")
-	}
-	if settings["network"] != nil {
-		alignPresetKey(oldSettings, newSettings, "allowedNetwork", "network")
+	for _, alias := range xrayForwardAliases {
+		if alias.active(settings) {
+			alignPresetKey(oldSettings, newSettings, alias.key, alias.name)
+		}
 	}
 }
 

@@ -13,14 +13,16 @@ import (
 // Only the selected listener's public endpoint and identity cross the API.
 // In particular the picker never needs a client profile or its credentials.
 type forwardOption struct {
-	Target       serverconfig.ForwardTarget `json:"target"`
-	AgentName    string                     `json:"agent_name"`
-	AgentStatus  string                     `json:"agent_status"`
-	RegionCode   string                     `json:"region_code"`
-	ProtocolName string                     `json:"protocol_name"`
-	Address      string                     `json:"address"`
-	Port         int                        `json:"port"`
-	Network      string                     `json:"network"`
+	Transport    string                      `json:"transport,omitempty"`
+	Next         *serverconfig.ForwardTarget `json:"next,omitempty"`
+	Target       serverconfig.ForwardTarget  `json:"target"`
+	AgentName    string                      `json:"agent_name"`
+	AgentStatus  string                      `json:"agent_status"`
+	RegionCode   string                      `json:"region_code"`
+	ProtocolName string                      `json:"protocol_name"`
+	Address      string                      `json:"address"`
+	Port         int                         `json:"port"`
+	Network      string                      `json:"network"`
 }
 
 type forwardHop struct {
@@ -38,7 +40,14 @@ func (s *Server) listPortForwardTargets(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var options []forwardOption = make([]forwardOption, 0, len(hops))
+	visible := make(map[serverconfig.ForwardTarget]bool, len(hops))
 	for _, hop := range hops {
+		visible[hop.option.Target] = true
+	}
+	for _, hop := range hops {
+		if hop.next != nil && visible[*hop.next] {
+			hop.option.Next = hop.next
+		}
 		options = append(options, hop.option)
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -121,7 +130,7 @@ func workspaceForwardHops(agent core.Agent, item store.ForwardConfig) []forwardH
 		target := serverconfig.ForwardTarget{AgentID: agent.ID, ConfigID: config.ID, Engine: config.Engine, InstanceID: instance,
 			Tag: row.TargetTag, Port: row.Port, Protocol: input.Protocol}
 		option := forwardOption{Target: target, AgentName: agent.Name, AgentStatus: agent.Status, RegionCode: agent.RegionCode,
-			ProtocolName: name, Address: address, Port: port, Network: network}
+			ProtocolName: name, Transport: input.Transport, Address: address, Port: port, Network: network}
 		hops = append(hops, forwardHop{option: option, version: config.Version, next: input.ForwardTarget, nextAddress: input.TargetAddress, nextPort: input.TargetPort})
 	}
 	return hops

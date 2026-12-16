@@ -50,7 +50,7 @@ func TestPortForwardPlansGenerateNativeSyntaxAndRoundTrip(t *testing.T) {
 					}
 				}
 			case core.EngineXray:
-				for _, want := range []string{`"protocol": "tunnel"`, `"allowedNetwork": "tcp,udp"`, `"rewriteAddress": "10.20.30.40"`, `"rewritePort": 8080`} {
+				for _, want := range []string{`"protocol": "tunnel"`, `"network": "tcp,udp"`, `"address": "10.20.30.40"`, `"port": 8080`} {
 					if !strings.Contains(content, want) {
 						t.Errorf("Xray port forward is missing %q:\n%s", want, content)
 					}
@@ -116,5 +116,36 @@ func TestPortForwardPlanDefaultsRegenerateAndValidate(t *testing.T) {
 				t.Fatalf("Generate() error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestXrayForwardRuntimeAliases(t *testing.T) {
+	const source = `{"extra":9007199254740993,"inbounds":[
+		{"protocol":"tunnel","tag":"legacy","port":20001,"settings":{"allowedNetwork":"udp","rewriteAddress":"relay.test","rewritePort":8080}},
+		{"protocol":"dokodemo-door","tag":"mixed","port":20002,"settings":{"address":"peer.test","rewriteAddress":"ignored.test","port":0,"rewritePort":443,"network":"tcp","allowedNetwork":"udp"}},
+		{"protocol":"vmess","tag":"unrelated","port":20003,"settings":{"rewritePort":1234}}]}`
+	ports := DiscoverTrafficPorts(core.EngineXray, source)
+	if len(ports) != 3 || ports[0].Protocol != core.TrafficProtocolUDP || ports[1].Protocol != core.TrafficProtocolTCP {
+		t.Fatalf("listener networks do not match Xray precedence: %+v", ports)
+	}
+	for _, state := range []ManagedState{{}, {Disabled: []ManagedResource{{Section: "inbounds", Tag: "unrelated"}}}} {
+		runtime, err := CompileManagedConfig(core.EngineXray, source, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(runtime, `"extra":9007199254740993`) || (len(state.Disabled) == 0) != strings.Contains(runtime, `"rewritePort":1234`) {
+			t.Fatalf("runtime changed unrelated values: %s", runtime)
+		}
+		root, err := managedDocument(core.EngineXray, runtime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries := root["inbounds"].([]any)
+		first := mapValue(mapValue(entries[0])["settings"])
+		second := mapValue(mapValue(entries[1])["settings"])
+		if first["network"] != "udp" || first["address"] != "relay.test" || intValue(first["port"]) != 8080 ||
+			second["network"] != "tcp" || second["address"] != "peer.test" || intValue(second["port"]) != 443 {
+			t.Fatalf("incorrect runtime forward targets: %s", runtime)
+		}
 	}
 }

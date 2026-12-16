@@ -22,7 +22,7 @@ type ForwardConfig struct {
 func (s *Store) ForwardConfigs(ctx context.Context) ([]ForwardConfig, error) {
 	var args []any
 	where := workspaceOwnerClause(ctx, "c.owner_id", &args) + agentEngineAccessClause(ctx, "c.agent_id", "c.engine", &args)
-	rows, err := s.pool.Query(ctx, `SELECT c.id,c.agent_id,c.engine,c.version,c.content,COALESCE(m.content,''),
+	rows, err := s.pool.Query(ctx, `SELECT c.id,c.agent_id,c.engine,c.version,c.owner_id,c.name,c.description,c.content,COALESCE(m.content,''),
 		COALESCE((SELECT jsonb_object_agg(profile_tag,content) FROM config_client_metadata
 			WHERE config_id=c.id AND config_version=c.version),'{}'::jsonb),
 		COALESCE((SELECT jsonb_object_agg(label,value) FROM config_client_preferences WHERE config_id=c.id),'{}'::jsonb)
@@ -38,7 +38,7 @@ func (s *Store) ForwardConfigs(ctx context.Context) ([]ForwardConfig, error) {
 		var item ForwardConfig
 		var state string
 		c := &item.Config
-		if err := rows.Scan(&c.ID, &c.AgentID, &c.Engine, &c.Version, &c.Content, &state, &item.Metadata, &item.Preferences); err != nil {
+		if err := rows.Scan(&c.ID, &c.AgentID, &c.Engine, &c.Version, &c.OwnerID, &c.Name, &c.Description, &c.Content, &state, &item.Metadata, &item.Preferences); err != nil {
 			return nil, err
 		}
 		if c.Content, err = s.decryptContent(c.Content); err != nil {

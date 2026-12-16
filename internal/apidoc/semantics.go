@@ -83,6 +83,24 @@ func (g *generator) annotateModel(name string, schema object) {
 		schema["required"] = []string{"agent_id", "config_id", "engine", "tag", "protocol", "port"}
 		fields["instance_id"].(object)["description"] = "主实例为空或省略，共享实例须与目标的实际分配 ID 一致。"
 		fields["port"] = object{"type": "integer", "minimum": 1, "maximum": 65535, "description": "入站监听端口，可能不同于实际接入端口。"}
+	case "api.forwardNode":
+		schema["required"] = []string{"agent_id", "engine", "tag", "listen", "port"}
+		fields["instance_id"].(object)["description"] = "主实例为空、null 或省略；共享实例须提供分配 ID。"
+		fields["expected_version"].(object)["description"] = "来自 /port-forward-instances。无配置为 0；省略或 null 按 0 校验。"
+		fields["port"] = object{"type": "integer", "minimum": 1, "maximum": 65535}
+	case "api.forwardDraft":
+		schema["required"] = []string{"nodes", "network", "target_address", "target_port"}
+		fields["nodes"].(object)["minItems"] = 1
+		fields["network"] = object{"type": "string", "enum": []string{"tcp", "udp", "tcp,udp"}}
+		fields["target_port"] = object{"type": "integer", "minimum": 1, "maximum": 65535}
+		fields["target"].(object)["description"] = "原样使用 /port-forward-targets 的 target，地址、端口使用该行外层 address、port。省略或 null 为手动目标。"
+	case "api.forwardSubmission":
+		schema["required"] = []string{"draft", "operation_id", "plan_id"}
+		fields["operation_id"] = object{"type": "string", "pattern": "^fwd_[0-9a-f]{16}$"}
+		fields["plan_id"] = object{"type": "string", "pattern": "^[0-9a-f]{64}$"}
+	case "store.ForwardStep":
+		fields["status"] = object{"type": "string", "enum": []string{"pending", "running", "succeeded", "failed", "canceled"}}
+		fields["blocked"].(object)["description"] = "pending 且 blocked 时尚待下游生效。下游失败后未执行的上游任务为 canceled。"
 	case "api.forwardOption":
 		fields["network"] = object{"type": "string", "enum": []string{"tcp", "udp", "tcp,udp"}}
 		fields["port"] = object{"type": "integer", "minimum": 1, "maximum": 65535, "description": "下一跳接入端口，含客户端或 TLS 公网端口覆盖。"}
@@ -215,6 +233,20 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}
 		var required []string
 		switch handler {
+		case "previewForwardChain", "submitForwardChain":
+			draft := object{"nodes": []object{
+				{"agent_id": "agt_0000000000000001", "engine": "xray", "instance_id": "", "expected_version": 0, "tag": "entry", "listen": "0.0.0.0", "port": 21001},
+				{"agent_id": "agt_0000000000000002", "engine": "sing-box", "instance_id": "", "expected_version": 1, "tag": "relay", "listen": "0.0.0.0", "port": 24443},
+			}, "network": "tcp", "target_address": "destination.example.test", "target_port": 443}
+			media["example"] = draft
+			required = []string{"nodes", "network", "target_address", "target_port"}
+			if handler == "submitForwardChain" {
+				media["example"] = object{"draft": draft, "operation_id": "fwd_0123456789abcdef", "plan_id": strings.Repeat("a", 64)}
+				required = []string{"draft", "operation_id", "plan_id"}
+			}
+		case "retryForwardChain":
+			media["example"] = object{"failed_task_id": "tsk_0123456789abcdef"}
+			required = []string{"failed_task_id"}
 		case "submitTLSMigration", "previewTLSFrontend":
 			fields := copySchema["properties"].(object)
 			fields["target_mode"] = object{"type": "string", "enum": []string{"nginx", "caddy"}}
@@ -357,6 +389,21 @@ func (g *generator) annotate(op object, handler, method, path string) {
 	case "previewTLSFrontend":
 		op["summary"] = "预览同一节点公网端口的 TLS 前端变更"
 		op["description"] = "按唯一入站定位公网端口。只读返回可见成员的当前及目标模式、保存与部署版本、阻碍和待执行阶段核验项。无保存、签发、安装或服务变更。"
+	case "listForwardInstances":
+		op["summary"] = "列出可用于端口转发的实例及保存版本"
+		op["description"] = "仅返回当前账号可见且内核支持转发的主实例及共享实例。ports 为已保存的监听端口，不代表运行时占用情况；离线实例不可新增。"
+	case "previewForwardChain":
+		op["summary"] = "只读预览整条转发链"
+		op["description"] = "按入口至最后一台新中转的顺序提交 nodes，不可重复节点。返回逐台新增转发、只读引用与 plan_id；不写入配置、不创建任务。运行时占用须由部署确认。"
+	case "submitForwardChain":
+		op["summary"] = "一次保存端口转发链并从下游开始部署"
+		op["description"] = "传入原预览 draft 和 plan_id，预先保存唯一 operation_id。逐台复核版本与实例，事务保存并创建部署任务。202 仅表示已受理，断线后按操作 ID 查询；同 ID 同请求返回原操作，内容不同或版本变化返回 409。引用的已有链路不写入。"
+	case "getForwardChain":
+		op["summary"] = "查询转发链各实例的部署回执"
+		op["description"] = "按入口至下游返回各保存版本及部署任务。所有任务 succeeded 才表示整链部署成功。无权查看任一项或回执过期返回 404，不代表未受理。"
+	case "retryForwardChain":
+		op["summary"] = "从转发链失败节点继续部署"
+		op["description"] = "传入最靠近终点的失败或取消任务 failed_task_id。核对引用和保存版本后，仅为失败和未执行节点创建新任务，不重复保存。执行中、任务已更换或版本变化返回 409，重新查询原操作。"
 	case "listPortForwardTargets":
 		op["summary"] = "列出端口转发可选入站"
 		op["description"] = "仅当前工作区已保存且启用、有接入地址和唯一固定端口标识的入站，不代表已经部署。target.instance_id 主实例为空，target.port 为监听端口，外层 port 为实际接入端口。target.protocol 为 port-forward 时可继续转发；每层引用下一跳，不限制层数。保存后地址和端口不会自动跟随变更。"
@@ -468,6 +515,16 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}
 	case "getAPIContract":
 		response["200"] = object{"description": "此面板构建发布的完整 OpenAPI 文档。", "content": object{"application/json": object{"schema": object{"type": "object", "required": []string{"openapi", "info", "paths", "components"}}}}}
+	case "previewForwardChain":
+		response["200"] = object{"description": "本次新增的监听及只读下游", "content": object{"application/json": object{"schema": g.named("api.forwardPreview")}}}
+	case "submitForwardChain", "retryForwardChain", "getForwardChain":
+		content := object{"application/json": object{"schema": g.named("store.ForwardChain")}}
+		if handler != "retryForwardChain" {
+			response["200"] = object{"description": "已存在的操作和逐台回执", "content": content}
+		}
+		if handler != "getForwardChain" {
+			response["202"] = object{"description": "已受理，按 Location 查询进度", "content": content, "headers": object{"Location": object{"required": true, "schema": object{"type": "string", "format": "uri-reference"}}}}
+		}
 	case "previewTLSFrontend", "submitTLSMigration", "getTLSMigration", "getTLSPortOccupancy":
 		annotateTLSResponses(response, handler)
 	case "getManagedProxies":

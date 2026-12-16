@@ -178,6 +178,7 @@ func (s *Store) ClaimTask(ctx context.Context, agentID string) (*core.Task, erro
 		WITH next_task AS (
 			SELECT t.id FROM tasks t
 			WHERE t.agent_id=$1 AND t.status='pending'
+			  AND NOT EXISTS (SELECT 1 FROM port_forward_steps s WHERE s.task_id=t.id AND s.blocked)
 			  AND NOT EXISTS (SELECT 1 FROM tasks running WHERE running.agent_id=$1 AND running.status='running')
 			  AND ($3::boolean OR NOT (t.action='install' AND t.engine='mihomo' AND t.core_version='development' AND COALESCE(t.core_source,'')='mirror'))
 			  AND ($4::boolean OR t.action NOT IN ('enable-bbr','disable-bbr','configure-tcp'))
@@ -284,6 +285,11 @@ func (s *Store) openTaskExecutionTx(ctx context.Context, tx pgx.Tx, task *core.T
 	}
 	if denied {
 		return ErrForbidden
+	}
+	if claiming && task.Action == core.ActionDeploy {
+		if err := checkForwardDispatch(ctx, tx, task.ID); err != nil {
+			return err
+		}
 	}
 	if task.Action == core.ActionMigrateTLS {
 		return s.openTLSMigrationTx(ctx, tx, task, features)
