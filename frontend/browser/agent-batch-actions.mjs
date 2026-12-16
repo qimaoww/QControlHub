@@ -46,6 +46,16 @@ export async function testStopBatch(fixture, scene) {
   const stop = form.querySelector('[data-batch-stop]');
   assert.ok(!stop.hidden && !stop.matches(':disabled'), '无法在请求进行中停止后续下发');
   if (scene === 'stop') return;
+  if (scene === 'missing') {
+    testAPI.pendingTasks[before].ok({id:'task-alpha'});
+    await waitFor(() => testAPI.pendingTasks.length === before+2,'未收到第二个提交');
+    testAPI.pendingTasks[before+1].ok({id:'task-bravo'});
+    testAPI.taskStates.get('task-alpha').status = 'succeeded';
+    testAPI.taskStates.delete('task-bravo');
+    await waitFor(() => form.textContent.includes('结果暂不可查'), '回执缺失时未保留提交结果');
+    assert.match(form.textContent,/已提交 2，提交失败 0/);
+    return;
+  }
   stop.click();
   if (scene) testAPI.pendingTasks[before].ok({id:'task-alpha'});
   else testAPI.pendingTasks[before].fail('未收到提交结果');
@@ -125,6 +135,15 @@ export async function testAgentBatchActions(fixture) {
   await waitFor(() => writes() === next + 1, '部分失败重试未提交');
   testAPI.pendingTasks[next++].ok({ id: 'task-bravo-retry' }); await idle();
   assert.ok(nativeBatchButton('重试此项', row('bravo')).hidden && form.textContent.includes('已提交 2，提交失败 0'), '重试结果未更新');
+  const accepted = testAPI.taskStates.get('task-bravo-retry');
+  testAPI.taskStates.delete(accepted.id);
+  await waitFor(() => form.textContent.includes('结果暂不可查'), '缺少任务时抹除了提交结果');
+  assert.match(form.textContent,/已提交 2，提交失败 0/);
+  assert.ok(nativeBatchButton('任务详情',row('bravo')).hidden && nativeBatchButton('重试此项',row('bravo')).hidden,
+    '不可查询的任务不应展示详情或允许重复提交');
+  testAPI.taskStates.set(accepted.id, {...accepted,status:'succeeded'});
+  await waitFor(() => row('bravo').textContent.includes('执行成功'), '恢复读取后未更新回执');
+  assert.equal(writes(),next,'恢复查询意外重新提交');
   confirmation = await confirm(); nativeBatchButton('执行批量操作', confirmation).click();
   for (const id of ['alpha', 'bravo']) {
     await waitFor(() => writes() === next + 1, '全部失败未依次提交');

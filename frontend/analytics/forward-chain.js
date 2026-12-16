@@ -88,12 +88,15 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
   const cancel = button('取消', () => close.click());
   const back = button('返回链路', () => showChain());
   const preview = button('预览变更', event => void ctx.mutate(event.currentTarget, submitPreview), {tone:'primary'});
+  // A 409 may invalidate a hop before mutate restores the button's old state.
+  preview.addEventListener('mutationend', () => { preview.disabled = !canPreview(); });
   const writes = [];
   let network = plan.network, target = null, refs = [], instances = [], options = [], byTarget;
   let selected = 0, modified = false, acceptedWrite = false, scrollTop = 0, selecting = false;
   let manual = {address:'', port:0};
   const available = () => ctx.current() && !acceptedWrite;
   const targetsForDraft = () => referenceLookup(byTarget, new Set(writes.map(item => item.peer.agent_id)), network);
+  let dismissConflict;
   let duplicateNames = new Set();
   const name = item => nodeName(ctx, asAgent(item), duplicateNames.has(peerName(item)) ? peers : []);
   let peers = [];
@@ -318,7 +321,9 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
     };
     const switchPeer = (peer) => {
       if (!peer) return;
+      dismissConflict?.();
       item.peer = peer;
+      item.unavailable = blocked(peer);
       if (!entry) item.port = freePort(peer,item.port);
       dirty();
       if (standalone) showMobileEdit(index, item);
@@ -337,7 +342,7 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
     const panel = settings(index, item, true);
     const done = button('完成', () => {
       if (!valid(item)) {
-        ctx.announce(portError(item) || '请填写入站名称和监听地址。', 'error');
+        ctx.announce(item.unavailable || portError(item) || '请填写入站名称和监听地址。', 'error');
         return;
       }
       if (!index) changeNetwork(panel.querySelector('[name=network]').value);
@@ -522,7 +527,8 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       const invalid = writes.findIndex(item => !valid(item));
       selected = invalid < 0 ? Math.min(selected,writes.length) : invalid;
       showChain();
-      ctx.announce(writes[invalid]?.unavailable || '已保留输入，请重新预览变更。','warn');
+      dismissConflict?.();
+      dismissConflict = ctx.announce(writes[invalid]?.unavailable || '已保留输入，请重新预览变更。','warn');
     } finally {
       finish();
       if (available()) {

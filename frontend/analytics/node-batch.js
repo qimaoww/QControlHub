@@ -220,10 +220,18 @@ export function openNodeBatch(ctx, getAgents) {
     } finally { busy = false; dismiss.hidden = false; if (active()) { controls(); count(showingResults); } }
   });
   const dispatch = batchProgress(form,'批量操作');
+  function updateReceipt(row, task) {
+    // Missing or unauthorized details do not undo an accepted submission.
+    // Retain only the ID for reconciliation, never the old result or error.
+    const result = row.result;
+    result.unavailable = task?.agent_id !== row.id;
+    result.task = result.unavailable ? {id:result.task.id} : task;
+  }
   function renderRow(row) {
     return Object.assign(() => {
       const result = row.result;
       const text = result?.unsent ? '未提交' : result?.uncertain ? '待核实' : result?.skipped ? '已跳过'
+        : result?.unavailable ? '结果暂不可查'
         : result?.task ? ({pending:'等待执行',running:'执行中',succeeded:'执行成功',failed:'执行失败',canceled:'已取消'}[result.task.status] || '已提交') : result?.error || (result ? '正在提交' : '');
       const agent = byID.get(row.id);
       const error = result?.error || result?.task?.error;
@@ -240,7 +248,7 @@ export function openNodeBatch(ctx, getAgents) {
           try { if (await refresh()) await submitOne(row.id, options); }
           finally { busy = false; if (active()) { controls(); count(showingResults); } }
         }), { hidden: !result?.error || result.uncertain, disabled: busy || Boolean(result?.error && eligibility(byID.get(row.id), result.options)) }),
-        button('任务详情', event => void ctx.mutate(event.currentTarget, () => taskDetail(ctx, row.result.task.id)), { hidden: !result?.task || !ctx.can('tasks.read') }),
+        button('任务详情', event => void ctx.mutate(event.currentTarget, () => taskDetail(ctx, row.result.task.id)), { hidden: !result?.task || result.unavailable || !ctx.can('tasks.read') }),
       ))];
     }, { id: row.id });
   }
@@ -288,13 +296,11 @@ export function openNodeBatch(ctx, getAgents) {
         if (!valid()) return;
         const received = new Map(tasks.map(task => [task.id,task]));
         for (const row of group) {
-          const task = received.get(row.result.task.id);
-          if (task && task.agent_id === row.id) row.result.task = task;
-          else row.result = null;
+          updateReceipt(row, received.get(row.result.task.id));
         }
       } catch (error) {
         if (valid() && [401,403].includes(error.status)) {
-          for (const row of rows.values()) row.result = null;
+          for (const row of rows.values()) if (row.result?.task) updateReceipt(row);
           controls(); count();
         }
         throw error;

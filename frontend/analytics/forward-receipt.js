@@ -24,19 +24,21 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
   const entries = [...result.changes.map(change => change.node), ...result.references.map(ref => ref.target)];
   const peer = entry => nodeName(ctx, parties.get(entry.agent_id) || {id:entry.agent_id}, peers);
   const statuses = [];
-  let receipt, checking = false, lastView;
+  let receipt, checking = false, lastView, dismissCooldown;
   let watching = false, failures = 0, retryAt = 0, deadline = 0, attempts = 0;
   const poller = createPoller({
     run:() => refresh(false),
     isActive:() => watching && ctx.current() && !document.hidden && attempts < 60 && Date.now() < deadline,
     delay:() => {
       const backoff = failures ? Math.min(16000, 2000 * 2 ** (failures - 1)) : 2000;
-      return Math.min(deadline - Date.now(), Math.max(backoff, retryAt - Date.now()));
+      return Math.max(backoff, retryAt - Date.now());
     },
     coalesce:false,
   });
   function watch(active) {
-    watching = active && canRead;
+    // A server cooldown outside this budget requires a later manual read.
+    // Do not wake early at the deadline or let a visibility event bypass it.
+    watching = active && canRead && retryAt < deadline;
     if (watching) poller.start();
     else poller.stop();
   }
@@ -119,9 +121,18 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
     }
     watch(running);
   }
+  function announceCooldown() {
+    const seconds = Math.max(1, Math.ceil((retryAt - Date.now()) / 1000));
+    dismissCooldown?.();
+    dismissCooldown = ctx.announce(`请在 ${seconds} 秒后再试`, 'warn');
+  }
   async function refresh(manual) {
     if (checking || !ctx.current()) return;
-    if (Date.now() < retryAt) return;
+    if (Date.now() < retryAt) {
+      if (manual) announceCooldown();
+      return;
+    }
+    dismissCooldown?.();
     if (manual) {
       poller.stop();
       restartBudget();
@@ -150,7 +161,8 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
         retryAt = error.retryAt || 0;
       }
       watch(transient && (!receipt || receipt.steps.some(pending)));
-      if (!transient || manual || failures === 1) ctx.announce(`回执待核实。${error.message}`, 'error');
+      if (transient && retryAt >= deadline) announceCooldown();
+      else if (!transient || manual || failures === 1) ctx.announce(`回执待核实。${error.message}`, 'error');
     } finally {
       checking = check.disabled = false;
       finish();

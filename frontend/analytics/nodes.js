@@ -293,6 +293,12 @@ export async function nodesPage(context) {
     const signature = JSON.stringify([view, controlsLayout, wideList.matches, Boolean(agents.length), expandedID,
       hideAddresses, ctx.can('agents.read'), ctx.can('agent-config.read'), ctx.can('metrics.read'), shown.map(a => a.id)]);
     duplicateNames = duplicateNodeNames(agents);
+    // A flag may fall back to its region code after the row was cached.
+    // Invalidate only those rows; regionFlag owns the retry cooldown.
+    for (const flag of results.querySelectorAll('.nm-id .a-probe-flag[data-region-code]:not(:has(img))')) {
+      const row = flag.closest('article[data-agent-id],tr.nm-row');
+      if (row) rowSignatures.delete(row.dataset.agentId || row.dataset.refreshKey);
+    }
     const next = new Map();
     const changed = [];
     for (const agent of shown) {

@@ -420,7 +420,7 @@ export async function createConfigFixture(engine, options = {}) {
     } catch(error) {
       if (error.name==='AbortError') throw error;
       if (!error.status || error.status===200) throw error;
-      return new Response(JSON.stringify({error:error.message,code:error.code,field:error.field,recovery_engine:error.recovery_engine}),{status:error.status,headers:{'Content-Type':'application/json'}});
+      return new Response(JSON.stringify({error:error.message,code:error.code,field:error.field,recovery_engine:error.recovery_engine}),{status:error.status,headers:{'Content-Type':'application/json', ...error.headers}});
     }
   };
   // The smoke document already loads the production sheet. pagehide disables

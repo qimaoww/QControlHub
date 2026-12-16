@@ -31,7 +31,7 @@ function chainFixture() {
   const api = '/port-forward-chains';
   let receipt;
   const mock = {
-    writes:[], retries:[],
+    writes:[], retries:[], reads:0,
     plan(path) {
       const row = nodes.find(([id]) => path.startsWith(`/agents/${id}/`));
       return {protocol:'port-forward',tag:row[4],port:row[5],listen:'0.0.0.0',network:'tcp'};
@@ -44,6 +44,7 @@ function chainFixture() {
           mock.conflict = false;
           mock.stale = structuredClone(body);
           lookup('sg').version++;
+          if (mock.offline) lookup('la').agent_status = 'offline';
           throw Object.assign(new Error('配置已更新'),{status:409});
         }
         const changes = body.nodes.map((node, index) => {
@@ -76,6 +77,11 @@ function chainFixture() {
         return receipt;
       }
       assert(path === `${api}/${receipt.operation_id}`,'receipt lookup changed identity');
+      mock.reads++;
+      if (mock.rateLimited) {
+        mock.rateLimited = false;
+        throw Object.assign(new Error('请求过于频繁'), {status:429,headers:{'Retry-After':'180'}});
+      }
       if (mock.interruptRead) {
         mock.interruptRead = false;
         throw Object.assign(new Error('进度读取中断'), {status:503});
@@ -219,9 +225,47 @@ export async function testForwardChain(scene) {
       assert(JSON.stringify(mock.preview) === JSON.stringify(mock.stale),'冲突后未更新版本或丢失节点输入');
     }
     if (scene === 'preview') return;
+    if (!scene || scene === 'replacement') {
+      click('.a-dialog-footer button:first-child');
+      mock.offline = mock.conflict = true;
+      click(primary);
+      await waitFor(() => !mock.conflict && !test.root.hasAttribute('aria-busy') && find(point(2)), '离线冲突未返回草稿');
+      assert(find(primary).disabled, '离线中转仍可预览');
+      if (compact) click(point(2));
+      const select = find('[name=forward_agent]');
+      select.value = 'de';
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+      if (compact) click(primary);
+      assert(find(point(2))?.textContent.includes('法兰克福') && !find(primary).disabled, '重选可用中转后仍不能预览');
+      if (scene === 'replacement') return;
+      click(primary);
+      await wait('.a-forward-change');
+      const replacement = mock.preview.nodes[2];
+      assert(replacement.agent_id === 'de' && replacement.tag === mock.stale.nodes[2].tag &&
+        replacement.port === mock.stale.nodes[2].port && !mock.writes.length, '替换中转丢失输入或提前提交');
+    }
     click(primary);
     await waitFor(() => test.topDialog()?.dataset.forwardView === 'waiting' && !test.root.hasAttribute('aria-busy'),'chain was not accepted');
     if (scene === 'waiting') return;
+    if (!scene || scene === 'delay') {
+      mock.rateLimited = true;
+      const check = '.a-dialog-footer button:last-child';
+      click(check);
+      await waitFor(() => !mock.rateLimited && !find(check).disabled, '未读取限速响应');
+      const reads = mock.reads;
+      for (const toast of document.querySelectorAll('.a-toast.warn')) toast.querySelector('button')?.click();
+      await waitFor(() => !document.querySelector('.a-toast.warn'), '等待提示未关闭');
+      click(check);
+      await waitFor(() => [...document.querySelectorAll('.a-toast.warn')].some(item => item.textContent.includes('秒后再试')), '手动查看进度未告知退避时间');
+      assert(mock.reads === reads, '退避期内提前读取回执');
+      if (scene === 'delay') return;
+      const now = Date.now;
+      try {
+        Date.now = () => now()+181000;
+        click(check);
+        await waitFor(() => mock.reads === reads+1 && !find(check).disabled, '退避期结束后未恢复手动查询');
+      } finally { Date.now = now; }
+    }
     mock.fail = true;
     mock.interruptRead = !scene;
     click('.a-dialog-footer button:last-child');

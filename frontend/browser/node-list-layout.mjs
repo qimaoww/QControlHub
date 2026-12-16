@@ -248,6 +248,17 @@ export async function testNodeListLayout({ testAPI }) {
   for (const [id, expected] of states) checkEndpoint(cardEndpoint(id), expected);
   checkCardAlignment(states.map(([id]) => cardFor(id)));
   if (new URLSearchParams(location.search).has('preview')) return;
+  const regionCard = cardFor('ag_03');
+  const flag = () => regionCard.querySelector('.nm-id .a-probe-flag');
+  flag().querySelector('img').dispatchEvent(new Event('error'));
+  assert.equal(flag().textContent,'JP','旗帜失败未回退到地区码');
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 60_001;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => flag().querySelector('img')?.naturalWidth > 0,'同一节点未在退避后恢复旗帜');
+  } finally { Date.now = now; }
+  assert.equal(cardFor('ag_03'),regionCard,'恢复地区图片时替换了整个节点');
   const chart = cardFor(online.id).querySelector('qch-telemetry');
   const reading = key => cardFor(online.id).querySelector(`[data-reading=${key}]`).textContent;
   await waitFor(() => chart.points?.length === archive.length, '曲线必须直接使用归档，不能拼接实时快照');

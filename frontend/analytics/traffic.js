@@ -310,7 +310,7 @@ export async function trafficPage(ctx) {
       canAdd && button('设置配额', () => edit(null, value), { disabled: !policiesReady || !agentsReady }),
       dragHandle(item.key, `端口 ${value.port}`));
     const state = () => statusBadge(...status);
-    const identity = () => node('span', {className:'a-record-line'}, nodeName(ctx, agent || { id: value.agent_id, name: value.agent_id, region_code: '' }, agents),
+    const identity = () => node('span', {className:'a-record-line'}, nodeName(ctx, agent || { id: value.agent_id, name: value.agent_id, region_code: '' }, duplicateNames),
       !value.is_current_user && muted(value.owner_name || '其他用户'), (value.shared_quota || value.share_id) && muted('共享实例'));
     const cumulative = () => item.policy && value.used_bytes != null && Number.isFinite(Number(value.used_bytes)) ? bytes(value.used_bytes) : '—';
     const quota = (compact = false) => {
