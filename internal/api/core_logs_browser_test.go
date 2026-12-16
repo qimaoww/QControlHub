@@ -46,8 +46,7 @@ func TestCoreLogsBrowserSessions(t *testing.T) {
 }
 
 func runCoreLogsBrowser(t *testing.T, mode string) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	databaseURL := os.Getenv("QCH_LOG_EVIDENCE_URL")
 	reuse := databaseURL != ""
 	if !reuse {
@@ -55,7 +54,13 @@ func runCoreLogsBrowser(t *testing.T, mode string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer schema.Close(ctx)
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := schema.Close(cleanup); err != nil {
+				t.Error(err)
+			}
+		}()
 		databaseURL = schema.URL
 	}
 	db, err := store.Open(ctx, databaseURL, true)
@@ -173,6 +178,26 @@ func runCoreLogsBrowser(t *testing.T, mode string) {
 			}
 		}
 	}
+	var encoded []byte
+	if mode != "" {
+		nodes := map[string]string{}
+		rows, err := conn.Query(ctx, `SELECT u.username,a.id FROM agents a JOIN panel_users u ON u.id=a.owner_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var user, id string
+			if err := rows.Scan(&user, &id); err != nil {
+				t.Fatal(err)
+			}
+			nodes[user] = id
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		encoded, _ = json.Marshal(nodes)
+	}
 	root := filepath.Join("..", "..", "frontend")
 	if baseline := os.Getenv("QCH_LOG_BASELINE_ROOT"); baseline != "" {
 		root = baseline
@@ -188,43 +213,33 @@ func runCoreLogsBrowser(t *testing.T, mode string) {
 	}
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	defer server.Close()
+	// The heartbeat owns conn after fixture setup. Join it before closing conn.
+	heartbeat, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-ctx.Done():
+			case <-heartbeat.Done():
 				return
 			case <-ticker.C:
-				_, _ = conn.Exec(ctx, `UPDATE agents SET last_seen=now(); UPDATE core_log_source_states SET updated_at=now()`)
+				_, _ = conn.Exec(heartbeat, `UPDATE agents SET last_seen=now(); UPDATE core_log_source_states SET updated_at=now()`)
 			}
 		}
 	}()
+	defer func() {
+		stop()
+		<-done
+	}()
 	go server.Serve(listener)
-	defer cancel()
 	base := "http://" + listener.Addr().String()
 	if mode == "" {
 		t.Log("evidence " + base)
 		time.Sleep(25 * time.Minute)
 		return
 	}
-	nodes := map[string]string{}
-	rows, err := conn.Query(ctx, `SELECT u.username,a.id FROM agents a JOIN panel_users u ON u.id=a.owner_id`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for rows.Next() {
-		var user, id string
-		if err := rows.Scan(&user, &id); err != nil {
-			t.Fatal(err)
-		}
-		nodes[user] = id
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		t.Fatal(err)
-	}
-	encoded, _ := json.Marshal(nodes)
 	command := exec.CommandContext(ctx, "node", filepath.Join("..", "..", "frontend", "core_logs_browser_session.mjs"), base, mode)
 	command.Env = append(os.Environ(), "QCH_CORE_LOG_FIXTURE="+string(encoded))
 	output, err := command.CombinedOutput()
