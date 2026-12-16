@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strings"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/serverconfig"
@@ -133,7 +132,7 @@ func clientAccessEntriesFromSnapshot(snapshot clientAccessSnapshot, outboundEngi
 		if !ok {
 			continue
 		}
-		agent.Labels = cloneClientLabels(agent.Labels, deployed.Preferences)
+		agent.Labels = serverconfig.CloneClientLabels(agent.Labels, deployed.Preferences)
 		inputs := serverconfig.ParseAll(deployment.Engine, config.Content)
 		if len(inputs) == 0 {
 			continue
@@ -142,8 +141,8 @@ func clientAccessEntriesFromSnapshot(snapshot clientAccessSnapshot, outboundEngi
 			return nil, err
 		}
 		serverName := firstLabel(agent, "tls_server_name", "server_name")
-		clientAddressMode := normalizeClientAddressMode(firstLabel(agent, "client_address_mode"))
-		candidates := clientAddressCandidates(agent)
+		clientAddressMode := serverconfig.NormalizeClientAddressMode(firstLabel(agent, "client_address_mode"))
+		candidates := serverconfig.ClientAddressCandidates(agent)
 		addressOptions := buildClientAccessAddressOptions(deployment.Engine, inputs, candidates, serverName, agent.Labels)
 		// Every displayed profile resolves its own connection address and address
 		// family, so one listening endpoint never inherits another's settings.
@@ -188,19 +187,6 @@ func clientAccessEntriesFromSnapshot(snapshot clientAccessSnapshot, outboundEngi
 		return entries[i].Engine < entries[j].Engine
 	})
 	return entries, nil
-}
-
-func cloneClientLabels(labels, preferences map[string]string) map[string]string {
-	result := make(map[string]string, len(labels)+len(preferences))
-	for key, value := range labels {
-		if !strings.HasPrefix(key, "client_profile_") {
-			result[key] = value
-		}
-	}
-	for key, value := range preferences {
-		result[key] = value
-	}
-	return result
 }
 
 func (s *Server) hydrateClientMetadata(ctx context.Context, config core.Config, inputs []serverconfig.Input, rows []configInboundRowResource) error {

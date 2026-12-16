@@ -32,7 +32,7 @@ export function bindForwardTarget(ctx, form, plan, { configID, originalTag, sync
     selected = entry?.target;
     address.value = entry?.address || '';
     port.value = entry?.port || '';
-    const restricted = Boolean(entry?.network && entry.network !== 'tcp,udp');
+    const restricted = Boolean(entry?.target && entry.network && entry.network !== 'tcp,udp');
     for (const option of network.options) option.disabled = restricted && entry.network !== option.value;
     network.value = restricted ? entry.network : preferred || entry?.network || manual.network;
     form.toggleAttribute('data-forward-pending', mode.value !== 'manual' && !selected);

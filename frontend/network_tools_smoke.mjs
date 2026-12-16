@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { latencyCeiling, measurementOutput, tracePaths, throughputScale, recentMetric } from './analytics/measurement-reports.js';
+import { latencyCeiling, measurementOutput, tracePaths, throughputScale, recentMetric, pingDirections } from './analytics/measurement-reports.js';
 import { networkDiagnosticError, diagnosticStatus } from './analytics/network-tools.js';
 import { measurementText, validMeasurementIP } from './analytics/network-tools-privacy.js';
 import { createReadCoordinator, readsAffectedByWrite } from './modules/read-coordinator.js';
@@ -101,3 +101,18 @@ server.cleaned=true;
 assert.equal(diagnosticStatus(udpLive),'已完成');
 assert.equal(recentMetric({...udpLive,results:{client:{id:'diag-client',output:{end:{sum_received:{bits_per_second:1234000000}}}}}}),'1,234.0 Mbit/s');
 console.log('A.6 live measurements: stable scale, confirmed receiver statistics, cleanup and recent metrics passed');
+
+for (const [tool,output] of [
+  ['ping',{sent:5,received:0,reached:false,avg_ms:0,loss_percent:100}],
+  ['mtr',{path_end:{reason:'max_hops'},stats:[{received:2,avg_ms:12.3}]}],
+  ['mtr',{StopReason:{reason:'unreachable'},stats:[{received:2,avg_ms:12.3}]}],
+]) {
+  const session = {id:'ndg_case',state:'succeeded',request:{parameters:{tool}},results:{forward:{id:'ndg_case-forward',output}}};
+  assert.equal(diagnosticStatus(session),'未到达');
+  assert.equal(recentMetric(session),'未到达');
+}
+const segments = {id:'ndg_chain',state:'succeeded',request:{parameters:{tool:'ping'},nodes:[{name:'a'},{name:'b'},{name:'c'}],bidirectional:true},
+  results:{r1:{id:'ndg_chain-r1',output:{received:3,avg_ms:12}},f0:{id:'ndg_chain-f0',output:{received:3,avg_ms:9}}}};
+assert.equal(recentMetric(segments),'2 段');
+assert.deepEqual(pingDirections(segments).map(row => [row.label,row.result?.output.avg_ms]),
+  [['1 → 2',9],['2 → 1',undefined],['2 → 3',undefined],['3 → 2',12]]);

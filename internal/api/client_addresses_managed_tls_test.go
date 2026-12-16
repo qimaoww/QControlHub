@@ -17,7 +17,7 @@ func TestManagedTLSClientDomainDefaultsAndOverrides(t *testing.T) {
 	two.TLSServerName = "two.example.test"
 	two.Port = 23002
 	inputs := []serverconfig.Input{one, two}
-	candidates := []clientAddressCandidate{{address: "198.51.100.1", family: core.SubStoreAddressModeIPv4}}
+	candidates := []serverconfig.ClientAddressCandidate{{Address: "198.51.100.1", Family: core.SubStoreAddressModeIPv4}}
 	labels := map[string]string{}
 	check := func(wantOne, wantTwo string) {
 		t.Helper()
@@ -33,8 +33,8 @@ func TestManagedTLSClientDomainDefaultsAndOverrides(t *testing.T) {
 		}
 	}
 	check(one.TLSServerName, two.TLSServerName)
-	labels["client_address"] = candidates[0].address
-	check(candidates[0].address, candidates[0].address)
+	labels["client_address"] = candidates[0].Address
+	check(candidates[0].Address, candidates[0].Address)
 	delete(labels, "client_address")
 	// A manual address may reuse a sibling's domain while keeping its own SNI.
 	labels[core.ClientProfileAddressLabel(core.EngineSingBox, two.Listen, two.Port)] = one.TLSServerName
@@ -62,7 +62,7 @@ func TestManagedTLSClientDomainDefaultsAndOverrides(t *testing.T) {
 	}
 	one.TLSMode = "native"
 	profiles = buildClientAccessProfiles(core.EngineSingBox, []serverconfig.Input{one}, candidates, "", nil)
-	if len(profiles) != 1 || profiles[0].Address != candidates[0].address {
+	if len(profiles) != 1 || profiles[0].Address != candidates[0].Address {
 		t.Fatal("native TLS address selection changed")
 	}
 }

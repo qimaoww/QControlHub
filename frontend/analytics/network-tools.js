@@ -1,4 +1,4 @@
-import { measurementReport, recentMetric } from './measurement-reports.js';
+import { measurementReport, measurementUnreached, recentMetric } from './measurement-reports.js';
 import { measurementArchive, measurementMenu, measurementParameters, measurementRow } from './measurement-records.js';
 import { diagnosticAddresses, matchDiagnosticAddresses } from "../modules/agent-address-model.js";
 import { resourceField } from './resource-picker.js';
@@ -38,6 +38,7 @@ export function diagnosticStatus(session) {
   const server = session.results?.[session.id+'-server'];
   if (server && !server.cleaned && (server.state === 'failed' || server.error && terminal(session.state))) return '回收失败';
   if (session.state === 'cleanup_pending' || (server && !server.cleaned && terminal(session.state))) return '等待回收';
+  if (measurementUnreached(session)) return '未到达';
   if (session.state === 'stopping' || terminal(session.state)) return labels[session.state];
   if (Object.values(session.results || {}).some(r=>r.stage === 'installing' && !terminal(r.state))) return '安装中';
   if (session.state === 'preparing' && session.request.parameters.tool === 'iperf3' && session.request.target_mode !== 'ip') return '服务端准备中';
@@ -126,7 +127,9 @@ export function networkToolsPage(ctx) {
     if (event.key === 'ArrowDown') first?.focus();
   });
   picker.addEventListener('beforetoggle',event => { if (event.newState === 'closed') resetSearch(); });
+  const defaults = new Map();
   function f(label, name, value, attrs = {}, makeField = field) {
+    defaults.set(name, value);
     const el = makeField(label, name, value, attrs);
     controls.set(name, el.querySelector("input,select"));
     return el;
@@ -481,7 +484,7 @@ export function networkToolsPage(ctx) {
       for (const i of custom ? [1] : [1, 2]) {
         const sideInfo = side(i);
         if (sideInfo.address && addressFamily(sideInfo.address) === family) continue;
-        const candidate = sideInfo.choices.find(item => addressFamily(item.address) === family);
+        const candidate = sideInfo.choices.find(item => !item.manualOnly && addressFamily(item.address) === family);
         if (candidate) controls.get("address" + i).value = candidate.address;
       }
       return;
@@ -756,12 +759,13 @@ export function networkToolsPage(ctx) {
         "port",
         "duration",
         "streams",
-      ].map((k) => [
-        k,
-        ["tool", "protocol", "provider"].includes(k)
-          ? value(k)
-          : Number(value(k)),
-      ]),
+      ].map(k => {
+        // Keep drafts across tools, but do not validate or send a hidden
+        // field's stale draft. A collapsed advanced section is still active.
+        const inactive = controls.get(k).closest('.a-field')?.hidden;
+        const current = inactive ? defaults.get(k) : value(k);
+        return [k, ['tool','protocol','provider'].includes(k) ? current : Number(current)];
+      }),
     );
     parameters.bandwidth = parameters.tool === "iperf3" ? Number(value("bandwidth")) : 0;
     if (parameters.tool === "iperf3" && controls.get("reverse").checked) parameters.reverse = true;
@@ -887,7 +891,7 @@ export function networkToolsPage(ctx) {
     const short = stamp.slice(0,10) === today ? stamp.slice(11) : stamp.slice(5,16);
     const title = tool === 'iperf3' ? `iperf3 ${p.protocol.toUpperCase()}` : controls.get('tool').selectedOptions[0].text;
     const status = diagnosticStatus(session);
-    const state = status === '回收失败' ? 'failed' : status === '等待回收' ? 'cleanup_pending' : session.state;
+    const state = status === '回收失败' ? 'failed' : status === '等待回收' ? 'cleanup_pending' : status === '未到达' ? 'unreached' : session.state;
     const time = node('time',{datetime:session.created_at,title:stamp},short);
     const header = [node('h2',{},title,tool !== 'iperf3' && muted(p.protocol.toUpperCase())),
       node('div',{className:'mr-endpoints'},endpoints(session)),
@@ -1019,7 +1023,7 @@ export function networkToolsPage(ctx) {
     const regions = item => [regionOf(item.request.node1.agent_id),regionOf(item.request.node2.agent_id)];
     const items = data.map(item => ({
       id:item.id,created_at:item.created_at,request:item.request,regions:regions(item),
-      status:item.state, core:item.state === 'succeeded' ? recentMetric(item) : diagnosticStatus(item),
+      status:measurementUnreached(item) ? 'unreached' : item.state, core:item.state === 'succeeded' ? recentMetric(item) : diagnosticStatus(item),
     }));
     const signature = JSON.stringify([t,maskAddresses,selected?.id,items]);
     if (signature !== recordOptions) {
@@ -1106,6 +1110,7 @@ export function networkToolsPage(ctx) {
     live: [form, resultCard],
     reuse(session) {
       const request = session.request, params = request.parameters;
+      if (request.nodes?.length > 2) throw new Error('多跳测量不能复用到两端测试');
       const endpoints = request.target_mode === "ip" ? [request.node1] : [request.node1, request.node2];
       const selectedNodes = endpoints.map(ep => nodes?.find(n => key(n) === key(ep)));
       if (selectedNodes.some(n => !n)) throw new Error("原节点或共享实例已不可用");

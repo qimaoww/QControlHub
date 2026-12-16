@@ -35,6 +35,10 @@ async function checkHistoryRaces(ctx, host, refresh, records) {
   latest.results = {};
   ctx.api = async (path, options = {}) => {
     if (options.method !== 'POST') return reader.read(path, options);
+    if (path === '/network-diagnostics') {
+      assert.equal(options.body.parameters.duration, 10, '隐藏的测速时长污染 Ping 请求');
+      assert.equal(options.body.parameters.max_hops, 30, '隐藏的跳数污染 Ping 请求');
+    }
     writes.push(path);
     const matches = readsAffectedByWrite(path);
     reader.invalidate(matches);
@@ -248,7 +252,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     if (path.startsWith('/network-diagnostics/records?')) {
       if (archiveReadFailed) throw new Error('档案读取失败：192.0.2.77');
       const query = new URL(path,location.href).searchParams;
-      const all = archived.map(r => ({...r.request,...r.request.parameters,id:r.id,created_at:r.created_at,date:r.created_at.slice(0,10),status:r.state,family:'IPv6',
+      const all = archived.map(r => ({...r.request,...r.request.parameters,id:r.id,created_at:r.created_at,date:r.created_at.slice(0,10),status:r.measurementStatus || r.state,family:'IPv6',
         value:r.results.client?.output.end.sum_received.bits_per_second / 1e6 || 2,unit:r.results.client ? 'Mbit/s' : r.id==='traceroute' ? '跳' : 'ms'}));
       const tool = query.get('tool'), status = query.get('status'), agent = query.get('node');
       const matches = all.filter(r => (!tool || tool === (r.tool === 'iperf3' ? 'iperf3-'+r.protocol : r.tool)) &&
@@ -532,6 +536,20 @@ export async function testDiagnosticNodeFlags(preview = false) {
       const liveTCP = records.find(item=>item.id==='iperf3');
       Object.assign(liveTCP,structuredClone(tcp));
       for (const i of [1,2]) Object.assign(liveTCP.request['node'+i],pingRoute['node'+i]);
+      if (location.hash === '#unreached') {
+        const sample = Object.values(records[0].results)[0].output;
+        Object.assign(sample,{sent:5,received:0,reached:false,avg_ms:0,loss_percent:100});
+      }
+      if (location.hash === '#multihop') {
+        const middle = {...latestPing.request.node1,agent_id:'middle',name:'中继',address:'2001:db8::8'};
+        latestPing.request.nodes = [latestPing.request.node1,middle,latestPing.request.node2];
+        latestPing.request.bidirectional = false;
+        latestPing.measurementStatus = 'unreached';
+        latestPing.results = {
+          f0:{id:latestPing.id+'-f0',state:'succeeded',output:{sent:5,received:5,avg_ms:12.3,min_ms:11,max_ms:14,stdev_ms:1,loss_percent:0}},
+          f1:{id:latestPing.id+'-f1',state:'succeeded',output:{sent:5,received:0,reached:false,avg_ms:0,loss_percent:100}},
+        };
+      }
       if(location.hash==='#running-tcp') {
         liveTCP.state='running';
         const client = liveTCP.results.client;
@@ -569,7 +587,14 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.ok(live.querySelector('.a-tools-result-head .a-tools-stop'));
     assert.ok(live.querySelector('.mr-readout').textContent.includes('当前'));
     assert.equal(live.querySelector('.mr-axis').lastChild.textContent,'10s');
-    assert.equal(live.querySelector('.mr-tail').style.left,'60%');
+    function checkTail(percent) {
+      const tail = live.querySelector('.mr-tail');
+      assert.equal(tail.dataset.left, percent + '%');
+      assert.ok(!tail.hasAttribute('style'));
+      const x = parseFloat(getComputedStyle(tail).left);
+      assert.ok(Math.abs(x - tail.offsetParent.clientWidth * percent / 100) < 1, '实测曲线末端偏移');
+    }
+    checkTail(60);
     assert.ok(live.querySelector('.mr-plot path').getAttribute('d').includes('L600 240'));
     const ticks = () => [...live.querySelectorAll('.mr-tick')].map(item=>item.textContent).join('|');
     const initialScale=ticks();
@@ -585,7 +610,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     stream.output.intervals.push(structuredClone(tcp.results.client.output.intervals[6]));
     await refresh();
     assert.ok(openRecent(),'轮询关闭近期记录');
-    assert.equal(live.querySelector('.mr-tail').style.left,'70%');
+    checkTail(70);
     assert.equal(ticks(),initialScale,'量程内的新分段改变了纵轴');
     assert.equal(live.querySelector('.mr-readout').textContent,readout,'轮询丢失悬停读数');
     assert.ok(!live.querySelector('.mr-focus').hidden && live.querySelector('details').open);
@@ -639,6 +664,16 @@ export async function testDiagnosticNodeFlags(preview = false) {
     checkLatency(live,20.3,20.3,40);
     const unanswered = live.querySelectorAll('.mr-ping')[1];
     assert.ok(!unanswered.querySelector('.mr-range') && unanswered.textContent.includes('未收到目标响应'));
+    records[0].state = 'succeeded';
+    records[0].request.nodes = [previousPing.request.node1, {...previousPing.request.node1,agent_id:'middle',name:'中继'}, previousPing.request.node2];
+    records[0].results = Object.fromEntries(['r1','f0','f1','r0'].map(suffix => {
+      const id = 'record-0-' + suffix;
+      return [id,{...(suffix === 'r1' ? silent : previousPing.results['record-0']),id}];
+    }));
+    await refresh();
+    assert.equal([...live.querySelectorAll('.mr-ping > b')].map(el=>el.textContent).join(','),'1 → 2,2 → 1,2 → 3,3 → 2');
+    assert.equal(live.querySelector('.mr-status').textContent,'未到达');
+    assert.ok(!live.querySelectorAll('.mr-ping')[3].querySelector('.mr-range'));
     Object.assign(records[0],previousPing);
     await refresh();
     if (innerWidth<=980) {
@@ -659,7 +694,12 @@ export async function testDiagnosticNodeFlags(preview = false) {
       assert.ok(maskRight<=start.getBoundingClientRect().left);
       assert.ok(config.textContent.includes('修改配置') || config.textContent.includes('收起配置'));
     } else assert.ok(Math.abs(maskRight-host.querySelector('.a-tools-page').getBoundingClientRect().right)<1);
+    control('duration').value = '';
+    control('max_hops').value = '';
     await checkHistoryRaces(ctx, host, refresh, records);
+    assert.equal(control('duration').value, '', '提交改写了其他工具的草稿');
+    control('duration').value = '10';
+    control('max_hops').value = '30';
     for (const tool of ['ping','traceroute','mtr','iperf3']) {
       choose('tool',tool);
       choose('address1',nodes[0].node_ips[1].address);
@@ -673,6 +713,15 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('address1').value,nodes[0].node_ips[1].address);
     choose('target_mode','');
     choose('address1',address);
+    const publicV6 = nodes[1].node_ips.pop();
+    await refresh();
+    choose('address1',nodes[0].node_ips[1].address);
+    assert.notEqual(control('address2').value,publicV6.address,'自动选择了仅限手动设置的网卡地址');
+    choose('address2',publicV6.address);
+    assert.equal(control('address2').value,publicV6.address,'不能显式选择本地网卡地址');
+    nodes[1].node_ips.push(publicV6);
+    choose('address1',address);
+    await refresh();
     const openArchive = () => host.querySelector('[data-section=records]').click();
     await waitFor(() => control('export-sensitive'), '等待测速历史可用');
     mask();
@@ -812,6 +861,14 @@ export async function testDiagnosticNodeFlags(preview = false) {
     await openPicker();
     const list = host.querySelector('.mr-rows');
     assert.equal(list.querySelectorAll('.mr-row').length,40);
+    list.querySelector('[data-record-id=older-38]').click();
+    await waitFor(()=>report('older-38'),'未选中第一页末条');
+    archived.unshift({...latestPing,id:'new-completion'});
+    await refresh();
+    assert.ok(report('older-38'),'同日新测量使已选记录跨页后被替换');
+    archived.shift();
+    await refresh();
+    await openPicker();
     await waitFor(() => list.matches(':popover-open') && list.scrollHeight > list.clientHeight, '长清单无法滚动');
     list.scrollTop = list.scrollHeight;
     const last = await waitFor(()=>list.querySelector('[data-record-id=older-43]'),'滚动未加载第二批');

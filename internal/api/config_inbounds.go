@@ -109,7 +109,7 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 		InstallIfMissing      bool                `json:"install_if_missing"`
 		PreserveSSRustGlobals bool                `json:"preserve_ss_rust_globals"`
 		OriginalTag           string              `json:"original_tag"`
-		ExpectedVersion       int                 `json:"expected_version"`
+		ExpectedVersion       *int                `json:"expected_version"`
 		DisableMutableAPI     bool                `json:"disable_mutable_api"`
 		Name                  string              `json:"name"`
 		Description           string              `json:"description"`
@@ -118,6 +118,8 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 		SnapshotTaskID        string              `json:"snapshot_task_id"`
 		Input                 *serverconfig.Input `json:"input"`
 	}
+	// Existing clients omit the version on first creation. Explicit null is invalid.
+	input.ExpectedVersion = new(int)
 	mutationError := func(message string) {
 		if input.Operation == "delete" && !strings.HasPrefix(message, "删除入站失败") {
 			message = "删除入站失败：" + message
@@ -132,6 +134,11 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 		mutationError("operation must be add, modify, or delete")
 		return
 	}
+	if input.ExpectedVersion == nil || *input.ExpectedVersion < 0 {
+		mutationError("expected_version 必须是非负整数")
+		return
+	}
+	expectedVersion := *input.ExpectedVersion
 	if input.Fragment != nil && input.Input != nil {
 		mutationError("fragment 与 input 不能同时提交")
 		return
@@ -164,7 +171,7 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 		if current.ID == "" {
 			current.AgentID, current.Engine, current.Name = agent.ID, engine, agent.Name+" · "+string(engine)
 		}
-		if current.Version != input.ExpectedVersion {
+		if current.Version != expectedVersion {
 			writeStoreError(w, store.ErrConflict)
 			return
 		}
@@ -187,7 +194,6 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 		mutationError("unknown server inbound protocol")
 		return
 	}
-	var forwardVersions map[string]int
 	if input.Operation != "delete" && input.Input.ForwardTarget != nil {
 		if input.Input.Protocol != serverconfig.ProtocolPortForward {
 			mutationError("只有端口转发可以选择目标入站")
@@ -197,20 +203,14 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 			writeError(w, http.StatusForbidden, "没有读取目标入站的权限")
 			return
 		}
-		hops, err := s.forwardHops(request, false)
+		// Generate normalizes a copy. Bind the metadata to the exact native
+		// endpoint too, or a spelling difference silently drops the target.
+		address, err := serverconfig.NormalizeClientAddress(input.Input.TargetAddress)
 		if err != nil {
-			writeStoreError(w, err)
+			mutationError("转发目标必须是有效域名或 IP 地址")
 			return
 		}
-		forwardVersions, err = resolveForwardTarget(hops, agent.ID, engine, input.OriginalTag, input.Input)
-		if errors.Is(err, store.ErrConflict) {
-			writeError(w, http.StatusConflict, "转发目标已变化或不可用，请重新选择")
-			return
-		}
-		if err != nil {
-			mutationError(err.Error())
-			return
-		}
+		input.Input.TargetAddress = address
 	}
 	if input.Operation != "delete" && input.Input.PanelCertificateID != "" {
 		if input.Input.TLSMode == "external" {
@@ -240,7 +240,7 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 		writeStoreError(w, currentErr)
 		return
 	}
-	if input.ExpectedVersion != current.Version {
+	if expectedVersion != current.Version {
 		writeStoreError(w, store.ErrConflict)
 		return
 	}
@@ -464,15 +464,15 @@ func (s *Server) saveServerInbound(w http.ResponseWriter, request *http.Request)
 			mutationError("当前 SS Rust 已启用进程级目标限制，请先关闭目标限制或拆分进程后再新增端口")
 			return
 		}
-		desired = reconcileShadowsocksRustPolicies(entries, existingShadowsocksRustPolicies, agent.ID, input.ExpectedVersion+1,
+		desired = reconcileShadowsocksRustPolicies(entries, existingShadowsocksRustPolicies, agent.ID, expectedVersion+1,
 			destination, canonicalTag, input.Input.Port, input.Input.BlockMainlandSource, applySelection)
 	}
 	// Reality credentials and target syntax are checked by Generate. Remote
 	// DNS/TLS reachability from the panel is not a configuration validity test.
 	saved, task, err := s.store.SaveAgentConfigAndTask(request.Context(), core.Config{
 		AgentID: agent.ID, Name: name, Description: input.Description, Engine: engine, Content: content,
-	}, input.ExpectedVersion, store.ConfigMutationOptions{
-		ForwardVersions:    forwardVersions,
+	}, expectedVersion, store.ConfigMutationOptions{
+		ForwardTarget:      input.Input.ForwardTarget,
 		ExpectedInstanceID: input.ExpectedInstanceID, TaskID: request.Header.Get("X-Config-Task-ID"), Action: core.Action(input.Intent), ClientMetadata: &metadata, MainlandPolicies: desired,
 		InstallIfMissing: input.InstallIfMissing && !agent.Runtime[engine].Installed,
 	})

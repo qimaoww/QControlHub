@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 115
+const currentSchemaVersion = 116
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -214,6 +214,15 @@ ALTER TABLE configs ADD CONSTRAINT configs_content_check CHECK (octet_length(con
 	);
 	ALTER TABLE config_revisions DROP CONSTRAINT IF EXISTS config_revisions_content_check;
 	ALTER TABLE config_revisions ADD CONSTRAINT config_revisions_content_check CHECK (octet_length(content) <= 4194304);
+
+-- One compact encrypted listener projection per workspace. Never consume a
+-- projection for an older version (restores and older writers may omit it).
+CREATE TABLE IF NOT EXISTS config_forward_inventory (
+ config_id text PRIMARY KEY,
+ config_version integer NOT NULL,
+ content text NOT NULL,
+ FOREIGN KEY (config_id,config_version) REFERENCES config_revisions(config_id,version) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS config_management_states (
  config_id text NOT NULL,
@@ -1294,6 +1303,7 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
  error text NOT NULL DEFAULT '', UNIQUE(owner_id,rule_id,channel_id,dedupe)
 );
+ALTER TABLE notification_deliveries ADD COLUMN IF NOT EXISTS preparation_failures integer NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS notification_source_delivery ON notification_deliveries(owner_id,channel_id,dedupe) WHERE dedupe LIKE 'source:%';
 CREATE INDEX IF NOT EXISTS notification_deliveries_due ON notification_deliveries(next_at,id) WHERE status IN ('pending','sending');
 CREATE INDEX IF NOT EXISTS notification_deliveries_owner ON notification_deliveries(owner_id,id DESC);
@@ -1420,6 +1430,18 @@ ALTER TABLE network_diagnostic_sessions ADD COLUMN IF NOT EXISTS node_ids text[]
 ALTER TABLE network_diagnostic_sessions DROP CONSTRAINT IF EXISTS network_diagnostic_sessions_id_fkey;
 -- Only topology probes and authorization-only receipts expire with tasks.
 ALTER TABLE network_diagnostic_sessions ADD COLUMN IF NOT EXISTS dependent_task_id text REFERENCES tasks(id) ON DELETE CASCADE;
+-- A retired account no longer owns an idempotency key. Keep the original
+-- request in its report, not in the administrator's replay namespace.
+ALTER TABLE network_diagnostic_sessions ALTER COLUMN request_id DROP NOT NULL;
+-- Derive once on write (including legacy rows), not for every result on
+-- every page of the date rail. A missing legacy sample is not a zero.
+ALTER TABLE network_diagnostic_sessions ADD COLUMN IF NOT EXISTS measurement_status text GENERATED ALWAYS AS (
+ CASE WHEN state='succeeded' AND jsonb_path_exists(document,
+   '$.results.*.output ? (@.reached == false || @.reached == "false" || @.received == 0 ||
+    @.path_end.reason == "unreachable" || @.path_end.reason == "max_hops" ||
+    @.StopReason.reason == "unreachable" || @.StopReason.reason == "max_hops")')
+ THEN 'unreached' ELSE state END
+) STORED;
 CREATE INDEX IF NOT EXISTS network_diagnostic_dependent_idx ON network_diagnostic_sessions(dependent_task_id) WHERE dependent_task_id IS NOT NULL;
 UPDATE network_diagnostic_sessions ds SET dependent_task_id=id WHERE dependent_task_id IS NULL AND ` + diagnosticIsTopologyProbe + `;
 CREATE INDEX IF NOT EXISTS network_diagnostic_archive_idx ON network_diagnostic_sessions(owner_id,created_at DESC,id DESC)

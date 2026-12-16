@@ -3,32 +3,293 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/serverconfig"
 )
 
-// ForwardConfig is a saved workspace, not a deployment or a client export.
-// Load each revision and its auxiliary fields in the same statement so a
-// long chain needs neither a recursive query nor a read per hop.
-type ForwardConfig struct {
-	Config      core.Config
-	Metadata    map[string]string
-	Preferences map[string]string
-	Management  serverconfig.ManagedState
+// Only the selected listener's public endpoint and identity cross the API.
+// In particular the picker never needs a client profile or its credentials.
+type ForwardOption struct {
+	Transport    string                      `json:"transport,omitempty"`
+	Next         *serverconfig.ForwardTarget `json:"next,omitempty"`
+	Target       serverconfig.ForwardTarget  `json:"target"`
+	AgentName    string                      `json:"agent_name"`
+	AgentStatus  string                      `json:"agent_status"`
+	RegionCode   string                      `json:"region_code"`
+	ProtocolName string                      `json:"protocol_name"`
+	Address      string                      `json:"address"`
+	Port         int                         `json:"port"`
+	Network      string                      `json:"network"`
 }
 
-func (s *Store) ForwardConfigs(ctx context.Context) ([]ForwardConfig, error) {
-	var args []any
+type forwardHop struct {
+	disabled    bool
+	listen      string
+	option      ForwardOption
+	version     int
+	next        *serverconfig.ForwardTarget
+	nextAddress string
+	nextPort    int
+}
+
+// Keep only fields that affect listener identity and routing. Credentials,
+// client profiles and generated native configuration are not part of the index.
+type forwardListener struct {
+	Disabled                              bool `json:",omitempty"`
+	Tag, Protocol, ProtocolName           string
+	Transport, Listen, Network            string
+	Port, DialPort                        int
+	ClientAddress, TLSMode, TLSServerName string
+	TLSEnabled                            bool
+	Next                                  *serverconfig.ForwardTarget `json:",omitempty"`
+	NextAddress                           string                      `json:",omitempty"`
+	NextPort                              int                         `json:",omitempty"`
+}
+
+func projectForwardListeners(ctx context.Context, config core.Config, state serverconfig.ManagedState, metadata map[string]string) ([]forwardListener, error) {
+	inventory, err := serverconfig.DiscoverNativeInbounds(config.Engine, config.Content)
+	if err != nil {
+		// Unsupported native configurations have no selectable listeners.
+		return nil, nil
+	}
+	inputs := serverconfig.ParseAll(config.Engine, config.Content)
+	projection := serverconfig.InboundProjection(inputs)
+	disabled := make(map[serverconfig.ManagedResource]bool, len(state.Disabled))
+	for _, ref := range state.Disabled {
+		disabled[ref] = true
+	}
+	var listeners []forwardListener
+	for _, row := range inventory {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if row.Port < 1 || row.TargetTag == "" {
+			continue
+		}
+		input := serverconfig.Input{Tag: row.TargetTag, Port: row.Port, Listen: row.Listen, Protocol: row.ProtocolLabel}
+		name := row.ProtocolLabel
+		if index := projection(row); index != nil {
+			input = inputs[*index]
+			if err := serverconfig.ApplyClientMetadata(&input, metadata[row.TargetTag]); err != nil {
+				continue
+			}
+			if protocol, ok := serverconfig.FindProtocol(config.Engine, input.Protocol); ok {
+				name = protocol.Name
+			}
+		}
+		port := input.ClientDialPort()
+		if port < 1 || port > 65535 || input.Protocol == "" {
+			continue
+		}
+		network := "tcp,udp"
+		if row.Network == "TCP" || row.Network == "UDP" {
+			network = strings.ToLower(row.Network)
+		}
+		if input.Protocol == serverconfig.ProtocolPortForward {
+			network = input.Network
+		}
+		listeners = append(listeners, forwardListener{
+			Disabled: disabled[serverconfig.ManagedResource{Section: row.Section, Tag: row.TargetTag}],
+			Tag:      row.TargetTag, Protocol: input.Protocol, ProtocolName: name, Transport: input.Transport,
+			Listen: input.Listen, Network: network, Port: row.Port, DialPort: port, ClientAddress: input.ClientAddress,
+			TLSMode: input.TLSMode, TLSServerName: input.TLSServerName, TLSEnabled: input.TLSEnabled,
+			Next: input.ForwardTarget, NextAddress: input.TargetAddress, NextPort: input.TargetPort,
+		})
+	}
+	return listeners, nil
+}
+
+func (s *Store) indexForwardListeners(ctx context.Context, tx pgx.Tx, config core.Config) error {
+	state, err := s.configManagementStateTx(ctx, tx, config.ID, config.Version)
+	if err != nil {
+		return err
+	}
+	metadata, err := s.configClientMetadataTx(ctx, tx, config.ID, config.Version)
+	if err != nil {
+		return err
+	}
+	listeners, err := projectForwardListeners(ctx, config, state, metadata)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(listeners)
+	if err != nil {
+		return err
+	}
+	encrypted, err := s.encryptContent(string(raw))
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO config_forward_inventory(config_id,config_version,content) VALUES ($1,$2,$3)
+		ON CONFLICT(config_id) DO UPDATE SET config_version=excluded.config_version,content=excluded.content`, config.ID, config.Version, encrypted)
+	return err
+}
+
+func (s *Store) forwardListeners(ctx context.Context, config core.Config, cached, state string, metadata map[string]string) ([]forwardListener, error) {
+	if cached != "" {
+		raw, err := s.decryptContent(cached)
+		if err != nil {
+			return nil, err
+		}
+		var listeners []forwardListener
+		if err := json.Unmarshal([]byte(raw), &listeners); err != nil {
+			return nil, err
+		}
+		return listeners, nil
+	}
+	// Older and restored revisions may not have a projection. Never reuse
+	// a projection from another version, nor mutate the DB in a picker GET.
+	var err error
+	if config.Content, err = s.decryptContent(config.Content); err != nil {
+		return nil, err
+	}
+	var management serverconfig.ManagedState
+	if state != "" {
+		if state, err = s.decryptContent(state); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(state), &management); err != nil {
+			return nil, err
+		}
+	}
+	for tag, ciphertext := range metadata {
+		if metadata[tag], err = s.decryptContent(ciphertext); err != nil {
+			return nil, err
+		}
+	}
+	return projectForwardListeners(ctx, config, management, metadata)
+}
+
+// When editing an inactive listener, verify its newly submitted binding even
+// though it is absent from the compiled runtime and from the target picker.
+type forwardSelection struct {
+	configID, tag string
+	target        *serverconfig.ForwardTarget
+}
+
+func (s *Store) forwardHops(ctx context.Context, tx requestExecutor, ids []string, edit *forwardSelection) ([]forwardHop, error) {
+	args := []any{scopeForConfig(ctx).OwnerID, ids}
 	where := workspaceOwnerClause(ctx, "c.owner_id", &args) + agentEngineAccessClause(ctx, "c.agent_id", "c.engine", &args)
-	rows, err := s.pool.Query(ctx, `SELECT c.id,c.agent_id,c.engine,c.version,c.owner_id,c.name,c.description,c.content,COALESCE(m.content,''),
-		COALESCE((SELECT jsonb_object_agg(profile_tag,content) FROM config_client_metadata
-			WHERE config_id=c.id AND config_version=c.version),'{}'::jsonb),
-		COALESCE((SELECT jsonb_object_agg(label,value) FROM config_client_preferences WHERE config_id=c.id),'{}'::jsonb)
+	rows, err := tx.Query(ctx, `SELECT c.id,c.agent_id,c.engine,c.version,COALESCE(f.content,''),
+		CASE WHEN f.config_id IS NULL THEN c.content ELSE '' END, COALESCE(m.content,''),
+		CASE WHEN f.config_id IS NULL THEN (SELECT jsonb_object_agg(profile_tag,content) FROM config_client_metadata
+			WHERE config_id=c.id AND config_version=c.version) END,
+		(SELECT jsonb_object_agg(label,value) FROM config_client_preferences WHERE config_id=c.id),
+		a.owner_id,a.labels,a.observed_public_ip,ls.metrics,COALESCE(sh.id,'')
 		FROM configs c JOIN agents a ON a.id=c.agent_id AND a.revoked_at IS NULL
-		LEFT JOIN config_management_states m ON m.config_id=c.id AND m.config_version=c.version
-		WHERE c.deleted_at IS NULL`+where+` ORDER BY a.name,c.agent_id,c.engine`, args...)
+		LEFT JOIN agent_live_state ls ON ls.agent_id=a.id
+		LEFT JOIN agent_shares sh ON sh.agent_id=a.id AND sh.user_id=$1 AND sh.enabled AND sh.status='accepted'
+		LEFT JOIN config_forward_inventory f ON f.config_id=c.id AND f.config_version=c.version
+		LEFT JOIN config_management_states m ON f.config_id IS NULL AND m.config_id=c.id AND m.config_version=c.version
+		WHERE c.deleted_at IS NULL AND ($2::text[] IS NULL OR c.id=ANY($2))`+where+` ORDER BY a.name,c.agent_id,c.engine`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var hops []forwardHop
+	matched := false
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var c core.Config
+		var agent core.Agent
+		var cached, state, observed, instance string
+		var metrics []byte
+		var metadata, preferences map[string]string
+		if err := rows.Scan(&c.ID, &c.AgentID, &c.Engine, &c.Version, &cached, &c.Content, &state, &metadata, &preferences,
+			&agent.OwnerID, &agent.Labels, &observed, &metrics, &instance); err != nil {
+			return nil, err
+		}
+		agent.ID = c.AgentID
+		if err := decodeAgentMetrics(metrics, observed, &agent.Metrics); err != nil {
+			return nil, err
+		}
+		scopeAgentPresentation(ctx, &agent)
+		if agent.CanManage {
+			instance = ""
+		}
+		listeners, err := s.forwardListeners(ctx, c, cached, state, metadata)
+		if err != nil {
+			return nil, err
+		}
+		labels := serverconfig.CloneClientLabels(agent.Labels, preferences)
+		candidates := serverconfig.ClientAddressCandidates(agent)
+		for _, listener := range listeners {
+			if edit != nil && edit.configID == c.ID && edit.tag == listener.Tag {
+				if listener.Next == nil || *listener.Next != *edit.target {
+					return nil, errForwardStale
+				}
+				matched = true
+			} else if listener.Disabled {
+				continue
+			}
+			input := serverconfig.Input{Listen: listener.Listen, Port: listener.Port, Protocol: listener.Protocol, ClientAddress: listener.ClientAddress,
+				TLSMode: listener.TLSMode, TLSServerName: listener.TLSServerName, TLSEnabled: listener.TLSEnabled}
+			address, _, _ := serverconfig.ClientDialAddress(c.Engine, input, candidates, labels)
+			address, _ = serverconfig.NormalizeClientAddress(address)
+			target := serverconfig.ForwardTarget{
+				AgentID: c.AgentID, ConfigID: c.ID, Engine: c.Engine, InstanceID: instance,
+				Tag: listener.Tag, Port: listener.Port, Protocol: listener.Protocol,
+			}
+			option := ForwardOption{
+				Target: target, ProtocolName: listener.ProtocolName, Transport: listener.Transport,
+				Address: address, Port: listener.DialPort, Network: listener.Network,
+			}
+			hops = append(hops, forwardHop{
+				option: option, disabled: listener.Disabled, listen: listener.Listen, version: c.Version,
+				next: listener.Next, nextAddress: listener.NextAddress, nextPort: listener.NextPort,
+			})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if edit != nil && !matched {
+		return nil, errForwardStale
+	}
+	return hops, nil
+}
+
+func (s *Store) ForwardOptions(ctx context.Context) ([]ForwardOption, error) {
+	hops, err := s.forwardHops(ctx, s.pool, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	visible := make(map[serverconfig.ForwardTarget]bool, len(hops))
+	for _, hop := range hops {
+		visible[hop.option.Target] = hop.option.Address != ""
+	}
+	options := make([]ForwardOption, 0, len(hops))
+	for _, hop := range hops {
+		if hop.option.Address == "" {
+			continue
+		}
+		if hop.next != nil && visible[*hop.next] {
+			hop.option.Next = hop.next
+		}
+		options = append(options, hop.option)
+	}
+	return options, nil
+}
+
+// Draft composition needs the native configuration of the edited workspaces
+// only. All other listeners are resolved through their versioned projections.
+type ForwardConfig struct {
+	Config      core.Config
+	Preferences map[string]string
+}
+
+func (s *Store) ForwardConfigs(ctx context.Context, agentIDs ...string) ([]ForwardConfig, error) {
+	args := []any{agentIDs}
+	where := workspaceOwnerClause(ctx, "c.owner_id", &args) + agentEngineAccessClause(ctx, "c.agent_id", "c.engine", &args)
+	rows, err := s.pool.Query(ctx, `SELECT c.id,c.agent_id,c.engine,c.version,c.owner_id,c.name,c.description,c.content,
+ (SELECT jsonb_object_agg(label,value) FROM config_client_preferences WHERE config_id=c.id)
+ FROM configs c JOIN agents a ON a.id=c.agent_id AND a.revoked_at IS NULL
+ WHERE c.deleted_at IS NULL AND ($1::text[] IS NULL OR c.agent_id=ANY($1))`+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -36,73 +297,14 @@ func (s *Store) ForwardConfigs(ctx context.Context) ([]ForwardConfig, error) {
 	var configs []ForwardConfig
 	for rows.Next() {
 		var item ForwardConfig
-		var state string
 		c := &item.Config
-		if err := rows.Scan(&c.ID, &c.AgentID, &c.Engine, &c.Version, &c.OwnerID, &c.Name, &c.Description, &c.Content, &state, &item.Metadata, &item.Preferences); err != nil {
+		if err := rows.Scan(&c.ID, &c.AgentID, &c.Engine, &c.Version, &c.OwnerID, &c.Name, &c.Description, &c.Content, &item.Preferences); err != nil {
 			return nil, err
 		}
 		if c.Content, err = s.decryptContent(c.Content); err != nil {
 			return nil, err
 		}
-		if state != "" {
-			if state, err = s.decryptContent(state); err != nil {
-				return nil, err
-			}
-			if err := json.Unmarshal([]byte(state), &item.Management); err != nil {
-				return nil, err
-			}
-		}
-		for tag, ciphertext := range item.Metadata {
-			if item.Metadata[tag], err = s.decryptContent(ciphertext); err != nil {
-				return nil, err
-			}
-		}
 		configs = append(configs, item)
 	}
 	return configs, rows.Err()
-}
-
-// Recheck the exact dependency set after locking the edited workspace. Two
-// competing edits (A -> B and B -> A) must not both commit from old snapshots.
-func checkForwardVersions(ctx context.Context, tx pgx.Tx, versions map[string]int, saved core.Config) error {
-	ids := make([]string, 0, len(versions))
-	for id, version := range versions {
-		if id == saved.ID {
-			if saved.Version != version+1 {
-				return ErrConflict
-			}
-			continue
-		}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	args := []any{ids}
-	where := workspaceOwnerClause(ctx, "c.owner_id", &args) + agentEngineAccessClause(ctx, "c.agent_id", "c.engine", &args)
-	rows, err := tx.Query(ctx, `SELECT c.id,c.version FROM configs c JOIN agents a ON a.id=c.agent_id
-		WHERE c.id=ANY($1) AND c.deleted_at IS NULL AND a.revoked_at IS NULL`+where+` FOR SHARE OF c SKIP LOCKED`, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	count := 0
-	for rows.Next() {
-		var id string
-		var version int
-		if err := rows.Scan(&id, &version); err != nil {
-			return err
-		}
-		if versions[id] != version {
-			return ErrConflict
-		}
-		count++
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if count != len(ids) {
-		return ErrConflict
-	}
-	return nil
 }

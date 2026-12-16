@@ -363,6 +363,12 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 						addQuery(key)
 					}
 				}
+				if call == "writeError" && len(n.Args) == 3 {
+					switch status := g.status(n.Args[1]); status {
+					case "422", "502", "504":
+						response[status] = object{"$ref": "#/components/responses/error" + status}
+					}
+				}
 				if call == "writeJSON" && len(n.Args) == 3 {
 					status := g.status(n.Args[1])
 					if status != "" {
@@ -734,7 +740,7 @@ func (g *generator) named(name string) object {
 
 func commonResponses() object {
 	result := object{}
-	for status, description := range map[string]string{"400": "参数或业务校验失败", "401": "凭据无效、停用、到期、撤销或创建者失效", "403": "模式、权限、来源或资源授权拒绝", "404": "资源不存在或不可见", "409": "并发变更或状态冲突；重新读取并保留草稿", "429": "限流；按 Retry-After 有限等待", "500": "内部错误；记录 X-Request-ID 或 request_id"} {
+	for status, description := range map[string]string{"400": "参数或业务校验失败", "401": "凭据无效、停用、到期、撤销或创建者失效", "403": "模式、权限、来源或资源授权拒绝", "404": "资源不存在或不可见", "409": "并发变更或状态冲突；重新读取并保留草稿", "429": "限流；按 Retry-After 有限等待", "500": "内部错误；记录 X-Request-ID 或 request_id", "422": "配置内容无法处理（unprocessable_entity）", "502": "上游服务请求失败（bad_gateway）", "504": "上游操作超时（gateway_timeout）；重新读取状态后再决定是否重试"} {
 		headers := object{"X-Request-ID": object{"description": "面板生成的排错标识，可与 JSON 的 request_id 核对。", "schema": object{"type": "string"}}}
 		if status == "429" {
 			headers["Retry-After"] = object{"description": "认证或注册限流的剩余等待秒数，向上取整。其他繁忙响应可能省略。", "schema": object{"type": "integer", "minimum": 1}}

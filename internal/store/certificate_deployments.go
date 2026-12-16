@@ -330,9 +330,6 @@ func (s *Store) syncCertificateBindings(ctx context.Context) error {
 }
 
 func (s *Store) openCertificateExecution(ctx context.Context, tx pgx.Tx, task *core.Task, features []string, claiming bool) error {
-	if err := s.openExecutionConfig(task, features); err != nil {
-		return err
-	}
 	if task.CertificateSync && claiming && task.Attempt == 1 {
 		var owner string
 		if err := tx.QueryRow(ctx, `SELECT owner_id FROM configs WHERE id=$1 AND deleted_at IS NULL`, task.ConfigID).Scan(&owner); err != nil {

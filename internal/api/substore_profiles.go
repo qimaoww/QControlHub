@@ -88,7 +88,7 @@ func (s *Server) availableSubStoreProfiles(ctx context.Context, selections []cor
 					source = "手动设置"
 				}
 				profile.Addresses = []subStoreSyncAddress{{
-					Address: item.Address, Source: source, Family: clientAddressFamily(item.Address), URI: subStoreClientValue(item.Profile), Mihomo: item.Profile.Mihomo,
+					Address: item.Address, Source: source, Family: serverconfig.ClientAddressFamily(item.Address), URI: subStoreClientValue(item.Profile), Mihomo: item.Profile.Mihomo,
 				}}
 			}
 			if selection, ok := selected[profile.key()]; ok {

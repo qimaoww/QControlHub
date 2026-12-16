@@ -37,6 +37,9 @@ func TestForwardChainRollbackAndConcurrentReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := db.SetAgentClientAddress(ctx, relay.ID, "relay.example.test"); err != nil {
+		t.Fatal(err)
+	}
 	const operation = "fwd_0000000000000001"
 	writes := []ForwardWrite{
 		{Config: core.Config{AgentID: entry.ID, Name: "entry", Engine: engine}, Input: serverconfig.Input{

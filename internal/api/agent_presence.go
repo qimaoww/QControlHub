@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -14,8 +15,10 @@ import (
 func (s *Server) MonitorAgentPresence(ctx context.Context) {
 	sender := notify.NewSender()
 	defer sender.HTTP.CloseIdleConnections()
-	for i := 0; i < 4; i++ {
-		go s.notificationDeliveryWorker(ctx, sender)
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	for range 4 {
+		workers.Go(func() { s.notificationDeliveryWorker(ctx, sender) })
 	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()

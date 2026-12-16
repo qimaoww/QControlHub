@@ -195,6 +195,12 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, schemaSQL); err != nil {
 		return fmt.Errorf("apply PostgreSQL schema v%d -> v%d after %s: %w", appliedVersion, currentSchemaVersion, time.Since(started).Round(time.Millisecond), err)
 	}
+	if appliedVersion < 116 {
+		if _, err := tx.Exec(ctx, retireDiagnosticOwnerSQL+`starts_with(ds.owner_id,'usr_')
+			AND NOT EXISTS (SELECT 1 FROM panel_users u WHERE u.id=ds.owner_id)`); err != nil {
+			return fmt.Errorf("restore diagnostic history for retired accounts: %w", err)
+		}
+	}
 	if appliedVersion < 106 {
 		// Keep retained observation scans out of the schema migration.
 		if _, err := tx.Exec(ctx, `INSERT INTO client_connection_rollup_scan VALUES (1,'-infinity') ON CONFLICT DO NOTHING`); err != nil {

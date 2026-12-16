@@ -284,6 +284,12 @@ func TestDetachedTopologyProbeReleasesNodesAfterDeadline(t *testing.T) {
 }
 
 func TestDiagnosticAcceptsCleanStopAfterAgentLosesSequence(t *testing.T) {
+	for _, tool := range []string{"ping", "mtr"} {
+		t.Run(tool, func(t *testing.T) { testDiagnosticCleanStop(t, tool) })
+	}
+}
+
+func testDiagnosticCleanStop(t *testing.T, tool string) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
 	a, _ := enrollTaskTestAgent(t, ctx, db)
 	address := "192.0.2.1"
@@ -291,7 +297,7 @@ func TestDiagnosticAcceptsCleanStopAfterAgentLosesSequence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := db.UpdateDiagnosticCapabilities(ctx, a.ID, &core.DiagnosticCapabilities{
-		Addresses: []string{address}, Tools: map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}},
+		Addresses: []string{address}, Tools: map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}, "nexttrace": {Version: "fixture"}}, Providers: map[string]string{"disable-geoip": ""},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +306,7 @@ func TestDiagnosticAcceptsCleanStopAfterAgentLosesSequence(t *testing.T) {
 		Node1: core.DiagnosticEndpoint{AgentID: a.ID, Address: address},
 		Node2: core.DiagnosticEndpoint{Address: "192.0.2.2"},
 		Parameters: core.DiagnosticParameters{
-			Tool: "ping", Protocol: "icmp", Count: 3, IntervalMS: 200, TimeoutMS: 1000,
+			Tool: tool, Protocol: "icmp", Count: 3, IntervalMS: 200, TimeoutMS: 1000,
 			Size: 56, MaxHops: 16, Port: 5201, Duration: 2, Streams: 1, Provider: "disable-geoip",
 		},
 	}
@@ -329,7 +335,20 @@ func TestDiagnosticAcceptsCleanStopAfterAgentLosesSequence(t *testing.T) {
 	if err = db.CompleteDiagnosticCommand(ctx, a.ID, stop); err != nil {
 		t.Fatal(err)
 	}
-	if current, err := db.GetDiagnostic(ctx, d.ID); err != nil || current.State != "canceled" {
+	if tool != "ping" {
+		current, err := db.GetDiagnostic(ctx, d.ID)
+		if err != nil || current.State != "stopping" {
+			t.Fatalf("external command released before expiry: %+v, %v", current, err)
+		}
+		deadline := time.Now().Add(-2 * core.DiagnosticCommandLease)
+		if _, err = db.pool.Exec(ctx, `UPDATE network_diagnostic_sessions SET document=jsonb_set(document,'{deadline}',to_jsonb($2::timestamptz)) WHERE id=$1`, d.ID, deadline); err != nil {
+			t.Fatal(err)
+		}
+		if err = db.CompleteDiagnosticCommand(ctx, a.ID, stop); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if current, err := db.GetDiagnostic(ctx, d.ID); err != nil || current.State != "canceled" || current.Results[progress.ID].Sequence != progress.Sequence {
 		t.Fatalf("Agent cleanup receipt did not release stopped measurement: %+v, %v", current, err)
 	}
 }

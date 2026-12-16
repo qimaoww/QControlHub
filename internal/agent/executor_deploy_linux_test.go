@@ -157,3 +157,32 @@ func TestReplaceAgentMetadataWithoutBackup(t *testing.T) {
 	}
 	assertFileContentAndMetadata(t, path, "after", before)
 }
+
+func TestRollbackFailedWriteOnlyAfterRename(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "config.json")
+	if _, err := atomicDeploy(path, "previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rollbackFailedWrite(path, "", os.ErrPermission); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContentAndMode(t, path, "previous", 0o600)
+	backup, err := atomicDeploy(path, "candidate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeErr := fmt.Errorf("%w: %w", errConfigReplaced, os.ErrPermission)
+	if err = rollbackFailedWrite(path, backup, writeErr); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContentAndMode(t, path, "previous", 0o600)
+	if err = rollbackFailedWrite(path, backup, writeErr); err == nil {
+		t.Fatal("missing backup must not confirm rollback")
+	}
+	if err = rollbackFailedWrite(path, "", writeErr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("first deployment left a configuration: %v", err)
+	}
+}

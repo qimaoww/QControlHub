@@ -1,3 +1,22 @@
+// Only numeric geometry enters the theme. Browsers without typed attr()
+// use a single non-moving keyframe per element, never a style attribute.
+const pinnedGeometry = new WeakMap();
+export function positionElement(element, values, unit = 'px') {
+  const geometry = {};
+  for (const [key, number] of Object.entries(values)) {
+    if (!Number.isFinite(number)) continue;
+    geometry[key] = number + unit;
+    element.dataset[key] = geometry[key];
+  }
+  if (!CSS.supports('left', 'attr(data-left type(<length-percentage>))')) {
+    const previous = pinnedGeometry.get(element);
+    previous?.animation.cancel();
+    const frame = {...previous?.frame, ...geometry};
+    const animation = element.animate([frame,frame], {duration:0,fill:'forwards'});
+    pinnedGeometry.set(element,{frame,animation});
+  }
+}
+
 // Analytics has its own small, quiet motion vocabulary. Layout, visibility,
 // native modal state, focus and business commits always happen synchronously.
 export function createAnalyticsMotion(scope) {
@@ -72,8 +91,8 @@ export function createAnalyticsMotion(scope) {
     // A retired dialog is a DIV, so it must keep its painted surface rather
     // than relying on the browser's default DIALOG background.
     const paint = getComputedStyle(element);
-    clone.style.backgroundColor = paint.backgroundColor;
-    clone.style.color = paint.color;
+    clone.dataset.surfaceColor = paint.backgroundColor;
+    clone.dataset.inkColor = paint.color;
     const originalParts = [element, ...element.querySelectorAll('*')];
     const cloneParts = [clone, ...clone.querySelectorAll('*')];
     originalParts.forEach((part, index) => {
@@ -96,13 +115,13 @@ export function createAnalyticsMotion(scope) {
       clone = document.createElement('div');
       clone.className = element.closest('.a-table-scroll')?.className || 'a-table-scroll';
       clone.append(table);
-      clone.style.overflow = 'hidden';
-      clone.style.backgroundColor = getComputedStyle(element.closest('.a-card') || document.body).backgroundColor;
-      clone.style.color = paint.color;
+      clone.dataset.rowPreview = '';
+      clone.dataset.surfaceColor = getComputedStyle(element.closest('.a-card') || document.body).backgroundColor;
+      clone.dataset.inkColor = paint.color;
     }
     clone.inert = true; clone.setAttribute("aria-hidden", "true");
     clone.removeAttribute("popover");
-    Object.assign(clone.style, { display: "block", position: "fixed", inset: "auto", left: `${rect.left}px`, top: `${rect.top}px`, width: `${rect.width}px`, height: `${rect.height}px`, margin: "0", maxHeight: "none", pointerEvents: "none", transform: "none" });
+    positionElement(clone, { left:rect.left, top:rect.top, width:rect.width, height:rect.height });
     const host = document.createElement("div");
     host.className = `a-motion-tail${modal ? " a-modal-tail" : ""}`;
     host.setAttribute("popover", "manual"); host.setAttribute("aria-hidden", "true"); host.inert = true;
@@ -163,11 +182,11 @@ export function createAnalyticsMotion(scope) {
       // Clear text before fading the white surface. Two readable forms must
       // never blend together, even halfway through a large editor's exit.
       if (!drawer) for (const content of clone.children)
-        play(content, [{ opacity: 1 }, { opacity: 0 }], { duration: 100, name: "dialog-content-exit", easing: "ease-out", settled() { content.style.visibility = "hidden"; } });
+        play(content, [{ opacity: 1 }, { opacity: 0 }], { duration: 100, name: "dialog-content-exit", easing: "ease-out", settled() { content.dataset.departed = ''; } });
       play(clone, [{ opacity: 1, translate, scale }, { opacity: 1, offset: .6 }, { opacity: drawer ? 1 : 0, translate: drawer ? "-100% 0" : "0 8px", scale: drawer ? "1" : ".98" }],
-        { duration: drawer ? 220 : 180, name: "dialog-exit", easing: exitEase, settled() { clone.style.visibility = "hidden"; } });
-      host.style.backgroundColor = getComputedStyle(element, "::backdrop").backgroundColor;
-      play(host, [{ backgroundColor: host.style.backgroundColor }, { backgroundColor: "transparent" }],
+        { duration: drawer ? 220 : 180, name: "dialog-exit", easing: exitEase, settled() { clone.dataset.departed = ''; } });
+      const backdrop = getComputedStyle(element, "::backdrop").backgroundColor;
+      play(host, [{ backgroundColor: backdrop }, { backgroundColor: "transparent" }],
         { delay: drawer ? 100 : 120, duration: 140, name: "exit", easing: "ease-out", settled() { [...clone.children].forEach(stop); stop(clone); host.remove(); tails.delete(host); } });
     } else play(host, [{ opacity: 1 }, { opacity: 0 }], { duration: 160, name: "exit", easing: exitEase,
       settled() { host.remove(); tails.delete(host); } });
@@ -239,8 +258,10 @@ export function createAnalyticsMotion(scope) {
     try { tooltip.showPopover(); } catch { hideTip(); return; }
     const rect = owner.getBoundingClientRect(), box = tooltip.getBoundingClientRect();
     tooltipAnchor = rect;
-    tooltip.style.left = `${Math.max(8, Math.min(innerWidth - box.width - 8, rect.left + (rect.width - box.width) / 2))}px`;
-    tooltip.style.top = `${Math.max(8, rect.top > box.height + 12 ? rect.top - box.height - 6 : rect.bottom + 6)}px`;
+    positionElement(tooltip, {
+      left: Math.max(8, Math.min(innerWidth - box.width - 8, rect.left + (rect.width - box.width) / 2)),
+      top: Math.max(8, rect.top > box.height + 12 ? rect.top - box.height - 6 : rect.bottom + 6),
+    });
     reveal(tooltip, "tooltip");
   }
   scope.listen(document, "toggle", event => {

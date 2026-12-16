@@ -516,14 +516,6 @@ func (s *Store) GetDiagnostic(ctx context.Context, id string) (core.DiagnosticSe
 	if err = json.Unmarshal(b, &d); err != nil {
 		return d, err
 	}
-	if d.TopologyProbe == nil {
-		topologyProbe := legacyTopologyProbeRequestID.MatchString(d.Request.RequestID)
-		d.TopologyProbe = &topologyProbe
-	}
-	if time.Now().After(d.Deadline) && slices.Contains([]string{"preparing", "running", "stopping"}, d.State) {
-		d.State = "cleanup_pending"
-
-	}
 	if err = requireTaskPermission(ctx, s.pool, core.ActionStatus, false); err != nil {
 		return d, err
 	}
@@ -532,8 +524,19 @@ func (s *Store) GetDiagnostic(ctx context.Context, id string) (core.DiagnosticSe
 			return core.DiagnosticSession{}, err
 		}
 	}
+	return diagnosticView(d, time.Now()), nil
+}
+
+func diagnosticView(d core.DiagnosticSession, now time.Time) core.DiagnosticSession {
+	if d.TopologyProbe == nil {
+		topologyProbe := legacyTopologyProbeRequestID.MatchString(d.Request.RequestID)
+		d.TopologyProbe = &topologyProbe
+	}
+	if now.After(d.Deadline) && slices.Contains([]string{"preparing", "running", "stopping"}, d.State) {
+		d.State = "cleanup_pending"
+	}
 	d.BindAddresses = nil
-	return d, nil
+	return d
 }
 
 // Expiry requests cleanup. The Agent receipts still determine the terminal outcome.
@@ -550,43 +553,37 @@ func (s *Store) ListDiagnostics(ctx context.Context) ([]core.DiagnosticSession, 
 	return s.ListDiagnosticsForTool(ctx, "", false)
 }
 func (s *Store) ListDiagnosticsForTool(ctx context.Context, tool string, excludeTopologyProbes bool) ([]core.DiagnosticSession, error) {
-	where := `owner_id=$1 AND document ? 'id' AND ($2='' OR document->'request'->'parameters'->>'tool'=$2)
-		AND (created_at>now()-interval '7 days' OR state IN ('preparing','running','stopping','cleanup_pending'))`
+	if err := requireTaskPermission(ctx, s.pool, core.ActionStatus, false); err != nil {
+		return nil, err
+	}
+	args := []any{tool}
+	where := `ds.document ? 'id' AND ($1='' OR ds.document#>>'{request,parameters,tool}'=$1) AND ` + diagnosticSessionAccessClause(ctx, &args)
 	if excludeTopologyProbes {
 		where += " AND NOT " + diagnosticIsTopologyProbe
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id FROM network_diagnostic_sessions ds WHERE `+where+`
-		ORDER BY created_at DESC LIMIT 30`, scopeForConfig(ctx).OwnerID, tool)
+	// Apply grants before the history limit. Active reservations must never
+	// disappear behind a burst of newer, already completed measurements.
+	rows, err := s.pool.Query(ctx, `WITH visible AS NOT MATERIALIZED (
+		SELECT id, created_at, state, document FROM network_diagnostic_sessions ds WHERE `+where+`
+	), recent AS (
+		SELECT * FROM visible WHERE state IN ('succeeded','failed','canceled') AND created_at>now()-interval '7 days'
+		ORDER BY created_at DESC, id DESC LIMIT 30
+	)
+	SELECT document FROM (
+		SELECT * FROM visible WHERE state IN ('preparing','running','stopping','cleanup_pending')
+		UNION ALL SELECT * FROM recent
+	) sessions ORDER BY created_at DESC, id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	result := []core.DiagnosticSession{}
-	for _, id := range ids {
-		d, e := s.GetDiagnostic(ctx, id)
-		if errors.Is(e, ErrNotFound) || errors.Is(e, ErrForbidden) {
-			continue
-		}
-		if e != nil {
-			return nil, e
-		}
-		result = append(result, d)
-	}
-	return result, nil
+	now := time.Now()
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.DiagnosticSession, error) {
+		var session core.DiagnosticSession
+		err := row.Scan(&session)
+		return diagnosticView(session, now), err
+	})
 }
+
 func (s *Store) StopDiagnostic(ctx context.Context, id string) error {
 	session, err := s.GetDiagnostic(ctx, id)
 	if err != nil {
@@ -931,12 +928,20 @@ func (s *Store) completeDiagnosticCommand(ctx context.Context, agentID string, r
 	}
 	if exists {
 		if old.Sequence > r.Sequence {
-			// An Agent with a lost journal can acknowledge a stop without
-			// the previous sequence. Only ping has no persistent resources
-			// to verify when the old command is unknown to the Agent.
-			stoppingPing := d.Request.Parameters.Tool == "ping" && (d.State == "stopping" || d.State == "cleanup_pending")
-			if !stoppingPing || r.Sequence != 0 || r.State != "canceled" || !r.Cleaned {
+			// The Agent only evicts terminal, cleaned entries. A clean stop for
+			// an unknown external process is not sufficient until both the
+			// execution deadline and the last possible lease have elapsed.
+			stopping := d.State == "stopping" || d.State == "cleanup_pending"
+			expired := !d.Deadline.IsZero() && time.Now().After(d.Deadline.Add(core.DiagnosticCommandLease))
+			if !stopping || (d.Request.Parameters.Tool != "ping" && !expired) ||
+				r.Sequence != 0 || r.State != "canceled" || !r.Cleaned || len(r.Output) != 0 || r.Error != "" || r.Stderr != "" {
 				return nil
+			}
+			// This receipt attests cleanup only, not a new measurement.
+			r = old
+			r.Cleaned = true
+			if !r.Terminal() {
+				r.State, r.Stage = "canceled", ""
 			}
 		}
 		if old.Terminal() && old.Cleaned {
@@ -1062,7 +1067,7 @@ func diagnosticSessionAccessClause(ctx context.Context, args *[]any) string {
 	for i, name := range []string{"node1", "node2"} {
 		col := "ds." + name
 		condition := `EXISTS(SELECT 1 FROM agents diag_agent WHERE diag_agent.id=` + col + ` AND diag_agent.revoked_at IS NULL` + agentAccessClause(ctx, "diag_agent.id", args) + `)`
-		instance := fmt.Sprintf("(ds.document #>> '{request,node%d,instance_id}')", i+1)
+		instance := fmt.Sprintf("COALESCE(ds.document #>> '{request,node%d,instance_id}','')", i+1)
 		own := `EXISTS(SELECT 1 FROM agents diag_owner WHERE diag_owner.id=` + col + ` AND diag_owner.owner_id=` + owner + `)`
 		if scope.Admin || strings.HasPrefix(scope.OwnerID, "token_") {
 			own = "true"

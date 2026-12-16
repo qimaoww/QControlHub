@@ -111,6 +111,28 @@
           }
         }
       },
+      "error422": {
+        "content": {
+          "application/json": {
+            "example": {
+              "error": "配置内容无法处理（unprocessable_entity）",
+              "request_id": "req_0123456789abcdef"
+            },
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        },
+        "description": "配置内容无法处理（unprocessable_entity）",
+        "headers": {
+          "X-Request-ID": {
+            "description": "面板生成的排错标识，可与 JSON 的 request_id 核对。",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "error429": {
         "content": {
           "application/json": {
@@ -153,6 +175,50 @@
           }
         },
         "description": "内部错误；记录 X-Request-ID 或 request_id",
+        "headers": {
+          "X-Request-ID": {
+            "description": "面板生成的排错标识，可与 JSON 的 request_id 核对。",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "error502": {
+        "content": {
+          "application/json": {
+            "example": {
+              "error": "上游服务请求失败（bad_gateway）",
+              "request_id": "req_0123456789abcdef"
+            },
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        },
+        "description": "上游服务请求失败（bad_gateway）",
+        "headers": {
+          "X-Request-ID": {
+            "description": "面板生成的排错标识，可与 JSON 的 request_id 核对。",
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "error504": {
+        "content": {
+          "application/json": {
+            "example": {
+              "error": "上游操作超时（gateway_timeout）；重新读取状态后再决定是否重试",
+              "request_id": "req_0123456789abcdef"
+            },
+            "schema": {
+              "$ref": "#/components/schemas/APIError"
+            }
+          }
+        },
+        "description": "上游操作超时（gateway_timeout）；重新读取状态后再决定是否重试",
         "headers": {
           "X-Request-ID": {
             "description": "面板生成的排错标识，可与 JSON 的 request_id 核对。",
@@ -994,55 +1060,7 @@
         "type": "object"
       },
       "api_forwardOption": {
-        "additionalProperties": false,
-        "properties": {
-          "address": {
-            "type": "string"
-          },
-          "agent_name": {
-            "type": "string"
-          },
-          "agent_status": {
-            "type": "string"
-          },
-          "network": {
-            "enum": [
-              "tcp",
-              "udp",
-              "tcp,udp"
-            ],
-            "type": "string"
-          },
-          "next": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/serverconfig_ForwardTarget"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "port": {
-            "description": "下一跳接入端口，含客户端或 TLS 公网端口覆盖。",
-            "maximum": 65535,
-            "minimum": 1,
-            "type": "integer"
-          },
-          "protocol_name": {
-            "type": "string"
-          },
-          "region_code": {
-            "type": "string"
-          },
-          "target": {
-            "$ref": "#/components/schemas/serverconfig_ForwardTarget"
-          },
-          "transport": {
-            "type": "string"
-          }
-        },
-        "type": "object"
+        "$ref": "#/components/schemas/store_ForwardOption"
       },
       "api_forwardPreview": {
         "additionalProperties": false,
@@ -4553,6 +4571,12 @@
           },
           "node2": {
             "$ref": "#/components/schemas/core_DiagnosticEndpoint"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/core_DiagnosticEndpoint"
+            },
+            "type": "array"
           },
           "protocol": {
             "type": "string"
@@ -8157,6 +8181,57 @@
         },
         "type": "object"
       },
+      "store_ForwardOption": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "agent_name": {
+            "type": "string"
+          },
+          "agent_status": {
+            "type": "string"
+          },
+          "network": {
+            "enum": [
+              "tcp",
+              "udp",
+              "tcp,udp"
+            ],
+            "type": "string"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/serverconfig_ForwardTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "port": {
+            "description": "下一跳接入端口，含客户端或 TLS 公网端口覆盖。",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "protocol_name": {
+            "type": "string"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/serverconfig_ForwardTarget"
+          },
+          "transport": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "store_ForwardStep": {
         "additionalProperties": false,
         "properties": {
@@ -9897,6 +9972,9 @@
           },
           "500": {
             "$ref": "#/components/responses/error500"
+          },
+          "504": {
+            "$ref": "#/components/responses/error504"
           }
         },
         "security": [
@@ -10677,6 +10755,9 @@
           "409": {
             "$ref": "#/components/responses/error409"
           },
+          "422": {
+            "$ref": "#/components/responses/error422"
+          },
           "429": {
             "$ref": "#/components/responses/error429"
           },
@@ -10829,6 +10910,9 @@
           },
           "409": {
             "$ref": "#/components/responses/error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/error422"
           },
           "429": {
             "$ref": "#/components/responses/error429"
@@ -11091,6 +11175,9 @@
           },
           "409": {
             "$ref": "#/components/responses/error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/error422"
           },
           "429": {
             "$ref": "#/components/responses/error429"
@@ -12869,7 +12956,7 @@
                     ]
                   },
                   "expected_version": {
-                    "description": "首次创建为 0。已有配置中新增、修改或删除均提交当前保存版本，过期返回 409。",
+                    "description": "必填，省略、null 或负数返回 400；首次创建为 0，兼容旧客户端省略时按 0 校验。null 或负数返回 400。已有配置中新增、修改或删除均提交当前保存版本，过期返回 409。",
                     "minimum": 0,
                     "type": "integer"
                   },
@@ -12932,8 +13019,7 @@
                 },
                 "required": [
                   "operation",
-                  "intent",
-                  "expected_version"
+                  "intent"
                 ],
                 "type": "object"
               }
@@ -14544,6 +14630,9 @@
           "409": {
             "$ref": "#/components/responses/error409"
           },
+          "422": {
+            "$ref": "#/components/responses/error422"
+          },
           "429": {
             "$ref": "#/components/responses/error429"
           },
@@ -14986,6 +15075,9 @@
           },
           "409": {
             "$ref": "#/components/responses/error409"
+          },
+          "422": {
+            "$ref": "#/components/responses/error422"
           },
           "429": {
             "$ref": "#/components/responses/error429"
@@ -16074,6 +16166,9 @@
           },
           "500": {
             "$ref": "#/components/responses/error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/error502"
           },
           "504": {
             "content": {
@@ -24663,7 +24758,7 @@
     },
     "/api/v1/network-diagnostics": {
       "get": {
-        "description": "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。",
+        "description": "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。",
         "operationId": "listDiagnostics_api_v1_network-diagnostics",
         "parameters": [
           {
@@ -25127,7 +25222,7 @@
     },
     "/api/v1/network-diagnostics/records": {
       "get": {
-        "description": "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。node 匹配任一参与节点 ID。hide_ip=true 脱敏。",
+        "description": "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。node 匹配任一参与节点 ID。多跳返回 nodes，各段时延不作为端到端数值；未到达时不返回目标时延。hide_ip=true 脱敏。",
         "operationId": "listMeasurementRecords_api_v1_network-diagnostics_records",
         "parameters": [
           {
@@ -26263,15 +26358,7 @@
                       "port": 1,
                       "protocol_name": "example",
                       "region_code": "example",
-                      "target": {
-                        "agent_id": null,
-                        "config_id": null,
-                        "engine": null,
-                        "instance_id": null,
-                        "port": null,
-                        "protocol": null,
-                        "tag": null
-                      },
+                      "target": null,
                       "transport": "example"
                     }
                   ]
@@ -26663,7 +26750,7 @@
     },
     "/api/v1/port-forward-targets": {
       "get": {
-        "description": "仅当前工作区已保存且启用、有接入地址和唯一固定端口标识的入站，不代表已经部署。target.instance_id 主实例为空，target.port 为监听端口，外层 port 为实际接入端口。target.protocol 为 port-forward 时可继续转发；每层引用下一跳，不限制层数。保存后地址和端口不会自动跟随变更。",
+        "description": "仅当前工作区已保存且启用、有接入地址和唯一固定端口标识的入站，不代表已经部署。target.instance_id 主实例为空，target.port 为监听端口，外层 port 为实际接入端口。target.protocol 为 port-forward 时可继续转发；每层引用下一跳，不限制层数。保存后地址和端口不会自动跟随变更。验证或部署时重新核对所选链；目标失效返回 409。手填地址仅在同一传输协议下唯一匹配时参与成环检查。",
         "operationId": "listPortForwardTargets_api_v1_port-forward-targets",
         "responses": {
           "200": {
@@ -26676,13 +26763,13 @@
                     "agent_status": "example",
                     "network": "tcp",
                     "next": {
-                      "agent_id": "example",
-                      "config_id": "example",
+                      "agent_id": null,
+                      "config_id": null,
                       "engine": null,
-                      "instance_id": "example",
-                      "port": 1,
-                      "protocol": "example",
-                      "tag": "example"
+                      "instance_id": null,
+                      "port": null,
+                      "protocol": null,
+                      "tag": null
                     },
                     "port": 1,
                     "protocol_name": "example",
@@ -26690,7 +26777,7 @@
                     "target": {
                       "agent_id": "example",
                       "config_id": "example",
-                      "engine": "mihomo",
+                      "engine": null,
                       "instance_id": "example",
                       "port": 1,
                       "protocol": "example",
@@ -29007,6 +29094,9 @@
           },
           "500": {
             "$ref": "#/components/responses/error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/error502"
           }
         },
         "security": [
@@ -30294,6 +30384,9 @@
           },
           "500": {
             "$ref": "#/components/responses/error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/error502"
           }
         },
         "security": [
@@ -31343,6 +31436,9 @@
           },
           "500": {
             "$ref": "#/components/responses/error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/error502"
           }
         },
         "security": [
@@ -31467,6 +31563,9 @@
           },
           "500": {
             "$ref": "#/components/responses/error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/error502"
           }
         },
         "security": [
@@ -31943,6 +32042,9 @@
           },
           "500": {
             "$ref": "#/components/responses/error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/error502"
           }
         },
         "security": [
@@ -32141,6 +32243,9 @@
           },
           "500": {
             "$ref": "#/components/responses/error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/error502"
           }
         },
         "security": [
@@ -32261,6 +32366,9 @@
           },
           "500": {
             "$ref": "#/components/responses/error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/error502"
           }
         },
         "security": [
@@ -32340,6 +32448,9 @@
           },
           "500": {
             "$ref": "#/components/responses/error500"
+          },
+          "502": {
+            "$ref": "#/components/responses/error502"
           }
         },
         "security": [

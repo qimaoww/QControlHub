@@ -309,6 +309,14 @@ func (s *Store) openTaskExecutionTx(ctx context.Context, tx pgx.Tx, task *core.T
 			return err
 		}
 	}
+	if err := s.openExecutionConfig(task, features); err != nil {
+		return err
+	}
+	if claiming && !task.CertificateSync && task.Action == core.ActionDeploy {
+		if err := s.checkQueuedForwardTargets(ctx, tx, *task); err != nil {
+			return err
+		}
+	}
 	if err := s.openCertificateExecution(ctx, tx, task, features, claiming); err != nil {
 		return err
 	}

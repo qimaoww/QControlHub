@@ -38,7 +38,7 @@ func (s *Store) RunCertificateMaintenance(ctx context.Context) error {
 	rekeyErr := s.rewrapCertificateSecrets(ctx)
 	var retentionErr error
 	// A certificate with no active order becomes due 30 days before expiry.
-	rows, err := s.pool.Query(ctx, `SELECT id,owner_id,metadata FROM panel_certificates c WHERE auto_renew AND next_attempt<=now() AND NOT EXISTS(SELECT 1 FROM certificate_orders o WHERE o.certificate_id=c.id AND o.status IN ('queued','running','waiting_dns','validating','canceling')) LIMIT 20`)
+	rows, err := s.pool.Query(ctx, `SELECT id,owner_id,metadata FROM panel_certificates c WHERE auto_renew AND next_attempt<=now() AND NOT EXISTS(SELECT 1 FROM certificate_orders o WHERE o.certificate_id=c.id AND o.status IN ('queued','running','waiting_dns','validating','canceling')) ORDER BY c.next_attempt,c.id LIMIT 20`)
 	if err != nil {
 		return err
 	}
@@ -58,21 +58,31 @@ func (s *Store) RunCertificateMaintenance(ctx context.Context) error {
 			continue
 		}
 		c.ID, c.OwnerID = candidate.ID, candidate.Owner
-		ownerCtx := certificateOwnerContext(ctx, c.OwnerID)
-		if delegated, keyErr := apiKeyWorkContext(ownerCtx, s.pool, "certificate-auto-renew", c.ID); keyErr != nil {
-			if _, err = s.pool.Exec(ctx, `UPDATE panel_certificates SET next_attempt=now()+interval '1 day' WHERE id=$1`, c.ID); err != nil {
-				return err
+		var queueErr error
+		if c.NotAfter != nil && time.Until(*c.NotAfter) < 30*24*time.Hour && c.Method != "dns-manual" && c.Source == "acme" {
+			ownerCtx, authErr := apiKeyWorkContext(certificateOwnerContext(ctx, c.OwnerID), s.pool, "certificate-auto-renew", c.ID)
+			queueErr = authErr
+			if queueErr == nil {
+				queueErr = certificateUserActive(ownerCtx, s.pool, c.OwnerID)
+			}
+			if queueErr == nil {
+				queueErr = s.RenewCertificate(ownerCtx, c.ID)
+			}
+		}
+		// Only one panel should reschedule a due candidate. Another worker
+		// may already have queued the renewal while we checked permissions.
+		if queueErr != nil {
+			tag, retryErr := s.pool.Exec(ctx, `UPDATE panel_certificates c SET next_attempt=now()+interval '10 minutes'
+				WHERE id=$1 AND auto_renew AND next_attempt<=now() AND NOT EXISTS(
+				 SELECT 1 FROM certificate_orders o WHERE o.certificate_id=c.id AND o.status IN ('queued','running','waiting_dns','validating','canceling'))`, c.ID)
+			retentionErr = errors.Join(retentionErr, retryErr)
+			if tag.RowsAffected() == 1 || retryErr != nil {
+				retentionErr = errors.Join(retentionErr, s.retainBackgroundFailure(ctx, c.OwnerID, "证书自动续签", c.ID, "renewal_queue", queueErr))
 			}
 			continue
-		} else {
-			ownerCtx = delegated
 		}
-		if c.NotAfter != nil && time.Until(*c.NotAfter) < 30*24*time.Hour && c.Method != "dns-manual" && c.Source == "acme" {
-			if err = certificateUserActive(ownerCtx, s.pool, c.OwnerID); err == nil {
-				_ = s.RenewCertificate(ownerCtx, c.ID)
-			}
-		}
-		_, _ = s.pool.Exec(ctx, `UPDATE panel_certificates SET next_attempt=now()+interval '1 day' WHERE id=$1`, c.ID)
+		_, scheduleErr := s.pool.Exec(ctx, `UPDATE panel_certificates SET next_attempt=now()+interval '1 day' WHERE id=$1 AND auto_renew AND next_attempt<=now()`, c.ID)
+		retentionErr = errors.Join(retentionErr, scheduleErr)
 	}
 	rows, err = s.pool.Query(ctx, `SELECT o.id,o.certificate_id FROM certificate_orders o WHERE (o.status IN ('queued','running','validating','canceling') OR (o.status IN ('succeeded','failed','canceled') AND o.stage='cleanup')) AND o.next_attempt<=now() ORDER BY o.created_at LIMIT 20`)
 	if err != nil {
@@ -165,7 +175,9 @@ func (s *Store) RunCertificateMaintenance(ctx context.Context) error {
 			}
 			err = s.processCertificateOrder(runCtx, item, job.id, status, state)
 			if err != nil {
-				retentionErr = errors.Join(retentionErr, s.recordCertificateOrderFailure(context.WithoutCancel(ctx), job.id, item.Method, status, attempt, err))
+				persist, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				retentionErr = errors.Join(retentionErr, s.recordCertificateOrderFailure(persist, job.id, item.Method, status, attempt, err))
+				stop()
 				// A queued retry may still be under CA validation. Keep its
 				// bounded challenge routes until terminal/cancellation cleanup;
 				// Agent reads independently enforce status and current grants.

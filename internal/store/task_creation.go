@@ -412,6 +412,11 @@ func (s *Store) createTaskTx(ctx context.Context, tx pgx.Tx, request core.TaskRe
 			source := *settings.CNIPSource
 			task.CNIPSource = &source
 		}
+		if configAgentID != "" && !task.CertificateSync && (task.Action == core.ActionValidate || task.Action == core.ActionDeploy) {
+			if err := s.validateForwardDeployment(ctx, tx, task, configOwnerID); err != nil {
+				return core.Task{}, err
+			}
+		}
 		if request.Action == core.ActionValidate || request.Action == core.ActionDeploy {
 			planner := serverconfig.PrepareIndependentEgress
 			if processMode {

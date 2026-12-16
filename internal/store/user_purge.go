@@ -7,6 +7,16 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
+// Transfer the same history as its task without transferring the right to
+// execute, replaying an old request, or recreating a pruned measurement.
+const retireDiagnosticOwnerSQL = `UPDATE network_diagnostic_sessions ds SET
+	owner_id='',owner_admin=false,request_id=NULL,
+	state=CASE WHEN state IN ('preparing','running') THEN 'stopping' ELSE state END,
+	document=CASE WHEN document ? 'id' THEN document || jsonb_build_object(
+		'owner_id','','topology_probe',` + diagnosticIsTopologyProbe + `,
+		'state',CASE WHEN state IN ('preparing','running') THEN 'stopping' ELSE state END)
+		ELSE document END WHERE `
+
 // PurgedUser includes the exact affected fleet so callers can refresh live
 // policies after commit, when the account and its grants no longer exist.
 type PurgedUser struct {
@@ -156,6 +166,10 @@ func (s *Store) PurgeUser(ctx context.Context, id string) (PurgedUser, error) {
 	}
 	if _, err := tx.Exec(ctx, `UPDATE agents SET sharing_revision=sharing_revision+1
 		WHERE id=ANY($1::text[])`, result.AgentIDs); err != nil {
+		return PurgedUser{}, err
+	}
+	// Diagnostic completion locks sessions before their task rows.
+	if _, err := tx.Exec(ctx, retireDiagnosticOwnerSQL+`ds.owner_id=$1`, id); err != nil {
 		return PurgedUser{}, err
 	}
 	// Detach accounting and task records from the grants that are about to go.

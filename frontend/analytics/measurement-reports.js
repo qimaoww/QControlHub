@@ -1,3 +1,4 @@
+import { positionElement } from './motion.js';
 import { node, button, muted, icon, notice } from './ui.js';
 import { createSVGEl, monotonePath } from './dashboard-panel.js';
 import { measurementText } from './network-tools-privacy.js';
@@ -61,7 +62,41 @@ export function metricValue(record) {
   return `${fmt(record.value, digits)} ${record.unit}`;
 }
 
+export function unreached(output) {
+  const reason = output?.path_end?.reason ?? output?.StopReason?.reason;
+  return output?.reached === false || output?.reached === 'false' || output?.received === 0 ||
+    reason === 'unreachable' || reason === 'max_hops';
+}
+
+export function measurementUnreached(session) {
+  return session.state === 'succeeded' && Object.values(session.results || {}).some(result => unreached(result.output));
+}
+
+// The result map is unordered. Use the same segment keys and direction as
+// the controller rather than treating every non-"-reverse" key as forward.
+export function pingDirections(session) {
+  const {request, results = {}} = session;
+  const nodes = request.nodes?.length > 2 ? request.nodes : [request.node1, request.node2];
+  const multi = nodes.length > 2;
+  const byID = new Map(Object.values(results).map(result => [result.id, result]));
+  const rows = [];
+  for (let i = 0; i + 1 < nodes.length; i++) {
+    const left = nodes[i], right = nodes[i+1];
+    for (const reverse of request.bidirectional ? [false,true] : [false]) {
+      const suffix = multi ? (reverse ? 'r' : 'f') + i : reverse ? 'reverse' : 'forward';
+      const direction = reverse ? '回程' : '去程';
+      const label = multi ? (reverse ? `${i+2} → ${i+1}` : `${i+1} → ${i+2}`) : direction;
+      const result = byID.get(`${session.id}-${suffix}`) || (!multi && [...byID.values()].find(r => r.id.endsWith('-reverse') === reverse));
+      const first = left?.next_address ? {...left,address:left.next_address} : left;
+      rows.push({label,reverse,first,second:right,result:result || undefined});
+    }
+  }
+  return rows;
+}
+
 export function recentMetric(session) {
+  if (measurementUnreached(session)) return '未到达';
+  if (session.request.nodes?.length > 2) return `${session.request.nodes.length - 1} 段`;
   const first = Object.values(session.results || {}).find(r => !r.id.endsWith('-reverse') && !r.id.endsWith('-server'));
   const out = first?.output;
   if (!out) return '—';
@@ -69,7 +104,9 @@ export function recentMetric(session) {
     case 'ping': return metricValue({value:out.avg_ms,unit:'ms'});
     case 'mtr': {
       const last = out.stats?.filter(Boolean).at(-1);
-      return last?.received ? metricValue({value:last.avg_ms,unit:'ms'}) : '未到达';
+      if (last?.received === 0) return '未到达';
+      const reached = (out.path_end || out.StopReason)?.reason === 'destination_reached' || out.reached === true;
+      return reached && last?.received ? metricValue({value:last.avg_ms,unit:'ms'}) : '—';
     }
     case 'traceroute': return metricValue({value:Math.max(...(out.Hops || []).flat().map(h=>h?.TTL || 0)),unit:'跳'});
     case 'iperf3': return metricValue({value:throughputTotals(out).mean,unit:'Mbit/s'});
@@ -118,8 +155,7 @@ function throughputChart(samples, mean, udp, duration, view) {
   const plot = box('mr-plot', svg, focus);
   if (duration) {
     const dot = node('i',{className:'mr-tail'});
-    dot.style.left = tail + '%';
-    dot.style.top = points.at(-1)[1] + '%';
+    positionElement(dot, {left:tail, top:points.at(-1)[1]}, '%');
     plot.append(dot);
   }
   const stepsY = 5;
@@ -127,7 +163,7 @@ function throughputChart(samples, mean, udp, duration, view) {
   for (let i = 0; i <= stepsY; i++) {
     const tick = max - span * i / stepsY;
     const line = box('mr-tick', muted(fmt(tick, precision, 0)));
-    line.style.top = y(tick) + '%';
+    positionElement(line, {top:y(tick)}, '%');
     plot.prepend(line);
   }
   const scale = box('mr-axis');
@@ -138,8 +174,7 @@ function throughputChart(samples, mean, udp, duration, view) {
     const peak = Math.max(...samples.map(s => loss(s) || 0));
     samples.forEach((sample, index) => {
       const bar = node('i', {title:percent(loss(sample))});
-      bar.style.left = points[index][0] + '%';
-      bar.style.height = (peak ? (loss(sample) || 0) / peak * 100 : 0) + '%';
+      positionElement(bar, {left:points[index][0], height:peak ? (loss(sample) || 0) / peak * 100 : 0}, '%');
       track.append(bar);
     });
   }
@@ -158,8 +193,8 @@ function throughputChart(samples, mean, udp, duration, view) {
     view.sample = index;
     const s = samples[index];
     focus.hidden = false;
-    focus.style.left = points[index][0] + '%';
-    focus.firstChild.style.top = points[index][1] + '%';
+    positionElement(focus, {left:points[index][0]}, '%');
+    positionElement(focus.firstChild, {top:points[index][1]}, '%');
     for (const bar of track.children) bar.classList.toggle('selected', bar === track.children[index]);
     const period = `${fmt(s.start,2,0)}–${fmt(s.end,2,0)} s`;
     readout.textContent = `${period} · ${fmt(rate(s),1)} Mbit/s` +
@@ -247,8 +282,8 @@ function range(average, maximum, ceiling) {
   // Clip both fills to a single rounded end, with a flat join even for a short tail.
   const mean = node('i',{className:'mr-mean'});
   const extent = node('i',{className:'mr-max'},mean);
-  extent.style.width = maximum / ceiling * 100 + '%';
-  mean.style.width = maximum > 0 ? average / maximum * 100 + '%' : '0%';
+  positionElement(extent, {width:maximum / ceiling * 100}, '%');
+  positionElement(mean, {width:maximum > 0 ? average / maximum * 100 : 0}, '%');
   return box('mr-range',extent);
 }
 
@@ -256,7 +291,7 @@ function ping(results) {
   const ceiling = latencyCeiling(results.map(r => r.output?.received > 0 ? r.output.max_ms : null));
   const track = out => !out ? muted('等待测量') : out.received > 0 && [out.avg_ms,out.max_ms].every(Number.isFinite)
     ? range(out.avg_ms,out.max_ms,ceiling) : muted('未收到目标响应');
-  const direction = result => result.id.endsWith('-reverse') ? '回程' : '去程';
+  const direction = result => result.label;
   const short = text => node('span',{className:'mr-mobile'},text);
   const full = text => node('span',{className:'mr-desktop'},text);
   const header = box('mr-ping-head', muted('方向'),muted(['平均',full('延迟')]),distributionHeading('延迟分布（ms）'),
@@ -266,12 +301,12 @@ function ping(results) {
     const latency = key => out.received ? fmt(out[key],3) : '—';
     return box('mr-ping',node('b',{},direction(result)),
       node('strong',{},result.waiting ? muted('等待测量') : [out.received ? fmt(out.avg_ms) : '—',muted('ms')]),
-      box('mr-distribution',!result.waiting && track(out)),node('span',{},latency('min_ms')),node('span',{},latency('max_ms')),
+      box('mr-distribution',!result.waiting && (result.output ? track(out) : muted('未产生测量数据'))),node('span',{},latency('min_ms')),node('span',{},latency('max_ms')),
       node('span',{},latency('stdev_ms')),node('span',{},percent(out.loss_percent)),
       node('span',{},`${out.sent ?? '—'} / ${out.received ?? '—'}`),
       short(out.received ? `${latency('min_ms')}–${latency('max_ms')}` : '—'));
   });
-  const mobile = box('mr-tracks',distributionHeading(`${results.length > 1 ? '双向' : ''}延迟分布（ms）`),
+  const mobile = box('mr-tracks',distributionHeading(`${results.length > 1 && results[0].label === '去程' ? '双向' : ''}延迟分布（ms）`),
     results.map(result => box('mr-track',muted(direction(result)),track(result.waiting ? null : result.output || {}))),latencyAxis(ceiling));
   return box('mr-pings',header,rows,box('mr-ping-axis',latencyAxis(ceiling)),mobile);
 }
@@ -319,7 +354,7 @@ function trace(out, request, masked, directions) {
 
 function mtr(out, request, masked, directions, options) {
   const hops = (out.stats || []).filter(Boolean), last = hops.at(-1);
-  const reached = out.path_end?.reason === 'destination_reached';
+  const reached = !unreached(out) && ((out.path_end || out.StopReason)?.reason === 'destination_reached' || out.reached === true);
   const target = reached && last?.received ? last : null;
   const heading = node('b'), reading = muted(''), view = box('mr-mtr');
   const names = ['图形','数据'];
@@ -397,11 +432,10 @@ export function measurementReport(session, options) {
       errors.add('接收端已结束，客户端未完成连接。');
     for (const error of errors) content.push(notice(error,'error'));
     if (p.tool === 'ping') {
-      const rows = (request.bidirectional ? [false,true] : [false]).map(back => {
-        const r = byDirection(back);
-        const waiting = running && !r?.output?.sent && !r?.output?.received;
-        return {id:back ? 'ping-reverse' : 'ping',output:r?.output,waiting};
-      });
+      const rows = pingDirections(session).map(({label,result}) => ({
+        label, output:result?.output,
+        waiting:running && !result?.output?.sent && !result?.output?.received,
+      }));
       content.push(ping(rows));
     } else if (p.tool === 'iperf3' && (out || running)) {
       content.push(...throughput(out || {},p.protocol === 'udp',running && p.duration,view));

@@ -1,38 +1,15 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/serverconfig"
+	"github.com/qimaoww/qcontrolhub/internal/store"
 )
-
-func TestForwardChainHasNoDepthCutoff(t *testing.T) {
-	const depth = 10000
-	hops := make([]forwardHop, depth)
-	for i := range hops {
-		id := fmt.Sprint(i)
-		target := serverconfig.ForwardTarget{AgentID: id, ConfigID: id, Tag: "same", Port: 8080, Protocol: serverconfig.ProtocolPortForward}
-		hops[i] = forwardHop{option: forwardOption{Target: target, Address: "relay.example.test", Port: 8080, Network: "tcp"}, version: 1}
-		if i > 0 {
-			hops[i-1].next = &hops[i].option.Target
-			hops[i-1].nextAddress, hops[i-1].nextPort = hops[i].option.Address, hops[i].option.Port
-		}
-	}
-	input := serverconfig.Input{ForwardTarget: &hops[0].option.Target, TargetAddress: "relay.example.test", TargetPort: 8080, Network: "tcp"}
-	check := func() (map[string]int, error) {
-		return resolveForwardTarget(hops, "source", core.EngineMihomo, "", &input)
-	}
-	if versions, err := check(); err != nil || len(versions) != depth {
-		t.Fatalf("resolved %d hops: %v", len(versions), err)
-	}
-	hops[depth-1].next = &hops[depth/2].option.Target
-	if _, err := check(); err == nil || !strings.Contains(err.Error(), "循环") {
-		t.Fatalf("indirect cycle accepted: %v", err)
-	}
-}
 
 func TestForwardTargetsAcrossWorkspaces(t *testing.T) {
 	db, ctx, admin, alice, bob := newConfigScopeAPIFixture(t)
@@ -84,6 +61,13 @@ func TestForwardTargetsAcrossWorkspaces(t *testing.T) {
 		path := base(nodes[i], engine)
 		body := map[string]any{"operation": "add", "intent": "deploy", "input": plan, "expected_version": 0}
 		var saved configMutationResult
+		if i == 0 {
+			for _, version := range []any{nil, -1} {
+				body["expected_version"] = version
+				alice.call("POST", path+"/server-inbounds", body, 400, nil)
+			}
+			delete(body, "expected_version")
+		}
 		if i == 2 {
 			forward = plan
 			writeOnly, _ := testCreateBusinessKey(t, alice, []core.Permission{core.PermissionAgentConfigWrite, core.PermissionTasksExecute})
@@ -96,6 +80,7 @@ func TestForwardTargetsAcrossWorkspaces(t *testing.T) {
 			bad := *plan.ForwardTarget
 			bad.InstanceID = "foreign"
 			plan.ForwardTarget = &bad
+			plan.TargetAddress = strings.ToUpper(plan.TargetAddress) + "."
 			body["input"] = plan
 			alice.call("POST", path+"/server-inbounds", body, 409, nil)
 			plan = forward
@@ -111,6 +96,9 @@ func TestForwardTargetsAcrossWorkspaces(t *testing.T) {
 		}
 		client.call("POST", path+"/server-inbounds", body, 200, &saved)
 		completeConfigScopeAPITask(t, ctx, db, saved.Task)
+		if i == 0 {
+			alice.call("POST", path+"/server-inbounds", body, 409, nil)
+		}
 		if i > 0 {
 			var workspace agentConfigWorkspaceResource
 			alice.call("GET", path+"/workspace", nil, 200, &workspace)
@@ -140,6 +128,18 @@ func TestForwardTargetsAcrossWorkspaces(t *testing.T) {
 	body := map[string]any{"operation": "modify", "original_tag": "same", "intent": "deploy", "input": forward, "expected_version": 1}
 	path := base(nodes[0], engines[0])
 	alice.call("POST", path+"/server-inbounds", body, 400, nil)
+	manual := forward
+	manual.ForwardTarget = nil
+	manual.TargetAddress = "HOP2.EXAMPLE.TEST."
+	body["input"] = manual
+	alice.call("POST", path+"/server-inbounds", body, 400, nil)
+	manual.Listen, manual.Port, manual.TargetPort = "0.0.0.0", 25003, 25003
+	for _, address := range []string{"hop0.example.test", "127.0.0.1", "LOCALHOST."} {
+		manual.TargetAddress = address
+		body["input"] = manual
+		alice.call("POST", path+"/server-inbounds", body, 400, nil)
+	}
+	body["input"] = forward
 	var workspace agentConfigWorkspaceResource
 	alice.call("GET", path+"/workspace", nil, 200, &workspace)
 	if workspace.Config.Version != 1 {
@@ -169,5 +169,57 @@ func TestForwardTargetsAcrossWorkspaces(t *testing.T) {
 	bob.call("GET", "/port-forward-targets", nil, 200, &others)
 	if len(others) != 1 || others[0].Target.InstanceID == "" || others[0].Target.InstanceID != shared.Task.SharedTrafficID {
 		t.Fatal("shared target identity missing")
+	}
+
+	ownerCtx := store.WithConfigScope(ctx, alice.userID, false)
+	middle, err := db.AgentConfig(ownerCtx, nodes[1].ID, engines[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := db.CreateTask(ownerCtx, core.TaskRequest{AgentID: nodes[0].ID, Engine: engines[0], ConfigID: local.Config.ID, Action: core.ActionDeploy})
+	if err != nil || queued.Reused {
+		t.Fatalf("queue deployment before disabling the downstream: %v", err)
+	}
+	disabled := serverconfig.ManagedState{Disabled: []serverconfig.ManagedResource{{Section: "inbounds", Tag: "same"}}}
+	_, disableTask, err := db.SaveAgentConfigManagement(ownerCtx, middle, middle.Version, disabled, core.ActionValidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	completeConfigScopeAPITask(t, ctx, db, disableTask)
+	if task, err := db.ClaimTask(ctx, nodes[0].ID); err != nil || task != nil {
+		t.Fatalf("queued task dispatched with disabled target: %v %v", task, err)
+	}
+	var failed core.Task
+	alice.call("GET", "/tasks/"+queued.ID, nil, 200, &failed)
+	if failed.Status != core.TaskFailed {
+		t.Fatalf("stale deployment remained %s", failed.Status)
+	}
+	_, err = db.CreateTask(ownerCtx, core.TaskRequest{AgentID: nodes[0].ID, Engine: engines[0], ConfigID: local.Config.ID, Action: core.ActionDeploy})
+	if !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("re-deployment accepted disabled downstream listener: %v", err)
+	}
+	// An edit to a disabled source should still validate a newly selected
+	// target, even though the listener will not enter the runtime snapshot.
+	middlePath := base(nodes[1], engines[1])
+	var inactive agentConfigWorkspaceResource
+	alice.call("GET", middlePath+"/workspace", nil, 200, &inactive)
+	change := inactive.Inbounds[0]
+	if change.ForwardTarget == nil {
+		t.Fatal("disabled listener lost its saved target")
+	}
+	change.ForwardTarget.ConfigID = "missing"
+	edit := map[string]any{"operation": "modify", "original_tag": "same", "intent": "validate", "input": change, "expected_version": inactive.Config.Version}
+	alice.call("POST", middlePath+"/server-inbounds", edit, 409, nil)
+	var after agentConfigWorkspaceResource
+	alice.call("GET", middlePath+"/workspace", nil, 200, &after)
+	if after.Config.Version != inactive.Config.Version {
+		t.Fatal("rejected edit changed disabled source")
+	}
+	var active []forwardOption
+	alice.call("GET", "/port-forward-targets", nil, 200, &active)
+	for _, option := range active {
+		if option.Target.ConfigID == middle.ID || option.Next != nil && option.Next.ConfigID == middle.ID {
+			t.Fatal("picker exposed an inactive listener")
+		}
 	}
 }

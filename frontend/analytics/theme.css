@@ -282,6 +282,13 @@ body.analytics th[data-column="操作"] { text-align: right; }
 .a-dialog:modal ~ .a-dialog:modal::backdrop { background: transparent; animation: none; }
 .a-dialog:modal:has(~ .a-dialog:modal) { filter: brightness(.96); }
 .a-motion-tail[popover] { display: block; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; background: transparent; color: var(--ink); overflow: clip; pointer-events: none; }
+.a-motion-tail[popover] > [data-surface-color] {
+  display:block; position:fixed; inset:auto; margin:0; max-height:none; transform:none;
+  background-color:var(--paper); color:var(--ink);
+  background-color:attr(data-surface-color type(<color>),var(--paper)); color:attr(data-ink-color type(<color>),var(--ink));
+}
+.a-motion-tail [data-row-preview] { overflow:hidden; }
+.a-motion-tail [data-departed] { visibility:hidden; }
 .a-motion-tail::backdrop { background: transparent; pointer-events: none; }
 .a-motion-tail * { pointer-events: none !important; }
 .a-tooltip[popover] { position: fixed; inset: auto; margin: 0; max-width: min(280px, calc(100vw - 16px)); padding: 6px 10px; border: 0; border-radius: 6px; background: #27272a; color: white; font-size: var(--text-caption); line-height: 1.6; pointer-events: none; }
@@ -6064,3 +6071,11 @@ body.analytics .a-dialog.a-forward-dialog .a-forward-picker .a-forward-tabs .a-b
   .a-forward-option { grid-template-columns:minmax(0,1fr) minmax(0,2fr) auto; padding-block:10px; min-height:44px; }
   .a-forward-option > .a-muted,.a-forward-option > :last-child { grid-area:auto; margin:0; }
 }
+
+/* Values are measured geometry, not user-supplied CSS. */
+:is(.a-motion-tail[popover] > *, .a-tooltip[popover], .mr-pop, .mr-focus, .mr-tail, .mr-loss i)[data-left] { left:attr(data-left type(<length-percentage>)); }
+:is(.a-motion-tail[popover] > *, .a-tooltip[popover], .mr-pop, .mr-focus i, .mr-tail, .mr-tick)[data-top] { top:attr(data-top type(<length-percentage>)); }
+:is(.a-motion-tail[popover] > *, .mr-max, .mr-mean)[data-width] { width:attr(data-width type(<length-percentage>)); }
+:is(.a-motion-tail[popover] > *, .mr-loss i)[data-height] { height:attr(data-height type(<length-percentage>)); }
+.mr-pop[data-max-height] { max-height:attr(data-max-height type(<length-percentage>)); }
+.a-read-hint[data-right] { right:attr(data-right type(<length-percentage>)); }

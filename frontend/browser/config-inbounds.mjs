@@ -244,6 +244,48 @@ async function testGroupedProtocolPicker() {
   }
 }
 
+const set = (control, value, type = 'input') => {
+  control.value = value;
+  control.dispatchEvent(new Event(type, {bubbles:true}));
+};
+
+async function previewEditor(control, state) {
+  const field = control.closest('.a-field');
+  await document.fonts.ready;
+  await Promise.allSettled(field.closest('dialog').getAnimations({subtree:true})
+    .filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation => animation.finished));
+  field.scrollIntoView({block:'center', behavior:'instant'});
+  field.dataset.reviewState = state;
+}
+
+async function interruptedCredentialDraft(preview) {
+  const test = await fixture('xray', {protocol:'ss2022', plan:{method:'2022-blake3-aes-256-gcm', credential:btoa('A'.repeat(32))}});
+  test.click('modify');
+  await ready();
+  const form = editor();
+  let release;
+  test.planGate = new Promise(resolve => { release = resolve; });
+  set(form.elements.method, '2022-blake3-aes-128-gcm', 'change');
+  assert(form.dataset.credentialSyncing === 'true', 'automatic credential generation not started');
+  set(form.elements.protocol, 'vmess', 'change');
+  test.planGate = null;
+  release();
+  await ready();
+  test.planGate = new Promise(resolve => { release = resolve; });
+  set(form.elements.protocol, 'ss2022', 'change');
+  await waitFor(() => form.dataset.configReady === 'true' && form.elements.method, 'SS2022 draft did not return');
+  assert(form.dataset.credentialSyncing === 'true' && form.querySelector('[type=submit]').disabled, 'interrupted credential draft was not resumed');
+  if (preview) {
+    await previewEditor(form.elements.method, 'ss');
+    return;
+  }
+  test.planGate = null;
+  release();
+  await waitFor(() => !form.dataset.credentialSyncing, 'resumed generation never completed');
+  assert(atob(form.elements.credential.value).length === 16, 'wrong key length after restoring draft');
+  test.dispose();
+}
+
 async function forwardEditor(previewMode) {
   const targets = [
     {agent_name:'东京 · JP-02', region_code:'JP', agent_status:'online', protocol_name:'VMess', address:'tokyo.example.test', port:443, network:'tcp',
@@ -269,15 +311,18 @@ async function forwardEditor(previewMode) {
   if (previewMode) {
     if (previewMode !== 'manual') await select(previewMode, previewMode === 'node' ? 'jp' : 'sg');
     document.activeElement.blur();
-    fields.forward_mode.closest('details').scrollIntoView({block:'center', behavior:'instant'});
+    await previewEditor(previewMode === 'manual' ? fields.network : fields.forward_inbound, previewMode === 'manual' ? 'manual' : 'linked');
     return;
   }
   assert(!test.calls.some(call => call.path === '/port-forward-targets'), 'manual rule fetched peers');
+  assert([...fields.network.options].every(option => !option.disabled), 'manual rule locked to the initial transport');
+  choose('network','tcp,udp');
   fields.target_port.value = '8888';
   let release;
   test.forwardGate = new Promise(resolve => { release = resolve; });
   choose('forward_mode','relay'); choose('forward_mode','manual'); release(); await pause();
   assert(!fields.target_port.readOnly && fields.target_port.value === '8888', 'late relay replaced a manual draft');
+  assert(fields.network.value === 'tcp,udp' && [...fields.network.options].every(option => !option.disabled), 'manual network draft not restored');
   test.forwardError = true;
   choose('forward_mode', 'node');
   await waitFor(() => toast('读取转发目标失败', 'error'), 'target lookup error was not announced');
@@ -299,6 +344,15 @@ async function forwardEditor(previewMode) {
   restored.forward_mode.value = 'manual'; restored.forward_mode.dispatchEvent(new Event('change',{bubbles:true}));
   restored.target_address.value = 'manual.example.test'; test.submit('deploy'); await test.settle(2);
   assert(!test.writes[1].input.forward_target && test.writes[1].input.target_address === 'manual.example.test', 'manual edit retained target reference');
+  test.click('modify'); await ready();
+  const dialog = editor().closest('dialog');
+  const cancel = [...editor().querySelectorAll(':scope > .a-actions button')].filter(item => item.textContent.trim() === '取消');
+  assert(cancel.length === 1, 'expected one inbound cancel action');
+  const box = cancel[0].getBoundingClientRect();
+  assert(box.width > 0 && box.left >= 0 && box.right <= innerWidth, 'inbound cancel action out of view');
+  cancel[0].click();
+  await waitFor(() => !dialog.open, 'cancel did not return to the workspace');
+  assert(test.writes.length === 2, 'cancel saved another revision');
   test.dispose();
 }
 
@@ -307,6 +361,7 @@ export async function testConfigInboundsRuntime(preview = false) {
     const paramsForRoute = new URLSearchParams(location.hash.split('?')[1]);
     const forward = paramsForRoute.get('forward');
     if (paramsForRoute.has('chain')) return testForwardChain(paramsForRoute.get('chain'));
+    if (forward === 'ss') return interruptedCredentialDraft(true);
     if (forward) return forwardEditor(forward);
     const params = new URLSearchParams(location.search);
     const engine=params.get('engine') || 'xray', sourceOnly=params.has('source-only');
@@ -324,6 +379,7 @@ export async function testConfigInboundsRuntime(preview = false) {
   }
   await testForwardChain();
   await forwardEditor();
+  await interruptedCredentialDraft(false);
   await testGroupedProtocolPicker();
   await testSourceOnlyProjection();
   await testUDP443Options();
@@ -563,10 +619,6 @@ async function testInboundMethodCredentialSync() {
   const chacha20 = '2022-blake3-chacha20-poly1305';
   const shortPSK = btoa('s'.repeat(16));
   const longPSK = btoa('l'.repeat(32));
-  const set = (control, value, type = 'input') => {
-    control.value = value;
-    control.dispatchEvent(new Event(type, {bubbles:true}));
-  };
   const syncing = form => form.dataset.credentialSyncing === 'true';
   const settled = form => waitFor(() => !syncing(form), 'method credential sync did not settle');
   const submit = form => form.querySelector('[type=submit]');

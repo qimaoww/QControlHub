@@ -609,33 +609,43 @@ func (e *Executor) execute(parent context.Context, task core.Task) (output strin
 			}
 			return nil
 		}
-		if trackIdentity {
+		markApplying := func() error {
+			if !trackIdentity {
+				return nil
+			}
 			applying := previousIdentity
 			if identityErr != nil {
 				applying = sharedDeploymentState{}
 			}
 			applying.Applying = true
-			if err := writeSharedDeploymentState(spec, applying); err != nil {
-				return validation, err
-			}
+			return writeSharedDeploymentState(spec, applying)
 		}
-		// Release only this instance's proxy routes after validation. The held
-		// manifest retains rollback resources until the core and proxy commit.
+		if err := markApplying(); err != nil {
+			return validation, err
+		}
+		// Keep rollback resources until both the core and the proxy commit.
 		if err := e.executeTLSFrontendOperation(ctx, spec, task, false, false, "release"); err != nil {
 			return validation, errors.Join(err, restoreIdentity())
 		}
-		defer func() {
+		finishTLS := func(operation string) error {
 			recovery, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
-			operation := "commit"
-			if resultErr != nil {
-				operation = "restore"
+			return e.executeTLSFrontendOperation(recovery, spec, task, false, false, operation)
+		}
+		coreRestored := true
+		defer func() {
+			if resultErr == nil {
+				return
 			}
-			resultErr = errors.Join(resultErr, e.executeTLSFrontendOperation(recovery, spec, task, false, false, operation))
+			tlsErr := finishTLS("restore")
+			resultErr = errors.Join(resultErr, tlsErr)
+			if coreRestored && tlsErr == nil {
+				resultErr = errors.Join(resultErr, restoreIdentity())
+			}
 		}()
 		if task.Engine == core.EngineMihomo {
 			if err := probeMihomoListenerPorts(spec, task.ConfigContent, previousStatus == "active", e.coreListenerBindProbe(ctx)); err != nil {
-				return validation, errors.Join(err, restoreIdentity())
+				return validation, err
 			}
 		}
 
@@ -646,17 +656,19 @@ func (e *Executor) execute(parent context.Context, task core.Task) (output strin
 				// Probe new public listeners before touching the running instance.
 				content, prepareErr := serverconfig.SharedInstanceRuntimeContent(task.Engine, preflight)
 				if prepareErr != nil {
-					return validation, errors.Join(prepareErr, restoreIdentity())
+					return validation, prepareErr
 				}
 				preflight = content
 			}
 			if err := probeXrayListenerPorts(spec, preflight, task.SharedInstance, previousStatus == "active", e.coreListenerBindProbe(ctx)); err != nil {
-				return validation, errors.Join(err, restoreIdentity())
+				return validation, err
 			}
 		}
 		backup, err := atomicDeployManagedConfiguration(task.Engine, spec, e.serviceManager(), task.ConfigContent)
 		if err != nil {
-			return validation, errors.Join(err, restoreIdentity())
+			rollbackErr := rollbackFailedWrite(spec.ConfigPath, backup, err)
+			coreRestored = rollbackErr == nil
+			return validation, errors.Join(err, rollbackErr)
 		}
 		restartOutput, err := serviceCommandAndVerifyWithManager(ctx, e.serviceManager(), spec.Service, applyAction)
 		err = tlsPhaseError("服务应用", err)
@@ -666,8 +678,16 @@ func (e *Executor) execute(parent context.Context, task core.Task) (output strin
 		if err == nil {
 			err = tlsPhaseError("TLS与协议就绪检查", waitPanelCertificateListeners(ctx, task))
 		}
-		if err == nil && (task.SharedInstance || task.ConfigID != "") {
-			err = e.commitSharedDeployment(spec, task)
+		if err == nil {
+			if trackIdentity {
+				err = e.commitSharedDeployment(spec, task)
+			}
+			if err == nil {
+				err = finishTLS("commit")
+			}
+			if err != nil {
+				err = errors.Join(err, markApplying())
+			}
 		}
 		output := validation + "\ndeployed to " + spec.ConfigPath
 		if accountingWarning != "" {
@@ -687,15 +707,16 @@ func (e *Executor) execute(parent context.Context, task core.Task) (output strin
 				output += "\n" + recoveryOutput
 			}
 			if recoveryErr != nil {
+				coreRestored = false
 				return output, fmt.Errorf("configuration deployment failed (%v); rollback failed: %w", err, recoveryErr)
-			}
-			if recoveryErr = restoreIdentity(); recoveryErr != nil {
-				return output, fmt.Errorf("恢复实例部署标识失败: %w", recoveryErr)
 			}
 			if backup == "" {
 				return output, fmt.Errorf("configuration deployment failed; newly created configuration was removed and service was stopped: %w", err)
 			}
 			return output, fmt.Errorf("configuration deployment failed; previous configuration was restored with its service state: %w", err)
+		}
+		if cleanupErr := finishTLS("cleanup"); cleanupErr != nil {
+			output += "\n托管 TLS 旧资源清理未完成，将在后续检查时重试：" + cleanupErr.Error()
 		}
 		if applyAction == core.ActionStop {
 			return output + "\n[阶段:提交成功状态] 空监听配置已应用，当前内核实例已停止", nil

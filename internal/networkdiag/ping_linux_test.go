@@ -63,6 +63,26 @@ func (c *echoTestConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 	return len(b), nil
 }
 
+type interruptedEchoConn struct{ echoTestConn }
+
+func (c *interruptedEchoConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	if len(c.sent) > 0 {
+		return 0, net.ErrClosed
+	}
+	return c.echoTestConn.WriteTo(b, addr)
+}
+
+func TestEchoKeepsSamplesAfterSocketError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		conn := &interruptedEchoConn{echoTestConn{packets: make(chan []byte, 1)}}
+		cmd := core.DiagnosticCommand{Parameters: core.DiagnosticParameters{IntervalMS: 200, TimeoutMS: 500, Size: 32}}
+		report, err := exchangeEchoes(t.Context(), conn, cmd, net.ParseIP("192.0.2.1"), 2)
+		if err != net.ErrClosed || !report.Reached || report.Sent != 1 || report.Received != 1 || report.Avg != 350 || report.Stddev != 0 {
+			t.Fatalf("partial samples lost: %+v, %v", report, err)
+		}
+	})
+}
+
 func TestTopologyPingCadenceAndOutOfOrderReplies(t *testing.T) {
 	for _, target := range []string{"192.0.2.1", "2001:db8::1"} {
 		t.Run(target, func(t *testing.T) {

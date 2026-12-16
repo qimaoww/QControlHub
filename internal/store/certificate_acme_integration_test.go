@@ -1301,3 +1301,23 @@ func TestCertificateResumesCAOutcomeWithoutRepublishingOrRefinalizing(t *testing
 		})
 	}
 }
+
+func TestAutoRenewRecordsFailureBeforeOrderCreation(t *testing.T) {
+	db, ctx := singleConnectionStore(t)
+	expires := time.Now().Add(24 * time.Hour)
+	item := core.Certificate{ID: "crt_test_renew", OwnerID: "token_renew", Domains: []string{"example.test"}, Source: "acme", Method: "http-01", AgentID: "unavailable", NotAfter: &expires}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO panel_certificates(id,owner_id,metadata,auto_renew) VALUES ($1,$2,$3,true)`, item.ID, item.OwnerID, item); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := db.RunCertificateMaintenance(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var scheduled bool
+	var count int
+	if err := db.pool.QueryRow(ctx, `SELECT next_attempt BETWEEN now() AND now()+interval '11 minutes',
+		(SELECT count(*) FROM tasks WHERE owner_id=$2 AND action='panel-failure') FROM panel_certificates WHERE id=$1`, item.ID, item.OwnerID).Scan(&scheduled, &count); err != nil || !scheduled || count != 1 {
+		t.Fatalf("retry=%t records=%d err=%v", scheduled, count, err)
+	}
+}
