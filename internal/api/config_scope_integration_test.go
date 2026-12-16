@@ -220,6 +220,23 @@ func configScopeAPIConfig(t *testing.T, port int) core.Config {
 	return core.Config{Name: "personal config", Engine: core.EngineMihomo, Content: content}
 }
 
+func TestFleetQueryValidation(t *testing.T) {
+	_, _, admin, _ := newConfigScopeAccounts(t)
+	for _, path := range []string{
+		"/tasks?task_ids=tsk_1,tsk_%001", "/tasks?task_ids=tsk_%FF", "/tasks?agent_id=ag_%00",
+		"/tasks?view=picker", "/agents?view=summary", "/tasks/tsk_1?view=summary",
+	} {
+		t.Run(path, func(t *testing.T) {
+			client := admin
+			client.t = t
+			client.call("GET", path, nil, http.StatusBadRequest, nil)
+		})
+	}
+	for _, path := range []string{"/tasks", "/tasks?view=status", "/tasks?view=summary", "/agents", "/agents?view=tcp", "/agents?view=picker"} {
+		admin.call("GET", path, nil, http.StatusOK, nil)
+	}
+}
+
 func TestAuthenticatedUsersCannotSelectForeignConfigurations(t *testing.T) {
 	db, ctx, admin, alice, bob := newConfigScopeAPIFixture(t)
 	agent := enrollConfigScopeAPIAgent(t, ctx, db)

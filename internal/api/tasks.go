@@ -6,14 +6,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 func (s *Server) listTasks(w http.ResponseWriter, request *http.Request) {
+	query := request.URL.Query()
 	limit := core.DefaultPanelSettings().TaskPageSize
-	if rawLimit := request.URL.Query().Get("limit"); rawLimit != "" {
+	if rawLimit := query.Get("limit"); rawLimit != "" {
 		parsed, err := strconv.Atoi(rawLimit)
 		if err != nil || parsed < 1 {
 			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
@@ -24,34 +26,42 @@ func (s *Server) listTasks(w http.ResponseWriter, request *http.Request) {
 		}
 		limit = parsed
 	}
-	status := core.TaskStatus(request.URL.Query().Get("status"))
+	status := core.TaskStatus(query.Get("status"))
 	if status != "" && !status.Valid() {
 		writeError(w, http.StatusBadRequest, "invalid task status filter")
 		return
 	}
-	action := core.Action(request.URL.Query().Get("action"))
+	action := core.Action(query.Get("action"))
 	if action != "" && !action.Valid() && action != core.ActionPanelFailure {
 		writeError(w, http.StatusBadRequest, "invalid task action filter")
 		return
 	}
 	filter := store.TaskFilter{
-		AgentID: request.URL.Query().Get("agent_id"), Status: status, Action: action, Limit: limit,
-		ExcludeTopologyProbes: request.URL.Query().Get("exclude_topology_probes") == "true",
-		View:                  request.URL.Query().Get("view"),
+		AgentID: query.Get("agent_id"), Status: status, Action: action, Limit: limit,
+		ExcludeTopologyProbes: query.Get("exclude_topology_probes") == "true",
+		View:                  query.Get("view"),
 	}
-	if raw := request.URL.Query().Get("task_ids"); raw != "" {
+	if filter.View != "" && filter.View != "summary" && filter.View != "status" {
+		writeError(w, http.StatusBadRequest, "invalid task view")
+		return
+	}
+	if !utf8.ValidString(filter.AgentID) || strings.ContainsRune(filter.AgentID, 0) {
+		writeError(w, http.StatusBadRequest, "invalid agent ID")
+		return
+	}
+	if raw := query.Get("task_ids"); raw != "" {
 		filter.IDs = strings.Split(raw, ",")
 		if len(filter.IDs) > 100 {
 			writeError(w, http.StatusBadRequest, "at most 100 task IDs per request")
 			return
 		}
 		for _, id := range filter.IDs {
-			if id == "" || len(id) > 128 || strings.TrimSpace(id) != id {
+			if id == "" || len(id) > 128 || !utf8.ValidString(id) || strings.ContainsRune(id, 0) || strings.TrimSpace(id) != id {
 				writeError(w, http.StatusBadRequest, "invalid task ID")
 				return
 			}
 		}
-		if request.URL.Query().Get("limit") == "" {
+		if query.Get("limit") == "" {
 			filter.Limit = len(filter.IDs)
 		}
 	}
@@ -146,8 +156,13 @@ func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 
 func (s *Server) getTask(w http.ResponseWriter, request *http.Request) {
 	read := s.store.GetTask
-	if request.URL.Query().Get("view") == "status" {
+	switch request.URL.Query().Get("view") {
+	case "status":
 		read = s.store.GetTaskState
+	case "":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid task view")
+		return
 	}
 	task, err := read(request.Context(), request.PathValue("id"))
 	if err != nil {

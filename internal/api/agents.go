@@ -60,8 +60,13 @@ func (s *Server) listAgentChoices(w http.ResponseWriter, request *http.Request, 
 }
 
 func (s *Server) listAgents(w http.ResponseWriter, request *http.Request) {
-	if view := request.URL.Query().Get("view"); view == "picker" || view == "tcp" {
+	switch view := request.URL.Query().Get("view"); view {
+	case "picker", "tcp":
 		s.listAgentChoices(w, request, view == "tcp")
+		return
+	case "":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid agent view")
 		return
 	}
 	list := s.store.ListAgents
