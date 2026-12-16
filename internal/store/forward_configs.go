@@ -38,7 +38,11 @@ type forwardHop struct {
 // Keep only fields that affect listener identity and routing. Credentials,
 // client profiles and generated native configuration are not part of the index.
 type forwardListener struct {
-	Disabled                              bool `json:",omitempty"`
+	// The first selectable listener carries the complete ordered native port
+	// inventory, including disabled and non-selectable rows. Older readers
+	// ignore this field; older indexes fall back to the source revision.
+	NativePorts                           []int `json:",omitempty"`
+	Disabled                              bool  `json:",omitempty"`
 	Tag, Protocol, ProtocolName           string
 	Transport, Listen, Network            string
 	Port, DialPort                        int
@@ -98,6 +102,13 @@ func projectForwardListeners(ctx context.Context, config core.Config, state serv
 			TLSMode: input.TLSMode, TLSServerName: input.TLSServerName, TLSEnabled: input.TLSEnabled,
 			Next: input.ForwardTarget, NextAddress: input.TargetAddress, NextPort: input.TargetPort,
 		})
+	}
+	if len(listeners) > 0 {
+		for _, row := range inventory {
+			if row.Port != 0 {
+				listeners[0].NativePorts = append(listeners[0].NativePorts, row.Port)
+			}
+		}
 	}
 	return listeners, nil
 }
@@ -279,17 +290,89 @@ func (s *Store) ForwardOptions(ctx context.Context) ([]ForwardOption, error) {
 // Draft composition needs the native configuration of the edited workspaces
 // only. All other listeners are resolved through their versioned projections.
 type ForwardConfig struct {
+	NativePorts []int
 	Config      core.Config
 	Preferences map[string]string
 }
 
+// ForwardInstanceConfigs is the read-only picker path. Never read the body of
+// an indexed workspace. For legacy indexes, resolve all missing agents together
+// and reject a revision change between the two reads instead of mixing versions.
+func (s *Store) ForwardInstanceConfigs(ctx context.Context) ([]ForwardConfig, error) {
+	var args []any
+	where := workspaceOwnerClause(ctx, "c.owner_id", &args) + agentEngineAccessClause(ctx, "c.agent_id", "c.engine", &args)
+	rows, err := s.pool.Query(ctx, `SELECT c.id,c.agent_id,c.engine,c.version,COALESCE(f.content,'')
+		FROM configs c JOIN agents a ON a.id=c.agent_id AND a.revoked_at IS NULL
+		LEFT JOIN config_forward_inventory f ON f.config_id=c.id AND f.config_version=c.version
+		WHERE c.deleted_at IS NULL`+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []ForwardConfig
+	var missing []string
+	for rows.Next() {
+		var item ForwardConfig
+		c := &item.Config
+		var encrypted string
+		if err := rows.Scan(&c.ID, &c.AgentID, &c.Engine, &c.Version, &encrypted); err != nil {
+			return nil, err
+		}
+		if encrypted != "" {
+			listeners, err := s.forwardListeners(ctx, *c, encrypted, "", nil)
+			if err != nil {
+				return nil, err
+			}
+			if len(listeners) > 0 {
+				item.NativePorts = listeners[0].NativePorts
+			}
+		}
+		if item.NativePorts == nil {
+			missing = append(missing, c.ID)
+		}
+		result = append(result, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(missing) == 0 {
+		return result, nil
+	}
+	legacy, err := s.forwardConfigs(ctx, nil, missing)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]core.Config, len(legacy))
+	for _, item := range legacy {
+		byID[item.Config.ID] = item.Config
+	}
+	for i, item := range result {
+		if item.NativePorts != nil {
+			continue
+		}
+		c, ok := byID[item.Config.ID]
+		if !ok || c.Version != item.Config.Version || c.AgentID != item.Config.AgentID || c.Engine != item.Config.Engine {
+			return nil, ErrConflict
+		}
+		result[i].Config = c
+	}
+	return result, nil
+}
+
 func (s *Store) ForwardConfigs(ctx context.Context, agentIDs ...string) ([]ForwardConfig, error) {
-	args := []any{agentIDs}
+	if len(agentIDs) == 0 {
+		agentIDs = nil
+	}
+	return s.forwardConfigs(ctx, agentIDs, nil)
+}
+
+func (s *Store) forwardConfigs(ctx context.Context, agentIDs, configIDs []string) ([]ForwardConfig, error) {
+	args := []any{agentIDs, configIDs}
 	where := workspaceOwnerClause(ctx, "c.owner_id", &args) + agentEngineAccessClause(ctx, "c.agent_id", "c.engine", &args)
 	rows, err := s.pool.Query(ctx, `SELECT c.id,c.agent_id,c.engine,c.version,c.owner_id,c.name,c.description,c.content,
  (SELECT jsonb_object_agg(label,value) FROM config_client_preferences WHERE config_id=c.id)
  FROM configs c JOIN agents a ON a.id=c.agent_id AND a.revoked_at IS NULL
- WHERE c.deleted_at IS NULL AND ($1::text[] IS NULL OR c.agent_id=ANY($1))`+where, args...)
+ WHERE c.deleted_at IS NULL AND ($1::text[] IS NULL OR c.agent_id=ANY($1)) AND ($2::text[] IS NULL OR c.id=ANY($2))`+where, args...)
 	if err != nil {
 		return nil, err
 	}

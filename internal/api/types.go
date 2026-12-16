@@ -37,6 +37,7 @@ type Config struct {
 }
 
 type Server struct {
+	coreLogValidators          coreLogValidators
 	clientConnectionReads      atomic.Int32
 	store                      *store.Store
 	allowedOrigins             map[string]struct{}

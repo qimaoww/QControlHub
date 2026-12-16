@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -103,33 +104,101 @@ func (s *Server) listCoreLogs(w http.ResponseWriter, request *http.Request) {
 		writeCoreLogReadError(w, request, err)
 		return
 	}
-	// Hash the actual representation after permission filtering and sanitizing.
-	// A newest-ID watermark misses retention/deletion and corrections to existing
-	// rows. Reading xmin would also defeat the store's covering index. Reusing
-	// this encoding keeps the original bounded, index-only query and suppresses
-	// compression, transfer and browser parsing when the window is unchanged.
+	// Check a compact digest of the freshly authorized and sanitized window
+	// before serializing it. The actual HTTP validator remains byte-compatible.
+	scope := request.URL.RawQuery + "\x00" + request.Header.Get("Authorization") + request.Header.Get("Cookie") + "\x00"
+	condition := request.Header.Get("If-None-Match")
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("Vary", "Cookie, Authorization")
+	if condition != "" {
+		if tag := s.coreLogValidators.lookup(condition, scope, entries); tag != "" {
+			w.Header().Set("ETag", tag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
 	payload, err := json.Marshal(entries)
 	if err != nil {
 		writeInternalError(w, err)
 		return
 	}
 	payload = append(payload, '\n')
-	// Hash the same bytes incrementally. Concatenating the scope and payload
-	// copied the complete response once more for every conditional poll.
 	digest := sha256.New()
-	_, _ = digest.Write([]byte(request.URL.RawQuery + "\x00" + request.Header.Get("Authorization") + request.Header.Get("Cookie") + "\x00"))
+	_, _ = digest.Write([]byte(scope))
 	_, _ = digest.Write(payload)
 	etag := `W/"` + hex.EncodeToString(digest.Sum(nil)) + `"`
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "private, no-cache")
-	w.Header().Set("Vary", "Cookie, Authorization")
-	if coreLogETagMatches(request.Header.Get("If-None-Match"), etag) {
+	if coreLogETagMatches(condition, etag) {
+		// Only warm validators for windows that actually get polled. A new
+		// window (including a changed response) pays no second full hash.
+		s.coreLogValidators.remember(etag, scope, entries)
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(payload)
+}
+
+// Fixed slots store only hashes, never credentials, messages or user records.
+// A slot collision just takes the regular JSON path (including after restart).
+type coreLogValidators struct {
+	sync.Mutex
+	slots [256]coreLogValidator
+}
+
+type coreLogValidator struct {
+	fingerprint [sha256.Size]byte
+	tag         string
+	count       int
+	first, last int64
+}
+
+func (v *coreLogValidators) lookup(condition, scope string, entries []core.CoreLogEntry) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	v.Lock()
+	entry := v.slots[byte(entries[0].ID)]
+	v.Unlock()
+	if entry.count != len(entries) || entry.first != entries[0].ID || entry.last != entries[len(entries)-1].ID || !coreLogETagMatches(condition, entry.tag) {
+		return ""
+	}
+	if entry.fingerprint == coreLogFingerprint(scope, entries) {
+		return entry.tag
+	}
+	return ""
+}
+
+func (v *coreLogValidators) remember(tag, scope string, entries []core.CoreLogEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	entry := coreLogValidator{tag: tag, count: len(entries), first: entries[0].ID, last: entries[len(entries)-1].ID, fingerprint: coreLogFingerprint(scope, entries)}
+	v.Lock()
+	v.slots[byte(entry.first)] = entry
+	v.Unlock()
+}
+
+func coreLogFingerprint(scope string, entries []core.CoreLogEntry) [sha256.Size]byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte(scope))
+	// PostgreSQL text does not contain NUL. Delimit all fields and include
+	// offsets, row order and both timestamps; a last-ID watermark is unsafe.
+	buf := make([]byte, 0, core.MaxCoreLogMessageBytes+512)
+	for _, entry := range entries {
+		buf = strconv.AppendInt(buf[:0], entry.ID, 10)
+		for _, field := range []string{entry.AgentID, entry.InstanceID, entry.Service, entry.OwnerID, string(entry.Engine), entry.Level, entry.Message} {
+			buf = append(buf, 0)
+			buf = append(buf, field...)
+		}
+		buf = entry.LoggedAt.AppendFormat(append(buf, 0), time.RFC3339Nano)
+		buf = entry.ReceivedAt.AppendFormat(append(buf, 0), time.RFC3339Nano)
+		_, _ = h.Write(append(buf, 0))
+	}
+	var key [sha256.Size]byte
+	h.Sum(key[:0])
+	return key
 }
 
 func coreLogETagMatches(condition, etag string) bool {

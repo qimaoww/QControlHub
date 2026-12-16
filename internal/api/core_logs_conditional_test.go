@@ -46,11 +46,29 @@ func TestCoreLogConditionalReadRechecksOwnership(t *testing.T) {
 	query := "?agent_id=" + agent.ID
 	tag := fetch(alice, query, "", http.StatusOK).Header().Get("ETag")
 	fetch(alice, query, tag, http.StatusNotModified)
+	if got := fetch(alice, query, tag, http.StatusNotModified); got.Header().Get("ETag") != tag || got.Body.Len() != 0 {
+		t.Fatal("warm validator did not preserve the exact 304 response")
+	}
+	fetch(alice, query+"&limit=1", tag, http.StatusOK)
 	fetch(bob, query, tag, http.StatusNotFound)
 	// Aggregate reads must also evaluate ownership before comparing the tag.
 	fetch(bob, "", tag, http.StatusOK)
 	alice.call(http.MethodDelete, "/agents/"+agent.ID, nil, http.StatusNoContent, nil)
 	fetch(alice, query, tag, http.StatusNotFound)
+}
+
+func TestLogValidatorRechecksInteriorRows(t *testing.T) {
+	var validators coreLogValidators
+	entries := []core.CoreLogEntry{{ID: 3}, {ID: 2, Message: "original"}, {ID: 1}}
+	const tag = `W/"example"`
+	validators.remember(tag, "session", entries)
+	if validators.lookup(`"example"`, "session", entries) != tag || validators.lookup(tag, "other", entries) != "" {
+		t.Fatal("validator did not match both session and weak tag")
+	}
+	entries[1].Message = "updated"
+	if validators.lookup(tag, "session", entries) != "" {
+		t.Fatal("unchanged window boundaries hid a changed message")
+	}
 }
 
 func TestCoreLogSharedSessionsAndPrivacy(t *testing.T) {

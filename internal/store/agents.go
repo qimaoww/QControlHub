@@ -14,6 +14,50 @@ func (s *Store) ListAgents(ctx context.Context) ([]core.Agent, error) {
 	return s.listAgents(ctx, nil)
 }
 
+// ListAgentChoices omits runtime, proxies, enrollment, transitions and history.
+// Keep network addresses internal to region resolution and use the same grants
+// and shared-instance redaction as a full fleet read.
+func (s *Store) ListAgentChoices(ctx context.Context, withTCP bool) ([]core.Agent, error) {
+	args := []any{withTCP}
+	where := agentAccessClause(ctx, "agents.id", &args)
+	rows, err := s.pool.Query(ctx, `SELECT id,name,owner_id,os,arch,features,capabilities,`+sharedEnginesSQL(ctx, &args)+`,
+		COALESCE(labels->>'region_code',''),last_seen,`+agentOfflineThresholdSQL+`,observed_public_ip,
+		COALESCE(ls.metrics->>'public_ipv4',''),COALESCE(ls.metrics->>'public_ipv6',''),ls.metrics->'network_interfaces',
+		CASE WHEN $1 THEN ls.metrics->'bbr' END
+		FROM agents LEFT JOIN agent_live_state ls ON ls.agent_id=agents.id
+		WHERE revoked_at IS NULL`+where+` ORDER BY enrolled_at DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]core.Agent, 0)
+	now := time.Now()
+	for rows.Next() {
+		var agent core.Agent
+		var region string
+		var threshold int
+		m := &agent.Metrics
+		if err := rows.Scan(&agent.ID, &agent.Name, &agent.OwnerID, &agent.OS, &agent.Arch, &agent.Features, &agent.Capabilities, &agent.SharedEngines,
+			&region, &agent.LastSeen, &threshold, &m.ObservedPublicIP, &m.PublicIPv4, &m.PublicIPv6, &m.NetworkInterfaces, &m.BBR); err != nil {
+			return nil, err
+		}
+		if region != "" {
+			agent.Labels = map[string]string{"region_code": region}
+		}
+		agent.Status = agentStatus(agent.LastSeen, now, threshold)
+		scopeAgentPresentation(ctx, &agent)
+		result = append(result, agent)
+	}
+	return result, rows.Err()
+}
+
+func agentStatus(lastSeen, now time.Time, threshold int) string {
+	if lastSeen.After(now.Add(-time.Duration(threshold) * time.Second)) {
+		return "online"
+	}
+	return "offline"
+}
+
 // ListAgentsByID applies the same grants and shared runtime as ListAgents,
 // but an empty selection must never turn into a fleet-wide request.
 func (s *Store) ListAgentsByID(ctx context.Context, ids []string) ([]core.Agent, error) {
@@ -149,11 +193,7 @@ func scanAgents(ctx context.Context, rows pgx.Rows) ([]core.Agent, error) {
 		if err := decodeAgentMetrics(metricsState, observedPublicIP, &agent.Metrics); err != nil {
 			return nil, err
 		}
-		if agent.LastSeen.After(now.Add(-time.Duration(offlineThresholdSeconds) * time.Second)) {
-			agent.Status = "online"
-		} else {
-			agent.Status = "offline"
-		}
+		agent.Status = agentStatus(agent.LastSeen, now, offlineThresholdSeconds)
 		scopeAgentPresentation(ctx, &agent)
 		if !agent.CanManage {
 			agent.TimeZone = core.AgentTimeZoneState{}

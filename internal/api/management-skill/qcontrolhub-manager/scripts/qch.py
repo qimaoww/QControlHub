@@ -199,6 +199,10 @@ def resource(item):
                            ("transport", {"websocket", "httpupgrade", "http", "xhttp"})):
         if allowed(item.get(field), options):
             result[field] = item[field]
+    if result.get("id", "").startswith("tsk_") and item.get("forward_chain") is True:
+        result["forward_chain"] = True
+        if matches(item.get("forward_operation_id"), r"fwd_[0-9a-f]{16}"):
+            result["forward_operation_id"] = item["forward_operation_id"]
     if result.get("id", "").startswith("ndg_") and allowed(
         item.get("state"), DIAGNOSTIC_STATES
     ):

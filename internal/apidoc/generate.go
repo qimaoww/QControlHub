@@ -434,7 +434,7 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 	}
 
 	if path == "/api/v1/tasks" && method == "post" {
-		op["description"] = "创建任务；受理不代表完成。按返回 id 查询 GET /api/v1/tasks/{id}，pending/running 等待，succeeded/failed/canceled 终止；结果不确定先查询，禁止盲目重复提交。动作额外需要权限：host lifecycle / Agent 动作需要 agents.manage；read-config/read-managed-config 需要 agent-config.read；deploy/import-existing 需要 agent-config.write。"
+		op["description"] = "创建任务；受理不代表完成。按返回 id 查询 GET /api/v1/tasks/{id}，pending/running 等待，succeeded/failed/canceled 终止；结果不确定先查询，禁止盲目重复提交。configure-tcp 可附 expected_tcp_parameters（需 metrics.read），逐键提交与 tcp_settings 完全同键的已读非空值，每值最多 100 字节。省略或 null 不比较；不一致、过期或不可用返回 409，重新核对后确认。动作额外需要权限：host lifecycle / Agent 动作需要 agents.manage；read-config/read-managed-config 需要 agent-config.read；deploy/import-existing 需要 agent-config.write。"
 	}
 	item, _ := paths[path].(object)
 	if item == nil {
@@ -497,7 +497,17 @@ func querySchema(path, key string) object {
 	switch key {
 	case "exclude_topology_probes":
 		return object{"type": "boolean", "default": false}
+	case "task_ids":
+		return object{"type": "string", "maxLength": 12899}
 	case "view":
+		switch path {
+		case "/api/v1/tasks":
+			s["enum"] = []string{"summary", "status"}
+		case "/api/v1/tasks/{id}":
+			s["enum"] = []string{"status"}
+		case "/api/v1/agents":
+			s["enum"] = []string{"picker", "tcp"}
+		}
 		if strings.HasSuffix(path, "/workspace") {
 			s["enum"] = []string{"deployment"}
 		}
@@ -572,6 +582,15 @@ func queryDescription(path, key string) string {
 		if key == "hop" {
 			return "从 0 开始的跳点索引，须小于当前链路跳数；省略时查询全链。"
 		}
+	}
+	if key == "task_ids" {
+		return "以逗号分隔的 1 至 100 个真实任务 ID（每个最多 128 字节），不解析提交别名。只返回仍有权限的记录，按创建时间倒序。省略或空字符串不筛选；指定时默认 limit 为 ID 个数。"
+	}
+	if key == "view" && path == "/api/v1/tasks" {
+		return "status 省略 output，summary 仅在失败且没有 error 时保留 output。省略时返回完整任务。"
+	}
+	if key == "view" && path == "/api/v1/agents" {
+		return "picker 仅含节点标识、名称、地区、状态、管理范围、功能和内核；tcp 为有 metrics.read 的可管理节点额外返回系统信息和已上报的 BBR 状态。省略时返回完整节点。"
 	}
 	if key == "exclude_topology_probes" {
 		return "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。"
@@ -816,6 +835,11 @@ func (g *generator) example(schema object, depth int) any {
 		result := object{}
 		if properties, ok := schema["properties"].(object); ok {
 			for name, property := range properties {
+				// Ordinary task examples do not belong to a forwarding operation
+				// or supply a compare-and-set baseline for TCP tuning.
+				if name == "forward_operation_id" || name == "forward_chain" || name == "expected_tcp_parameters" {
+					continue
+				}
 				value := g.example(property.(object), depth+1)
 				if name == "id" {
 					value = "resource_example"

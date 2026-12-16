@@ -47,9 +47,12 @@ func (s *Store) CancelTask(ctx context.Context, id string) error {
 }
 
 func (s *Store) RetryTask(ctx context.Context, id string) (core.Task, error) {
-	previous, err := s.GetTask(ctx, id)
+	previous, err := s.GetTaskState(ctx, id)
 	if err != nil {
 		return core.Task{}, err
+	}
+	if previous.ForwardChain {
+		return core.Task{}, fmt.Errorf("%w: 请通过转发链部署回执继续部署", ErrConflict)
 	}
 	if previous.Action == core.ActionNetworkDiagnostic {
 		d, err := s.GetDiagnostic(ctx, id)

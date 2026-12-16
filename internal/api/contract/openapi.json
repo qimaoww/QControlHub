@@ -281,6 +281,71 @@
         ],
         "type": "object"
       },
+      "api_agentChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "arch": {
+            "type": "string"
+          },
+          "can_manage": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "items": {
+              "$ref": "#/components/schemas/core_Engine"
+            },
+            "type": "array"
+          },
+          "features": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "metrics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/api_agentChoiceMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "os": {
+            "type": "string"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "api_agentChoiceMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "bbr": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_SystemBBRStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "api_agentConfigWorkspaceResource": {
         "additionalProperties": false,
         "properties": {
@@ -6407,6 +6472,12 @@
               }
             ]
           },
+          "forward_chain": {
+            "type": "boolean"
+          },
+          "forward_operation_id": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -6576,6 +6647,9 @@
               }
             ],
             "description": "必须提供实际目标实例；配置任务主实例用空字符串，共享实例用实际 shr_… ID；不自动选择。"
+          },
+          "expected_tcp_parameters": {
+            "$ref": "#/components/schemas/core_TCPSettings"
           },
           "tcp_settings": {
             "$ref": "#/components/schemas/core_TCPSettings"
@@ -9748,6 +9822,21 @@
     "/api/v1/agents": {
       "get": {
         "operationId": "listAgents_api_v1_agents",
+        "parameters": [
+          {
+            "description": "picker 仅含节点标识、名称、地区、状态、管理范围、功能和内核；tcp 为有 metrics.read 的可管理节点额外返回系统信息和已上报的 BBR 状态。省略时返回完整节点。",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "enum": [
+                "picker",
+                "tcp"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -9768,10 +9857,7 @@
                     "features": [
                       "example"
                     ],
-                    "geo": {
-                      "city": "example",
-                      "subdivision": "example"
-                    },
+                    "geo": {},
                     "id": "resource_example",
                     "labels": {},
                     "last_seen": "2026-11-10T12:00:00Z",
@@ -9793,7 +9879,7 @@
                       "network_interfaces": [
                         null
                       ],
-                      "network_rate_available": false,
+                      "network_rate_available": null,
                       "network_rx_bps": 1,
                       "network_rx_bytes": 1,
                       "network_sampled_at": "2026-11-10T12:00:00Z",
@@ -9812,9 +9898,9 @@
                     "name": "example",
                     "node_ips": [
                       {
-                        "address": "example",
-                        "interface": "example",
-                        "source": "example"
+                        "address": null,
+                        "interface": null,
+                        "source": null
                       }
                     ],
                     "observed_public_ip_at": "2026-11-10T12:00:00Z",
@@ -9823,34 +9909,26 @@
                     "region_code": "example",
                     "runtime": {},
                     "shared_allocation": {
-                      "agent_id": "example",
-                      "agent_name": "example",
-                      "created_at": "2026-11-10T12:00:00Z",
-                      "display_name": "example",
-                      "enabled": false,
-                      "engines": [
-                        null
-                      ],
-                      "http_domains": [
-                        null
-                      ],
+                      "agent_id": null,
+                      "agent_name": null,
+                      "created_at": null,
+                      "display_name": null,
+                      "enabled": null,
+                      "engines": null,
+                      "http_domains": null,
                       "id": "resource_example",
-                      "invitation_revision": 1,
-                      "limit_bytes": 1,
-                      "owner_username": "example",
-                      "ports": [
-                        null
-                      ],
-                      "proxy_ingress_error": "example",
-                      "proxy_ingress_status": "example",
-                      "proxy_ingresses": [
-                        null
-                      ],
+                      "invitation_revision": null,
+                      "limit_bytes": null,
+                      "owner_username": null,
+                      "ports": null,
+                      "proxy_ingress_error": null,
+                      "proxy_ingress_status": null,
+                      "proxy_ingresses": null,
                       "status": null,
-                      "updated_at": "2026-11-10T12:00:00Z",
-                      "used_bytes": 1,
-                      "user_id": "example",
-                      "username": "example"
+                      "updated_at": null,
+                      "used_bytes": null,
+                      "user_id": null,
+                      "username": null
                     },
                     "shared_engines": [
                       "mihomo"
@@ -9872,7 +9950,14 @@
                 ],
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/api_agentListItem"
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/api_agentListItem"
+                      },
+                      {
+                        "$ref": "#/components/schemas/api_agentChoice"
+                      }
+                    ]
                   },
                   "type": "array"
                 }
@@ -32740,7 +32825,7 @@
     },
     "/api/v1/tasks": {
       "get": {
-        "description": "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。",
+        "description": "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。",
         "operationId": "listTasks_api_v1_tasks",
         "parameters": [
           {
@@ -32797,6 +32882,29 @@
             "schema": {
               "default": false,
               "type": "boolean"
+            }
+          },
+          {
+            "description": "status 省略 output，summary 仅在失败且没有 error 时保留 output。省略时返回完整任务。",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "enum": [
+                "summary",
+                "status"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "以逗号分隔的 1 至 100 个真实任务 ID（每个最多 128 字节），不解析提交别名。只返回仍有权限的记录，按创建时间倒序。省略或空字符串不筛选；指定时默认 limit 为 ID 个数。",
+            "in": "query",
+            "name": "task_ids",
+            "required": false,
+            "schema": {
+              "maxLength": 12899,
+              "type": "string"
             }
           }
         ],
@@ -32903,7 +33011,7 @@
                 }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "授权范围内的任务，按 view 选择输出。"
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -32958,7 +33066,7 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "post": {
-        "description": "创建任务；受理不代表完成。按返回 id 查询 GET /api/v1/tasks/{id}，pending/running 等待，succeeded/failed/canceled 终止；结果不确定先查询，禁止盲目重复提交。动作额外需要权限：host lifecycle / Agent 动作需要 agents.manage；read-config/read-managed-config 需要 agent-config.read；deploy/import-existing 需要 agent-config.write。",
+        "description": "创建任务；受理不代表完成。按返回 id 查询 GET /api/v1/tasks/{id}，pending/running 等待，succeeded/failed/canceled 终止；结果不确定先查询，禁止盲目重复提交。configure-tcp 可附 expected_tcp_parameters（需 metrics.read），逐键提交与 tcp_settings 完全同键的已读非空值，每值最多 100 字节。省略或 null 不比较；不一致、过期或不可用返回 409，重新核对后确认。动作额外需要权限：host lifecycle / Agent 动作需要 agents.manage；read-config/read-managed-config 需要 agent-config.read；deploy/import-existing 需要 agent-config.write。",
         "operationId": "createTask_api_v1_tasks",
         "requestBody": {
           "content": {
@@ -33014,6 +33122,9 @@
                       }
                     ],
                     "description": "必须提供实际目标实例；配置任务主实例用空字符串，共享实例用实际 shr_… ID；不自动选择。"
+                  },
+                  "expected_tcp_parameters": {
+                    "$ref": "#/components/schemas/core_TCPSettings"
                   },
                   "prefer_cached": {
                     "default": false,
@@ -33546,6 +33657,9 @@
             "name": "view",
             "required": false,
             "schema": {
+              "enum": [
+                "status"
+              ],
               "type": "string"
             }
           }

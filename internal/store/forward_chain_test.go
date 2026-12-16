@@ -99,6 +99,38 @@ func TestForwardChainRollbackAndConcurrentReplay(t *testing.T) {
 			t.Fatal("replay created a new deployment")
 		}
 	}
+	// The picker needs every native port, not configuration bodies. The
+	// original reader still returns editable content even without ID filters.
+	picker, err := db.ForwardInstanceConfigs(ctx)
+	if err != nil || len(picker) != 2 {
+		t.Fatalf("indexed picker: %d %v", len(picker), err)
+	}
+	ports := map[string]int{entry.ID: 21001, relay.ID: 24443}
+	for _, item := range picker {
+		if item.Config.Content != "" || len(item.NativePorts) != 1 || item.NativePorts[0] != ports[item.Config.AgentID] {
+			t.Fatal("picker did not use the versioned port inventory")
+		}
+	}
+	full, err := db.ForwardConfigs(ctx)
+	if err != nil || len(full) != 2 || full[0].Config.Content == "" || full[1].Config.Content == "" {
+		t.Fatalf("full workspace read: %v", err)
+	}
+	legacy, err := db.encryptContent(`[{"Port":21001,"Tag":"entry"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE config_forward_inventory SET content=$2 WHERE config_id=$1`, first.chain.Steps[0].ConfigID, legacy); err != nil {
+		t.Fatal(err)
+	}
+	picker, err = db.ForwardInstanceConfigs(ctx)
+	if err != nil || len(picker) != 2 {
+		t.Fatalf("mixed picker: %v", err)
+	}
+	for _, item := range picker {
+		if (item.Config.AgentID == entry.ID) != (item.Config.Content != "") {
+			t.Fatal("only the workspace with a legacy projection should read its source")
+		}
+	}
 	if err := db.CancelTask(ctx, first.chain.Steps[1].TaskID); err != nil {
 		t.Fatal(err)
 	}

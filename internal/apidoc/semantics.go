@@ -425,7 +425,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 	case "listDiagnostics":
 		op["description"] = "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。"
 	case "listTasks":
-		op["description"] = "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。"
+		op["description"] = "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。"
 	case "diagnosticNodes":
 		op["description"] = "node_ips 与节点页一致，用于拓扑和工具测量；capabilities.addresses 是 Agent 本地可绑定地址。"
 	case "createDiagnostic":
@@ -517,7 +517,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		response["200"] = object{"description": "所选配置工作区视图。", "content": object{"application/json": object{"schema": schema}}}
 	case "listAgents":
 		response["200"] = object{"description": "当前账号可访问的节点。", "content": object{"application/json": object{
-			"schema": object{"type": "array", "items": g.named("api.agentListItem")},
+			"schema": object{"type": "array", "items": object{"anyOf": []any{g.named("api.agentListItem"), g.named("api.agentChoice")}}},
 		}}}
 	case "getAPIKeyAuthorization":
 		response["200"] = object{
@@ -559,6 +559,8 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		if handler == "createTask" {
 			response["204"] = object{"description": "skip_if_current 为 true，且 Agent 已是最新版；不创建任务或失败记录。"}
 		}
+	case "listTasks":
+		response["200"] = object{"description": "授权范围内的任务，按 view 选择输出。", "content": object{"application/json": object{"schema": object{"type": "array", "items": g.named("core.Task")}}}}
 	case "getTask":
 		response["200"] = object{"description": "真实任务状态及结果；view=status 省略完整内容", "content": object{"application/json": object{"schema": g.named("core.Task")}}}
 	case "downloadManagementSkill", "getRegionFlag", "getIPQualityArchive", "certificatePublicChain":

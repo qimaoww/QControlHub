@@ -119,45 +119,71 @@ func (b dashboardProbeBucket) result() DashboardProbeHistorySummary {
 // AggregateDashboardProbeHistory retains empty buckets and averages per-run loss
 // (end-to-end loss is not the sum of packet counters from individual hops).
 func AggregateDashboardProbeHistory(pair DashboardProbePair, period string, hop *int, now time.Time, samples []DashboardProbeSample) DashboardProbeHistoryResponse {
+	history := NewDashboardProbeHistory(pair, period, hop, now)
+	for _, sample := range samples {
+		history.Add(sample)
+	}
+	return history.Result()
+}
+
+// DashboardProbeHistory keeps one tally per output bucket, not one object per
+// measurement. Callers can discard each decoded sample immediately after Add.
+type DashboardProbeHistory struct {
+	response  DashboardProbeHistoryResponse
+	bucket    time.Duration
+	singleHop bool
+	buckets   []dashboardProbeBucket
+	summary   dashboardProbeBucket
+}
+
+func NewDashboardProbeHistory(pair DashboardProbePair, period string, hop *int, now time.Time) *DashboardProbeHistory {
 	window, bucket := DashboardProbeHistoryWindow(period)
 	now = now.UTC()
-	result := DashboardProbeHistoryResponse{PairID: pair.ID, Range: period, HopIndex: hop, BucketSeconds: int(bucket / time.Second), To: now, From: now.Add(-window), Bidirectional: pair.Bidirectional, Points: []DashboardProbeHistoryPoint{}}
-	if bucket == 0 {
-		return result
+	history := &DashboardProbeHistory{
+		response: DashboardProbeHistoryResponse{
+			PairID: pair.ID, Range: period, HopIndex: hop, Bidirectional: pair.Bidirectional,
+			BucketSeconds: int(bucket / time.Second), From: now.Add(-window), To: now,
+		},
+		bucket: bucket, singleHop: len(pair.Nodes) <= 2,
 	}
-	buckets := make([]dashboardProbeBucket, int(window/bucket))
-	var summary dashboardProbeBucket
-	for _, s := range samples {
-		if s.SampledAt.Before(result.From) || s.SampledAt.After(now) {
-			continue
-		}
-		fwd, rev := s.Forward, s.Reverse
-		if hop != nil {
-			fwd, rev = nil, nil
-			for _, h := range s.Hops {
-				if h.HopIndex == *hop {
-					fwd, rev = h.Forward, h.Reverse
-					break
-				}
-			}
-			if fwd == nil && rev == nil && len(pair.Nodes) <= 2 && len(s.Hops) == 0 {
-				fwd, rev = s.Forward, s.Reverse
-			}
-		}
-		if !pair.Bidirectional {
-			rev = nil
-		}
-		if hop != nil && fwd == nil && rev == nil {
-			continue
-		}
-		index := min(len(buckets)-1, int(s.SampledAt.Sub(result.From)/bucket))
-		buckets[index].add(fwd, rev)
-		summary.add(fwd, rev)
+	if bucket > 0 {
+		history.buckets = make([]dashboardProbeBucket, int(window/bucket))
 	}
-	result.Summary = summary.result()
-	for i, tally := range buckets {
-		start := result.From.Add(time.Duration(i) * bucket)
-		result.Points = append(result.Points, DashboardProbeHistoryPoint{BucketStart: start, BucketEnd: start.Add(bucket), DashboardProbeHistorySummary: tally.result()})
+	return history
+}
+
+func (h *DashboardProbeHistory) Add(sample DashboardProbeSample) {
+	if h.bucket == 0 || sample.SampledAt.Before(h.response.From) || sample.SampledAt.After(h.response.To) {
+		return
+	}
+	forward, reverse := sample.Forward, sample.Reverse
+	if hop := h.response.HopIndex; hop != nil && (!h.singleHop || len(sample.Hops) != 0) {
+		forward, reverse = nil, nil
+		for _, segment := range sample.Hops {
+			if segment.HopIndex == *hop {
+				forward, reverse = segment.Forward, segment.Reverse
+				break
+			}
+		}
+	}
+	if !h.response.Bidirectional {
+		reverse = nil
+	}
+	if h.response.HopIndex != nil && forward == nil && reverse == nil {
+		return
+	}
+	index := min(len(h.buckets)-1, int(sample.SampledAt.Sub(h.response.From)/h.bucket))
+	h.buckets[index].add(forward, reverse)
+	h.summary.add(forward, reverse)
+}
+
+func (h *DashboardProbeHistory) Result() DashboardProbeHistoryResponse {
+	result := h.response
+	result.Summary = h.summary.result()
+	result.Points = make([]DashboardProbeHistoryPoint, len(h.buckets))
+	for i, tally := range h.buckets {
+		start := result.From.Add(time.Duration(i) * h.bucket)
+		result.Points[i] = DashboardProbeHistoryPoint{BucketStart: start, BucketEnd: start.Add(h.bucket), DashboardProbeHistorySummary: tally.result()}
 	}
 	return result
 }

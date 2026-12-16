@@ -209,6 +209,12 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	if !bytes.Contains(raw, []byte("succeeded")) {
 		t.Fatal("missing deployment result")
 	}
+	raw = run(base, "GET", "/tasks?view=status&task_ids="+chain.Steps[0].TaskID, nil, true)
+	rejectText(raw, "private-forward", "destination.example.test", "skill-node-a")
+	var tasks []core.Task
+	if json.Unmarshal(raw, &tasks) != nil || len(tasks) != 1 || tasks[0].ForwardOperationID != submission.OperationID || !tasks[0].ForwardChain || tasks[0].Status != core.TaskSucceeded {
+		t.Fatalf("lost task recovery link: %s", raw)
+	}
 	tagFile := filepath.Join(t.TempDir(), "listener-tag")
 	run(base, "GET", "/port-forward-targets", nil, true, "--field", "/0/target/tag", "--download", tagFile)
 	if tag, err := os.ReadFile(tagFile); err != nil || string(tag) != "same-tag" {

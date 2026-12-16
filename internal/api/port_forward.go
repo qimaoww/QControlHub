@@ -10,7 +10,7 @@ import (
 type forwardOption = store.ForwardOption
 
 func (s *Server) listPortForwardTargets(w http.ResponseWriter, r *http.Request) {
-	agents, err := s.store.ListAgents(r.Context())
+	agents, err := s.store.ListAgentChoices(r.Context(), false)
 	if err != nil {
 		writeStoreError(w, err)
 		return

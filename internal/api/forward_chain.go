@@ -96,7 +96,12 @@ func (s *Server) forwardWorkspaces(r *http.Request, nodes []forwardNode) ([]forw
 	if nodes == nil {
 		s.resolveAgentRegions(r, agents)
 	}
-	configs, err := s.store.ForwardConfigs(r.Context(), ids...)
+	var configs []store.ForwardConfig
+	if nodes == nil {
+		configs, err = s.store.ForwardInstanceConfigs(r.Context())
+	} else {
+		configs, err = s.store.ForwardConfigs(r.Context(), ids...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +136,9 @@ func (s *Server) forwardWorkspaces(r *http.Request, nodes []forwardNode) ([]forw
 				}
 			}
 			instance.Address, _, _ = serverconfig.ClientDialAddress(engine, serverconfig.Input{}, serverconfig.ClientAddressCandidates(agent), agent.Labels)
-			if item.Config.ID != "" {
+			if item.NativePorts != nil {
+				instance.Ports = item.NativePorts
+			} else if item.Config.ID != "" {
 				inventory, err := serverconfig.DiscoverNativeInbounds(engine, item.Config.Content)
 				if err != nil {
 					continue
@@ -233,10 +240,13 @@ func (s *Server) submitForwardChain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, chain)
 		return
 	}
+	// A queued revision does not change the applied listeners. The successful
+	// deployment transaction reconciles them, including shared allocations.
+	entries := make([]core.AuditLogEntry, 0, len(chain.Steps))
 	for _, step := range chain.Steps {
-		s.refreshSavedAgentTrafficMonitoring(r.Context(), step.AgentID)
-		s.recordAudit(r, "agent_config.server_saved", step.ConfigID, "add port-forward "+step.AgentID+" "+input.OperationID)
+		entries = append(entries, s.auditEntry(r, "agent_config.server_saved", step.ConfigID, "add port-forward "+step.AgentID+" "+input.OperationID))
 	}
+	s.recordAuditEntries(r, entries)
 	w.Header().Set("Location", "/api/v1/port-forward-chains/"+chain.OperationID)
 	writeJSON(w, http.StatusAccepted, chain)
 }
@@ -259,12 +269,7 @@ func (s *Server) retryForwardChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "请提供失败的任务标识")
 		return
 	}
-	chain, err := s.store.ForwardChain(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	chain, err = s.store.RetryForwardChain(r.Context(), chain.OperationID, input.FailedTaskID)
+	chain, err := s.store.RetryForwardChain(r.Context(), r.PathValue("id"), input.FailedTaskID)
 	if err != nil {
 		writeStoreError(w, err)
 		return

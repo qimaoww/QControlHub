@@ -63,7 +63,7 @@ func TestSystemTCPAPIAndTaskLifecycle(t *testing.T) {
 	call("POST", "/tasks", "tcp-admin", input, 409) // old Agent lacks the feature
 	metrics := core.HostMetrics{BBR: &core.SystemBBRStatus{
 		Available: true, CollectedAt: time.Now().UTC(), CongestionControl: "bbr", DefaultQdisc: "fq_codel", Persistence: "unmanaged",
-		Parameters: map[string]string{"net.ipv4.tcp_congestion_control": "bbr", "net.ipv4.tcp_ecn": "2"},
+		Parameters: map[string]string{"net.ipv4.tcp_congestion_control": "bbr", "net.ipv4.tcp_ecn": "2", "net.ipv4.tcp_rmem": "4096\t131072 16777216", "net.core.default_qdisc": "fq_codel"},
 	}}
 	beat := core.HeartbeatRequest{Features: []string{core.AgentFeatureSystemBBR}, Metrics: &metrics}
 	if err := db.Heartbeat(ctx, agent.ID, beat); err != nil {
@@ -76,6 +76,16 @@ func TestSystemTCPAPIAndTaskLifecycle(t *testing.T) {
 	if len(agents) != 1 || agents[0].Metrics.BBR.CongestionControl != "bbr" || agents[0].Metrics.BBR.Persistence != "unmanaged" {
 		t.Fatalf("external BBR lost: %+v", agents)
 	}
+	for _, view := range []string{"picker", "tcp"} {
+		var choices []agentChoice
+		body := call("GET", "/agents?view="+view, "tcp-reader", nil, 200).Body.Bytes()
+		if err := json.Unmarshal(body, &choices); err != nil || len(choices) != 1 || choices[0].ID != agent.ID || choices[0].Status != "online" || bytes.Contains(body, []byte("network_interfaces")) || bytes.Contains(body, []byte("enrollment_command")) {
+			t.Fatalf("unexpected %s projection: %s (%v)", view, body, err)
+		}
+		if (choices[0].Metrics != nil) != (view == "tcp") {
+			t.Fatalf("wrong metrics projection: %s", view)
+		}
+	}
 	for _, bad := range []core.TaskRequest{
 		{AgentID: agent.ID, Action: core.ActionConfigureTCP, TCPSettings: core.TCPSettings{"kernel.sysrq": "1"}},
 		{AgentID: agent.ID, Action: core.ActionConfigureTCP, Engine: core.EngineMihomo, TCPSettings: input.TCPSettings},
@@ -84,10 +94,17 @@ func TestSystemTCPAPIAndTaskLifecycle(t *testing.T) {
 	} {
 		call("POST", "/tasks", "tcp-admin", bad, 400)
 	}
+	input.ExpectedTCPParameters = core.TCPSettings{"net.ipv4.tcp_ecn": "1"}
+	call("POST", "/tasks", "tcp-admin", input, 400)
+	input.ExpectedTCPParameters["net.ipv4.tcp_rmem"] = "4096 131072 16777216"
+	input.ExpectedTCPParameters["net.core.default_qdisc"] = "fq_codel"
+	call("POST", "/tasks", "tcp-admin", input, 409)
+	input.ExpectedTCPParameters["net.ipv4.tcp_ecn"] = "2"
 	var task core.Task
 	if err := json.Unmarshal(call("POST", "/tasks", "tcp-admin", input, 201).Body.Bytes(), &task); err != nil {
 		t.Fatal(err)
 	}
+	input.ExpectedTCPParameters = nil // legacy clients may omit the precondition
 	normalized, _ := core.NormalizeTCPSettings(input.TCPSettings)
 	if !reflect.DeepEqual(task.TCPSettings, normalized) {
 		t.Fatal(task)

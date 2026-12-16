@@ -39,17 +39,12 @@ type ForwardChain struct {
 }
 
 func (s *Store) ForwardChain(ctx context.Context, id string) (ForwardChain, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return ForwardChain{}, err
-	}
-	defer tx.Rollback(ctx)
-	return readForwardChain(ctx, tx, id)
+	return readForwardChain(ctx, s.pool, id)
 }
 
 // Never return a partial chain if an account lost one grant, a shared
 // instance was replaced, or the task retention policy removed a receipt.
-func readForwardChain(ctx context.Context, tx pgx.Tx, id string) (ForwardChain, error) {
+func readForwardChain(ctx context.Context, tx requestExecutor, id string) (ForwardChain, error) {
 	args := []any{id, scopeForConfig(ctx).OwnerID}
 	where := agentEngineAccessClause(ctx, "t.agent_id", "t.engine", &args)
 	rows, err := tx.Query(ctx, `SELECT t.agent_id,t.engine,t.shared_traffic_id,t.config_id,t.config_version,t.id,t.status,
@@ -227,6 +222,8 @@ func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string) 
 		return ForwardChain{}, err
 	}
 	ctx = context.WithValue(ctx, validatedForwardKey{}, sources)
+	previousIDs := make([]string, last+1)
+	replacementIDs := make([]string, last+1)
 	for i := last; i >= 0; i-- {
 		step := chain.Steps[i]
 		if step.Status == core.TaskSucceeded {
@@ -242,9 +239,16 @@ func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string) 
 		if task.Reused {
 			return ForwardChain{}, ErrConflict
 		}
-		if _, err = tx.Exec(ctx, `UPDATE port_forward_steps SET task_id=$2,blocked=$3 WHERE task_id=$1`, step.TaskID, task.ID, i < last); err != nil {
-			return ForwardChain{}, err
-		}
+		previousIDs[i], replacementIDs[i] = step.TaskID, task.ID
+	}
+	updated, err := tx.Exec(ctx, `UPDATE port_forward_steps s SET task_id=r.new_id,blocked=s.position<$2
+		FROM unnest($3::text[],$4::text[]) r(old_id,new_id)
+		WHERE s.operation_id=$1 AND s.task_id=r.old_id`, id, last, previousIDs, replacementIDs)
+	if err != nil {
+		return ForwardChain{}, err
+	}
+	if updated.RowsAffected() != int64(last+1) {
+		return ForwardChain{}, ErrConflict
 	}
 	chain, err = readForwardChain(ctx, tx, id)
 	if err != nil {

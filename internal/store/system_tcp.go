@@ -2,6 +2,11 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
@@ -20,7 +25,7 @@ func (s *Store) LatestSystemTCPTasks(ctx context.Context, agentID string) ([]cor
 	rows, err := s.pool.Query(ctx, `
 		SELECT t.id,t.agent_id,t.action,t.engine,COALESCE(t.config_id,''),COALESCE(t.config_version,0),
 		       COALESCE(t.core_version,''),COALESCE(t.core_source,''),t.status,t.attempt,
-		       '',COALESCE(t.error,''),t.created_at,t.started_at,t.finished_at,t.tcp_settings,t.install_if_missing,t.shared_instance,t.shared_traffic_id
+		       '',COALESCE(t.error,''),t.created_at,t.started_at,t.finished_at,t.tcp_settings,t.install_if_missing,t.shared_instance,t.shared_traffic_id,'',false
 		FROM agents agent CROSS JOIN LATERAL (
 			SELECT * FROM tasks WHERE agent_id=agent.id
 			AND action IN ('enable-bbr','disable-bbr','configure-tcp')`+ownerWhere+`
@@ -39,4 +44,40 @@ func (s *Store) LatestSystemTCPTasks(ctx context.Context, agentID string) ([]cor
 		tasks = append(tasks, task)
 	}
 	return tasks, rows.Err()
+}
+
+// The agent row is already locked. Heartbeats and metrics pushes update it
+// before the live snapshot, so the comparison and enqueue cannot straddle a
+// newer sample. The baseline is a precondition, never an Agent instruction.
+func checkSystemTCPTask(ctx context.Context, tx pgx.Tx, request core.TaskRequest, ownerID string) error {
+	var busy, online bool
+	var status *core.SystemBBRStatus
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tasks
+		WHERE agent_id=$1 AND action IN ('enable-bbr','disable-bbr','configure-tcp')
+		  AND status IN ('pending','running') AND owner_id<>$2),
+		last_seen > clock_timestamp()-`+agentOfflineThresholdSQL+`*interval '1 second',
+		CASE WHEN $3 THEN (SELECT metrics->'bbr' FROM agent_live_state WHERE agent_id=agents.id) END
+		FROM agents WHERE id=$1`, request.AgentID, ownerID, request.ExpectedTCPParameters != nil).Scan(&busy, &online, &status)
+	if err != nil {
+		return err
+	}
+	if busy {
+		return fmt.Errorf("%w: another system TCP task is pending or running", ErrConflict)
+	}
+	if !online {
+		return fmt.Errorf("%w: Agent is offline; reconnect before changing system BBR", ErrConflict)
+	}
+	if request.ExpectedTCPParameters == nil {
+		return nil
+	}
+	now := time.Now()
+	if status == nil || !status.Available || status.Persistence == "error" || status.CollectedAt.Before(now.Add(-90*time.Second)) || status.CollectedAt.After(now.Add(30*time.Second)) {
+		return fmt.Errorf("%w: 节点调优状态不可用，请刷新后重新核对", ErrConflict)
+	}
+	for key, value := range request.ExpectedTCPParameters {
+		if strings.Join(strings.Fields(status.Parameters[key]), " ") != strings.Join(strings.Fields(value), " ") {
+			return fmt.Errorf("%w: 参数已变化，请核对当前值后重新确认", ErrConflict)
+		}
+	}
+	return nil
 }

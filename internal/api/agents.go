@@ -21,7 +21,49 @@ type agentListItem struct {
 	AgentUpToDate *bool  `json:"agent_up_to_date,omitempty"`
 }
 
+type agentChoiceMetrics struct {
+	BBR *core.SystemBBRStatus `json:"bbr"`
+}
+
+type agentChoice struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	RegionCode   string              `json:"region_code"`
+	Status       string              `json:"status"`
+	OS           string              `json:"os,omitempty"`
+	Arch         string              `json:"arch,omitempty"`
+	CanManage    bool                `json:"can_manage"`
+	Capabilities []core.Engine       `json:"capabilities"`
+	Features     []string            `json:"features,omitempty"`
+	Metrics      *agentChoiceMetrics `json:"metrics,omitempty"`
+}
+
+func (s *Server) listAgentChoices(w http.ResponseWriter, request *http.Request, withTCP bool) {
+	withTCP = withTCP && s.sessionAllows(request, core.PermissionMetricsRead)
+	agents, err := s.store.ListAgentChoices(request.Context(), withTCP)
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	s.resolveAgentRegions(request, agents)
+	items := make([]agentChoice, len(agents))
+	for i, a := range agents {
+		items[i] = agentChoice{ID: a.ID, Name: a.Name, Status: a.Status, RegionCode: a.RegionCode, CanManage: a.CanManage, Capabilities: a.Capabilities, Features: a.Features}
+		if withTCP && a.CanManage {
+			items[i].OS, items[i].Arch = a.OS, a.Arch
+			if a.Metrics.BBR != nil {
+				items[i].Metrics = &agentChoiceMetrics{BBR: a.Metrics.BBR}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
 func (s *Server) listAgents(w http.ResponseWriter, request *http.Request) {
+	if view := request.URL.Query().Get("view"); view == "picker" || view == "tcp" {
+		s.listAgentChoices(w, request, view == "tcp")
+		return
+	}
 	list := s.store.ListAgents
 	if s.sessionAllows(request, core.PermissionEnrollmentManage) {
 		list = s.store.ListAgentsWithEnrollmentCommands
