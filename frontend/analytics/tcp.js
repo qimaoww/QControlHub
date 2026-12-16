@@ -82,11 +82,12 @@ export async function tcpPage(ctx) {
       await viewRefresh;
       if (!ctx.current() || sequence !== serial) return;
       try {
-        const [fresh, taskItems, savedOrder] = await Promise.all([
-          ctx.api('/agents'), ctx.can('tasks.read') ? ctx.api('/system-tcp/tasks') : [], ctx.api('/preferences/node-order'),
+        // Display order belongs to refreshView, not the per-node write preflight.
+        const [fresh, taskItems] = await Promise.all([
+          ctx.api('/agents'), ctx.can('tasks.read') ? ctx.api('/system-tcp/tasks') : [],
         ]);
         if (!ctx.current() || sequence !== serial) return;
-        agents = fresh; agentsReady = tasksReady = true; order = savedOrder; normalizeSelection();
+        agents = fresh; agentsReady = tasksReady = true; normalizeSelection();
         setTasks(taskItems);
         draw(); syncDialogs();
         return true;

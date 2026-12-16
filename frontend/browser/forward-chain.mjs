@@ -70,6 +70,10 @@ function chainFixture() {
         return receipt;
       }
       assert(path === `${api}/${receipt.operation_id}`,'receipt lookup changed identity');
+      if (mock.interruptRead) {
+        mock.interruptRead = false;
+        throw Object.assign(new Error('进度读取中断'), {status:503});
+      }
       if (mock.fail) {
         receipt.steps[0].status = 'canceled';
         receipt.steps[1].status = 'failed';
@@ -115,6 +119,24 @@ export async function testForwardChain(scene) {
     await wait(point(1));
     assert(find(primary).disabled,'empty chain can deploy');
     if (!scene) {
+      if (!compact) {
+        const path = find('.a-forward-path'), entry = find(point(0)), end = find(point(1));
+        const port = find('[name=port]'), tag = find('[name=tag]');
+        const change = (field, value) => {
+          field.value = value;
+          field.dispatchEvent(new Event('input', {bubbles:true}));
+        };
+        port.focus();
+        change(port, '21002');
+        assert(find('.a-forward-path') === path && find(point(0)) === entry && find(point(1)) === end && document.activeElement === port,
+          'changing a port rebuilt the path or lost focus');
+        assert(entry.textContent.includes('21002') && entry.getAttribute('aria-label').includes('21002'), 'port not reflected in the current point');
+        change(port, '21001');
+        change(tag, '');
+        assert(!entry.querySelector('.a-forward-note'), 'empty tag retained the previous label');
+        change(tag, 'hk-entry');
+        assert(entry.querySelector('.a-forward-note')?.textContent === 'hk-entry', 'tag not restored');
+      }
       click(point(1));
       click('[data-choice=manual]');
       find('[name=target_address]').value = 'manual.example.test';
@@ -123,6 +145,12 @@ export async function testForwardChain(scene) {
       assert(find(point(1)).textContent.includes('8080') && !find('[name=forward_agent]'),'manual target presented as a managed listener');
       click(point(1));
       click('[data-choice=relay]');
+      const search = find('[type=search]');
+      search.value = 'no-such-relay';
+      search.dispatchEvent(new Event('input'));
+      assert(!find('.a-forward-option'), 'unmatched relay was still visible');
+      search.value = 'jp-relay';
+      search.dispatchEvent(new Event('input'));
       click('[data-agent="jp"]');
       assert(find(point(1)).textContent.includes('引用') && find(point(2)).textContent.includes('8443'),'referenced relay lost its downstream listener');
       click(primary);
@@ -181,8 +209,10 @@ export async function testForwardChain(scene) {
     await waitFor(() => test.topDialog()?.dataset.forwardView === 'waiting' && !test.root.hasAttribute('aria-busy'),'chain was not accepted');
     if (scene === 'waiting') return;
     mock.fail = true;
+    mock.interruptRead = !scene;
     click('.a-dialog-footer button:last-child');
     await waitFor(() => test.topDialog()?.dataset.forwardView === 'failed','failed step not reported');
+    assert(!mock.interruptRead, 'transient read failure was not exercised');
     if (scene === 'failed') return;
     click(primary);
     await waitFor(() => test.topDialog()?.dataset.forwardView === 'finish','retry did not resolve');

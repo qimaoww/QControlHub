@@ -42,21 +42,34 @@ function portField(label, name, value) {
   return field(label, name, value || '', {type:'number', min:1, max:65535, required:true, inputmode:'numeric'});
 }
 
-// Resolve the visible chain iteratively. References are never copied into the
-// writable part of the draft, even when the selected listener is itself a relay.
-function references(option, byTarget, excluded, network) {
-  const path = [], seen = new Set();
-  while (option) {
-    const target = option.target;
-    if (excluded.has(target.agent_id) || seen.has(option) ||
-        (option.network !== 'tcp,udp' && option.network !== network)) return null;
-    seen.add(option);
-    path.push(option);
-    if (!option.next) break;
-    option = byTarget.get(identity(option.next));
-    if (!option) return null;
-  }
-  return path;
+// One picker owns one network and exclusion set. Share resolved tails between
+// candidates; a null entry also stops a cycle while its path is being walked.
+function referenceLookup(byTarget, excluded, network) {
+  const resolved = new Map();
+  return start => {
+    if (resolved.has(start)) return resolved.get(start);
+    const path = [];
+    let option = start, tail = null;
+    while (option) {
+      if (resolved.has(option)) {
+        tail = resolved.get(option);
+        if (!tail) return null;
+        break;
+      }
+      resolved.set(option, null);
+      if (excluded.has(option.target.agent_id) ||
+          (option.network !== 'tcp,udp' && option.network !== network)) return null;
+      path.push(option);
+      if (!option.next) break;
+      option = byTarget.get(identity(option.next));
+      if (!option) return null;
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      tail = {option:path[i], next:tail};
+      resolved.set(path[i], tail);
+    }
+    return tail;
+  };
 }
 
 export function editForwardChain(ctx, box, {agent, engine, version, plan, protocol, docs, beforeSubmit, accepted}) {
@@ -80,10 +93,9 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
   let selected = 0, modified = false, acceptedWrite = false, scrollTop = 0, selecting = false;
   let manual = {address:'', port:0};
   const available = () => ctx.current() && !acceptedWrite;
-  const excluded = () => new Set(writes.map(item => item.peer.agent_id));
-  const targetPath = option => references(option, byTarget, excluded(), network);
-  const peerIDs = () => new Set(refs.map(item => item.target.agent_id));
-  const name = item => nodeName(ctx, asAgent(item), peers);
+  const targetsForDraft = () => referenceLookup(byTarget, new Set(writes.map(item => item.peer.agent_id)), network);
+  const duplicateNames = new Set();
+  const name = item => nodeName(ctx, asAgent(item), duplicateNames.has(peerName(item)) ? peers : []);
   let peers = [];
   function dirty() {
     modified = true;
@@ -126,14 +138,21 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       const peer = asAgent(item.target ? {...item, agent_id:item.target.agent_id} : item);
       return [peer.id, peer];
     })).values()];
+    const names = new Set();
+    for (const peer of peers) {
+      if (names.has(peer.name)) duplicateNames.add(peer.name);
+      names.add(peer.name);
+    }
     writes.push({peer:entry, listen:plan.listen, port:freePort(entry, plan.port), tag:plan.tag});
     showChain();
   }, {view:loading});
   screen('loading', '端口转发', [loading, reader.element], [cancel], [nodeName(ctx,agent),docs]);
   void reader.load();
 
-  function unused(peer, index = -1) {
-    return !peerIDs().has(peer.agent_id) && !writes.some((item, i) => i !== index && item.peer.agent_id === peer.agent_id);
+  function usedAgents(except = -1) {
+    const ids = new Set(refs.map(item => item.target.agent_id));
+    writes.forEach((item, index) => { if (index !== except) ids.add(item.peer.agent_id); });
+    return ids;
   }
   function valid(item) {
     return item.tag.trim() && item.listen.trim() && !portError(item);
@@ -141,8 +160,9 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
   function canPreview() {
     return target && writes.every(valid) && (target.target ? refs.length : target.address && portOK(target.port));
   }
-  function selectTarget(option) {
-    refs = option?.target ? targetPath(option) : [];
+  function selectTarget(option, path) {
+    refs = [];
+    for (let hop = path; hop; hop = hop.next) refs.push(hop.option);
     target = option;
     selected = writes.length;
     dirty();
@@ -150,7 +170,7 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
   }
   function changeNetwork(value) {
     network = value;
-    if (target?.target && !targetPath(target)) {
+    if (refs.some(ref => ref.network !== 'tcp,udp' && ref.network !== network)) {
       refs = [];
       target = null;
       ctx.announce('请重新选择与网络兼容的目标入站。');
@@ -182,10 +202,19 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       textButton('下移', () => move(1), {disabled:index === writes.length-1}),
       textButton('移除', () => reorder(index,0), {'data-remove':true}));
   }
+  function writableHop({peer, tag, port}, index) {
+    return {peer, port, role:index ? '中转' : '入口', note:details(tag, peer.instance_id && '共享')};
+  }
+  function hopLabel(hop) {
+    if (!hop.peer) return hop.manual ? '手动地址' : '终点';
+    const label = peerName(hop.peer);
+    return details(label, duplicateNames.has(label) && hop.peer.agent_id);
+  }
+  function pointLabel(hop, action) {
+    return `${action}${hopLabel(hop)} ${hop.role} ${hop.port || ''} ${hop.note || ''}`;
+  }
   function topology() {
-    const hops = writes.map(({peer,tag,port}, i) => ({
-      peer, port, role:i ? '中转' : '入口', note:details(tag, peer.instance_id && '共享'),
-    }));
+    const hops = writes.map(writableHop);
     for (const ref of refs) {
       const relay = ref.target.protocol === protocol.key;
       hops.push({peer:{...ref, agent_id:ref.target.agent_id}, port:ref.port, role:relay ? '中转' : '终点',
@@ -202,8 +231,7 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       }
       const endpoint = i >= writes.length;
       const empty = endpoint && !target;
-      const duplicate = hop.peer && peers.some(peer => peer.name === peerName(hop.peer) && peer.id !== hop.peer.agent_id);
-      const label = hop.peer ? details(peerName(hop.peer), duplicate && hop.peer.agent_id) : hop.manual ? '手动地址' : '终点';
+      const label = hopLabel(hop);
       const action = !endpoint ? '编辑' : empty ? '选择目标' : '更换';
       const choose = () => {
         selected = Math.min(i, writes.length);
@@ -219,7 +247,7 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       const item = node('div', {className:'a-forward-hop', role:'listitem', 'data-index':i,
         'data-link':i === hops.length-1 ? 'end' : (i+1)%4 === 0 ? 'down' : 'next'},
         node('button', {type:'button', className:'a-forward-point', onclick:choose,
-          'aria-pressed':String(!compact.matches && selected === i), 'aria-label':`${action}${label} ${hop.role} ${hop.port || ''} ${hop.note || ''}`},
+          'aria-pressed':String(!compact.matches && selected === i), 'aria-label':pointLabel(hop, action)},
           ring, nameLine, hop.note && node('span', {className:'a-forward-note'}, hop.note)),
         i > 0 && !endpoint && compact.matches && operations(i),
         compact.matches && i <= writes.length && textButton(action, choose, {'aria-label':action+label}));
@@ -245,7 +273,8 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
     const group = node('section', {className:'a-forward-panel'});
     const form = node('div', {className:'a-forward-fields'});
     const label = entry ? '入口' : '中转';
-    const candidates = entry ? [item.peer] : instances.filter(peer => unused(peer,index) && !blocked(peer));
+    const used = usedAgents(index);
+    const candidates = entry ? [item.peer] : instances.filter(peer => !used.has(peer.agent_id) && !blocked(peer));
     const agents = [...new Map(candidates.map(peer => [peer.agent_id, peer])).values()];
     const agentField = resourceField(label+'节点', 'forward_agent', item.peer.agent_id, {
       options:agents.map(peer => [peer.agent_id, nodeName(ctx, asAgent(peer))]), disabled:entry,
@@ -258,7 +287,7 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
     const listen = field('监听地址','listen',item.listen,{required:true});
     const port = portField('监听端口','port',item.port);
     const net = field('网络','network',network,{options:protocol.forward_networks.map(n => [n,networkLabel(n)])});
-    const update = () => {
+    const update = event => {
       item.tag = tag.querySelector('input').value;
       item.listen = listen.querySelector('input').value;
       item.port = Number(port.querySelector('input').value);
@@ -269,13 +298,23 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       if (message) port.append(node('span', {className:'a-field-error'},message));
       dirty();
       if (standalone) return;
-      changeNetwork(net.querySelector('select').value);
+      if (event.currentTarget === net) {
+        const previous = target;
+        changeNetwork(net.querySelector('select').value);
+        if (target !== previous) content.querySelector('.a-forward-path').replaceWith(topology());
+      }
       preview.disabled = !canPreview();
-      const old = content.querySelector('.a-forward-path');
-      const top = old.scrollTop;
-      const fresh = topology();
-      old.replaceWith(fresh);
-      fresh.scrollTop = top;
+      if (event.currentTarget === listen || event.currentTarget === net) return;
+      const point = content.querySelector(`[data-index="${index}"] .a-forward-point`);
+      const hop = writableHop(item, index);
+      point.setAttribute('aria-label', pointLabel(hop, '编辑'));
+      if (event.currentTarget === port) point.querySelector('.a-forward-ring b').textContent = hop.port || '—';
+      else {
+        const note = point.querySelector('.a-forward-note');
+        if (!hop.note) note?.remove();
+        else if (note) note.textContent = hop.note;
+        else point.append(node('span', {className:'a-forward-note'}, hop.note));
+      }
     };
     const switchPeer = (peer) => {
       if (!peer) return;
@@ -318,18 +357,26 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
         field('目标端口','target_port',target.port,{readonly:true})));
       return panel;
     }
-    const rows = options.filter(option => (option.target.protocol === protocol.key) === (mode === 'relay') && targetPath(option));
-    const agents = [...new Map(rows.map(row => [row.target.agent_id, {...row,agent_id:row.target.agent_id}])).values()];
+    const lookup = targetsForDraft();
+    const rows = new Map(), agents = new Map();
+    for (const [index, option] of options.entries()) {
+      if ((option.target.protocol === protocol.key) !== (mode === 'relay') || !lookup(option)) continue;
+      const id = option.target.agent_id;
+      agents.set(id, {...option,agent_id:id});
+      if (!rows.has(id)) rows.set(id, []);
+      rows.get(id).push(index);
+    }
     const agentField = resourceField('目标节点','forward_agent',target?.target?.agent_id,{
-      options:[['','请选择节点'],...agents.map(peer => [peer.agent_id,name(peer)])],
+      options:[['','请选择节点'],...[...agents.values()].map(peer => [peer.agent_id,name(peer)])],
     });
     const inbound = resourceField('已有入站','forward_inbound','',{options:[],searchLabel:'搜索协议、标签或端口'});
     const select = inbound.querySelector('select');
     function fill() {
       const id = agentField.querySelector('select').value;
       select.replaceChildren(new Option('请选择入站',''));
-      for (const row of rows.filter(row => row.target.agent_id === id)) {
-        const value = String(options.indexOf(row));
+      for (const index of rows.get(id) || []) {
+        const row = options[index];
+        const value = String(index);
         select.add(new Option(details(row.target.engine,row.protocol_name,row.transport,row.target.tag,row.target.port),value));
         if (row === target) select.value = value;
       }
@@ -350,7 +397,7 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       next.scrollTop = top;
     });
     select.addEventListener('change', () => {
-      if (select.value) selectTarget(options[select.value]);
+      if (select.value) selectTarget(options[select.value], lookup(options[select.value]));
       else selectTarget(null);
     });
     fill();
@@ -386,13 +433,15 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       }, {tone:'primary'}));
     } else {
       const search = node('input', {type:'search', 'aria-label':'搜索', placeholder:adding ? '搜索节点或地址' : '搜索节点、协议、标签或端口'});
+      const lookup = targetsForDraft();
+      const used = usedAgents();
       const filter = () => {
         const query = search.value.trim().toLowerCase();
         const matches = (...parts) => parts.join(' ').toLowerCase().includes(query);
         const rows = [];
         if (adding) {
           for (const peer of instances) {
-            if (!unused(peer) || !matches(peerName(peer),peer.agent_id,peer.address,peer.engine)) continue;
+            if (used.has(peer.agent_id) || !matches(peerName(peer),peer.agent_id,peer.address,peer.engine)) continue;
             rows.push(row(peer,details(instanceLabel(peer),supportedPorts(peer) && `监听 ${freePort(peer) || '—'}`), '添加',
               event => addPeer(peer, event.currentTarget), blocked(peer)));
           }
@@ -406,10 +455,11 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
           const targets = [];
           for (const option of options) {
             const t = option.target;
-            if ((t.protocol === protocol.key) !== (mode === 'relay') || !targetPath(option)) continue;
+            if ((t.protocol === protocol.key) !== (mode === 'relay')) continue;
             const description = details(t.engine,option.protocol_name,option.transport,t.tag,t.port,t.instance_id && '共享');
             if (!matches(option.agent_name,t.agent_id,option.address,description,option.port)) continue;
-            targets.push(row({...option,...t}, description, mode === 'relay' ? '引用' : '选择',() => selectTarget(option)));
+            const path = lookup(option);
+            if (path) targets.push(row({...option,...t}, description, mode === 'relay' ? '引用' : '选择',() => selectTarget(option,path)));
           }
           if (targets.length) rows.push(title(mode === 'relay' ? '引用已有转发' : '已有入站'),...targets);
         }

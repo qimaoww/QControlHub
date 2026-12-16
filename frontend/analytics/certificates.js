@@ -163,8 +163,18 @@ export async function certificatesPage(ctx) {
     box.dataset.certificateId = id;
     const controller = new AbortController();
     const signal = AbortSignal.any([ctx.signal, controller.signal]);
+    let timer;
+    function schedulePoll() {
+      clearTimeout(timer);
+      if (!ctx.current() || !box.open || signal.aborted) return;
+      // Terminal orders may still have pending DNS or HTTP cleanup.
+      const busy = !data || ['queued','pending','issuing','processing','retrying'].includes(data.certificate.status) ||
+        list(data.orders).some(order => order.stage === 'cleanup' || !['succeeded','failed','canceled'].includes(order.status));
+      timer = setTimeout(poll, busy ? 3000 : 15000);
+    }
     async function read() {
       const sequence = ++modalRead;
+      clearTimeout(timer);
       try {
         const next = await ctx.api(`/certificates/${pathID(id)}`, { signal });
         if (!ctx.current() || !box.open || sequence !== modalRead) return;
@@ -182,7 +192,7 @@ export async function certificatesPage(ctx) {
           void reload().catch(failure => { if (ctx.current() && failure.name !== 'AbortError') ctx.announce(failure.message, 'error'); });
         }
         throw error;
-      }
+      } finally { if (sequence === modalRead) schedulePoll(); }
     }
     function drawDetail() {
       const certificate = data.certificate;
@@ -234,15 +244,16 @@ export async function certificatesPage(ctx) {
         actions(badge(challenge.type), challenge.status === "pending" ? badge("等待验证") : certStatus(challenge.status)),
         stack(muted("记录名称"), code(challenge.name)), stack(muted("记录值"), code(challenge.value)),
       )))));
-      const orders = () => stack(table(["创建时间", "状态", "阶段", "错误", "操作"], list(data.orders).map(order => [
-        date(order.created_at), badge(certificateOrderPresentation(order, date).label, certificateOrderPresentation(order, date).tone),
-        certificateOrderPresentation(order, date).info, stack(
-          certificateOrderPresentation(order, date).error && notice(certificateOrderPresentation(order, date).error),
-          certificateOrderPresentation(order, date).cleanupError && notice(certificateOrderPresentation(order, date).cleanupError, "warn")),
-        actions(list(order.challenges).length > 0 && order.status !== "waiting_dns" && button("查看认证记录", () => ctx.dialog("域名认证记录", challengeDetails(order), { wide: true })),
-        owned && order.status === "waiting_dns" && control("继续认证", `/orders/${pathID(order.id)}/continue`, "POST"),
-        owned && !["succeeded", "failed", "canceled"].includes(order.status) && control("取消订单", `/orders/${pathID(order.id)}`, "DELETE", undefined, "取消此签发订单？")),
-      ]), { label: "签发订单" }), ...list(data.orders).filter(order => order.status === "waiting_dns").map(challengeDetails));
+      const orders = () => stack(table(["创建时间", "状态", "阶段", "错误", "操作"], list(data.orders).map(order => {
+        const presentation = certificateOrderPresentation(order, date);
+        return [
+          date(order.created_at), badge(presentation.label, presentation.tone), presentation.info,
+          stack(presentation.error && notice(presentation.error), presentation.cleanupError && notice(presentation.cleanupError, "warn")),
+          actions(list(order.challenges).length > 0 && order.status !== "waiting_dns" && button("查看认证记录", () => ctx.dialog("域名认证记录", challengeDetails(order), { wide: true })),
+            owned && order.status === "waiting_dns" && control("继续认证", `/orders/${pathID(order.id)}/continue`, "POST"),
+            owned && !["succeeded", "failed", "canceled"].includes(order.status) && control("取消订单", `/orders/${pathID(order.id)}`, "DELETE", undefined, "取消此签发订单？")),
+        ];
+      }), { label: "签发订单" }), ...list(data.orders).filter(order => order.status === "waiting_dns").map(challengeDetails));
       const bindings = () => table(["节点", "配置", "用户", "内核", "状态", "保存时间"], list(data.bindings).map(binding => [
         nameFor(binding.agent_id,binding.agent_name), binding.config_name || binding.config_id, binding.username || "管理员",
         binding.engine, certStatus(binding.status), date(binding.saved_at),
@@ -297,18 +308,21 @@ export async function certificatesPage(ctx) {
     }
     const initialRead = readRegion(dialogContext(ctx, box), '证书详情', read, () => {}, {view:detailView});
     body.prepend(initialRead.element);
-    let timer;
     async function poll() {
       if (!ctx.current() || !box.open) return;
+      if (document.hidden || document.querySelector("dialog[open]:last-of-type") !== box || document.querySelector("[aria-busy=true]")) {
+        schedulePoll();
+        return;
+      }
       try {
-        if (!document.hidden && document.querySelector("dialog[open]:last-of-type") === box && !document.querySelector("[aria-busy=true]")) await read();
+        await read();
       } catch (error) {
         // A transient failure keeps the current detail until the next tick.
         // Permission failures clear it inside read(), including manual reads.
-      } finally { if (ctx.current() && box.open) timer = setTimeout(poll, 3000); }
+      }
     }
     // Grant forms remain stable; the refresh control also updates every order.
-    void initialRead.load().finally(() => { if (ctx.current() && box.open) timer = setTimeout(poll, 3000); });
+    void initialRead.load();
     const stop = () => { clearTimeout(timer); controller.abort(); };
     box.addEventListener("close", () => { stop(); ctx.signal.removeEventListener("abort", stop); }, { once: true });
     ctx.signal.addEventListener("abort", stop, { once: true });

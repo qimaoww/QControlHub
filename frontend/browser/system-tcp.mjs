@@ -185,11 +185,14 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
     sheet.querySelector('form').requestSubmit();
     const confirm = await waitFor(()=>[...document.querySelectorAll('dialog[open]')].find(el=>el.querySelector('h2').textContent==='确认批量下发'),'缺少批量确认');
     const baseline = agent.metrics.bbr.parameters['net.core.rmem_max'], writes = testAPI.tcpMutations.length;
+    const orderReads = () => testAPI.calls.filter(call => call.path === '/preferences/node-order').length;
+    const beforeBatch = orderReads();
     agent.metrics.bbr.parameters['net.core.rmem_max'] = '16384';
     tcpAccept(confirm);
     await waitFor(()=>sheet.textContent.includes('待核实') && sheet.textContent.includes('查看回执'),'批量未逐台报告结果');
     assert.equal(testAPI.tcpMutations.length,writes+1);
     assert.equal(testAPI.tcpMutations.at(-1).agent_id,'bravo','基线冲突阻止了后续节点');
+    assert.ok(orderReads() - beforeBatch < 2, '批量提交为每个节点重新读取排序偏好');
     await tcpSettle();
     tcpClose(sheet);
     agent.metrics.bbr.parameters['net.core.rmem_max'] = baseline;

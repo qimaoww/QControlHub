@@ -1,3 +1,7 @@
 [
+  "frontend/analytics/theme-base.css",
+  "frontend/analytics/theme-shell.css",
+  "frontend/analytics/theme-controls.css",
+  "frontend/analytics/theme-forms.css",
   "frontend/analytics/theme-source.css"
 ]

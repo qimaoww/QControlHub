@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -333,10 +334,14 @@ func (c *Client) Run(ctx context.Context) error {
 			// ordinary transport reconnect.
 			backoff = maxBackoff
 		}
+		delay := backoff
 		if !rejected {
-			slog.Warn("WSS connection lost", "error", err, "reconnect_in", backoff)
+			// Spread fleet reconnects over the last fifth of each backoff window.
+			// Grow the original window, not the randomized wait.
+			delay -= mathrand.N(backoff / 5)
+			slog.Warn("WSS connection lost", "error", err, "reconnect_in", delay)
 		}
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

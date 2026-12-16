@@ -2,6 +2,7 @@ import { button, muted, node, pathID, badge } from './ui.js';
 import { nodeName } from './node-region.js';
 import { requestID } from './request-id.js';
 import { beginRead } from './loading.js';
+import { createPoller } from '../modules/poller.js';
 
 const root = '/port-forward-chains';
 const states = {pending:'等待中', running:'部署中', succeeded:'已生效', failed:'部署失败', canceled:'未部署'};
@@ -23,7 +24,33 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
   const entries = [...result.changes.map(change => change.node), ...result.references.map(ref => ref.target)];
   const peer = entry => nodeName(ctx, parties.get(entry.agent_id) || {id:entry.agent_id}, peers);
   const statuses = [];
-  let receipt, timer, attempts = 0, checking = false, lastView;
+  let receipt, checking = false, lastView;
+  let watching = false, failures = 0, retryAt = 0, deadline = 0, attempts = 0;
+  const poller = createPoller({
+    run:() => refresh(false),
+    isActive:() => watching && ctx.current() && !document.hidden && attempts < 60 && Date.now() < deadline,
+    delay:() => {
+      const backoff = failures ? Math.min(16000, 2000 * 2 ** (failures - 1)) : 2000;
+      return Math.min(deadline - Date.now(), Math.max(backoff, retryAt - Date.now()));
+    },
+    coalesce:false,
+  });
+  function watch(active) {
+    watching = active && canRead;
+    if (watching) poller.start();
+    else poller.stop();
+  }
+  function restartBudget() {
+    attempts = failures = retryAt = 0;
+    deadline = Date.now() + 120000;
+  }
+  function visibilityChanged() {
+    if (!watching) return;
+    if (document.hidden) poller.stop();
+    else if (Date.now() < retryAt) poller.start();
+    else if (Date.now() >= deadline) void refresh(false); // Reconcile once, without extending the budget.
+    else void poller.trigger();
+  }
   const save = button('保存并部署', event => void ctx.mutate(event.currentTarget, submit), {tone:'primary'});
   const check = button('查看进度', () => void refresh(true));
   const leave = button('关闭', close);
@@ -45,9 +72,15 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
       node('div', {className:'a-forward-next'}, change && muted('转发至'),destination),status));
   });
   summary.textContent = `新增 ${result.changes.length} 条转发` + (result.references.length ? `，引用 ${result.references.length} 个已有入站` : '');
-  const edit = button('返回编辑', back);
+  const edit = button('返回编辑', () => { dispose(); back(); });
   screen('preview','确认变更',[panel],[edit,save]);
-  ctx.signal.addEventListener('abort', () => clearTimeout(timer), {once:true});
+  function dispose() {
+    watch(false);
+    document.removeEventListener('visibilitychange', visibilityChanged);
+    ctx.signal.removeEventListener('abort', dispose);
+  }
+  document.addEventListener('visibilitychange', visibilityChanged);
+  ctx.signal.addEventListener('abort', dispose, {once:true});
 
   function render(value) {
     if (!ctx.current()) return;
@@ -57,6 +90,7 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
       throw new Error('回执与所提交的链路不一致，请核对任务。');
     }
     const initial = !receipt;
+    failures = retryAt = 0;
     receipt = value;
     if (initial) accepted(value.steps[0]);
     const running = value.steps.some(pending);
@@ -83,27 +117,40 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
       if (running && canRead) controls.push(check);
       screen(view, running ? '部署进度' : '部署结果',[panel],controls);
     }
-    if (running && canRead && attempts < 60) timer = setTimeout(() => void refresh(false), 2000);
+    watch(running);
   }
   async function refresh(manual) {
     if (checking || !ctx.current()) return;
-    clearTimeout(timer);
+    if (Date.now() < retryAt) return;
+    if (manual) {
+      poller.stop();
+      restartBudget();
+    } else attempts++;
     checking = check.disabled = true;
-    attempts = manual ? 0 : attempts + 1;
     const finish = beginRead(ctx,'部署进度',summary,{background:!manual});
+    let responseReceived = false;
     try {
-      render(await ctx.api(path));
+      const value = await ctx.api(path);
+      responseReceived = true;
+      render(value);
     } catch (error) {
       if (!ctx.current()) return;
-      if (error.status === 403 || error.status === 401) { close(); return; }
+      if (error.status === 403 || error.status === 401) { dispose(); close(); return; }
       if (!receipt && error.status === 404) {
+        watch(false);
         save.disabled = false;
         summary.textContent = `新增 ${draft.nodes.length} 条转发，引用 ${result.references.length} 个已有入站`;
         screen('preview','确认变更',[panel],[edit,save]);
         ctx.announce('尚未查到回执，重新提交将沿用原操作标识。');
         return;
       }
-      ctx.announce(`回执待核实。${error.message}`, 'error');
+      const transient = !responseReceived && (!error.status || error.status === 408 || error.status === 429 || error.status >= 500);
+      if (transient) {
+        failures++;
+        retryAt = error.retryAt || 0;
+      }
+      watch(transient && (!receipt || receipt.steps.some(pending)));
+      if (!transient || manual || failures === 1) ctx.announce(`回执待核实。${error.message}`, 'error');
     } finally {
       checking = check.disabled = false;
       finish();
@@ -126,12 +173,13 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
         await refresh(true);
         return;
       }
+      restartBudget();
       render(value);
     } finally { edit.disabled = false; }
   }
   async function resume() {
     const failed = receipt.steps.findLast(stopped);
-    attempts = 0;
+    restartBudget();
     try {
       render(await ctx.api(`${path}/retry`, {method:'POST',body:{failed_task_id:failed.task_id}}));
     } catch (error) {
