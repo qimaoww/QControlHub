@@ -650,12 +650,25 @@ func (s *Store) ListDiagnostics(ctx context.Context) ([]core.DiagnosticSession, 
 	return s.ListDiagnosticsForTool(ctx, "", false)
 }
 func (s *Store) ListDiagnosticsForTool(ctx context.Context, tool string, excludeTopologyProbes bool) ([]core.DiagnosticSession, error) {
+	return s.QueryDiagnostics(ctx, DiagnosticFilter{Tool: tool, ExcludeTopologyProbes: excludeTopologyProbes})
+}
+
+type DiagnosticFilter struct {
+	Tool                  string
+	ExcludeTopologyProbes bool
+	ActivityOnly          bool
+	KnownTerminalIDs      []string
+}
+
+// Completed diagnostic results are immutable. Omit only the known result maps,
+// never the grants, membership or state checks that determine the current list.
+func (s *Store) QueryDiagnostics(ctx context.Context, filter DiagnosticFilter) ([]core.DiagnosticSession, error) {
 	if err := requireTaskPermission(ctx, s.pool, core.ActionStatus, false); err != nil {
 		return nil, err
 	}
-	args := []any{tool}
+	args := []any{filter.Tool, filter.ActivityOnly, filter.KnownTerminalIDs}
 	where := `ds.document ? 'id' AND ($1='' OR ds.document#>>'{request,parameters,tool}'=$1) AND ` + diagnosticSessionAccessClause(ctx, &args)
-	if excludeTopologyProbes {
+	if filter.ExcludeTopologyProbes {
 		where += " AND NOT " + diagnosticIsTopologyProbe
 	}
 	// Apply grants before the history limit. Active reservations must never
@@ -663,10 +676,11 @@ func (s *Store) ListDiagnosticsForTool(ctx context.Context, tool string, exclude
 	rows, err := s.pool.Query(ctx, `WITH visible AS NOT MATERIALIZED (
 		SELECT id, created_at, state, document FROM network_diagnostic_sessions ds WHERE `+where+`
 	), recent AS (
-		SELECT * FROM visible WHERE state IN ('succeeded','failed','canceled') AND created_at>now()-interval '7 days'
+		SELECT * FROM visible WHERE NOT $2::boolean AND state IN ('succeeded','failed','canceled') AND created_at>now()-interval '7 days'
 		ORDER BY created_at DESC, id DESC LIMIT 30
 	)
-	SELECT document FROM (
+	SELECT CASE WHEN $2 OR (state IN ('succeeded','failed','canceled') AND id=ANY($3::text[]))
+		THEN jsonb_set(document, '{results}', '{}'::jsonb) ELSE document END FROM (
 		SELECT * FROM visible WHERE state IN ('preparing','running','stopping','cleanup_pending')
 		UNION ALL SELECT * FROM recent
 	) sessions ORDER BY created_at DESC, id DESC`, args...)

@@ -152,7 +152,7 @@ func (c *Client) advertisedFeatures() []string {
 		core.AgentFeatureTLSMigration, core.AgentFeatureSystemBBR, core.AgentFeatureManagedProxies,
 		core.AgentFeatureIPQuality,
 		core.AgentFeatureInstanceStatus,
-		core.AgentFeatureCompactTelemetry,
+		core.AgentFeatureCompactTelemetry, core.AgentFeatureTrafficWatermarks,
 	}
 	if hostPortObservationSupported() {
 		features = append(features, core.AgentFeatureHostPorts)

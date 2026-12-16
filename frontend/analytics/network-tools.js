@@ -938,12 +938,23 @@ export function networkToolsPage(ctx) {
     const epoch = accessEpoch;
     checkingPeers = true;
     try {
-      const sessions = await ctx.api('/network-diagnostics?exclude_topology_probes=true');
+      const previous = [...active.values()];
+      const sessions = await ctx.api('/network-diagnostics?exclude_topology_probes=true&view=activity');
       if (ctx.current() && !denied && epoch === accessEpoch) {
-        for (const session of sessions) {
-          if (session.request.parameters.tool !== value('tool') && !terminal(session.state)) active.set(session.id,session);
+        const tool = value('tool');
+        const peers = sessions.filter(session => session.request.parameters.tool !== tool && !terminal(session.state));
+        const ids = new Set(peers.map(peer => peer.id));
+        let released = false;
+        for (const item of previous) {
+          // Never release a newer reservation that arrived while this read was pending.
+          if (item.request.parameters.tool !== tool && active.get(item.id) === item && !ids.has(item.id)) {
+            active.delete(item.id);
+            released = true;
+          }
         }
+        for (const peer of peers) active.set(peer.id,peer);
         update();
+        if (released) void archive.refresh();
       }
     } catch (error) {
       if (ctx.current() && epoch === accessEpoch && !canceledRead(error) && [401,403].includes(error.status)) {
@@ -966,8 +977,25 @@ export function networkToolsPage(ctx) {
     const current = () => ctx.current() && seq === resultsSeq && epoch === accessEpoch && requestedTool === value("tool");
     const finish = beginRead(ctx, '测量记录', results, {background, signal});
     try {
-      const data = await ctx.api(`/network-diagnostics?tool=${encodeURIComponent(requestedTool)}&exclude_topology_probes=true`, {signal});
+      const query = new URLSearchParams({tool:requestedTool, exclude_topology_probes:'true'});
+      const known = new Map();
+      if (background && historyTool === requestedTool) {
+        for (const item of history) {
+          if (terminal(item.state) && item.results && known.size < 30) known.set(item.id,item);
+        }
+        if (known.size) query.set('known_terminal_ids',[...known.keys()].join(','));
+      }
+      const data = await ctx.api(`/network-diagnostics?${query}`, {signal});
       if (!current()) return;
+      // The returned list is authoritative for grants, retention and ordering.
+      // Only reuse immutable results; manual refresh always requests full rows.
+      for (const item of data) {
+        const prior = known.get(item.id);
+        if (prior && prior.owner_id === item.owner_id && prior.state === item.state &&
+            prior.created_at === item.created_at && !Object.keys(item.results || {}).length) {
+          item.results = prior.results;
+        }
+      }
       const finished = data.some(session => active.has(session.id) && terminal(session.state));
       for (const [id,session] of active) if (session.request.parameters.tool === requestedTool) active.delete(id);
       for (const session of data) if (!terminal(session.state)) active.set(session.id,session);
@@ -1196,19 +1224,9 @@ export function networkToolsPage(ctx) {
   changeLayout();
   ctx.onRefresh(refresh);
   void refresh();
-  poll(ctx, async () => {
-    const epoch = accessEpoch;
-    for (const [id,item] of active) {
-      if (item.request.parameters.tool === value("tool")) continue;
-      try {
-        const latest = await ctx.api(`/network-diagnostics/${encodeURIComponent(id)}`);
-        if (!ctx.current() || epoch !== accessEpoch) return;
-        if (terminal(latest.state)) { active.delete(id); void archive.refresh(); }
-      } catch (error) {
-        if ([403,404].includes(error.status)) active.delete(id);
-      }
-    }
-    return loadResults(true);
+  poll(ctx, () => {
+    const peers = [...active.values()].some(item => item.request.parameters.tool !== value('tool'));
+    return Promise.allSettled([loadResults(true), peers && loadPeerActivity()]);
   }, 2000);
   poll(ctx, () => !denied && Promise.allSettled([loadNodes(true), loadPeerActivity(), orderRead.load({background:true})]), 10000);
   poll(ctx, loadRegions, 10000);

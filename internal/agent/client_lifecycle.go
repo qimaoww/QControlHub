@@ -708,6 +708,9 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 					}
 				}
 				if message.CompactTelemetry {
+					telemetryBaseline.mu.Lock()
+					telemetryBaseline.watermarks = message.TrafficWatermarks
+					telemetryBaseline.mu.Unlock()
 					compactEnabled.Store(true)
 				}
 				// The result ACK can be lost after the control plane committed

@@ -202,11 +202,34 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	if task.Status != core.TaskFailed {
 		t.Fatal("task terminal status diverged")
 	}
+	var recent []core.DiagnosticSession
+	alice.call("GET", "/network-diagnostics?tool=mtr&known_terminal_ids="+session.ID, nil, 200, &recent)
+	if len(recent) != 1 || recent[0].ID != session.ID || len(recent[0].Results) != 0 {
+		t.Fatalf("known measurement not projected: %+v", recent)
+	}
+	alice.call("GET", "/network-diagnostics?view=activity", nil, 200, &recent)
+	if len(recent) != 0 {
+		t.Fatalf("completed session in active reservations: %+v", recent)
+	}
+	alice.call("GET", "/network-diagnostics?known_terminal_ids=one,,two", nil, 400, nil)
+	bob.call("GET", "/network-diagnostics?known_terminal_ids="+session.ID, nil, 200, &recent)
+	if len(recent) != 0 {
+		t.Fatal("known ID exposed another account's session")
+	}
 	var page core.MeasurementPage
 	alice.call("GET", "/network-diagnostics/records?date=all&status=failed&tool=mtr&limit=1&node="+b.ID, nil, 200, &page)
 	if page.Total != 1 || len(page.Dates) != 1 || len(page.Records) != 1 || page.Records[0].ID != session.ID {
 		t.Fatalf("archive: %+v", page)
 	}
+	alice.call("GET", "/network-diagnostics/records?date=all&page=3&limit=1&anchor="+session.ID, nil, 200, &page)
+	if page.Page != 1 || len(page.Records) != 1 || page.Records[0].ID != session.ID {
+		t.Fatalf("failed to restore authorized page: %+v", page)
+	}
+	bob.call("GET", "/network-diagnostics/records?page=3&limit=1&anchor="+session.ID, nil, 200, &page)
+	if page.Page != 3 || len(page.Records) != 0 {
+		t.Fatalf("exposed another user's anchor: %+v", page)
+	}
+	alice.call("GET", "/network-diagnostics/records?anchor=%00", nil, 400, nil)
 	alice.call("GET", "/network-diagnostics/records?date=2026-02-30", nil, 400, nil)
 	alice.call("GET", "/network-diagnostics/records?limit=101", nil, 400, nil)
 	var masked core.DiagnosticSession

@@ -315,4 +315,16 @@ func TestSharedProcessSettlementAcrossPortsAndRestarts(t *testing.T) {
 		reports[i].ProcessUsage = &core.SharedProcessUsage{Epoch: strings.Repeat("b", 32), Bytes: 100}
 	}
 	settle(125)
+	// Advance both epochs within one report. The share must receive the sum,
+	// not the delta of whichever row happened to be updated first.
+	at = at.Add(time.Second)
+	reports[0].CollectedAt, reports[1].CollectedAt = at, at
+	reports[0].ProcessUsage.Bytes = 103
+	reports[1].ProcessUsage = &core.SharedProcessUsage{Epoch: strings.Repeat("c", 32), Bytes: 12}
+	settle(135)
+	at = at.Add(time.Second)
+	reports[0].CollectedAt, reports[1].CollectedAt = at, at
+	reports[0].ProcessUsage.Bytes = 102
+	reports[1].ProcessUsage.Bytes = 13
+	settle(136)
 }

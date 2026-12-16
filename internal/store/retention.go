@@ -93,19 +93,35 @@ func (s *Store) pruneDashboardProbeSamples(ctx context.Context, now time.Time) e
 // MaintainAccountData recovers expired leases. Only owners with a running
 // task can have work here; do not scan historical tables on every tick.
 func (s *Store) MaintainAccountData(ctx context.Context, now time.Time, prune bool) error {
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT owner_id FROM tasks
-		WHERE status='running' AND action<>'network-diagnostic' AND started_at IS NOT NULL ORDER BY owner_id`)
+	// The active owner set is small. Fetch encrypted user settings in the
+	// same snapshot and release the connection before any recovery writes.
+	rows, err := s.pool.Query(ctx, `SELECT active.owner_id,policy.content,policy.revision,policy.updated_at
+		FROM (SELECT DISTINCT owner_id FROM tasks
+			WHERE status='running' AND action<>'network-diagnostic' AND started_at IS NOT NULL) active
+		LEFT JOIN user_panel_settings policy USING(owner_id) ORDER BY active.owner_id`)
 	if err != nil {
 		return err
 	}
-	owners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type activeOwner struct {
+		ID        string
+		Content   *string
+		Revision  *int64
+		UpdatedAt *time.Time
+	}
+	owners, err := pgx.CollectRows(rows, pgx.RowToStructByPos[activeOwner])
 	if err != nil {
 		return err
 	}
 	var failures []error
 	for _, owner := range owners {
-		account := WithConfigScope(ctx, owner, true)
-		settings, err := s.PanelSettings(account)
+		account := WithConfigScope(ctx, owner.ID, true)
+		settings := core.DefaultPanelSettings()
+		var err error
+		if owner.ID == "" {
+			settings, err = s.PanelSettings(account)
+		} else if owner.Content != nil {
+			settings, err = s.decodeUserPanelSettings(*owner.Content, *owner.Revision, *owner.UpdatedAt)
+		}
 		if err != nil {
 			failures = append(failures, err)
 			continue

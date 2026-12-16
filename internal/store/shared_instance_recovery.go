@@ -8,9 +8,19 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
+type meteredService struct {
+	share  string
+	engine core.Engine
+}
+
+type settledPolicies struct {
+	all       []string
+	byService map[meteredService][]string
+}
+
 // A metrics push and a heartbeat can carry the same sample. Match the stored
 // high-water marks without renewing the sample's age or billing it twice.
-func settledHeartbeatPolicies(ctx context.Context, tx pgx.Tx, agentID string, usages []core.PortTrafficUsage, receivedAt time.Time, processRequired bool) ([]string, error) {
+func settledHeartbeatPolicies(ctx context.Context, tx pgx.Tx, agentID string, usages []core.PortTrafficUsage, receivedAt time.Time, processRequired bool) (settledPolicies, error) {
 	var reports []core.PortTrafficUsage
 	for _, usage := range usages {
 		if usage.ShareID != "" && usage.EnforcementAvailable && !usage.CollectedAt.IsZero() && (!processRequired || usage.ProcessUsage != nil) {
@@ -19,9 +29,9 @@ func settledHeartbeatPolicies(ctx context.Context, tx pgx.Tx, agentID string, us
 		}
 	}
 	if len(reports) == 0 {
-		return nil, nil
+		return settledPolicies{}, nil
 	}
-	rows, err := tx.Query(ctx, `SELECT p.id FROM jsonb_to_recordset($3::jsonb) AS r(
+	rows, err := tx.Query(ctx, `SELECT p.id,p.share_id,p.engine FROM jsonb_to_recordset($3::jsonb) AS r(
 		policy_id text,share_id text,reset_generation bigint,counter_epoch text,collected_at timestamptz,
 		lifetime_received_bytes bigint,lifetime_sent_bytes bigint,blocked boolean,process_usage jsonb)
 		JOIN port_traffic_policies p ON p.id=r.policy_id AND p.share_id=r.share_id AND p.reset_generation=r.reset_generation
@@ -34,9 +44,20 @@ func settledHeartbeatPolicies(ctx context.Context, tx pgx.Tx, agentID string, us
 		AND (r.process_usage IS NULL OR EXISTS(SELECT 1 FROM shared_process_usage u WHERE u.share_id=p.share_id
 			AND u.engine=p.engine AND u.epoch=r.process_usage->>'epoch' AND u.used_bytes>=(r.process_usage->>'bytes')::bigint))`, agentID, receivedAt, reports)
 	if err != nil {
-		return nil, err
+		return settledPolicies{}, err
 	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+	defer rows.Close()
+	settled := settledPolicies{byService: make(map[meteredService][]string)}
+	for rows.Next() {
+		var key meteredService
+		var id string
+		if err := rows.Scan(&id, &key.share, &key.engine); err != nil {
+			return settledPolicies{}, err
+		}
+		settled.all = append(settled.all, id)
+		settled.byService[key] = append(settled.byService[key], id)
+	}
+	return settled, rows.Err()
 }
 
 type sharedStartTarget struct {

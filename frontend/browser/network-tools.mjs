@@ -259,7 +259,9 @@ export async function testDiagnosticNodeFlags(preview = false) {
         (!status || status === r.status) && (!agent || [r.node1.agent_id,r.node2.agent_id].includes(agent)));
       const dates = [...new Set(matches.map(r => r.date))].map(date => ({date,count:matches.filter(r => r.date === date).length}));
       const records = matches.filter(r => ['all',r.date].includes(query.get('date')));
-      const page = Number(query.get('page')), limit = Number(query.get('limit'));
+      const limit = Number(query.get('limit'));
+      const index = records.findIndex(record => record.id === query.get('anchor'));
+      const page = index < 0 ? Number(query.get('page')) : Math.floor(index / limit) + 1;
       return {records:records.slice((page-1)*limit,page*limit),dates,total:records.length,page,limit,timezone:'Asia/Shanghai'};
     }
     if (path.startsWith('/network-diagnostics/records/')) return structuredClone(archived.find(r => r.id === path.split('/').at(-1)));
@@ -269,7 +271,14 @@ export async function testDiagnosticNodeFlags(preview = false) {
     if (path.startsWith('/network-diagnostics?')) {
       const filters = new URLSearchParams(path.split('?')[1]);
       assert.equal(filters.get('exclude_topology_probes'), 'true', '工具历史未排除拓扑探测');
-      return structuredClone(records.filter(record => !filters.has('tool') || record.request.parameters.tool === filters.get('tool')));
+      const known = new Set((filters.get('known_terminal_ids') || '').split(','));
+      const activity = filters.get('view') === 'activity';
+      const data = structuredClone(records.filter(record => !filters.has('tool') || record.request.parameters.tool === filters.get('tool')));
+      return data.filter(item => {
+        const done = ['succeeded','failed','canceled'].includes(item.state);
+        if (activity || (known.has(item.id) && done)) item.results = {};
+        return !activity || !done;
+      });
     }
     if (path.endsWith('/sharing')) return {shares:[{id:'one',display_name:'mira'}]};
     if (path.endsWith('/diagnostic-grants')) return structuredClone(grants);
@@ -880,6 +889,22 @@ export async function testDiagnosticNodeFlags(preview = false) {
     await openPicker();
     await waitFor(()=>list.scrollTop > 0,'重新打开未定位到已选记录');
     list.hidePopover();
+    // A burst of completions shifts the selected report from page 2 to 25.
+    // A refresh must not replay all intervening pages or lose either direction.
+    const burst = Array.from({length:940}, (_,i) => ({...latestPing,id:`burst-${i}`}));
+    archived.unshift(...burst);
+    const beforeAnchor = calls.length;
+    await refresh();
+    const restored = calls.slice(beforeAnchor).filter(path => path.startsWith('/network-diagnostics/records?'));
+    assert.equal(restored.length,1,'深页刷新不应逐页重放');
+    assert.equal(new URL(restored[0],location.href).searchParams.get('anchor'),'older-43');
+    assert.ok(report('older-43') && list.querySelector('[data-record-id=older-43][aria-current=true]'));
+    await openPicker();
+    list.scrollTop = 0;
+    await waitFor(() => list.querySelector('[data-record-id=burst-920]'),'未能向上加载相邻一页');
+    assert.equal(list.querySelectorAll('[data-record-id=older-43]').length,1);
+    list.hidePopover();
+    archived.splice(0,burst.length);
     archived.splice(1,additional.length);
     await refresh();
     older.click();

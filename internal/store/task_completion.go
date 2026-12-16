@@ -309,7 +309,7 @@ func (s *Store) CompleteTask(ctx context.Context, agentID, taskID string, result
 		// Adopt that same identity atomically so subsequent heartbeats remain
 		// eligible. Older operation observations must retain their own identity.
 		statusRefresh := action == core.ActionStatus && result.InstanceStatus.TaskID == taskID
-		if err := recordSharedInstanceObservationTx(ctx, tx, agentID, *result.InstanceStatus, versioned, time.Now().UTC(), result.TrafficSettled, nil, statusRefresh); err != nil {
+		if err := recordSharedInstanceObservationsTx(ctx, tx, agentID, []core.SharedInstanceStatus{*result.InstanceStatus}, versioned, time.Now().UTC(), result.TrafficSettled, nil, statusRefresh); err != nil {
 			return err
 		}
 	} else if shared && status == core.TaskFailed && action.ChangesInstance() {

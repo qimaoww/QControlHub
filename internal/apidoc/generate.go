@@ -467,6 +467,14 @@ func summarize(name string) string {
 	return name
 }
 func querySchema(path, key string) object {
+	if path == "/api/v1/network-diagnostics" {
+		switch key {
+		case "view":
+			return object{"type": "string", "enum": []string{"activity"}}
+		case "known_terminal_ids":
+			return object{"type": "string", "description": "同一账号已缓存结果的终态记录 ID，以逗号分隔，最多 30 个，每个不超过 100 字节。"}
+		}
+	}
 	if strings.HasPrefix(path, "/api/v1/network-diagnostics/records") {
 		switch key {
 		case "page":
@@ -481,7 +489,7 @@ func querySchema(path, key string) object {
 			return object{"type": "string", "enum": []string{"succeeded", "failed", "canceled", "unreached"}}
 		case "hide_ip":
 			return object{"type": "boolean", "default": false}
-		case "node":
+		case "node", "anchor":
 			return object{"type": "string", "maxLength": 100}
 		}
 	}

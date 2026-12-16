@@ -11,8 +11,8 @@ import (
 )
 
 type MeasurementQuery struct {
-	Date, Tool, Node, Status, Timezone string
-	Page, Limit                        int
+	Date, Tool, Node, Status, Timezone, Anchor string
+	Page, Limit                                int
 }
 
 // The date rail and the page must see the same grants and same snapshot.
@@ -40,7 +40,7 @@ func (s *Store) MeasurementRecords(ctx context.Context, q MeasurementQuery) (cor
 		return page, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	tool, protocol, _ := strings.Cut(q.Tool, "-")
-	args := []any{zone, q.Date, tool, protocol, q.Node, q.Status, q.Limit, (q.Page - 1) * q.Limit}
+	args := []any{zone, q.Date, tool, protocol, q.Node, q.Status, q.Limit, q.Page, q.Anchor}
 	access := diagnosticSessionAccessClause(ctx, &args)
 	rows, err := s.pool.Query(ctx, `WITH visible AS (
         SELECT ds.id,ds.created_at,to_char(ds.created_at AT TIME ZONE $1,'YYYY-MM-DD') AS day,
@@ -52,8 +52,19 @@ func (s *Store) MeasurementRecords(ctx context.Context, q MeasurementQuery) (cor
         AND ($5='' OR $5=ds.node1 OR $5=ds.node2 OR $5=ANY(ds.node_ids))
     ), matches AS MATERIALIZED (SELECT * FROM visible WHERE $6='' OR status=$6),
     days AS (SELECT day,count(*) AS n FROM matches GROUP BY day),
-    selected AS (SELECT * FROM matches WHERE $2='' OR day=$2 ORDER BY created_at DESC,id DESC LIMIT $7 OFFSET $8)
-    SELECT days.day,days.n,selected.status,ds.document FROM days LEFT JOIN selected USING(day)
+    filtered AS NOT MATERIALIZED (SELECT * FROM matches WHERE $2='' OR day=$2),
+    -- Locate the anchor only in this authorized, filtered snapshot. An absent
+    -- or inaccessible ID falls back to the requested page without a lookup
+    -- outside matches. Ordinary pagination skips the rank calculation.
+    target AS MATERIALIZED (
+        SELECT CASE WHEN $9='' THEN $8::bigint ELSE COALESCE((
+            SELECT 1 + (SELECT count(*) FROM filtered newer
+                WHERE (newer.created_at,newer.id) > (anchor.created_at,anchor.id)) / $7::bigint
+            FROM filtered anchor WHERE anchor.id=$9),$8::bigint) END AS page
+    ), selected AS (
+        SELECT * FROM filtered ORDER BY created_at DESC,id DESC LIMIT $7 OFFSET (SELECT (page-1)*$7 FROM target)
+    )
+    SELECT days.day,days.n,selected.status,ds.document,target.page FROM days CROSS JOIN target LEFT JOIN selected USING(day)
         LEFT JOIN network_diagnostic_sessions ds ON ds.id=selected.id ORDER BY days.day DESC,selected.created_at DESC,selected.id DESC`, args...)
 	if err != nil {
 		return page, err
@@ -63,7 +74,7 @@ func (s *Store) MeasurementRecords(ctx context.Context, q MeasurementQuery) (cor
 		var group core.MeasurementDay
 		var status *string
 		var raw []byte
-		if err := rows.Scan(&group.Date, &group.Count, &status, &raw); err != nil {
+		if err := rows.Scan(&group.Date, &group.Count, &status, &raw, &page.Page); err != nil {
 			return page, err
 		}
 		if len(page.Dates) == 0 || page.Dates[len(page.Dates)-1].Date != group.Date {

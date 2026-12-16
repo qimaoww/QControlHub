@@ -66,6 +66,22 @@ export async function certificatesPage(ctx) {
   let modalRead = 0, accountManager;
   let listRead = 0;
   async function reload() { const request = ++listRead; const value = await ctx.api("/certificates"); if (ctx.current() && request === listRead) { resource = value; loaded = true; draw(true); syncCreate(); } }
+  // A confirmed write must not become a failed mutation if a subsequent
+  // read fails. Keep independent reads independent, including grant changes.
+  async function afterWrite(message, reads) {
+    if (!ctx.current()) return;
+    const dismiss = ctx.announce(message);
+    const names = Object.keys(reads);
+    const results = await Promise.allSettled(names.map(name => reads[name]()));
+    const failed = names.filter((_, index) => {
+      const result = results[index];
+      return result.status === 'rejected' && result.reason?.name !== 'AbortError' && !result.reason?.intentionalCancellation;
+    });
+    if (failed.length && ctx.current()) {
+      dismiss?.();
+      ctx.announce(`${message}，${failed.join('、')}刷新失败`, 'warn');
+    }
+  }
   const run = (control, action) => ctx.mutate(control, action);
   async function readOnly(control, action) {
     if (control?.disabled) return;
@@ -108,9 +124,11 @@ export async function certificatesPage(ctx) {
         }),
       };
       const certificate = await ctx.api('/certificates', { method:'POST', body:payload });
-      box.close(); await reload();
-      ctx.announce(acme ? '证书申请已提交' : '证书已保存');
-      await detail(certificate.id);
+      if (!ctx.current()) return;
+      const openDetail = box.open;
+      box.close();
+      if (openDetail) detail(certificate.id);
+      await afterWrite(acme ? '证书申请已提交' : '证书已保存', {列表:reload});
     });
     const box = ctx.dialog('新建证书', form, {wide:true, surface:'a-certificate-create'});
     const local = dialogContext(ctx, box);
@@ -208,10 +226,12 @@ export async function certificatesPage(ctx) {
           controls.forEach(control => { control.disabled = true; });
           try {
             await ctx.api(`/certificates/${pathID(id)}${suffix}`, { method, body });
-            if (method === "DELETE" && !suffix) { box.close(); await reload(); return; }
-            ctx.announce("操作已提交");
-            await read();
-            await reload();
+            if (method === "DELETE" && !suffix) {
+              box.close();
+              await afterWrite('证书已删除', {列表:reload});
+              return;
+            }
+            await afterWrite('操作已提交', {详情:read, 列表:reload});
           } finally {
             controls.forEach((control, index) => { if (control.isConnected) control.disabled = disabled[index]; });
           }
@@ -225,9 +245,7 @@ export async function certificatesPage(ctx) {
           const form = ctx.form(pairFields(), "保存替换", async values => {
             await ctx.api(`/certificates/${pathID(id)}/replace`, { method: "POST", body: values });
             replace.close();
-            await read();
-            await reload();
-            ctx.announce("证书已替换");
+            await afterWrite('证书已替换', {详情:read, 列表:reload});
           });
           const replace = ctx.dialog("替换证书", form, { wide: true });
         }),
@@ -266,8 +284,7 @@ export async function certificatesPage(ctx) {
           const form = ctx.form([field("用户名", "username", "", { required: true })], "保存授权", async values => {
             await ctx.api(`/certificates/${pathID(id)}/grants`, { method: "POST", body: values });
             grantDialog.close();
-            await read();
-            ctx.announce("证书授权已保存");
+            await afterWrite('证书授权已保存', {详情:read});
           });
           form.dataset.certificateGrant = id;
           const grantDialog = ctx.dialog("证书使用授权", form);
@@ -449,7 +466,7 @@ export async function certificatesPage(ctx) {
         if (!await ctx.confirm(message, "更新证书来源", {tone:action==="detach"?"danger":undefined,facts:[["节点",nameFor(source.agent_id,source.agent_name)],["域名",source.domain]]}) || !ctx.current()) return;
         await run(control, async () => {
           await ctx.api(`/certificate-managed-sources/${pathID(source.id)}`, { method: "PUT", body: { action } });
-          await Promise.all([reload(), sourceRead.load()]);
+          await afterWrite('证书来源已更新', {列表:reload, 来源:sourceRead.load});
         });
       }, { "data-certificate-source": source.id, "data-certificate-source-action": action }))),
     ], {id:source.id})));

@@ -6,13 +6,16 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/authn"
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/trafficwire"
 )
 
 func TestWireOutboxPriorityAndCoalescing(t *testing.T) {
@@ -387,5 +390,75 @@ func TestTrafficDeltaPreservesPublishedSamples(t *testing.T) {
 	baseline.CompactMetrics(core.WireMessage{Metrics: &core.HostMetrics{}})
 	if got := baseline.CompactMetrics(message).TrafficUsage; len(got) != len(current) {
 		t.Fatal("an empty snapshot did not clear the previous baseline")
+	}
+}
+
+func TestTrafficWatermarkRoundTripAndFallback(t *testing.T) {
+	at := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	previous := make([]core.PortTrafficUsage, 6400)
+	for i := range previous {
+		previous[i] = core.PortTrafficUsage{
+			PolicyID: fmt.Sprintf("trf_%016x", i), ResetGeneration: 1,
+			CounterEpoch: strings.Repeat("a", 32), CollectedAt: at, EnforcementAvailable: true,
+			PeriodStart: at, PeriodEnd: at.Add(24 * time.Hour),
+		}
+	}
+	current := slices.Clone(previous)
+	for i := range current {
+		current[i].CollectedAt = at.Add(time.Second)
+	}
+	state := newCompactTelemetryState()
+	heartbeat := core.WireMessage{Heartbeat: &core.HeartbeatRequest{TrafficUsage: previous}}
+	msg := core.WireMessage{Type: core.WireMetrics, Metrics: &core.HostMetrics{}, TrafficUsage: current}
+	state.RecordHeartbeat(heartbeat)
+	legacy := state.CompactMetrics(msg)
+	if !legacy.TrafficSampledAt.IsZero() || len(legacy.TrafficUsage) != len(current) {
+		t.Fatal("sent watermark without peer support")
+	}
+	state.watermarks = true
+	state.RecordHeartbeat(heartbeat)
+	idle := state.CompactMetrics(msg)
+	if len(idle.TrafficUsage) != 0 || !idle.TrafficSampledAt.Equal(current[0].CollectedAt) {
+		t.Fatal("idle counters were resent or lost freshness")
+	}
+	full, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(idle)
+	if err != nil || len(encoded) >= len(full) {
+		t.Fatalf("watermark encoding: %v, %d vs %d", err, len(encoded), len(full))
+	}
+	t.Logf("6400 idle ports: %d -> %d JSON bytes before batching", len(full), len(encoded))
+	next := slices.Clone(current)
+	for i := range next {
+		next[i].CollectedAt = at.Add(2 * time.Second)
+	}
+	next[0].CounterEpoch = strings.Repeat("b", 32)
+	next[20].ReceiveBPS = 4
+	next[99].Blocked = true
+	next[100].EnforcementAvailable = false
+	next[300].ResetGeneration++
+	next[400].PeriodEnd = at.Add(48 * time.Hour)
+	next[500].ProcessUsage = &core.SharedProcessUsage{Epoch: strings.Repeat("c", 32), Bytes: 9}
+	next[600].SentBytes = 5
+	msg.TrafficUsage = next
+	mixed := state.CompactMetrics(msg)
+	if len(mixed.TrafficUsage) != 8 {
+		t.Fatalf("unexpected explicit rows: %d", len(mixed.TrafficUsage))
+	}
+	restored, ok := trafficwire.ExpandSamples(current, mixed.TrafficUsage, mixed.TrafficSampledAt)
+	if !ok || !slices.Equal(restored, next) || current[1].CollectedAt != at.Add(time.Second) {
+		t.Fatal("mixed delta failed to round trip or modified the previous sample")
+	}
+	if _, ok := trafficwire.ExpandSamples(nil, nil, mixed.TrafficSampledAt); ok {
+		t.Fatal("missing baseline accepted")
+	}
+	if _, ok := trafficwire.ExpandSamples(current, []core.PortTrafficUsage{next[20], next[0]}, mixed.TrafficSampledAt); ok {
+		t.Fatal("out-of-order replacements accepted")
+	}
+	state.Invalidate()
+	if got := state.CompactMetrics(msg); !got.TelemetryFullSync || !got.TrafficSampledAt.IsZero() || len(got.TrafficUsage) != len(next) {
+		t.Fatal("resynchronization omitted counters")
 	}
 }

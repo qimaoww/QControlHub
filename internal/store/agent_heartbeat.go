@@ -184,24 +184,23 @@ func (s *Store) HeartbeatWithPublicIPProbeTrust(ctx context.Context, id string, 
 		if err := tx.QueryRow(ctx, `SELECT id FROM agents WHERE id=$1 AND revoked_at IS NULL FOR UPDATE`, id).Scan(&locked); err != nil {
 			return mapError(err)
 		}
-		var reportedPolicies []string
-		var checkedSettlement bool
+		var reportedPolicies settledPolicies
 		for _, instance := range heartbeat.SharedInstances {
-			if !checkedSettlement && (instance.Status == "inactive" || instance.Status == "failed") {
+			if instance.Status == "inactive" || instance.Status == "failed" {
 				reportedPolicies, err = settledHeartbeatPolicies(ctx, tx, id, heartbeat.TrafficUsage, receivedAt, containsFeature(heartbeat.Features, core.AgentFeatureSharedProcessTraffic))
 				if err != nil {
 					return err
 				}
-				checkedSettlement = true
-			}
-			if err := recordSharedInstanceObservationTx(ctx, tx, id, instance,
-				containsFeature(heartbeat.Features, core.AgentFeatureSharedCoreLifecycle), receivedAt, false, reportedPolicies, false); err != nil {
-				return err
+				break
 			}
 		}
+		if err := recordSharedInstanceObservationsTx(ctx, tx, id, heartbeat.SharedInstances,
+			containsFeature(heartbeat.Features, core.AgentFeatureSharedCoreLifecycle), receivedAt, false, reportedPolicies.byService, false); err != nil {
+			return err
+		}
 		var targets []sharedStartTarget
-		if len(reportedPolicies) > 0 && containsFeature(heartbeat.Features, core.AgentFeatureSharedCoreRecovery) {
-			targets, err = reserveSharedStarts(ctx, tx, id, receivedAt, reportedPolicies)
+		if len(reportedPolicies.all) > 0 && containsFeature(heartbeat.Features, core.AgentFeatureSharedCoreRecovery) {
+			targets, err = reserveSharedStarts(ctx, tx, id, receivedAt, reportedPolicies.all)
 			if err != nil {
 				return err
 			}

@@ -48,6 +48,9 @@ const AgentFeatureShortMetricsIntervals = "short-metrics-intervals-v1"
 // WireMetrics deltas and control-plane WireTelemetryResync recovery requests.
 const AgentFeatureCompactTelemetry = "compact-telemetry-v1"
 
+// AgentFeatureTrafficWatermarks supports timestamp-only updates for idle ports.
+const AgentFeatureTrafficWatermarks = "traffic-watermarks-v1"
+
 // AgentFeatureProcessTimeZone identifies Agents that can apply an IANA time
 // zone to their own process without changing the host's system time zone.
 const AgentFeatureProcessTimeZone = "agent-process-time-zone-v1"

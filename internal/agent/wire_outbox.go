@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/trafficwire"
 )
 
 const wireOutboxLogQueueLimit = 4
@@ -153,6 +154,10 @@ type compactTelemetryState struct {
 	bbr           *core.SystemBBRStatus
 	clockSync     *core.ClockSyncStatus
 	traffic       []core.PortTrafficUsage
+	// A sparse delta may differ from the full local collection. Only refer
+	// to rows that the peer actually received, never a coalesced sample.
+	lastSent   []core.PortTrafficUsage
+	watermarks bool
 }
 
 func newCompactTelemetryState() *compactTelemetryState {
@@ -193,6 +198,7 @@ func (s *compactTelemetryState) Invalidate() {
 	s.bbr = nil
 	s.clockSync = nil
 	s.traffic = nil
+	s.lastSent = nil
 }
 
 // Call with the session lock held and a private copy of the host sample.
@@ -230,6 +236,7 @@ func (s *compactTelemetryState) RecordHeartbeat(msg core.WireMessage) {
 		s.compactSlowFields(&sample)
 	}
 	s.traffic = msg.Heartbeat.TrafficUsage
+	s.lastSent = s.traffic
 }
 
 func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMessage {
@@ -248,7 +255,14 @@ func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMe
 
 	previous := s.traffic
 	s.traffic = msg.TrafficUsage
-	msg.TrafficUsage = changedTrafficUsage(previous, s.traffic)
+	delta := changedTrafficUsage(previous, s.traffic)
+	msg.TrafficUsage = delta
+	if len(delta) > 0 {
+		if s.watermarks && !msg.TelemetryFullSync {
+			msg.TrafficUsage, msg.TrafficSampledAt = trafficwire.CompactSamples(s.lastSent, delta)
+		}
+		s.lastSent = delta
+	}
 	return msg
 }
 
@@ -266,7 +280,7 @@ func changedTrafficUsage(previous, current []core.PortTrafficUsage) []core.PortT
 		for len(previous) > 0 && previous[0].PolicyID < current[i].PolicyID {
 			previous = previous[1:]
 		}
-		if len(previous) > 0 && sameTrafficUsageSnapshot(&previous[0], &current[i]) {
+		if len(previous) > 0 && previous[0].CollectedAt.Equal(current[i].CollectedAt) && previous[0].SameReading(&current[i]) {
 			continue
 		}
 		if len(changed) == i {
@@ -319,45 +333,4 @@ func equalClockSync(a, b *core.ClockSyncStatus) bool {
 		return false
 	}
 	return true
-}
-
-func equalAccounting(a, b *core.TrafficAccounting) bool {
-	if a == b {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return a.Source == b.Source &&
-		a.Inbound == b.Inbound &&
-		a.Mark == b.Mark &&
-		a.ProcessEpoch == b.ProcessEpoch &&
-		a.ClientReceived == b.ClientReceived &&
-		a.ClientSent == b.ClientSent &&
-		a.TargetReceived == b.TargetReceived &&
-		a.TargetSent == b.TargetSent &&
-		slices.Equal(a.Outbounds, b.Outbounds) &&
-		maps.Equal(a.Counters, b.Counters)
-}
-
-func sameTrafficUsageSnapshot(a, b *core.PortTrafficUsage) bool {
-	return a.PolicyID == b.PolicyID && a.CollectedAt.Equal(b.CollectedAt) &&
-		(a.ProcessUsage == b.ProcessUsage || a.ProcessUsage != nil && b.ProcessUsage != nil && *a.ProcessUsage == *b.ProcessUsage) &&
-		a.ShareID == b.ShareID &&
-		a.ShareUsedBytes == b.ShareUsedBytes &&
-		a.ResetGeneration == b.ResetGeneration &&
-		a.ReceivedBytes == b.ReceivedBytes &&
-		a.SentBytes == b.SentBytes &&
-		a.UsedBytes == b.UsedBytes &&
-		a.LifetimeReceivedBytes == b.LifetimeReceivedBytes &&
-		a.LifetimeSentBytes == b.LifetimeSentBytes &&
-		a.ReceiveBPS == b.ReceiveBPS &&
-		a.SendBPS == b.SendBPS &&
-		a.Blocked == b.Blocked &&
-		a.EnforcementAvailable == b.EnforcementAvailable &&
-		a.EnforcementError == b.EnforcementError &&
-		a.CounterEpoch == b.CounterEpoch &&
-		a.PeriodStart.Equal(b.PeriodStart) &&
-		a.PeriodEnd.Equal(b.PeriodEnd) &&
-		equalAccounting(a.Accounting, b.Accounting)
 }

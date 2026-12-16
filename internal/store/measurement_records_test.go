@@ -94,9 +94,27 @@ func TestDiagnosticListKeepsActiveAndFiltersUnreached(t *testing.T) {
 	if err != nil || len(list) != 31 || list[30].ID != "ndg_32" || list[30].State != "cleanup_pending" || list[30].BindAddresses != nil {
 		t.Fatalf("active session missing or unfiltered: len=%d err=%v", len(list), err)
 	}
+	peers, err := db.QueryDiagnostics(ctx, DiagnosticFilter{ActivityOnly: true, ExcludeTopologyProbes: true})
+	if err != nil || len(peers) != 1 || peers[0].ID != "ndg_32" || len(peers[0].Results) != 0 {
+		t.Fatalf("activity returned reports or missed a reservation: %+v %v", peers, err)
+	}
+	delta, err := db.QueryDiagnostics(ctx, DiagnosticFilter{Tool: "ping", KnownTerminalIDs: []string{"ndg_1", "ndg_32"}})
+	if err != nil || len(delta) != 31 || len(delta[0].Results) != 0 || len(delta[1].Results) != 1 || len(delta[30].Results) != 1 {
+		t.Fatalf("unexpected result projection for %d records: %v", len(delta), err)
+	}
 	page, err := db.MeasurementRecords(ctx, MeasurementQuery{Page: 2, Limit: 5, Status: "unreached"})
 	if err != nil || page.Total != 31 || len(page.Records) != 5 || page.Records[0].Value != nil {
 		t.Fatalf("bad archive page: %+v, %v", page, err)
+	}
+	for _, test := range []struct {
+		anchor string
+		page   int
+		first  string
+	}{{"ndg_26", 6, "ndg_26"}, {"ndg_30", 6, "ndg_26"}, {"ndg_31", 7, "ndg_31"}, {"ndg_32", 2, "ndg_6"}, {"missing", 2, "ndg_6"}} {
+		page, err := db.MeasurementRecords(ctx, MeasurementQuery{Page: 2, Limit: 5, Status: "unreached", Anchor: test.anchor})
+		if err != nil || page.Page != test.page || page.Total != 31 || len(page.Records) == 0 || page.Records[0].ID != test.first {
+			t.Fatalf("anchor %s: page=%+v err=%v", test.anchor, page, err)
+		}
 	}
 }
 

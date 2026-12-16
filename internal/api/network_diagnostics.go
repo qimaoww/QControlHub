@@ -2,8 +2,10 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 func (s *Server) diagnosticRoutes(mux *http.ServeMux) {
@@ -33,8 +35,30 @@ func (s *Server) listDiagnostics(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "不支持的诊断工具")
 		return
 	}
-	excludeTopologyProbes := r.URL.Query().Get("exclude_topology_probes") == "true"
-	items, e := s.store.ListDiagnosticsForTool(r.Context(), tool, excludeTopologyProbes)
+	query := r.URL.Query()
+	filter := store.DiagnosticFilter{Tool: tool, ExcludeTopologyProbes: query.Get("exclude_topology_probes") == "true"}
+	switch query.Get("view") {
+	case "activity":
+		filter.ActivityOnly = true
+	case "":
+	default:
+		writeError(w, http.StatusBadRequest, "不支持的诊断视图")
+		return
+	}
+	if raw := query.Get("known_terminal_ids"); raw != "" {
+		filter.KnownTerminalIDs = strings.Split(raw, ",")
+		if len(filter.KnownTerminalIDs) > 30 {
+			writeError(w, http.StatusBadRequest, "最多指定 30 条已完成的测量记录")
+			return
+		}
+		for _, id := range filter.KnownTerminalIDs {
+			if id == "" || len(id) > 100 || strings.ContainsRune(id, 0) || strings.TrimSpace(id) != id {
+				writeError(w, http.StatusBadRequest, "测量记录 ID 无效")
+				return
+			}
+		}
+	}
+	items, e := s.store.QueryDiagnostics(r.Context(), filter)
 	if e != nil {
 		writeStoreError(w, e)
 		return

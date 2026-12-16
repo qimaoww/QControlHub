@@ -24843,7 +24843,7 @@
     },
     "/api/v1/network-diagnostics": {
       "get": {
-        "description": "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。",
+        "description": "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。view=activity 仅返回未结束诊断，results 为空对象。常规视图可用 known_terminal_ids 传入本账号已读取完整结果的终态 ID，命中时 results 返回空对象，其余记录不变。省略或传空值读取完整结果。撤权或移除的记录不再返回，不得继续展示。",
         "operationId": "listDiagnostics_api_v1_network-diagnostics",
         "parameters": [
           {
@@ -24863,6 +24863,28 @@
             "schema": {
               "default": false,
               "type": "boolean"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "enum": [
+                "activity"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "known_terminal_ids",
+            "required": false,
+            "schema": {
+              "description": "同一账号已缓存结果的终态记录 ID，以逗号分隔，最多 30 个，每个不超过 100 字节。",
+              "type": "string"
             }
           }
         ],
@@ -25307,7 +25329,7 @@
     },
     "/api/v1/network-diagnostics/records": {
       "get": {
-        "description": "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。node 匹配任一参与节点 ID。多跳返回 nodes，各段时延不作为端到端数值；未到达时不返回目标时延。hide_ip=true 脱敏。",
+        "description": "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。可传 anchor 指定记录 ID，返回符合当前授权与筛选条件的该记录所在页及实际 page；省略、空值或找不到时按请求的 page 分页。node 匹配任一参与节点 ID。多跳返回 nodes，各段时延不作为端到端数值；未到达时不返回目标时延。hide_ip=true 脱敏。",
         "operationId": "listMeasurementRecords_api_v1_network-diagnostics_records",
         "parameters": [
           {
@@ -25369,6 +25391,16 @@
             "name": "timezone",
             "required": false,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "anchor",
+            "required": false,
+            "schema": {
+              "maxLength": 100,
               "type": "string"
             }
           },

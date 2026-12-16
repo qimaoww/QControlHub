@@ -82,7 +82,8 @@ export function measurementArchive(ctx, options) {
   const selects = {};
   // An empty archive_date is the account's dynamic latest mode, not a date
   // resolved at preference-save time. Only manual history pins a calendar day.
-  let pinnedDate = '', day = '', days = [], entries = [], total = 0, page = 0;
+  const pageSize = 40;
+  let pinnedDate = '', day = '', days = [], entries = [], total = 0, firstPage = 0, lastPage = 0;
   let section = false, picked = false, reading, fetchingMore, currentSession, selected;
   let dismissReadError, clock;
   const date = button('',null,{className:'mr-date'});
@@ -316,15 +317,16 @@ export function measurementArchive(ctx, options) {
       }
     } finally { read.finish(); }
   }
-  function list(date, page, signal, filtered = true) {
-    const query = new URLSearchParams({date,page,limit:40,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone});
+  function list(date, page, signal, filtered = true, anchor = '') {
+    const query = new URLSearchParams({date,page,limit:pageSize,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone});
+    if (anchor) query.set('anchor',anchor);
     if (filtered) for (const [key,value] of Object.entries(filters)) if (value) query.set(key,value);
     return ctx.api(`${recordsURL}?${query}`,{signal});
   }
   function clearRows() {
     if (rows.matches(':popover-open')) rows.hidePopover();
     entries = [];
-    total = page = 0;
+    total = firstPage = lastPage = 0;
     rows.replaceChildren();
     updateNav();
   }
@@ -341,28 +343,20 @@ export function measurementArchive(ctx, options) {
       report.replaceChildren(skeletonBlock(5));
     }
     try {
-      const calendar = await list(pinnedDate || 'all',1,read.signal,false);
+      // Reopen the authorized page containing the selected ID without replaying
+      // every intervening page. Keep the calendar independent of the filters.
+      const anchor = picked ? selected?.id : '';
+      const calendar = await list(pinnedDate || 'all',1,read.signal,false,activeFilters() ? '' : anchor);
       if (!read.current()) return;
       const dates = calendar.dates;
       const expired = pinnedDate && !dates.some(d => d.date === pinnedDate);
       const date = (!expired && pinnedDate) || dates[0]?.date || '';
-      const result = date && (expired || activeFilters()) ? await list(date,1,read.signal) : calendar;
+      const keep = anchor && selected.date === date;
+      const reloadDay = expired || activeFilters() || (calendar.page > 1 && !keep);
+      const result = date && reloadDay ? await list(date,1,read.signal,true,keep ? anchor : '') : calendar;
       if (!read.current()) return;
       const batch = result.records.filter(entry => entry.date === date);
       const count = result.dates.find(d => d.date === date)?.count || 0;
-      // Restore the previously visible pages and one shifted boundary.
-      // For a larger burst keep the ID pinned and reauthorize it via detail
-      // rather than walking an unbounded amount of newly arrived history.
-      let loaded = 1;
-      const keep = picked && selected?.date === date;
-      while (keep && loaded <= page && batch.length < count && !batch.some(e => e.id === selected.id)) {
-        const next = await list(date,loaded + 1,read.signal);
-        if (!read.current()) return;
-        if (next.total !== count || !next.records.length || next.records.some(item => batch.some(e => e.id === item.id))) break;
-        loaded++;
-        batch.push(...next.records);
-      }
-      const pinned = keep && batch.length < count ? selected : undefined;
       if (expired) {
         pinnedDate = '';
         remember('archive_date','');
@@ -370,11 +364,11 @@ export function measurementArchive(ctx, options) {
       days = dates;
       day = date;
       total = count;
-      page = loaded;
+      firstPage = lastPage = result.page;
       entries = batch;
       clock = new Intl.DateTimeFormat('zh-CN',{timeZone:result.timezone,hour12:false,timeStyle:'medium'});
       // Follow newly finished runs until the reader explicitly picks a report.
-      const previous = keep && (entries.find(entry => entry.id === selected.id) || pinned);
+      const previous = keep && entries.find(entry => entry.id === anchor);
       picked = Boolean(previous);
       selected = previous || entries[0];
       if (total < 2 && rows.matches(':popover-open')) rows.hidePopover();
@@ -388,18 +382,29 @@ export function measurementArchive(ctx, options) {
   }
   async function loadMore() {
     if (!rows.matches(':popover-open') || fetchingMore || entries.length >= total || rows.querySelector('.mr-retry')) return;
-    if (rows.scrollHeight - rows.scrollTop - rows.clientHeight > 120) return;
+    const prepend = firstPage > 1 && rows.scrollTop < 120;
+    if (!prepend && (lastPage * pageSize >= total || rows.scrollHeight - rows.scrollTop - rows.clientHeight > 120)) return;
     const controller = new AbortController();
     fetchingMore = controller;
     const signal = AbortSignal.any([controller.signal,ctx.signal]);
     try {
-      const next = await list(day,page + 1,signal);
+      const next = await list(day,prepend ? firstPage - 1 : lastPage + 1,signal);
       if (signal.aborted || !ctx.current()) return;
       // Page offsets may shift when a new measurement finishes while open.
-      if (next.total !== total || !next.records.length || next.records.some(record => entries.some(e => e.id === record.id))) return refresh();
-      page++;
-      entries.push(...next.records);
-      rows.append(...next.records.map(recordRow));
+      const loaded = new Set(entries.map(entry => entry.id));
+      if (next.total !== total || !next.records.length || next.records.some(record => loaded.has(record.id))) return refresh();
+      const added = next.records.map(recordRow);
+      if (prepend) {
+        const height = rows.scrollHeight, top = rows.scrollTop;
+        firstPage--;
+        entries.unshift(...next.records);
+        rows.prepend(...added);
+        rows.scrollTop = top + rows.scrollHeight - height;
+      } else {
+        lastPage++;
+        entries.push(...next.records);
+        rows.append(...added);
+      }
     } catch (error) {
       if (signal.aborted || !ctx.current()) return;
       failure(error,refresh);

@@ -415,7 +415,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "保存节点级地址来源，或更新独立端口的显示参数。指定网卡/公网探测不回退到其他来源。通过 GET /agents 查询对应节点的 labels 和 node_ips；读取 node_ips 需要指标读取权限。"
 	case "listMeasurementRecords":
 		op["summary"] = "按日期查询测量记录"
-		op["description"] = "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。node 匹配任一参与节点 ID。多跳返回 nodes，各段时延不作为端到端数值；未到达时不返回目标时延。hide_ip=true 脱敏。"
+		op["description"] = "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。可传 anchor 指定记录 ID，返回符合当前授权与筛选条件的该记录所在页及实际 page；省略、空值或找不到时按请求的 page 分页。node 匹配任一参与节点 ID。多跳返回 nodes，各段时延不作为端到端数值；未到达时不返回目标时延。hide_ip=true 脱敏。"
 	case "getMeasurementRecord":
 		op["summary"] = "按记录 ID 读取完整测量结果"
 		op["description"] = "仅当前账号且仍持有各端点及实例授权。hide_ip=true 脱敏，复用参数先读取未脱敏记录。"
@@ -423,7 +423,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["summary"] = "立即清理当前账号已到期的 IP 质量和工具测量记录"
 		op["description"] = "按已保存的独立保留天数执行。先 GET /settings 读取 revision；冲突返回 409，成功返回分别删除的条数，不清理任务。"
 	case "listDiagnostics":
-		op["description"] = "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。"
+		op["description"] = "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。view=activity 仅返回未结束诊断，results 为空对象。常规视图可用 known_terminal_ids 传入本账号已读取完整结果的终态 ID，命中时 results 返回空对象，其余记录不变。省略或传空值读取完整结果。撤权或移除的记录不再返回，不得继续展示。"
 	case "listTasks":
 		op["description"] = "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。"
 	case "diagnosticNodes":

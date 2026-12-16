@@ -207,45 +207,12 @@ func samePortTrafficUsageSlice(a, b []core.PortTrafficUsage) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	return slices.EqualFunc(a, b, func(left, right core.PortTrafficUsage) bool {
-		if left.ShareID != right.ShareID ||
-			left.ShareUsedBytes != right.ShareUsedBytes ||
-			!left.CollectedAt.Equal(right.CollectedAt) ||
-			left.CounterEpoch != right.CounterEpoch ||
-			left.LifetimeReceivedBytes != right.LifetimeReceivedBytes ||
-			left.LifetimeSentBytes != right.LifetimeSentBytes ||
-			left.PolicyID != right.PolicyID ||
-			left.ResetGeneration != right.ResetGeneration ||
-			left.ReceivedBytes != right.ReceivedBytes ||
-			left.SentBytes != right.SentBytes ||
-			left.UsedBytes != right.UsedBytes ||
-			left.ReceiveBPS != right.ReceiveBPS ||
-			left.SendBPS != right.SendBPS ||
-			!left.PeriodStart.Equal(right.PeriodStart) ||
-			!left.PeriodEnd.Equal(right.PeriodEnd) ||
-			left.Blocked != right.Blocked ||
-			left.EnforcementAvailable != right.EnforcementAvailable ||
-			left.EnforcementError != right.EnforcementError {
+	for i := range a {
+		if !a[i].CollectedAt.Equal(b[i].CollectedAt) || !a[i].SameReading(&b[i]) {
 			return false
 		}
-		return sameTrafficAccounting(left.Accounting, right.Accounting)
-	})
-}
-
-func sameTrafficAccounting(a, b *core.TrafficAccounting) bool {
-	if a == nil || b == nil {
-		return a == b
 	}
-	return a.Source == b.Source &&
-		a.Inbound == b.Inbound &&
-		slices.Equal(a.Outbounds, b.Outbounds) &&
-		a.Mark == b.Mark &&
-		a.ProcessEpoch == b.ProcessEpoch &&
-		a.ClientReceived == b.ClientReceived &&
-		a.ClientSent == b.ClientSent &&
-		a.TargetReceived == b.TargetReceived &&
-		a.TargetSent == b.TargetSent &&
-		maps.Equal(a.Counters, b.Counters)
+	return true
 }
 
 func clonePortTrafficUsageSlice(items []core.PortTrafficUsage) []core.PortTrafficUsage {
@@ -254,6 +221,10 @@ func clonePortTrafficUsageSlice(items []core.PortTrafficUsage) []core.PortTraffi
 	}
 	cloned := slices.Clone(items)
 	for i := range cloned {
+		if cloned[i].ProcessUsage != nil {
+			process := *cloned[i].ProcessUsage
+			cloned[i].ProcessUsage = &process
+		}
 		if cloned[i].Accounting != nil {
 			acc := *cloned[i].Accounting
 			acc.Outbounds = slices.Clone(acc.Outbounds)
