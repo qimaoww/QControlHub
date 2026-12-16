@@ -1,3 +1,4 @@
+import { testForwardChain } from './forward-chain.mjs';
 import { toast } from './assertions.mjs';
 import { formatConfigContent } from "../modules/code-format.js";
 import { assert, pause, waitFor, createConfigFixture as fixture } from './config-fixture.mjs';
@@ -219,6 +220,9 @@ async function testGroupedProtocolPicker() {
       const form = editor();
       const families = [...form.querySelectorAll('[data-family]')];
       assert(families.length===count, engine+' family count');
+      // The port-forward family replaces the fields with the chain editor.
+      families.sort((a,b) => Number(a.dataset.family === '端口转发') - Number(b.dataset.family === '端口转发'));
+      const dialog = form.closest('dialog');
       for (const family of families) {
         family.click();
         const name = family.dataset.family, panel = form.querySelector('.a-protocol-presets');
@@ -231,7 +235,8 @@ async function testGroupedProtocolPicker() {
         }
         await waitFor(()=>form.dataset.configReady==='true',engine+'/'+name+' draft did not load');
         assert(form.elements.protocol.value===last.dataset.preset,engine+'/'+name+' canonical form selection');
-        const docs = form.closest('dialog').querySelector('.a-core-docs');
+        const docs = dialog.querySelector('.a-core-docs');
+        if (name === '端口转发') assert(dialog.classList.contains('a-forward-dialog'),engine+' failed to switch to chain');
         assert(docs.href.startsWith('https://') && !docs.hidden,engine+'/'+name+' documentation link');
       }
       assert(test.writes.length===0,'choosing presets must not deploy');
@@ -239,8 +244,70 @@ async function testGroupedProtocolPicker() {
   }
 }
 
+async function forwardEditor(previewMode) {
+  const targets = [
+    {agent_name:'东京 · JP-02', region_code:'JP', agent_status:'online', protocol_name:'VMess', address:'tokyo.example.test', port:443, network:'tcp',
+      target:{agent_id:'jp', config_id:'jp-config', instance_id:'', engine:'xray', tag:'edge-ws', port:30443, protocol:'vmess'}},
+    {agent_name:'新加坡 · SG-01', region_code:'SG', agent_status:'online', protocol_name:'端口转发', address:'2001:db8:1::42', port:24443, network:'udp',
+      target:{agent_id:'sg', config_id:'sg-config', instance_id:'shared', engine:'sing-box', tag:'relay', port:24443, protocol:'port-forward'}},
+  ];
+  const test = await fixture('xray', {protocol:'port-forward', forwardTargets:targets});
+  test.click('modify'); await ready();
+  const form = editor(), fields = form.elements;
+  const choose = (name, value) => {
+    fields[name].value = value;
+    fields[name].dispatchEvent(new Event('change', {bubbles:true}));
+  };
+  const select = async (mode, id) => {
+    form.querySelector(`[data-choice="${mode}"]`).click();
+    await waitFor(() => !fields.forward_agent.disabled, 'target nodes missing');
+    assert(form.querySelector('[type=submit]').disabled && fields.forward_agent.options.length === 2, 'unselected or wrong target type');
+    choose('forward_agent', id);
+    choose('forward_inbound', '0');
+    assert(fields.target_address.readOnly && fields.target_port.readOnly && !form.querySelector('[type=submit]').disabled, 'resolved endpoint not locked');
+  };
+  if (previewMode) {
+    if (previewMode !== 'manual') await select(previewMode, previewMode === 'node' ? 'jp' : 'sg');
+    document.activeElement.blur();
+    fields.forward_mode.closest('details').scrollIntoView({block:'center', behavior:'instant'});
+    return;
+  }
+  assert(!test.calls.some(call => call.path === '/port-forward-targets'), 'manual rule fetched peers');
+  fields.target_port.value = '8888';
+  let release;
+  test.forwardGate = new Promise(resolve => { release = resolve; });
+  choose('forward_mode','relay'); choose('forward_mode','manual'); release(); await pause();
+  assert(!fields.target_port.readOnly && fields.target_port.value === '8888', 'late relay replaced a manual draft');
+  test.forwardError = true;
+  choose('forward_mode', 'node');
+  await waitFor(() => toast('读取转发目标失败', 'error'), 'target lookup error was not announced');
+  assert(form.querySelector('[type=submit]').disabled, 'failed request left manual fallback active');
+  test.forwardError = false;
+  test.clickButton('重新读取', fields.forward_agent.closest('.a-field'));
+  await waitFor(() => !fields.forward_agent.disabled, 'target retry failed');
+  await select('node','jp');
+  assert(fields.target_port.value === '443' && fields.target_address.value === targets[0].address, 'target did not use client-facing port');
+  await select('relay','sg');
+  assert(fields.network.value === 'udp' && fields.target_port.value === '24443', 'relay network or immediate port lost');
+  test.confirm = true; test.submit('deploy'); await test.settle(1);
+  const saved = test.writes[0].input;
+  assert(saved.forward_target.instance_id === 'shared' && saved.target_address === targets[1].address, 'relay identity lost on submit');
+  test.click('modify'); await ready();
+  await waitFor(() => editor().elements.forward_agent?.value === 'sg', 'saved selection not restored');
+  const restored = editor().elements;
+  assert(restored.forward_mode.value === 'relay' && restored.network.value === 'udp', 'saved relay changed mode');
+  restored.forward_mode.value = 'manual'; restored.forward_mode.dispatchEvent(new Event('change',{bubbles:true}));
+  restored.target_address.value = 'manual.example.test'; test.submit('deploy'); await test.settle(2);
+  assert(!test.writes[1].input.forward_target && test.writes[1].input.target_address === 'manual.example.test', 'manual edit retained target reference');
+  test.dispose();
+}
+
 export async function testConfigInboundsRuntime(preview = false) {
   if (preview) {
+    const paramsForRoute = new URLSearchParams(location.hash.split('?')[1]);
+    const forward = paramsForRoute.get('forward');
+    if (paramsForRoute.has('chain')) return testForwardChain(paramsForRoute.get('chain'));
+    if (forward) return forwardEditor(forward);
     const params = new URLSearchParams(location.search);
     const engine=params.get('engine') || 'xray', sourceOnly=params.has('source-only');
     const account={uuid:'123e4567-e89b-42d3-a456-426614174000'};
@@ -255,6 +322,8 @@ export async function testConfigInboundsRuntime(preview = false) {
     if (params.has('modify')) { window.inboundFixture.select(sourceOnly?'manual':'second'); window.inboundFixture.click('modify'); }
     return;
   }
+  await testForwardChain();
+  await forwardEditor();
   await testGroupedProtocolPicker();
   await testSourceOnlyProjection();
   await testUDP443Options();

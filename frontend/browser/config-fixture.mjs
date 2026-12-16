@@ -28,7 +28,7 @@ export async function createConfigFixture(engine, options = {}) {
     basePlan.private_key_path ||= '/etc/qcontrolhub/tls/server.key';
   }
   let controller = new AbortController();
-  const agent = {id:"node", name:"香港 · HK-01", region_code:"HK", os:"linux", arch:"amd64", status:options.offline ? "offline" : "online",
+  const agent = {id:"node", name:options.agentName || "香港 · HK-01", region_code:"HK", os:"linux", arch:"amd64", status:options.offline ? "offline" : "online",
     can_manage:options.shared !== true, ...(options.shared ? {shared_allocation:{id:"share",enabled:true,status:"accepted"}} : {}), capabilities:options.multi ? ["mihomo", engine] : [engine], features:["managed-config-read-v1", "independent-egress-v1", "shared-core-instances-v1", "shared-core-lifecycle-v1",
       ...(options.legacy ? [] : ["preset-auto-install-v2","import-isolation-v1"])],
     runtime:{...(options.multi ? {mihomo:{installed:false}} : {}), [engine]:{installed:!options.missing, service_status:options.serviceStatus || "active", version:options.runtimeVersion ?? "test-development", existing_config_available:Boolean(options.import)}}};
@@ -145,6 +145,25 @@ export async function createConfigFixture(engine, options = {}) {
         if (!test.ignoreAgentAbort) request.signal?.throwIfAborted();
       }
       return result;
+    }
+    if (options.forwardChain) {
+      if (path === '/port-forward-chains' && request.method === 'POST') {
+        const [entry, next] = body.draft.nodes;
+        assert(entry.expected_version === saved.version && entry.agent_id === agent.id, 'chain did not use the entry revision');
+        inbounds.push({...entry, protocol:'port-forward', network:body.draft.network,
+          target_address:next ? `${next.agent_id}.example.test` : body.draft.target_address,
+          target_port:next?.port || body.draft.target_port});
+        saved = {...saved,version:saved.version+1,content:content(),updated_at:savedDate(saved.version+1)};
+      }
+      if (path.startsWith('/port-forward-')) return options.forwardChain.request(path,body);
+      if (path.endsWith('/plans') && body.protocol === 'port-forward') return options.forwardChain.plan(path);
+    }
+    if (path === '/port-forward-instances') return [{agent_id:agent.id, agent_name:agent.name, region_code:agent.region_code,
+      engine,instance_id:agent.shared_allocation?.id || '',agent_status:agent.status,version:saved?.version || 0,ports:inbounds.map(item => item.port)}];
+    if (path === '/port-forward-targets') {
+      if (test.forwardGate) await test.forwardGate;
+      if (test.forwardError) throw Object.assign(new Error('读取转发目标失败'), {status:503});
+      return options.forwardTargets || [];
     }
     if (path === "/client-access") return options.clientEntries || [];
     if (path.startsWith("/client-access?")) {

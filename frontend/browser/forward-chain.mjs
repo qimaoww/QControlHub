@@ -1,0 +1,198 @@
+import { assert, createConfigFixture, pause, waitFor } from './config-fixture.mjs';
+
+function chainFixture() {
+  const nodes = [
+    ['node','香港','HK','xray','hk-entry',21001],
+    ['sg','新加坡','SG','sing-box','sg-relay',24443],
+    ['la','洛杉矶','US','xray','la-relay',25443],
+    ['jp','东京','JP','xray','jp-next',26443],
+    ['de','法兰克福','DE','sing-box','de-next',27443],
+    ['ny','纽约','US','xray','ny-next',28443],
+    ['fr','巴黎','FR','xray','fr-next',29443],
+    ['it','米兰','IT','xray','it-next',30443],
+    ['au','悉尼','AU','xray','au-next',31443],
+    ['gb','伦敦','GB','xray','gb-next',32443],
+  ];
+  const instances = nodes.map(([agent_id,agent_name,region_code,engine,tag,port], index) => ({
+    agent_id, agent_name, region_code, engine, instance_id:index === 1 ? 'shared' : '',
+    agent_status:'online', address:`${agent_id}.example.test`,version:index ? 0 : 1,
+    ports:[], allowed_ports:index === 1 ? [port] : undefined,
+  }));
+  const lookup = id => instances.find(peer => peer.agent_id === id);
+  const listener = (id,protocol_name,transport,tag,port,listen = port) => {
+    const {agent_name,region_code,engine,instance_id,address} = lookup(id);
+    return {agent_name,region_code,agent_status:'online',protocol_name,transport,address,port,network:'tcp',
+      target:{agent_id:id,config_id:`cfg-${id}`,engine,instance_id,tag,port:listen,protocol:protocol_name.toLowerCase()}};
+  };
+  const frankfurt = listener('de','Trojan','tls','de-tls',8443);
+  const relay = listener('jp','port-forward','raw','jp-relay',28443);
+  relay.next = frankfurt.target;
+  const targets = [listener('jp','VMess','ws','ws',443,30443),frankfurt,listener('ny','VLESS','gRPC','grpc',9443),relay];
+  const api = '/port-forward-chains';
+  let receipt;
+  const mock = {
+    writes:[], retries:[],
+    plan(path) {
+      const row = nodes.find(([id]) => path.startsWith(`/agents/${id}/`));
+      return {protocol:'port-forward',tag:row[4],port:row[5],listen:'0.0.0.0',network:'tcp'};
+    },
+    request(path, body) {
+      if (path === '/port-forward-instances') return instances;
+      if (path === '/port-forward-targets') return targets;
+      if (path === `${api}/preview`) {
+        const changes = body.nodes.map((node, index) => {
+          const next = body.nodes[index+1];
+          return {node, agent_name:lookup(node.agent_id).agent_name, target_address:next ? lookup(next.agent_id).address : body.target_address,
+            target_port:next?.port || body.target_port};
+        });
+        const references = [];
+        for (let t = body.target; t;) {
+          const option = targets.find(item => item.target.tag === t.tag);
+          references.push(option);
+          t = option.next;
+        }
+        mock.preview = body;
+        return {changes,references,plan_id:'c'.repeat(64)};
+      }
+      if (path === api) {
+        mock.writes.push(body);
+        const steps = body.draft.nodes.map((item,index) => ({...item,config_id:index ? `cfg-${index}` : 'cfg',
+          config_version:item.expected_version+1,task_id:`task-${index}`,status:index === 2 ? 'succeeded' : index ? 'running' : 'pending'}));
+        receipt = {steps,operation_id:body.operation_id};
+        if (mock.lost) throw Object.assign(new Error('回执断开'),{status:503});
+        return receipt;
+      }
+      if (path === `${api}/${receipt.operation_id}/retry`) {
+        mock.retries.push(body);
+        receipt.steps[0].task_id = 'retry-0';
+        receipt.steps[1].task_id = 'retry-1';
+        for (const step of receipt.steps) step.status = 'succeeded';
+        return receipt;
+      }
+      assert(path === `${api}/${receipt.operation_id}`,'receipt lookup changed identity');
+      if (mock.fail) {
+        receipt.steps[0].status = 'canceled';
+        receipt.steps[1].status = 'failed';
+      }
+      return receipt;
+    },
+  };
+  return mock;
+}
+
+export async function testForwardChain(scene) {
+  const mock = chainFixture();
+  const test = await createConfigFixture('xray',{forwardChain:mock,agentName:'香港',emptyInbounds:true});
+  const compact = matchMedia('(max-width:699px),(max-height:540px) and (orientation:landscape)').matches;
+  const find = selector => test.topDialog()?.querySelector(selector);
+  const click = selector => {
+    const control = find(selector);
+    assert(control && !control.disabled,`missing forward action ${selector}`);
+    control.click();
+  };
+  const wait = selector => waitFor(() => find(selector) && !test.root.hasAttribute('aria-busy'), `forward view missing: ${selector}`);
+  const primary = '.a-dialog-footer .primary';
+  const point = i => `[data-index="${i}"] .a-forward-point`;
+  async function add(id, index) {
+    click('.a-dialog-head .a-forward-action');
+    click(`[data-agent="${id}"]`);
+    await wait(point(index));
+  }
+  async function extend(from,to) {
+    if (compact) click(point(from));
+    click('[data-choice=relay]');
+    click('.a-forward-option');
+    await wait(`[data-agent="${to}"]`);
+    click(`[data-agent="${to}"]`);
+  }
+  try {
+    test.click('add');
+    await wait('form[data-config-ready=true] [name=tag]');
+    assert(!test.topDialog().hasAttribute('data-forward-view') && find('[name=tag]').getClientRects().length &&
+      find('button[type=submit]').getClientRects().length, 'new inbound must open the original editable form before choosing a forward');
+    if (scene === 'inbound') return;
+    click('[data-family="端口转发"]');
+    await wait(point(1));
+    assert(find(primary).disabled,'empty chain can deploy');
+    if (!scene) {
+      click(point(1));
+      click('[data-choice=manual]');
+      find('[name=target_address]').value = 'manual.example.test';
+      find('[name=target_port]').value = '8080';
+      click(primary);
+      assert(find(point(1)).textContent.includes('8080') && !find('[name=forward_agent]'),'manual target presented as a managed listener');
+      click(point(1));
+      click('[data-choice=relay]');
+      click('[data-agent="jp"]');
+      assert(find(point(1)).textContent.includes('引用') && find(point(2)).textContent.includes('8443'),'referenced relay lost its downstream listener');
+      click(primary);
+      await wait('.a-forward-change');
+      assert(mock.preview.nodes.length === 1 && find('.a-forward-changes').children.length === 4,'references treated as writes');
+      click('.a-dialog-footer button:first-child');
+    }
+    await add('sg',2);
+    await add('la',3);
+    click(point(3));
+    click('[data-agent="jp"]');
+    assert(!find(primary).disabled && find(point(3)).textContent.includes('443'),'terminal not selected');
+    if (scene === 'chain') return;
+    if (scene === 'relay') { click(point(2)); return; }
+    if (scene === 'extend' || scene === 'long' || !scene) {
+      if (scene === 'extend') {
+        if (compact) click(point(3));
+        click('[data-choice=relay]');
+        return;
+      }
+      await extend(3,'de');
+      await extend(4,'ny');
+      if (scene) return;
+      assert(find(point(5)).textContent.includes('9443'),'second extension lost target');
+      if (!compact) {
+        const rect = i => find(`${point(i)} .a-forward-ring`).getBoundingClientRect();
+        assert(Math.abs(rect(3).x-rect(4).x) < 1 && rect(4).top > rect(3).bottom && rect(5).right < rect(4).left,'snake order incorrect');
+      }
+      const op = (index, action) => {
+        if (!compact) click(point(index));
+        click(`${compact ? `[data-index="${index}"]` : '.a-forward-panel'} .a-forward-ops button:nth-child(${action})`);
+      };
+      for (const [i,id] of ['fr','it','au','gb'].entries()) await add(id,6+i);
+      const path = find('.a-forward-path');
+      assert(path.scrollHeight > path.clientHeight,'long path must scroll separately');
+      if (!compact) {
+        const rect = i => find(`${point(i)} .a-forward-ring`).getBoundingClientRect();
+        assert(Math.abs(rect(7).x-rect(8).x) < 1 && rect(8).top > rect(7).bottom && rect(9).left > rect(8).right,'third row did not turn right');
+      }
+      for (let i=8; i>=3; i--) op(i,3);
+      op(2,1);
+      assert(find(point(1)).textContent.includes('洛杉矶'),'reorder lost identity');
+      op(1,2);
+      click(point(3));
+      if (!find('[data-agent="jp"]')) click('[data-choice=node]');
+      click('[data-agent="jp"]');
+      assert(!mock.writes.length,'draft edits changed a workspace');
+      mock.lost = true;
+    }
+    click(primary);
+    await wait('.a-forward-change');
+    assert(mock.preview.nodes.length === 3 && mock.preview.nodes[1].instance_id === 'shared' && mock.preview.target_port === 443 &&
+      mock.preview.target.port === 30443 && !mock.writes.length,'preview confused a reference with a write');
+    if (scene === 'preview') return;
+    click(primary);
+    await waitFor(() => test.topDialog()?.dataset.forwardView === 'waiting' && !test.root.hasAttribute('aria-busy'),'chain was not accepted');
+    if (scene === 'waiting') return;
+    mock.fail = true;
+    click('.a-dialog-footer button:last-child');
+    await waitFor(() => test.topDialog()?.dataset.forwardView === 'failed','failed step not reported');
+    if (scene === 'failed') return;
+    click(primary);
+    await waitFor(() => test.topDialog()?.dataset.forwardView === 'finish','retry did not resolve');
+    assert(mock.writes.length === 1 && mock.retries.length === 1 && mock.retries[0].failed_task_id === 'task-1','resubmitted instead of resuming failed step');
+    if (!scene) {
+      click(primary);
+      await pause();
+      assert(!test.topDialog() && test.row('hk-entry'), 'receipt did not return to the saved entry');
+    }
+  } finally {
+    if (!scene) test.dispose();
+  }
+}
