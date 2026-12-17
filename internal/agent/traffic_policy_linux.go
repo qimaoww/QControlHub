@@ -17,7 +17,9 @@ func (manager *TrafficManager) settledSnapshot(ctx context.Context, task core.Ta
 	defer manager.mu.Unlock()
 	err := manager.collectLocked(ctx, false)
 	settled := err == nil
-	snapshot := manager.Snapshot()
+	// The result owns this immutable sample, not the next telemetry baseline.
+	// Later collections publish new slices even while delivery is blocked.
+	snapshot := manager.publishedSnapshot()
 	for _, usage := range snapshot {
 		record := manager.records[usage.PolicyID]
 		if record != nil && record.Policy.Engine == task.Engine &&
@@ -29,10 +31,24 @@ func (manager *TrafficManager) settledSnapshot(ctx context.Context, task core.Ta
 }
 
 func (manager *TrafficManager) refreshSnapshotLocked(ids []string, available bool, message string) {
-	result := make([]core.PortTrafficUsage, 0, len(manager.records))
-	for _, id := range ids {
+	previous := manager.publishedSnapshot()
+	result := make([]core.PortTrafficUsage, 0, len(ids))
+	for i, id := range ids {
 		record := manager.records[id]
-		accounting := cloneTrafficAccounting(record.Accounting)
+		shareID := sharedQuotaID(record.Policy.SharedQuota)
+		// Reuse only immutable nested values for the same binding and epoch.
+		// Membership changes can shift sorted positions; a miss just copies.
+		var prior *core.PortTrafficUsage
+		if i < len(previous) && previous[i].PolicyID == id && previous[i].ShareID == shareID &&
+			previous[i].ResetGeneration == record.Policy.ResetGeneration && previous[i].CounterEpoch == record.CounterEpoch {
+			prior = &previous[i]
+		}
+		var accounting *core.TrafficAccounting
+		if prior != nil && trafficAccountingPersistedEqual(prior.Accounting, record.Accounting) {
+			accounting = prior.Accounting
+		} else {
+			accounting = cloneTrafficAccounting(record.Accounting)
+		}
 		healthMessage := message
 		if record.AccountingError != "" {
 			if healthMessage != "" {
@@ -45,8 +61,12 @@ func (manager *TrafficManager) refreshSnapshotLocked(ids []string, available boo
 		}
 		var process *core.SharedProcessUsage
 		if record.Process.Epoch != "" {
-			sample := record.Process.SharedProcessUsage
-			process = &sample
+			if prior != nil && prior.ProcessUsage != nil && *prior.ProcessUsage == record.Process.SharedProcessUsage {
+				process = prior.ProcessUsage
+			} else {
+				sample := record.Process.SharedProcessUsage
+				process = &sample
+			}
 		}
 		result = append(result, core.PortTrafficUsage{ProcessUsage: process,
 			PolicyID: id, ResetGeneration: record.Policy.ResetGeneration,
@@ -57,7 +77,7 @@ func (manager *TrafficManager) refreshSnapshotLocked(ids []string, available boo
 			CollectedAt: record.LastCollectedAt, CounterEpoch: record.CounterEpoch,
 			LifetimeReceivedBytes: record.LifetimeReceivedBytes, LifetimeSentBytes: record.LifetimeSentBytes,
 			Accounting: accounting,
-			ShareID:    sharedQuotaID(record.Policy.SharedQuota), ShareUsedBytes: record.ShareUsedBytes,
+			ShareID:    shareID, ShareUsedBytes: record.ShareUsedBytes,
 		})
 	}
 	manager.snapshot.Store(&result)

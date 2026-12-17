@@ -447,7 +447,9 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					slog.Error("store agent heartbeat", "agent_id", id, "error", err)
 					return
 				}
-				lastTrafficUsage = clonePortTrafficUsageSlice(message.Heartbeat.TrafficUsage)
+				// Like metrics, each heartbeat owns freshly decoded rows. The
+				// store normalizes a copy; task settlements never replace this baseline.
+				lastTrafficUsage = message.Heartbeat.TrafficUsage
 				if message.Heartbeat.Metrics != nil {
 					lastStoredMetrics = mergeCompactHostMetrics(lastStoredMetrics, *message.Heartbeat.Metrics)
 					lastMetricsTrust = trust

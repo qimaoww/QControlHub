@@ -257,7 +257,7 @@ func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMe
 
 	previous := s.traffic
 	s.traffic = msg.TrafficUsage
-	delta := changedTrafficUsage(previous, s.traffic)
+	delta := trafficwire.ChangedUsage(previous, s.traffic)
 	msg.TrafficUsage = delta
 	if len(delta) > 0 {
 		// Older servers may advertise support in the provisional hello.
@@ -265,35 +265,11 @@ func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMe
 			msg.TrafficUsage, msg.TrafficSampledAt = trafficwire.CompactSamples(s.lastSent, delta)
 		}
 		s.lastSent = delta
+	} else if len(s.traffic) == 0 {
+		// An empty local set cannot anchor a later, newly installed set.
+		s.lastSent = nil
 	}
 	return msg
-}
-
-// Both frames borrow sorted, immutable snapshots from TrafficManager. The
-// common cases (same sample, or all ports sampled again) need no new slice.
-func changedTrafficUsage(previous, current []core.PortTrafficUsage) []core.PortTrafficUsage {
-	if len(previous) == 0 || len(current) == 0 {
-		return current
-	}
-	if len(previous) == len(current) && &previous[0] == &current[0] {
-		return nil
-	}
-	var changed []core.PortTrafficUsage
-	for i := range current {
-		for len(previous) > 0 && previous[0].PolicyID < current[i].PolicyID {
-			previous = previous[1:]
-		}
-		if len(previous) > 0 && previous[0].CollectedAt.Equal(current[i].CollectedAt) && previous[0].SameReading(&current[i]) {
-			continue
-		}
-		if len(changed) == i {
-			// Limit capacity so a later append after a gap cannot overwrite current.
-			changed = current[: i+1 : i+1]
-		} else {
-			changed = append(changed, current[i])
-		}
-	}
-	return changed
 }
 
 func equalBBRStatus(a, b *core.SystemBBRStatus) bool {

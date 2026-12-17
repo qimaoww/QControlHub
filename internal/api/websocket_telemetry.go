@@ -1,7 +1,6 @@
 package api
 
 import (
-	"maps"
 	"slices"
 	"time"
 
@@ -213,24 +212,4 @@ func samePortTrafficUsageSlice(a, b []core.PortTrafficUsage) bool {
 		}
 	}
 	return true
-}
-
-func clonePortTrafficUsageSlice(items []core.PortTrafficUsage) []core.PortTrafficUsage {
-	if len(items) == 0 {
-		return nil
-	}
-	cloned := slices.Clone(items)
-	for i := range cloned {
-		if cloned[i].ProcessUsage != nil {
-			process := *cloned[i].ProcessUsage
-			cloned[i].ProcessUsage = &process
-		}
-		if cloned[i].Accounting != nil {
-			acc := *cloned[i].Accounting
-			acc.Outbounds = slices.Clone(acc.Outbounds)
-			acc.Counters = maps.Clone(acc.Counters)
-			cloned[i].Accounting = &acc
-		}
-	}
-	return cloned
 }
