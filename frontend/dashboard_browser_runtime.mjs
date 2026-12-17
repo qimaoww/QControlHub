@@ -311,8 +311,9 @@ export async function testDashboardRuntime(mode, preview = false) {
       assert(canSession("traffic.read"), "unauthorized /traffic-usage request");
       if (fixture.trafficFailed) return json({ error: "test traffic temporarily unavailable" }, 503);
       const month = url.searchParams.get("month");
-      const current = new Date().toISOString().slice(0, 7);
-      const dayCount = month === current ? new Date().getUTCDate() : 28;
+      assert(url.searchParams.get("view") === "dashboard", "dashboard requested per-policy traffic history");
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      const dayCount = month === currentMonth ? new Date().getUTCDate() : 28;
       const multiplier = month === fixture.wideAxisMonth ? 40 : (fixture.trafficMultiplier || 1);
       if (fixture.trafficGate) await fixture.trafficGate;
       return json({
@@ -324,7 +325,12 @@ export async function testDashboardRuntime(mode, preview = false) {
           const sent = (0.7 + ((index * 3) % 7) * 0.32) * GiB * multiplier;
           const agentID = agents[index % agents.length].id;
           return {
-            policy_id: policyID(agentID),
+            // A pre-upgrade server ignores view and continues to emit detail rows.
+            ...(mode === "dashboard-mobile" ? { policy_id: policyID(agentID) } : {
+              policy_count: 1, current_policy_count: Number(current(agentID)),
+              current_received_bytes: current(agentID) ? received : 0,
+              current_sent_bytes: current(agentID) ? sent : 0,
+            }),
             agent_id: agentID,
             day: `${month}-${String(index + 1).padStart(2, "0")}`,
             received_bytes: received,

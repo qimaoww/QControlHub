@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   aggregateDashboardTrafficDays,
+  buildDashboardTrafficGrid,
   buildProbeGroupModels,
   buildProbeTopologyModel,
   buildSingleGroupTopologyModel,
@@ -172,6 +173,15 @@ export async function run() {
       { agent_id: "shared", id: "other", is_current_user: false },
     ],
   };
+  const buckets = [{ agent_id: "shared", day: "2026-11-01", policy_count: 2, received_bytes: 102, sent_bytes: 13,
+    current_policy_count: 1, current_received_bytes: 12, current_sent_bytes: 3, month_undated_received_bytes: 900 }];
+  const axis = ["2026-10-31", "2026-11-01", "2026-11-02"];
+  const now = new Date("2026-11-02T03:00:00Z");
+  assert.deepEqual(buildDashboardTrafficGrid(buckets, axis, now), buildDashboardTrafficGrid(sharedMonthlyRanking.rows, axis, now));
+  for (const scope of ["all", "current"]) {
+    const input = { ...sharedMonthlyRanking, scope, range: { start: axis[0], end: axis[2] } };
+    assert.deepEqual(rankDashboardTrafficView({ ...input, rows: buckets }), rankDashboardTrafficView(input));
+  }
   assert.equal(rankDashboardTrafficView(sharedMonthlyRanking).items[0].used, 115);
   assert.equal(rankDashboardTrafficView({ ...sharedMonthlyRanking, scope: "current" }).items[0].used, 15);
   assert.deepEqual(rankDashboardTrafficView({

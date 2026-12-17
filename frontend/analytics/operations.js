@@ -215,7 +215,7 @@ export async function dashboardPage(ctx) {
     if (value === month) return;
     keepPeriodUsage();
     month = value;
-    void read("traffic", query("/traffic-usage", { month }), true);
+    void read("traffic", query("/traffic-usage", { month, view: "dashboard" }), true);
   }
 
   const hostController = can("panel-metrics.read") ? createPanelHostController(ctx, { bytes, rateBytes }) : null;
@@ -376,7 +376,7 @@ export async function dashboardPage(ctx) {
     const sources = [["overview", "/overview?exclude_topology_probes=true"], ...fleet];
     if (can("panel-metrics.read") && shouldPoll("metrics", manual)) sources.push(["metrics", "/panel-metrics"]);
     if (can("traffic.read")) {
-      if (historyDue && shouldPoll("traffic", manual)) sources.push(["traffic", query("/traffic-usage", { month })]);
+      if (historyDue && shouldPoll("traffic", manual)) sources.push(["traffic", query("/traffic-usage", { month, view: "dashboard" })]);
       // Only traffic-only accounts need the policy endpoint's own directory.
       if (shouldPoll("trafficPolicies", manual)) sources.push(["trafficPolicies", fleet.length ? "/traffic-policies" : "/traffic-policies?view=page"]);
       const periodMonths = dashboardTrafficPeriodMonths();
@@ -388,7 +388,7 @@ export async function dashboardPage(ctx) {
       }
       for (const item of periodMonths.filter(value => value !== month)) {
         const key = usageKey(item);
-        if ((historyDue || !states.has(key)) && shouldPoll(key, manual)) sources.push([key, query("/traffic-usage", { month: item })]);
+        if ((historyDue || !states.has(key)) && shouldPoll(key, manual)) sources.push([key, query("/traffic-usage", { month: item, view: "dashboard" })]);
       }
     }
     if (can("agents.read") && can("tasks.read") && shouldPoll("probes", manual)) sources.push(["probes", "/dashboard/probes"]);
