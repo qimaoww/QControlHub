@@ -965,7 +965,7 @@ export function networkToolsPage(ctx) {
       }
     } finally { checkingPeers = false; }
   }
-  async function loadResults(background = false) {
+  async function loadResults(background = false, selectionOnly = false) {
     // Polls yield to an active read, but navigation and writes always replace it.
     if (!ctx.current() || denied || (background && resultsController)) return;
     const epoch = accessEpoch;
@@ -974,10 +974,10 @@ export function networkToolsPage(ctx) {
     resultsController = new AbortController();
     const signal = AbortSignal.any([ctx.signal, resultsController.signal]);
     const requestedTool = value("tool");
-    const current = () => ctx.current() && seq === resultsSeq && epoch === accessEpoch && requestedTool === value("tool");
+    const current = () => !signal.aborted && ctx.current() && seq === resultsSeq && epoch === accessEpoch && requestedTool === value("tool");
     const finish = beginRead(ctx, '测量记录', results, {background, signal});
     try {
-      const query = new URLSearchParams({tool:requestedTool, exclude_topology_probes:'true'});
+      const query = new URLSearchParams({tool:requestedTool, exclude_topology_probes:'true', view:'summary'});
       const known = new Map();
       if (background && historyTool === requestedTool) {
         for (const item of history) {
@@ -985,15 +985,16 @@ export function networkToolsPage(ctx) {
         }
         if (known.size) query.set('known_terminal_ids',[...known.keys()].join(','));
       }
-      const data = await ctx.api(`/network-diagnostics?${query}`, {signal});
+      const data = selectionOnly ? history.slice() : await ctx.api(`/network-diagnostics?${query}`, {signal});
       if (!current()) return;
       // The returned list is authoritative for grants, retention and ordering.
-      // Only reuse immutable results; manual refresh always requests full rows.
+      // Reuse only immutable results with the same owner, timestamp and projection.
       for (const item of data) {
         const prior = known.get(item.id);
         if (prior && prior.owner_id === item.owner_id && prior.state === item.state &&
             prior.created_at === item.created_at && !Object.keys(item.results || {}).length) {
           item.results = prior.results;
+          item.summary_only = prior.summary_only;
         }
       }
       const finished = data.some(session => active.has(session.id) && terminal(session.state));
@@ -1003,6 +1004,23 @@ export function networkToolsPage(ctx) {
       if (finished) void archive.refresh();
       history = data;
       historyTool = requestedTool;
+      // Active reports are already complete. Resolve just the selected
+      // historical report; stale selections fall back to the latest row.
+      const choice = recordChoices.get(requestedTool);
+      const selected = data.find(item => item.id === choice) || data[0];
+      if (selected?.summary_only && selected.id !== pinned?.id) {
+        try {
+          const detail = await ctx.api(`/network-diagnostics/${encodeURIComponent(selected.id)}`, {signal});
+          if (!current()) return;
+          if (detail.id !== selected.id || detail.owner_id !== selected.owner_id || detail.created_at !== selected.created_at ||
+              detail.request.parameters.tool !== requestedTool || detail.state !== selected.state) return;
+          data[data.indexOf(selected)] = detail;
+        } catch (error) {
+          if (!current()) return;
+          if (error.status !== 404) throw error;
+          data.splice(data.indexOf(selected),1);
+        }
+      }
       dismissHistoryError?.();
       historyError = "";
       renderSnapshot();
@@ -1069,7 +1087,11 @@ export function networkToolsPage(ctx) {
         const row = measurementRow({...entry,tool:t,protocol:parameters.protocol},stamp.slice(5,16),endpoints(data[i]),entry.core,selected.id === entry.id,() => {
           picker.hidePopover();
           saveRecordField('record',t,i === 0 ? '' : entry.id);
-          renderSnapshot();
+          if (data[i].summary_only) void loadResults(false,true);
+          else {
+            resultsController?.abort();
+            renderSnapshot();
+          }
         });
         row.dataset.refreshKey = entry.id;
         row.title = `${stamp} · ${parameters.protocol.toUpperCase()}`;
@@ -1082,6 +1104,14 @@ export function networkToolsPage(ctx) {
       filterRecords();
       recent.replaceChildren(node('span',{},'近期',node('span',{},'记录')),String(data.length),icon('chevron'));
       recordOptions = signature;
+    }
+    if (selected?.summary_only) {
+      // Never use a picker projection as a report or keep a removed report.
+      if (!data.some(item => item.id === displayed?.id)) {
+        snapshot = undefined;
+        render(undefined);
+      }
+      return;
     }
     const next = JSON.stringify([t,maskAddresses,measurementTime(Date.now()).slice(0,10),selected,selected && regions(selected),[...duplicates],historyTool,historyError]);
     if (next !== snapshot) {

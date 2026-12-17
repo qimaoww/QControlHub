@@ -262,7 +262,11 @@ export async function testDiagnosticNodeFlags(preview = false) {
       const limit = Number(query.get('limit'));
       const index = records.findIndex(record => record.id === query.get('anchor'));
       const page = index < 0 ? Number(query.get('page')) : Math.floor(index / limit) + 1;
-      return {records:records.slice((page-1)*limit,page*limit),dates,total:records.length,page,limit,timezone:'Asia/Shanghai'};
+      const boundary = query.get('before') || query.get('after');
+      const offset = records.findIndex(record => record.id === boundary);
+      const start = !boundary ? (page - 1) * limit : query.has('before') ? offset + 1 : Math.max(0,offset - limit);
+      const batch = records.slice(start,query.has('after') ? offset : start + limit);
+      return {records:batch,dates,total:records.length,page,limit,timezone:'Asia/Shanghai',start_cursor:batch[0]?.id,end_cursor:batch.at(-1)?.id};
     }
     if (path.startsWith('/network-diagnostics/records/')) return structuredClone(archived.find(r => r.id === path.split('/').at(-1)));
     if (path==='/network-diagnostics/nodes') return structuredClone(nodes);
@@ -277,8 +281,19 @@ export async function testDiagnosticNodeFlags(preview = false) {
       return data.filter(item => {
         const done = ['succeeded','failed','canceled'].includes(item.state);
         if (activity || (known.has(item.id) && done)) item.results = {};
+        else if (filters.get('view') === 'summary' && done) {
+          item.summary_only = true;
+          for (const result of Object.values(item.results)) {
+            delete result.stderr;
+            if (result.output) delete result.output.loss_percent;
+          }
+        }
         return !activity || !done;
       });
+    }
+    if (path.startsWith('/network-diagnostics/')) {
+      const found = records.find(item => item.id === path.split('/').at(-1));
+      if (found) return structuredClone(found);
     }
     if (path.endsWith('/sharing')) return {shares:[{id:'one',display_name:'mira'}]};
     if (path.endsWith('/diagnostic-grants')) return structuredClone(grants);
@@ -331,7 +346,10 @@ export async function testDiagnosticNodeFlags(preview = false) {
     const summary = () => live.querySelector('.mr-params');
     const recent = host.querySelector('.a-tools-recent');
     const recentRows = () => [...host.querySelectorAll('.a-tools-picker .mr-row')];
-    const pick = id => recentRows().find(row=>row.dataset.recordId===id).click();
+    const pick = async id => {
+      recentRows().find(row=>row.dataset.recordId===id).click();
+      await waitFor(() => live.dataset.record === id,'选择后未读取报告');
+    };
     const mask = () => control('export-sensitive').click();
     await waitFor(() => resultEndpoint(1), '地区慢请求阻塞诊断回执');
     assert.equal(head().querySelector('time').title,'2026-11-12 20:01:00','完整时间未使用面板时区');
@@ -394,7 +412,9 @@ export async function testDiagnosticNodeFlags(preview = false) {
     mask();
     assert.ok(summary().textContent.includes('2001:db8::1') && summary().textContent.includes('2001:db8::2'),'关闭后两端原始地址未恢复');
     assert.equal(live.querySelectorAll('.mr-ping').length,2,'双向 Ping 未并排显示');
-    pick('record-1');
+    assert.ok(calls.includes('/network-diagnostics/record-0') && !calls.includes('/network-diagnostics/record-1'),'初始详情未按需加载');
+    await pick('record-1');
+    assert.ok(calls.includes('/network-diagnostics/record-1'),'未读取选中报告');
     assert.equal(live.dataset.record,'record-1');
     assert.equal(recentRows()[1].textContent.split('192.0.2.99').length,2,'自定义目标地址重复');
     if (!preview) {
@@ -427,7 +447,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('node1').options[1].value,key(nodes[0]),'排序读取失败丢失有效顺序');
     orderFailure=false;order=['host-b','host-a'];await refresh();
     assert.equal(control('node1').options[1].value,key(nodes[1]),'排序读取失败后未恢复');
-    pick('record-0');
+    await pick('record-0');
     for (const mode of ['traceroute','mtr','iperf3','ping']) {
       host.querySelector(`[aria-label="诊断工具"] [data-choice="${mode}"]`).click();
       const view = await waitFor(()=>live.querySelector(`.mr-${mode}-body`),mode+' 结果未显示');
@@ -881,6 +901,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     await waitFor(() => list.matches(':popover-open') && list.scrollHeight > list.clientHeight, '长清单无法滚动');
     list.scrollTop = list.scrollHeight;
     const last = await waitFor(()=>list.querySelector('[data-record-id=older-43]'),'滚动未加载第二批');
+    assert.ok(calls.some(path => path.includes('before=older-38')),'未使用精确的较旧分页边界');
     last.click();
     await waitFor(()=>report('older-43'),'第二批记录无法切换');
     await refresh();
@@ -902,6 +923,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     await openPicker();
     list.scrollTop = 0;
     await waitFor(() => list.querySelector('[data-record-id=burst-920]'),'未能向上加载相邻一页');
+    assert.ok(calls.some(path => path.includes('after=older-')),'未使用较新分页边界');
     assert.equal(list.querySelectorAll('[data-record-id=older-43]').length,1);
     list.hidePopover();
     archived.splice(0,burst.length);
@@ -998,8 +1020,8 @@ export async function testDiagnosticNodeFlags(preview = false) {
     search.value = '192.0.2.99';search.dispatchEvent(new Event('input'));
     assert.equal(picker.querySelectorAll('.mr-row:not([hidden])').length,1,'未按目标地址筛选历史');
     search.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
-    assert.equal(live.dataset.record,'record-1','键盘选择记录未更新');
-    pick('record-0');
+    await waitFor(() => live.dataset.record === 'record-1','键盘选择记录未更新');
+    await pick('record-0');
     const failedFlag = head().querySelector('img').parentElement;
     failedFlag.querySelector('img').dispatchEvent(new Event('error'));
     assert.equal(failedFlag.textContent,failedFlag.dataset.regionCode,'记录旗帜失败未回退');

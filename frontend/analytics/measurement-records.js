@@ -84,6 +84,7 @@ export function measurementArchive(ctx, options) {
   // resolved at preference-save time. Only manual history pins a calendar day.
   const pageSize = 40;
   let pinnedDate = '', day = '', days = [], entries = [], total = 0, firstPage = 0, lastPage = 0;
+  let startCursor, endCursor, membership, timezone;
   let section = false, picked = false, reading, fetchingMore, currentSession, selected;
   let dismissReadError, clock;
   const date = button('',null,{className:'mr-date'});
@@ -317,9 +318,10 @@ export function measurementArchive(ctx, options) {
       }
     } finally { read.finish(); }
   }
-  function list(date, page, signal, filtered = true, anchor = '') {
+  function list(date, page, signal, filtered = true, anchor = '', boundary) {
     const query = new URLSearchParams({date,page,limit:pageSize,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone});
     if (anchor) query.set('anchor',anchor);
+    if (boundary?.cursor) query.set(boundary.direction,boundary.cursor);
     if (filtered) for (const [key,value] of Object.entries(filters)) if (value) query.set(key,value);
     return ctx.api(`${recordsURL}?${query}`,{signal});
   }
@@ -327,6 +329,7 @@ export function measurementArchive(ctx, options) {
     if (rows.matches(':popover-open')) rows.hidePopover();
     entries = [];
     total = firstPage = lastPage = 0;
+    startCursor = endCursor = membership = timezone = undefined;
     rows.replaceChildren();
     updateNav();
   }
@@ -356,14 +359,18 @@ export function measurementArchive(ctx, options) {
       const result = date && reloadDay ? await list(date,1,read.signal,true,keep ? anchor : '') : calendar;
       if (!read.current()) return;
       const batch = result.records.filter(entry => entry.date === date);
-      const count = result.dates.find(d => d.date === date)?.count || 0;
+      const group = result.dates.find(d => d.date === date);
       if (expired) {
         pinnedDate = '';
         remember('archive_date','');
       }
       days = dates;
       day = date;
-      total = count;
+      total = group?.count || 0;
+      membership = group?.membership;
+      timezone = result.timezone;
+      startCursor = result.start_cursor;
+      endCursor = result.end_cursor;
       firstPage = lastPage = result.page;
       entries = batch;
       clock = new Intl.DateTimeFormat('zh-CN',{timeZone:result.timezone,hour12:false,timeStyle:'medium'});
@@ -388,19 +395,25 @@ export function measurementArchive(ctx, options) {
     fetchingMore = controller;
     const signal = AbortSignal.any([controller.signal,ctx.signal]);
     try {
-      const next = await list(day,prepend ? firstPage - 1 : lastPage + 1,signal);
+      const boundary = prepend ? {direction:'after',cursor:startCursor} : {direction:'before',cursor:endCursor};
+      const next = await list(day,prepend ? firstPage - 1 : lastPage + 1,signal,true,'',boundary);
       if (signal.aborted || !ctx.current()) return;
-      // Page offsets may shift when a new measurement finishes while open.
+      // Revalidate retained rows even if a deletion or revoked grant is
+      // balanced by a new completion. Never merge across account time zones.
+      const group = next.dates.find(d => d.date === day);
+      if (next.timezone !== timezone || group?.membership !== membership) return refresh();
       const loaded = new Set(entries.map(entry => entry.id));
       if (next.total !== total || !next.records.length || next.records.some(record => loaded.has(record.id))) return refresh();
       const added = next.records.map(recordRow);
       if (prepend) {
         const height = rows.scrollHeight, top = rows.scrollTop;
+        startCursor = next.start_cursor;
         firstPage--;
         entries.unshift(...next.records);
         rows.prepend(...added);
         rows.scrollTop = top + rows.scrollHeight - height;
       } else {
+        endCursor = next.end_cursor;
         lastPage++;
         entries.push(...next.records);
         rows.append(...added);
