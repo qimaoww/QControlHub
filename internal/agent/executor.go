@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -56,6 +57,7 @@ type Executor struct {
 	accountingConfigMu         sync.Mutex
 	sharedStateMu              sync.Mutex
 	sharedLocksMu              sync.Mutex
+	sharedRevision             atomic.Uint64
 	sharedAccountingLocks      map[sharedAccountingKey]*sharedAccountingGuard
 	accountingConfigs          map[string]nativeAccountingConfigEntry
 	serviceStarts              map[string]cachedServiceStart // Protected by processEpochMu.
@@ -89,10 +91,9 @@ type cachedRuntimeTarget struct {
 }
 
 type cachedBinaryVersion struct {
-	version     string
-	size        int64
-	modTimeNano int64
-	mode        os.FileMode
+	version   string
+	file      os.FileInfo
+	checkedAt time.Time
 }
 
 // InvalidateRuntimeCaches clears cached service validation, binary versions,
@@ -887,6 +888,9 @@ func (e *Executor) tryReadSharedAccounting(engine core.Engine, shareID string) *
 }
 
 func (lock *sharedAccountingGuard) Unlock() {
+	// Invalidate systemd observations taken before or during this operation
+	// before letting a heartbeat acquire a read guard for the same instance.
+	lock.owner.sharedRevision.Add(1)
 	lock.mu.Unlock()
 	lock.release()
 }

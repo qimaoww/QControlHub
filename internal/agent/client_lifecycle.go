@@ -560,10 +560,14 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	}
 
 	heartbeatTrigger := make(chan struct{}, 1)
-	var pendingPolicyApply atomic.Bool
+	var pendingPolicyApply, refreshRuntime atomic.Bool
 	triggerHeartbeat := func(applyPolicies bool) {
 		if applyPolicies {
 			pendingPolicyApply.Store(true)
+		} else {
+			// Initial heartbeats and explicit refreshes must survive a
+			// coalesced periodic tick, including after reconnect.
+			refreshRuntime.Store(true)
 		}
 		select {
 		case heartbeatTrigger <- struct{}{}:
@@ -573,6 +577,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
+		var survey heartbeatSurvey
 		for {
 			select {
 			case <-sessionContext.Done():
@@ -584,7 +589,10 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 						return
 					}
 				}
-				heartbeatMsg := c.buildHeartbeatMessage(sessionContext)
+				if refreshRuntime.Swap(false) {
+					survey = heartbeatSurvey{}
+				}
+				heartbeatMsg := c.collectHeartbeat(sessionContext, &survey)
 				if sessionContext.Err() != nil {
 					return
 				}

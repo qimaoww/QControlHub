@@ -44,25 +44,25 @@ func (c *Client) executeTaskForSession(executionContext, deliveryContext context
 	select {
 	case outgoing <- message:
 	case <-deliveryContext.Done():
-		return
+		// The task can outlive its original session. Notify the current
+		// heartbeat worker even if only a retry can deliver this result.
 	}
-	// Probe after real lifecycle results (including partial failures), rather
-	// than optimistically declaring the service installed/running in the UI.
-	// The session loop owns heartbeat collection; a single buffered request
-	// coalesces completions without racing its periodic metrics collection.
+	// Refresh after partial failures and cached retries as well as success.
 	switch task.Action {
 	case core.ActionInstall, core.ActionUninstall, core.ActionDeploy, core.ActionImportExisting,
-		core.ActionStart, core.ActionStop, core.ActionRestart, core.ActionEnableBBR, core.ActionDisableBBR, core.ActionConfigureTCP:
-		select {
-		case c.runtimeRefresh <- struct{}{}:
-		default:
+		core.ActionStart, core.ActionStop, core.ActionRestart, core.ActionStatus,
+		core.ActionEnableBBR, core.ActionDisableBBR, core.ActionConfigureTCP, core.ActionMigrateTLS,
+		core.ActionCheckNginx, core.ActionUpdateNginx, core.ActionCheckCaddy, core.ActionUpdateCaddy:
+	case core.ActionValidate:
+		if !task.InstallIfMissing {
+			return
 		}
+	default:
+		return
 	}
-	if (!task.SharedInstance && task.Action == core.ActionStatus) || (task.InstallIfMissing && task.Action == core.ActionValidate) {
-		select {
-		case c.runtimeRefresh <- struct{}{}:
-		default:
-		}
+	select {
+	case c.runtimeRefresh <- struct{}{}:
+	default:
 	}
 }
 

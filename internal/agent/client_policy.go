@@ -25,7 +25,20 @@ func (c *Client) applyAgentPolicy(ctx context.Context, policy core.AgentPolicy) 
 	return nil
 }
 
+type heartbeatSurvey struct {
+	bbrChecked time.Time
+	shared     map[core.Engine]*sharedInstanceSurvey
+}
+
 func (c *Client) buildHeartbeatMessage(ctx context.Context) core.WireMessage {
+	return c.collectHeartbeat(ctx, &heartbeatSurvey{})
+}
+
+func (c *Client) collectHeartbeat(ctx context.Context, survey *heartbeatSurvey) core.WireMessage {
+	if survey.shared == nil {
+		c.executor.InvalidateRuntimeCaches()
+		survey.shared = make(map[core.Engine]*sharedInstanceSurvey)
+	}
 	runtimeContext, cancel := context.WithTimeout(ctx, 10*time.Second)
 	runtimeState := c.executor.Runtime(runtimeContext)
 	cancel()
@@ -39,8 +52,15 @@ func (c *Client) buildHeartbeatMessage(ctx context.Context) core.WireMessage {
 			runtimeState[engine] = state
 		}
 	}
-	metrics := core.HostMetrics{ClockSync: c.cachedClockSync(ctx), BBR: c.bbr.Collect(ctx)}
-	sharedInstances := c.executor.SharedInstanceStatuses(ctx)
+	bbr := c.bbr.Cached()
+	// Match the slow clock probe cadence without extending a TCP sample past
+	// the control plane's freshness window. Explicit refreshes start afresh.
+	if bbr == nil || time.Since(survey.bbrChecked) >= 30*time.Second {
+		survey.bbrChecked = time.Now()
+		bbr = c.bbr.Collect(ctx)
+	}
+	metrics := core.HostMetrics{ClockSync: c.cachedClockSync(ctx), BBR: bbr}
+	sharedInstances := c.executor.sharedInstanceStatuses(ctx, survey.shared)
 	if c.logs != nil {
 		logStates := c.logs.InstanceStatuses()
 		for i := range sharedInstances {
