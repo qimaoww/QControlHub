@@ -127,9 +127,12 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
   };
   ctx.setDirty(false);
   const loading = skeletonBlock(4);
-  const loadPeers = signal => Promise.all([
-    ctx.api('/port-forward-instances', {signal}), ctx.api('/port-forward-targets', {signal}),
-  ]);
+  async function loadPeers(signal) {
+    const data = await ctx.api('/port-forward-instances?view=editor', {signal});
+    // An older panel ignores view and still returns the instance array.
+    if (Array.isArray(data)) return [data, await ctx.api('/port-forward-targets', {signal})];
+    return [data.instances, data.targets];
+  }
   function setPeers(rows, targets) {
     instances = rows;
     options = targets;

@@ -37,8 +37,7 @@ function chainFixture() {
       return {protocol:'port-forward',tag:row[4],port:row[5],listen:'0.0.0.0',network:'tcp'};
     },
     request(path, body) {
-      if (path === '/port-forward-instances') return instances;
-      if (path === '/port-forward-targets') return targets;
+      if (path === '/port-forward-instances?view=editor') return {instances,targets};
       if (path === `${api}/preview`) {
         if (mock.conflict) {
           mock.conflict = false;
