@@ -657,6 +657,7 @@ type DiagnosticFilter struct {
 	Tool                  string
 	ExcludeTopologyProbes bool
 	ActivityOnly          bool
+	Summary               bool
 	KnownTerminalIDs      []string
 }
 
@@ -666,7 +667,7 @@ func (s *Store) QueryDiagnostics(ctx context.Context, filter DiagnosticFilter) (
 	if err := requireTaskPermission(ctx, s.pool, core.ActionStatus, false); err != nil {
 		return nil, err
 	}
-	args := []any{filter.Tool, filter.ActivityOnly, filter.KnownTerminalIDs}
+	args := []any{filter.Tool, filter.ActivityOnly, filter.KnownTerminalIDs, filter.Summary}
 	where := `ds.document ? 'id' AND ($1='' OR ds.document#>>'{request,parameters,tool}'=$1) AND ` + diagnosticSessionAccessClause(ctx, &args)
 	if filter.ExcludeTopologyProbes {
 		where += " AND NOT " + diagnosticIsTopologyProbe
@@ -680,7 +681,9 @@ func (s *Store) QueryDiagnostics(ctx context.Context, filter DiagnosticFilter) (
 		ORDER BY created_at DESC, id DESC LIMIT 30
 	)
 	SELECT CASE WHEN $2 OR (state IN ('succeeded','failed','canceled') AND id=ANY($3::text[]))
-		THEN jsonb_set(document, '{results}', '{}'::jsonb) ELSE document END FROM (
+		THEN jsonb_set(document, '{results}', '{}'::jsonb)
+		WHEN $4::boolean AND state IN ('succeeded','failed','canceled') THEN `+diagnosticPickerDocument+`
+		ELSE document END FROM (
 		SELECT * FROM visible WHERE state IN ('preparing','running','stopping','cleanup_pending')
 		UNION ALL SELECT * FROM recent
 	) sessions ORDER BY created_at DESC, id DESC`, args...)
