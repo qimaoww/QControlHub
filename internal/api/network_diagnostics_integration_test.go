@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -202,6 +203,11 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	if task.Status != core.TaskFailed {
 		t.Fatal("task terminal status diverged")
 	}
+	var summaries []core.DiagnosticSession
+	projected := alice.call("GET", "/network-diagnostics?view=summary&tool=mtr", nil, 200, &summaries)
+	if len(summaries) != 1 || !summaries[0].SummaryOnly || len(summaries[0].Results) != 2 || bytes.Contains(projected, []byte("schema_version")) {
+		t.Fatal("unexpected summary payload")
+	}
 	var recent []core.DiagnosticSession
 	alice.call("GET", "/network-diagnostics?tool=mtr&known_terminal_ids="+session.ID, nil, 200, &recent)
 	if len(recent) != 1 || recent[0].ID != session.ID || len(recent[0].Results) != 0 {
@@ -220,6 +226,18 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	alice.call("GET", "/network-diagnostics/records?date=all&status=failed&tool=mtr&limit=1&node="+b.ID, nil, 200, &page)
 	if page.Total != 1 || len(page.Dates) != 1 || len(page.Records) != 1 || page.Records[0].ID != session.ID {
 		t.Fatalf("archive: %+v", page)
+	}
+	if page.StartCursor == "" || page.StartCursor != page.EndCursor || page.Dates[0].Membership == "" {
+		t.Fatal("missing page boundaries")
+	}
+	cursor := page.EndCursor
+	var scoped core.MeasurementPage
+	bob.call("GET", "/network-diagnostics/records?before="+cursor, nil, 200, &scoped)
+	if scoped.Total != 0 || len(scoped.Dates) > 0 {
+		t.Fatal("foreign cursor exposed another account")
+	}
+	for _, query := range []string{"before=bad", "before=" + cursor + "&after=" + cursor, "anchor=x&before=" + cursor, "node=%FF", "node=a%00b", "limit=5&limit=10", "timezone=UTC&timezone=UTC", "before=&before=" + cursor, "hide_ip=true&hide_ip=false"} {
+		alice.call("GET", "/network-diagnostics/records?"+query, nil, 400, nil)
 	}
 	alice.call("GET", "/network-diagnostics/records?date=all&page=3&limit=1&anchor="+session.ID, nil, 200, &page)
 	if page.Page != 1 || len(page.Records) != 1 || page.Records[0].ID != session.ID {
@@ -307,6 +325,13 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	key, created := testCreateBusinessKey(t, alice, permissions)
 	foreign, _ := testCreateBusinessKey(t, bob, permissions)
 	weak, _ := testCreateBusinessKey(t, alice, []core.Permission{core.PermissionTasksRead})
+	for _, path := range []string{"/network-diagnostics?view=summary", "/network-diagnostics/records?after=" + cursor} {
+		weak.call("GET", path, nil, 403, nil)
+		key.call("GET", path, nil, 200, nil)
+		if raw := foreign.call("GET", path, nil, 200, nil); bytes.Contains(raw, []byte(session.ID)) {
+			t.Fatal("foreign diagnostic key read another account")
+		}
+	}
 	weak.call("GET", "/network-diagnostics", nil, 403, nil)
 	weak.call("GET", "/network-diagnostics/records", nil, 403, nil)
 	weak.call("GET", "/network-diagnostics/records/"+session.ID, nil, 403, nil)
@@ -361,6 +386,16 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	}
 	alice.call("GET", "/network-diagnostics/"+retry.ID, nil, 403, nil)
 	alice.call("GET", "/network-diagnostics/records/"+session.ID, nil, 403, nil)
+	alice.call("GET", "/network-diagnostics?view=summary&known_terminal_ids="+session.ID, nil, 200, &summaries)
+	for _, item := range summaries {
+		if item.ID == session.ID || item.ID == retry.ID {
+			t.Fatal("revoked measurement in summary")
+		}
+	}
+	alice.call("GET", "/network-diagnostics/records?node="+b.ID+"&after="+cursor, nil, 200, &scoped)
+	if scoped.Total != 0 || len(scoped.Dates) > 0 {
+		t.Fatal("revoked access via previous cursor")
+	}
 	alice.call("GET", "/network-diagnostics/records?node="+b.ID, nil, 200, &page)
 	if page.Total != 0 || len(page.Dates) > 0 {
 		t.Fatal("revoked measurement remained visible")
@@ -379,4 +414,18 @@ func TestNetworkDiagnosticsAuthorizationAndLifecycle(t *testing.T) {
 	wrong.RequestID = "forged"
 	wrong.Node2.Address = "8.8.8.8"
 	alice.call("POST", "/network-diagnostics", wrong, 403, nil)
+}
+
+func TestDiagnosticReadQueryValidation(t *testing.T) {
+	const token = "diagnostic-query-validation-test-token"
+	handler := New(nil, Config{AdminToken: token}).Handler()
+	for _, path := range []string{"?view=summary&view=activity", "?known_terminal_ids=%ff", "?tool=ping&tool=mtr", "?view=%GG", "/records?node=%00", "/records?anchor=%ff", "/records?after=%00", "/records?hide_ip=true&hide_ip=false", "/records?timezone=UTC&timezone=UTC", "/records/bad%00id", "/bad%ffid"} {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/network-diagnostics"+path, nil)
+		r.Header.Set("Authorization", "Bearer "+token)
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, r)
+		if out.Code != 400 {
+			t.Errorf("%s: got %d", path, out.Code)
+		}
+	}
 }

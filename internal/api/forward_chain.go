@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -105,6 +106,10 @@ func (s *Server) forwardWorkspaces(r *http.Request, nodes []forwardNode) ([]forw
 	if err != nil {
 		return nil, err
 	}
+	return buildForwardWorkspaces(agents, configs), nil
+}
+
+func buildForwardWorkspaces(agents []core.Agent, configs []store.ForwardConfig) []forwardWorkspace {
 	byKey := make(map[forwardKey]store.ForwardConfig, len(configs))
 	for _, item := range configs {
 		byKey[forwardKey{item.Config.AgentID, item.Config.Engine}] = item
@@ -154,20 +159,48 @@ func (s *Server) forwardWorkspaces(r *http.Request, nodes []forwardNode) ([]forw
 			workspaces = append(workspaces, forwardWorkspace{agent, item, instance})
 		}
 	}
-	return workspaces, nil
+	return workspaces
+}
+
+type forwardEditor struct {
+	Instances []forwardInstance `json:"instances"`
+	Targets   []forwardOption   `json:"targets"`
 }
 
 func (s *Server) listForwardInstances(w http.ResponseWriter, r *http.Request) {
-	workspaces, err := s.forwardWorkspaces(r, nil)
-	if err != nil {
-		writeStoreError(w, err)
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	view := query.Get("view")
+	if err != nil || !validQueryText(query, "view") || (view != "" && view != "editor") {
+		writeError(w, http.StatusBadRequest, "转发实例查询参数无效")
 		return
+	}
+	var workspaces []forwardWorkspace
+	var targets []forwardOption
+	if view == "editor" {
+		agents, configs, listeners, err := s.store.ForwardEditor(r.Context())
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		s.resolveAgentRegions(r, agents)
+		workspaces = buildForwardWorkspaces(agents, configs)
+		targets = forwardTargetOptions(agents, listeners)
+	} else {
+		workspaces, err = s.forwardWorkspaces(r, nil)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
 	}
 	var instances []forwardInstance = make([]forwardInstance, 0, len(workspaces))
 	for _, workspace := range workspaces {
 		instances = append(instances, workspace.instance)
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if view == "editor" {
+		writeJSON(w, http.StatusOK, forwardEditor{Instances: instances, Targets: targets})
+		return
+	}
 	writeJSON(w, http.StatusOK, instances)
 }
 

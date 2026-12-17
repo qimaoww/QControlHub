@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -83,6 +84,23 @@ func TestForwardChainDeployAndResume(t *testing.T) {
 	bob.call("POST", preview, draft, 404, nil)
 	readOnly, _ := testCreateBusinessKey(t, alice, []core.Permission{core.PermissionAgentConfigRead})
 	readOnly.call("POST", preview, draft, 403, nil)
+	for _, client := range []configScopeAPIClient{alice, readOnly} {
+		var instances []forwardInstance
+		var targets []forwardOption
+		client.call("GET", "/port-forward-instances", nil, 200, &instances)
+		client.call("GET", "/port-forward-targets", nil, 200, &targets)
+		var editor forwardEditor
+		client.call("GET", "/port-forward-instances?view=editor", nil, 200, &editor)
+		if !reflect.DeepEqual(editor.Instances, instances) || !reflect.DeepEqual(editor.Targets, targets) {
+			t.Fatal("editor does not match authorized standalone pickers")
+		}
+		client.call("GET", "/port-forward-instances?view=editor&view=editor", nil, 400, nil)
+	}
+	var hidden forwardEditor
+	bob.call("GET", "/port-forward-instances?view=editor", nil, 200, &hidden)
+	if hidden.Targets == nil || len(hidden.Targets) != 0 {
+		t.Fatal("another user's listener exposed")
+	}
 	submission := forwardSubmission{OperationID: "fwd_0123456789abcdef", PlanID: proposal.PlanID, Draft: draft}
 	var chain store.ForwardChain
 	alice.call("POST", root, submission, 202, &chain)

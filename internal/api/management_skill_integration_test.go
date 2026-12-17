@@ -32,7 +32,7 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	db, ctx, admin, _, other := newConfigScopeAPIFixture(t)
 	key, created := testCreateBusinessKey(t, admin, []core.Permission{
 		core.PermissionConfigsRead, core.PermissionConfigsWrite, core.PermissionPreferencesRead, core.PermissionPreferencesWrite,
-		core.PermissionAgentsRead, core.PermissionAgentConfigRead, core.PermissionAgentConfigWrite, core.PermissionTasksRead, core.PermissionTasksExecute, core.PermissionPanelMetricsRead, core.PermissionMetricsRead,
+		core.PermissionAgentsRead, core.PermissionAgentConfigRead, core.PermissionAgentConfigWrite, core.PermissionTasksRead, core.PermissionTasksExecute, core.PermissionPanelMetricsRead, core.PermissionMetricsRead, core.PermissionTrafficRead,
 	})
 	root := installReleaseSkill(t, ctx, key)
 	checkReleaseCatalog(t, ctx, python, root)
@@ -116,7 +116,23 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 		t.Fatal("effective authorization not loaded")
 	}
 	run(server.URL+"/api/v1", "GET", "/openapi.json", nil, true)
-	run(base, "GET", "/network-diagnostics/records", nil, true)
+	var archive core.MeasurementPage
+	if err := json.Unmarshal(run(base, "GET", "/network-diagnostics/records", nil, true), &archive); err != nil || archive.Records == nil || archive.Dates == nil || archive.Limit != 10 || archive.Page != 1 {
+		t.Fatalf("archive client: %+v %v", archive, err)
+	}
+	run(base, "GET", "/network-diagnostics?view=summary", nil, true)
+	for _, path := range []string{"/traffic-usage?view=other", "/traffic-usage?view=summary&view=dashboard", "/traffic-usage?agent_id=ag%00t&view=summary", "/traffic-usage?agent_id=%FF&view=summary", "/network-diagnostics/records?before=bad", "/network-diagnostics?view=activity&view=summary"} {
+		requireStatus(run(base, "GET", path, nil, false), 400)
+	}
+	for _, view := range []string{"summary", "dashboard"} {
+		var usage struct {
+			Month, Timezone string
+			Days            []json.RawMessage
+		}
+		if err := json.Unmarshal(run(base, "GET", "/traffic-usage?month=2026-01&view="+view, nil, true), &usage); err != nil || usage.Month != "2026-01" || usage.Timezone != "UTC" || usage.Days == nil {
+			t.Fatalf("release client traffic view %s: %+v %v", view, usage, err)
+		}
+	}
 	download := filepath.Join(t.TempDir(), "skill.zip")
 	run(server.URL+"/api/v1", "GET", "/management-skill", nil, true, "--download", download)
 	saved, err := os.ReadFile(download)
@@ -199,6 +215,12 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	rejectText(raw, "target.example.test", "skill-node-a")
 	if !bytes.Contains(raw, []byte(endpoints[0].AgentID)) {
 		t.Fatal("forwarding instance missing from release client")
+	}
+	raw = run(base, "GET", "/port-forward-instances?view=editor", nil, true)
+	rejectText(raw, "target.example.test", "same-tag", "skill-node-a")
+	var editor forwardEditor
+	if json.Unmarshal(raw, &editor) != nil || len(editor.Targets) != 1 || editor.Targets[0].Target.AgentID != endpoints[0].AgentID || len(editor.Instances) == 0 || !bytes.Contains(raw, []byte(`"tag_sha256"`)) {
+		t.Fatal("release client lost scoped editor data")
 	}
 	draft := forwardDraft{Nodes: []forwardNode{{AgentID: endpoints[0].AgentID, Engine: core.EngineMihomo, ExpectedVersion: 1, Tag: "private-forward", Listen: "0.0.0.0", Port: 21002}}, Network: "tcp", TargetAddress: "destination.example.test", TargetPort: 443}
 	raw = run(base, "POST", "/port-forward-chains/preview", draft, true)

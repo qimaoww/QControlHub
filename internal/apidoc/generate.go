@@ -476,13 +476,23 @@ func summarize(name string) string {
 	return name
 }
 func querySchema(path, key string) object {
+	if path == "/api/v1/traffic-usage" {
+		switch key {
+		case "month":
+			return object{"type": "string", "pattern": `^([0-9]{4}-(0[1-9]|1[0-2]))?$`}
+		case "agent_id":
+			return object{"type": "string", "maxLength": 100}
+		case "policy_id":
+			return object{"type": "string", "pattern": `^(trf_[0-9a-f]{16})?$`}
+		}
+	}
 	if path == "/api/v1/agents" && key == "agent_id" {
 		return object{"type": "string", "minLength": 1, "maxLength": 128}
 	}
 	if path == "/api/v1/network-diagnostics" {
 		switch key {
 		case "view":
-			return object{"type": "string", "enum": []string{"activity"}}
+			return object{"type": "string", "enum": []string{"", "activity", "summary"}}
 		case "known_terminal_ids":
 			return object{"type": "string", "description": "同一账号已缓存结果的终态记录 ID，以逗号分隔，最多 30 个，每个不超过 100 字节。"}
 		}
@@ -501,6 +511,8 @@ func querySchema(path, key string) object {
 			return object{"type": "string", "enum": []string{"succeeded", "failed", "canceled", "unreached"}}
 		case "hide_ip":
 			return object{"type": "boolean", "default": false}
+		case "before", "after":
+			return object{"type": "string", "maxLength": 144, "pattern": `^([A-Za-z0-9_-]{12,144})?$`}
 		case "node", "anchor":
 			return object{"type": "string", "maxLength": 100}
 		}
@@ -521,6 +533,10 @@ func querySchema(path, key string) object {
 		return object{"type": "string", "maxLength": 12899}
 	case "view":
 		switch path {
+		case "/api/v1/port-forward-instances":
+			s["enum"] = []string{"", "editor"}
+		case "/api/v1/traffic-usage":
+			s["enum"] = []string{"", "summary", "dashboard"}
 		case "/api/v1/tasks":
 			s["enum"] = []string{"summary", "status"}
 		case "/api/v1/tasks/{id}":
@@ -595,6 +611,24 @@ func querySchema(path, key string) object {
 	return s
 }
 func queryDescription(path, key string) string {
+	if path == "/api/v1/network-diagnostics/records" {
+		switch key {
+		case "before":
+			return "传上页 end_cursor 向旧记录翻页。省略或为空时不设边界。与 after、anchor 互斥。"
+		case "after":
+			return "传上页 start_cursor 向新记录翻页，结果仍倒序。省略或为空时不设边界。与 before、anchor 互斥。"
+		case "page":
+			return "从 1 开始。游标模式仅回显页码，anchor 命中时返回实际页码。"
+		case "timezone":
+			return "面板跟随浏览器时使用的 IANA 时区，省略或为空取 UTC。"
+		}
+	}
+	if path == "/api/v1/network-diagnostics" && key == "view" {
+		return "省略或为空返回完整报告；activity 仅返回活动状态，summary 仅精简终态报告。"
+	}
+	if path == "/api/v1/port-forward-instances" && key == "view" {
+		return "省略或为空返回实例数组；editor 返回 instances、targets 两个数组。"
+	}
 	if path == "/api/v1/dashboard/probes/{id}/history" {
 		if key == "range" {
 			return "滚动时段 1h、6h、24h 或 7d，默认 1h；桶宽分别为 120、600、1800、10800 秒。"
@@ -605,6 +639,18 @@ func queryDescription(path, key string) string {
 	}
 	if key == "task_ids" {
 		return "以逗号分隔的 1 至 100 个真实任务 ID（每个最多 128 字节），不解析提交别名。只返回仍有权限的记录，按创建时间倒序。省略或空字符串不筛选；指定时默认 limit 为 ID 个数。"
+	}
+	if path == "/api/v1/traffic-usage" {
+		switch key {
+		case "month":
+			return "UTC 年月 YYYY-MM；省略或空字符串取当前 UTC 月。"
+		case "view":
+			return "summary 返回节点日汇总；dashboard 另含当前账号子集。省略或空值返回完整策略明细。"
+		case "agent_id":
+			return "可选节点 ID，最多 100 字节；省略或空字符串不筛选。"
+		case "policy_id":
+			return "可选策略 ID，与节点筛选同时生效；省略或空字符串不筛选。"
+		}
 	}
 	if key == "view" && path == "/api/v1/tasks" {
 		return "status 省略 output，summary 仅在失败且没有 error 时保留 output。省略时返回完整任务。"

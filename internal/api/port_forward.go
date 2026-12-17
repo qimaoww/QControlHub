@@ -16,14 +16,20 @@ func (s *Server) listPortForwardTargets(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.resolveAgentRegions(r, agents)
-	byID := make(map[string]core.Agent, len(agents))
-	for _, agent := range agents {
-		byID[agent.ID] = agent
-	}
 	listeners, err := s.store.ForwardOptions(r.Context())
 	if err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	var options []forwardOption = forwardTargetOptions(agents, listeners)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, options)
+}
+
+func forwardTargetOptions(agents []core.Agent, listeners []store.ForwardOption) []forwardOption {
+	byID := make(map[string]core.Agent, len(agents))
+	for _, agent := range agents {
+		byID[agent.ID] = agent
 	}
 	var options []forwardOption = make([]forwardOption, 0, len(listeners))
 	for _, option := range listeners {
@@ -32,6 +38,5 @@ func (s *Server) listPortForwardTargets(w http.ResponseWriter, r *http.Request) 
 			options = append(options, option)
 		}
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, options)
+	return options
 }

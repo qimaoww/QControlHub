@@ -7,10 +7,12 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/serverconfig"
@@ -71,8 +73,30 @@ func hasSharedTrafficPolicies(policies []core.PortTrafficPolicy) bool {
 	return false
 }
 
+// Never let a malformed escape silently remove a filter, or let a second
+// value change the meaning of a single-valued parameter across clients.
+func validQueryText(query url.Values, keys ...string) bool {
+	for _, key := range keys {
+		value := query.Get(key)
+		if len(query[key]) > 1 || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) listPortTrafficUsage(w http.ResponseWriter, request *http.Request) {
-	monthValue := strings.TrimSpace(request.URL.Query().Get("month"))
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil || !validQueryText(query, "view", "month", "agent_id", "policy_id") {
+		writeError(w, http.StatusBadRequest, "流量查询参数无效")
+		return
+	}
+	view := query.Get("view")
+	if view != "" && view != "summary" && view != "dashboard" {
+		writeError(w, http.StatusBadRequest, "流量查询视图无效")
+		return
+	}
+	monthValue := strings.TrimSpace(query.Get("month"))
 	if monthValue == "" {
 		monthValue = time.Now().UTC().Format("2006-01")
 	}
@@ -81,14 +105,24 @@ func (s *Server) listPortTrafficUsage(w http.ResponseWriter, request *http.Reque
 		writeError(w, http.StatusBadRequest, "month must use YYYY-MM")
 		return
 	}
-	agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
-	policyID := strings.TrimSpace(request.URL.Query().Get("policy_id"))
+	agentID := strings.TrimSpace(query.Get("agent_id"))
+	policyID := strings.TrimSpace(query.Get("policy_id"))
 	if len(agentID) > 100 {
 		writeError(w, http.StatusBadRequest, "agent_id is invalid")
 		return
 	}
 	if policyID != "" && !core.ValidPortTrafficPolicyID(policyID) {
 		writeError(w, http.StatusBadRequest, "policy_id is invalid")
+		return
+	}
+	if view != "" {
+		days, err := s.store.TrafficSummary(request.Context(), agentID, policyID, month, view == "dashboard")
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"month": monthValue, "timezone": "UTC", "days": days})
 		return
 	}
 	// Keep the panel's existing single JSON document without buffering both

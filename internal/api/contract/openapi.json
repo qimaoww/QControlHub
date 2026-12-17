@@ -1230,6 +1230,24 @@
         ],
         "type": "object"
       },
+      "api_forwardEditor": {
+        "additionalProperties": false,
+        "properties": {
+          "instances": {
+            "items": {
+              "$ref": "#/components/schemas/api_forwardInstance"
+            },
+            "type": "array"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/api_forwardOption"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "api_forwardInstance": {
         "additionalProperties": false,
         "properties": {
@@ -4163,6 +4181,9 @@
           "state": {
             "type": "string"
           },
+          "summary_only": {
+            "type": "boolean"
+          },
           "topology_probe": {
             "anyOf": [
               {
@@ -4826,6 +4847,9 @@
           },
           "date": {
             "type": "string"
+          },
+          "membership": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -4839,6 +4863,9 @@
             },
             "type": "array"
           },
+          "end_cursor": {
+            "type": "string"
+          },
           "limit": {
             "type": "integer"
           },
@@ -4850,6 +4877,9 @@
               "$ref": "#/components/schemas/core_MeasurementRecord"
             },
             "type": "array"
+          },
+          "start_cursor": {
+            "type": "string"
           },
           "timezone": {
             "type": "string"
@@ -25026,18 +25056,9 @@
     },
     "/api/v1/network-diagnostics": {
       "get": {
-        "description": "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。view=activity 仅返回未结束诊断，results 为空对象。常规视图可用 known_terminal_ids 传入本账号已读取完整结果的终态 ID，命中时 results 返回空对象，其余记录不变。省略或传空值读取完整结果。撤权或移除的记录不再返回，不得继续展示。",
+        "description": "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。view=activity 仅返回未结束诊断，results 为空对象。view=summary 保留所有活跃报告；终态记录带 summary_only=true，results 仅含选择记录所需的状态与指标，通过 GET /network-diagnostics/{id} 按需读取完整报告。常规和 summary 视图可用 known_terminal_ids 传入本账号已读取结果的终态 ID，命中时 results 返回空对象，其余记录不变。省略或传空值读取完整结果。撤权或移除的记录不再返回，不得继续展示。重复参数、非法文本或未知视图返回 400。",
         "operationId": "listDiagnostics_api_v1_network-diagnostics",
         "parameters": [
-          {
-            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
-            "in": "query",
-            "name": "tool",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
           {
             "description": "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。",
             "in": "query",
@@ -25051,11 +25072,22 @@
           {
             "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
             "in": "query",
+            "name": "tool",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "省略或为空返回完整报告；activity 仅返回活动状态，summary 仅精简终态报告。",
+            "in": "query",
             "name": "view",
             "required": false,
             "schema": {
               "enum": [
-                "activity"
+                "",
+                "activity",
+                "summary"
               ],
               "type": "string"
             }
@@ -25137,6 +25169,7 @@
                       "example"
                     ],
                     "state": "example",
+                    "summary_only": false,
                     "topology_probe": false
                   }
                 ],
@@ -25346,6 +25379,7 @@
                     "example"
                   ],
                   "state": "example",
+                  "summary_only": false,
                   "topology_probe": false
                 },
                 "schema": {
@@ -25512,9 +25546,19 @@
     },
     "/api/v1/network-diagnostics/records": {
       "get": {
-        "description": "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。可传 anchor 指定记录 ID，返回符合当前授权与筛选条件的该记录所在页及实际 page；省略、空值或找不到时按请求的 page 分页。node 匹配任一参与节点 ID。多跳返回 nodes，各段时延不作为端到端数值；未到达时不返回目标时延。hide_ip=true 脱敏。",
+        "description": "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。可传 anchor 指定记录 ID，返回符合当前授权与筛选条件的该记录所在页及实际 page；省略、空值或找不到时按请求的 page 分页。非空页含 start_cursor、end_cursor。before=end_cursor 向旧、after=start_cursor 向新，使用同样筛选；按精确时间、ID 严格排除边界，边界删除后仍有效。游标模式 page 仅回显，不应用偏移。before、after、anchor 三者最多一个非空。每次重新授权，dates 的 membership 标记当日记录集合变化。参数限单值，非法游标、重复、NUL 或无效 UTF-8 返回 400。node 匹配任一参与节点 ID。多跳返回 nodes，各段时延不作为端到端数值；未到达时不返回目标时延。hide_ip=true 脱敏。",
         "operationId": "listMeasurementRecords_api_v1_network-diagnostics_records",
         "parameters": [
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "hide_ip",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
           {
             "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
             "in": "query",
@@ -25569,7 +25613,7 @@
             }
           },
           {
-            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "description": "面板跟随浏览器时使用的 IANA 时区，省略或为空取 UTC。",
             "in": "query",
             "name": "timezone",
             "required": false,
@@ -25588,7 +25632,29 @@
             }
           },
           {
-            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "description": "传上页 end_cursor 向旧记录翻页。省略或为空时不设边界。与 after、anchor 互斥。",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "maxLength": 144,
+              "pattern": "^([A-Za-z0-9_-]{12,144})?$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "传上页 start_cursor 向新记录翻页，结果仍倒序。省略或为空时不设边界。与 before、anchor 互斥。",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "maxLength": 144,
+              "pattern": "^([A-Za-z0-9_-]{12,144})?$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "从 1 开始。游标模式仅回显页码，anchor 命中时返回实际页码。",
             "in": "query",
             "name": "page",
             "required": false,
@@ -25609,16 +25675,6 @@
               "maximum": 100,
               "minimum": 1,
               "type": "integer"
-            }
-          },
-          {
-            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
-            "in": "query",
-            "name": "hide_ip",
-            "required": false,
-            "schema": {
-              "default": false,
-              "type": "boolean"
             }
           }
         ],
@@ -25797,6 +25853,7 @@
                     "example"
                   ],
                   "state": "example",
+                  "summary_only": false,
                   "topology_probe": false
                 },
                 "schema": {
@@ -25951,6 +26008,7 @@
                     "example"
                   ],
                   "state": "example",
+                  "summary_only": false,
                   "topology_probe": false
                 },
                 "schema": {
@@ -26960,40 +27018,47 @@
     },
     "/api/v1/port-forward-instances": {
       "get": {
-        "description": "仅返回当前账号可见且内核支持转发的主实例及共享实例。ports 为已保存的监听端口，不代表运行时占用情况；离线或未确认内核已安装的实例不可新增；unavailable 非空时不可写入。",
+        "description": "仅返回当前账号可见且内核支持转发的主实例及共享实例。ports 为已保存的监听端口，不代表运行时占用情况；离线或未确认内核已安装的实例不可新增；unavailable 非空时不可写入。省略 view 或为空时返回实例数组；view=editor 同时返回同一授权快照下的 instances 和 targets 数组；重复或未知视图返回 400。",
         "operationId": "listForwardInstances_api_v1_port-forward-instances",
+        "parameters": [
+          {
+            "description": "省略或为空返回实例数组；editor 返回 instances、targets 两个数组。",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "enum": [
+                "",
+                "editor"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "example": [
-                  {
-                    "address": "example",
-                    "agent_id": "example",
-                    "agent_name": "example",
-                    "agent_status": "example",
-                    "allowed_ports": [
-                      1
-                    ],
-                    "engine": "mihomo",
-                    "instance_id": "example",
-                    "ports": [
-                      1
-                    ],
-                    "region_code": "example",
-                    "unavailable": "example",
-                    "version": 1
-                  }
-                ],
+                "example": {
+                  "instances": [],
+                  "targets": []
+                },
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/api_forwardInstance"
-                  },
-                  "type": "array"
+                  "anyOf": [
+                    {
+                      "items": {
+                        "$ref": "#/components/schemas/api_forwardInstance"
+                      },
+                      "type": "array"
+                    },
+                    {
+                      "$ref": "#/components/schemas/api_forwardEditor"
+                    }
+                  ]
                 }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "实例数组或编辑器数据。"
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -36395,32 +36460,50 @@
     },
     "/api/v1/traffic-usage": {
       "get": {
+        "description": "month 为 UTC 年月 YYYY-MM，省略或空值取当前 UTC 月。可按 agent_id 和 policy_id 筛选。各参数只能提供一次；未知视图、无效转义、非法 UTF-8 或 NUL 返回 400。省略 view 或空值完整返回每策略每日明细；view=summary 按 UTC 日期和节点合计，view=dashboard 同时给出当前账号已确认策略的 current_* 子集。无记录日期不补零；undated_* 不计入单日，月总量只另加 month_undated_*。",
         "operationId": "listPortTrafficUsage_api_v1_traffic-usage",
         "parameters": [
           {
-            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "description": "summary 返回节点日汇总；dashboard 另含当前账号子集。省略或空值返回完整策略明细。",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "enum": [
+                "",
+                "summary",
+                "dashboard"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "UTC 年月 YYYY-MM；省略或空字符串取当前 UTC 月。",
             "in": "query",
             "name": "month",
             "required": false,
             "schema": {
+              "pattern": "^([0-9]{4}-(0[1-9]|1[0-2]))?$",
               "type": "string"
             }
           },
           {
-            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "description": "可选节点 ID，最多 100 字节；省略或空字符串不筛选。",
             "in": "query",
             "name": "agent_id",
             "required": false,
             "schema": {
+              "maxLength": 100,
               "type": "string"
             }
           },
           {
-            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "description": "可选策略 ID，与节点筛选同时生效；省略或空字符串不筛选。",
             "in": "query",
             "name": "policy_id",
             "required": false,
             "schema": {
+              "pattern": "^(trf_[0-9a-f]{16})?$",
               "type": "string"
             }
           }
@@ -36457,7 +36540,102 @@
                   "properties": {
                     "days": {
                       "items": {
-                        "$ref": "#/components/schemas/core_PortTrafficDailyUsage"
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/core_PortTrafficDailyUsage"
+                          },
+                          {
+                            "properties": {
+                              "agent_id": {
+                                "type": "string"
+                              },
+                              "current_policy_count": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "current_received_bytes": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "current_sent_bytes": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "day": {
+                                "format": "date",
+                                "type": "string"
+                              },
+                              "month_undated_received_bytes": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "month_undated_sent_bytes": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "peak_receive_bps": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "peak_sampled": {
+                                "type": "boolean"
+                              },
+                              "peak_send_bps": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "policy_count": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "received_bytes": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "sample_count": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "sent_bytes": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "undated_received_bytes": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "undated_sent_bytes": {
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "undated_since": {
+                                "format": "date",
+                                "type": "string"
+                              },
+                              "used_bytes": {
+                                "minimum": 0,
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "agent_id",
+                              "day",
+                              "peak_sampled",
+                              "policy_count",
+                              "received_bytes",
+                              "sent_bytes",
+                              "used_bytes",
+                              "peak_receive_bps",
+                              "peak_send_bps",
+                              "sample_count",
+                              "undated_received_bytes",
+                              "undated_sent_bytes",
+                              "month_undated_received_bytes",
+                              "month_undated_sent_bytes"
+                            ],
+                            "type": "object"
+                          }
+                        ]
                       },
                       "type": "array"
                     },
@@ -36481,7 +36659,7 @@
                 }
               }
             },
-            "description": "指定 UTC 月份内所有可见策略的每日用量，按日期、节点、端口和策略排序。"
+            "description": "完整的授权月份。明细按日期、节点、端口和策略排序；汇总按日期和节点排序。"
           },
           "400": {
             "$ref": "#/components/responses/error400"

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,6 +38,18 @@ func TestTrafficUsageIncludesEndOfLargeMonth(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
+	for _, invalid := range []string{"view=other", "view=summary&view=dashboard", "agent_id=ag%00t&view=summary", "view=summary&agent_id=%FF"} {
+		bad := request.Clone(ctx)
+		bad.URL.RawQuery = invalid
+		response, err := server.Client().Do(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != 400 {
+			t.Fatalf("%s: status %d", invalid, response.StatusCode)
+		}
+	}
 	response, err := server.Client().Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -51,7 +64,8 @@ func TestTrafficUsageIncludesEndOfLargeMonth(t *testing.T) {
 			Used int    `json:"used_bytes"`
 		} `json:"days"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+	decoder := json.NewDecoder(response.Body)
+	if err := decoder.Decode(&result); err != nil {
 		t.Fatal(err)
 	}
 	if response.StatusCode != 200 || result.Month != "2026-01" || result.Timezone != "UTC" || len(result.Days) != 3300*31 {
@@ -59,6 +73,40 @@ func TestTrafficUsageIncludesEndOfLargeMonth(t *testing.T) {
 	}
 	if last := result.Days[len(result.Days)-1]; last.Day != "2026-01-31" || last.Port != 3300 || last.Used != 3 {
 		t.Fatalf("last daily sample: %+v", last)
+	}
+	for i := range 32 {
+		idle, err := db.BuildTrafficRollup(ctx)
+		if err != nil || idle != (i == 31) {
+			t.Fatalf("build day %d: idle=%t err=%v", i, idle, err)
+		}
+	}
+	for _, view := range []string{"summary", "dashboard"} {
+		q := request.Clone(ctx)
+		q.URL.RawQuery += "&view=" + view
+		r, err := server.Client().Do(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		var summary struct {
+			Month, Timezone string
+			Days            []struct {
+				Day     string `json:"day"`
+				Count   int    `json:"policy_count"`
+				Used    int    `json:"used_bytes"`
+				Current *int   `json:"current_policy_count"`
+			}
+		}
+		if err != nil || r.StatusCode != 200 || json.Unmarshal(body, &summary) != nil || len(summary.Days) != 31 || summary.Month != result.Month || summary.Timezone != "UTC" || strings.Contains(string(body), "trf_") {
+			t.Fatalf("%s status=%d rows=%d bytes=%d err=%v", view, r.StatusCode, len(summary.Days), len(body), err)
+		}
+		for index, day := range summary.Days {
+			if day.Day != result.Days[index*3300].Day || day.Count != 3300 || day.Used != 9900 || (day.Current != nil) != (view == "dashboard") {
+				t.Fatalf("%s day %d: %+v", view, index, day)
+			}
+		}
+		t.Logf("102300 detail rows: %d JSON bytes; %s: %d rows, %d bytes", decoder.InputOffset(), view, len(summary.Days), len(body))
 	}
 }
 
