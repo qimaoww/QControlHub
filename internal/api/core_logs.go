@@ -99,23 +99,40 @@ func (s *Server) listCoreLogs(w http.ResponseWriter, request *http.Request) {
 		}
 		query.Limit = parsed
 	}
-	entries, err := s.store.ListCoreLogs(request.Context(), query)
-	if err != nil {
-		writeCoreLogReadError(w, request, err)
-		return
-	}
-	// Check a compact digest of the freshly authorized and sanitized window
-	// before serializing it. The actual HTTP validator remains byte-compatible.
-	scope := request.URL.RawQuery + "\x00" + request.Header.Get("Authorization") + request.Header.Get("Cookie") + "\x00"
-	condition := request.Header.Get("If-None-Match")
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("Vary", "Cookie, Authorization")
-	if condition != "" {
-		if tag := s.coreLogValidators.lookup(condition, scope, entries); tag != "" {
-			w.Header().Set("ETag", tag)
+	// Delegated keys receive a separately redacted representation without
+	// validators. Do not compute or publish a proof for that representation.
+	if _, key := requestAPIKey(request); key {
+		entries, err := s.store.ListCoreLogs(request.Context(), query)
+		if err != nil {
+			writeCoreLogReadError(w, request, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, entries)
+		return
+	}
+	// Keep the existing byte-for-byte HTTP validator. The stored proof is
+	// only a hint: re-evaluate the authorized SQL window on every candidate.
+	scope := request.URL.RawQuery + "\x00" + request.Header.Get("Authorization") + request.Header.Get("Cookie") + "\x00"
+	condition := request.Header.Get("If-None-Match")
+	scopeKey := sha256.Sum256([]byte(scope))
+	if prior, ok := s.coreLogValidators.lookup(condition, scopeKey); ok {
+		unchanged, err := s.store.CoreLogWindowUnchanged(request.Context(), query, prior.window)
+		if err != nil && request.Context().Err() != nil {
+			writeCoreLogReadError(w, request, err)
+			return
+		}
+		if err == nil && unchanged {
+			w.Header().Set("ETag", prior.tag)
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
+	}
+	entries, window, err := s.store.ListCoreLogsWithWindow(request.Context(), query)
+	if err != nil {
+		writeCoreLogReadError(w, request, err)
+		return
 	}
 	payload, err := json.Marshal(entries)
 	if err != nil {
@@ -128,10 +145,8 @@ func (s *Server) listCoreLogs(w http.ResponseWriter, request *http.Request) {
 	_, _ = digest.Write(payload)
 	etag := `W/"` + hex.EncodeToString(digest.Sum(nil)) + `"`
 	w.Header().Set("ETag", etag)
+	s.coreLogValidators.remember(coreLogValidator{scope: scopeKey, tag: etag, window: window})
 	if coreLogETagMatches(condition, etag) {
-		// Only warm validators for windows that actually get polled. A new
-		// window (including a changed response) pays no second full hash.
-		s.coreLogValidators.remember(etag, scope, entries)
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -140,7 +155,7 @@ func (s *Server) listCoreLogs(w http.ResponseWriter, request *http.Request) {
 	_, _ = w.Write(payload)
 }
 
-// Fixed slots store only hashes, never credentials, messages or user records.
+// Fixed slots store hashes and transaction bounds, never credentials or logs.
 // A slot collision just takes the regular JSON path (including after restart).
 type coreLogValidators struct {
 	sync.Mutex
@@ -148,57 +163,25 @@ type coreLogValidators struct {
 }
 
 type coreLogValidator struct {
-	fingerprint [sha256.Size]byte
-	tag         string
-	count       int
-	first, last int64
+	scope  [sha256.Size]byte
+	tag    string
+	window store.CoreLogWindow
 }
 
-func (v *coreLogValidators) lookup(condition, scope string, entries []core.CoreLogEntry) string {
-	if len(entries) == 0 {
-		return ""
+func (v *coreLogValidators) lookup(condition string, scope [sha256.Size]byte) (coreLogValidator, bool) {
+	if condition == "" {
+		return coreLogValidator{}, false
 	}
 	v.Lock()
-	entry := v.slots[byte(entries[0].ID)]
+	entry := v.slots[scope[0]]
 	v.Unlock()
-	if entry.count != len(entries) || entry.first != entries[0].ID || entry.last != entries[len(entries)-1].ID || !coreLogETagMatches(condition, entry.tag) {
-		return ""
-	}
-	if entry.fingerprint == coreLogFingerprint(scope, entries) {
-		return entry.tag
-	}
-	return ""
+	return entry, entry.tag != "" && entry.scope == scope && coreLogETagMatches(condition, entry.tag)
 }
 
-func (v *coreLogValidators) remember(tag, scope string, entries []core.CoreLogEntry) {
-	if len(entries) == 0 {
-		return
-	}
-	entry := coreLogValidator{tag: tag, count: len(entries), first: entries[0].ID, last: entries[len(entries)-1].ID, fingerprint: coreLogFingerprint(scope, entries)}
+func (v *coreLogValidators) remember(entry coreLogValidator) {
 	v.Lock()
-	v.slots[byte(entry.first)] = entry
+	v.slots[entry.scope[0]] = entry
 	v.Unlock()
-}
-
-func coreLogFingerprint(scope string, entries []core.CoreLogEntry) [sha256.Size]byte {
-	h := sha256.New()
-	_, _ = h.Write([]byte(scope))
-	// PostgreSQL text does not contain NUL. Delimit all fields and include
-	// offsets, row order and both timestamps; a last-ID watermark is unsafe.
-	buf := make([]byte, 0, core.MaxCoreLogMessageBytes+512)
-	for _, entry := range entries {
-		buf = strconv.AppendInt(buf[:0], entry.ID, 10)
-		for _, field := range []string{entry.AgentID, entry.InstanceID, entry.Service, entry.OwnerID, string(entry.Engine), entry.Level, entry.Message} {
-			buf = append(buf, 0)
-			buf = append(buf, field...)
-		}
-		buf = entry.LoggedAt.AppendFormat(append(buf, 0), time.RFC3339Nano)
-		buf = entry.ReceivedAt.AppendFormat(append(buf, 0), time.RFC3339Nano)
-		_, _ = h.Write(append(buf, 0))
-	}
-	var key [sha256.Size]byte
-	h.Sum(key[:0])
-	return key
 }
 
 func coreLogETagMatches(condition, etag string) bool {

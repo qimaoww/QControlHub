@@ -5,10 +5,20 @@ import (
 	"fmt"
 )
 
+type coreLogProjection int
+
+const (
+	coreLogEntries coreLogProjection = iota
+	coreLogEntriesWithVersions
+	coreLogVersions
+)
+
+const coreLogEntryColumns = "log.id,log.agent_id,log.engine,log.level,log.message,log.logged_at,log.received_at,log.instance_id,log.service,log.owner_id"
+
 // Start with authorized instances, then take bounded index windows. Scanning a
 // fleet index until an authorized line happens to appear would read all of a
 // busy foreign node's history for a quiet recipient.
-func authorizedCoreLogWindowStatement(ctx context.Context, query CoreLogQuery, engines []string) (string, []any) {
+func authorizedCoreLogWindowStatement(ctx context.Context, query CoreLogQuery, engines []string, projection coreLogProjection) (string, []any) {
 	args := []any{engines, query.Limit}
 	resources := coreLogResourcesSQL(ctx, &args)
 	resourceWhere := "r.engine=selected.engine"
@@ -36,7 +46,17 @@ func authorizedCoreLogWindowStatement(ctx context.Context, query CoreLogQuery, e
 	// legacy scan used the dense main stream's statistics and could walk all
 	// node/engine history. Keep shared lines separate with an explicit exclusion
 	// of those dense identities, so empty shares can use the instance index.
-	columns := "log.id,log.agent_id,log.engine,log.level,log.message,log.logged_at,log.received_at,log.instance_id,log.service,log.owner_id"
+	columns := coreLogEntryColumns
+	if projection == coreLogVersions {
+		// Keep exactly the same predicates, stream limits and fallback. The
+		// message is only consulted for an explicit text search.
+		columns = "log.id,log.agent_id,log.engine,log.received_at,log.instance_id,log.owner_id"
+	}
+	if projection != coreLogEntries {
+		// One extra row per engine detects an ID tie straddling its LIMIT.
+		args[1] = query.Limit + 1
+		columns += ",log.xmin::text::bigint AS xmin,log.tableoid,log.ctid"
+	}
 	window := func(identity string) string {
 		return "(SELECT " + columns + " FROM core_logs log WHERE " + where + " AND " + identity + " ORDER BY log.id DESC LIMIT $2)"
 	}
@@ -54,8 +74,23 @@ func authorizedCoreLogWindowStatement(ctx context.Context, query CoreLogQuery, e
 	if query.AgentID == "" && query.InstanceID == "" && query.UserID == "" && query.Level == "" && query.Search == "" && query.Before == 0 {
 		resourceWindow = boundedFleetCoreLogWindow(columns, resourceWindow)
 	}
-	return `WITH resources AS MATERIALIZED (` + resources + `)
- SELECT logs.id,logs.agent_id,logs.engine,logs.level,logs.message,logs.logged_at,logs.received_at,logs.instance_id,logs.service,logs.owner_id
+	if projection != coreLogEntries {
+		output := coreLogEntryColumns
+		if projection == coreLogVersions {
+			output = "log.id"
+		}
+		// Use one binary encoding for both reads. A tuple address is only an
+		// additional discriminator (including across partitions), never a key
+		// on its own. Zero marks ambiguous ordering, not a usable writer XID.
+		resourceWindow = `SELECT ` + output + `,
+ CASE WHEN count(*) OVER (ORDER BY log.id DESC RANGE BETWEEN CURRENT ROW AND CURRENT ROW) > 1
+      THEN 0 ELSE log.xmin END AS writer,
+ record_send(ROW(log.id,log.received_at,log.xmin,log.tableoid,log.ctid)) AS version_key
+ FROM (` + resourceWindow + `) log ORDER BY log.id DESC LIMIT ($2::bigint - 1)`
+	}
+	// The live-state query doesn't need names, features or runtime JSON.
+	return `WITH resources AS MATERIALIZED (SELECT agent_id,node_owner_id,instance_id,engine,owner_id FROM (` + resources + `) grants)
+ SELECT logs.*
  FROM unnest($1::text[]) selected(engine)
  CROSS JOIN LATERAL (
  ` + resourceWindow + `

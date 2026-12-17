@@ -22282,6 +22282,15 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "description": "同一认证会话、同一原始查询上次返回的 ETag。委托 API Key 的脱敏响应不使用条件验证。",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -22290,16 +22299,14 @@
               "application/json": {
                 "example": [
                   {
-                    "agent_id": "example",
+                    "id": 42,
+                    "agent_id": "agt_0000000000000001",
+                    "instance_id": "main",
                     "engine": "mihomo",
-                    "id": "resource_example",
-                    "instance_id": "example",
-                    "level": "example",
+                    "level": "info",
+                    "message": "service started",
                     "logged_at": "2026-11-10T12:00:00Z",
-                    "message": "example",
-                    "owner_id": "example",
-                    "received_at": "2026-11-10T12:00:00Z",
-                    "service": "example"
+                    "received_at": "2026-11-10T12:00:00Z"
                   }
                 ],
                 "schema": {
@@ -22310,7 +22317,26 @@
                 }
               }
             },
-            "description": "列出内核日志"
+            "description": "列出内核日志",
+            "headers": {
+              "ETag": {
+                "description": "当前授权日志窗口的弱验证值，委托 API Key 不返回。",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "已复核授权，条件匹配，无响应体。",
+            "headers": {
+              "ETag": {
+                "description": "当前授权日志窗口的弱验证值，委托 API Key 不返回。",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -22359,32 +22385,7 @@
             "$ref": "#/components/responses/error500"
           },
           "504": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "error": {
-                      "type": "string"
-                    },
-                    "failure_retention": {
-                      "type": "string"
-                    },
-                    "request_id": {},
-                    "stage": {
-                      "type": "string"
-                    }
-                  },
-                  "type": "object"
-                }
-              }
-            },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "$ref": "#/components/responses/error504"
           }
         },
         "security": [

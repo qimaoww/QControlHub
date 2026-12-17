@@ -519,6 +519,11 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		response["200"] = object{"description": "当前账号可访问的节点。", "content": object{"application/json": object{
 			"schema": object{"type": "array", "items": object{"anyOf": []any{g.named("api.agentListItem"), g.named("api.agentChoice")}}},
 		}}}
+	case "listCoreLogs":
+		received := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+		response["200"].(object)["content"].(object)["application/json"].(object)["example"] = []core.CoreLogEntry{{
+			ID: 42, AgentID: "agt_0000000000000001", InstanceID: "main", Engine: core.EngineMihomo, Level: "info", Message: "service started", LoggedAt: received, ReceivedAt: received,
+		}}
 	case "getAPIKeyAuthorization":
 		response["200"] = object{
 			"description": "当前 Key 的有效授权与可调用路由模板。具体资源仍需单独授权。",

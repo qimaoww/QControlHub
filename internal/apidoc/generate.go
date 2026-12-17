@@ -390,6 +390,15 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 	}
 	inspect(handler, 0)
 	g.annotate(op, handler, method, path)
+	if handler == "listCoreLogs" {
+		params = append(params, object{"name": "If-None-Match", "in": "header", "required": false, "schema": object{"type": "string"},
+			"description": "同一认证会话、同一原始查询上次返回的 ETag。委托 API Key 的脱敏响应不使用条件验证。"})
+		headers := object{"ETag": object{"description": "当前授权日志窗口的弱验证值，委托 API Key 不返回。", "schema": object{"type": "string"}}}
+		ok := response["200"].(object)
+		ok["headers"] = headers
+		response["304"] = object{"description": "已复核授权，条件匹配，无响应体。", "headers": headers}
+		response["504"] = object{"$ref": "#/components/responses/error504"}
+	}
 	if handler == "listClientConnections" {
 		params = append(params, object{"name": "If-None-Match", "in": "header", "required": false, "schema": object{"type": "string"},
 			"description": "与同一查询的 sync_token 一起提交上次响应的 ETag。"})

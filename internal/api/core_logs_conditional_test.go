@@ -5,13 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/qimaoww/qcontrolhub/internal/store"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 func TestCoreLogConditionalReadRechecksOwnership(t *testing.T) {
@@ -57,17 +57,32 @@ func TestCoreLogConditionalReadRechecksOwnership(t *testing.T) {
 	fetch(alice, query, tag, http.StatusNotFound)
 }
 
-func TestLogValidatorRechecksInteriorRows(t *testing.T) {
+func TestLogValidatorScopeCollisionAndRestart(t *testing.T) {
 	var validators coreLogValidators
-	entries := []core.CoreLogEntry{{ID: 3}, {ID: 2, Message: "original"}, {ID: 1}}
+	scope := sha256.Sum256([]byte("session"))
+	other := scope
+	other[1]++ // Same bounded slot; never reuse another session's proof.
 	const tag = `W/"example"`
-	validators.remember(tag, "session", entries)
-	if validators.lookup(`"example"`, "session", entries) != tag || validators.lookup(tag, "other", entries) != "" {
-		t.Fatal("validator did not match both session and weak tag")
+	if _, ok := validators.lookup(tag, scope); ok {
+		t.Fatal("a cold process must use the full validator")
 	}
-	entries[1].Message = "updated"
-	if validators.lookup(tag, "session", entries) != "" {
-		t.Fatal("unchanged window boundaries hid a changed message")
+	validators.remember(coreLogValidator{scope: scope, tag: tag})
+	if got, ok := validators.lookup(`"example"`, scope); !ok || got.tag != tag {
+		t.Fatal("weak tag not matched")
+	}
+	if _, ok := validators.lookup(tag, other); ok {
+		t.Fatal("foreign scope")
+	}
+	validators.remember(coreLogValidator{scope: other, tag: tag})
+	if _, ok := validators.lookup(tag, scope); ok {
+		t.Fatal("slot collision did not invalidate the old proof")
+	}
+	if _, ok := validators.lookup(`"another"`, other); ok {
+		t.Fatal("nonmatching validator")
+	}
+	var restarted coreLogValidators
+	if _, ok := restarted.lookup("*", other); ok {
+		t.Fatal("after restart wildcard must also authorize a fresh read")
 	}
 }
 
