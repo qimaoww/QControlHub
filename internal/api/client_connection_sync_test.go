@@ -124,7 +124,7 @@ func (w heldConnectionWriter) Write(body []byte) (int, error) {
 }
 
 func TestClientConnectionReadSlotsCoverResponseAndRecover(t *testing.T) {
-	db, _, admin, _, _ := newConfigScopeAPIFixture(t)
+	db, _, admin, _ := newConfigScopeAccounts(t)
 	h := New(db, Config{AdminToken: admin.token}).Handler()
 	request := func() *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/api/v1/client-connections?scope_only=true", nil)

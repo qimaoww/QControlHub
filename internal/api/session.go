@@ -410,9 +410,21 @@ func (s *Server) recordAudit(request *http.Request, action, target, detail strin
 	if s.store == nil && s.auditWriter == nil {
 		return
 	}
-	entry := s.auditEntry(request, action, target, detail)
+	s.recordAuditEntries(request, []core.AuditLogEntry{s.auditEntry(request, action, target, detail)})
+}
+
+func (s *Server) recordAuditEntries(request *http.Request, entries []core.AuditLogEntry) {
+	write := func(ctx context.Context) {
+		if s.auditWriter != nil {
+			for _, entry := range entries {
+				_ = s.auditWriter(ctx, entry)
+			}
+			return
+		}
+		_ = s.store.RecordAuditEntries(ctx, entries)
+	}
 	if store.UsesSingleConnection(request.Context()) {
-		_ = s.writeAudit(request.Context(), entry)
+		write(request.Context())
 		return
 	}
 	// Preserve the authenticated account even after its HTTP request ends.
@@ -420,7 +432,7 @@ func (s *Server) recordAudit(request *http.Request, action, target, detail strin
 	go func() {
 		ctx, cancel := context.WithTimeout(auditContext, 2*time.Second)
 		defer cancel()
-		_ = s.writeAudit(ctx, entry)
+		write(ctx)
 	}()
 }
 

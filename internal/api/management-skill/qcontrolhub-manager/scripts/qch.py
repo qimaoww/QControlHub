@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Call the configured QControlHub API with bounded waits and safe output."""
 import argparse
+import base64
 import datetime
 import email.utils
 import hashlib
@@ -199,10 +200,16 @@ def resource(item):
                            ("transport", {"websocket", "httpupgrade", "http", "xhttp"})):
         if allowed(item.get(field), options):
             result[field] = item[field]
+    if result.get("id", "").startswith("tsk_") and item.get("forward_chain") is True:
+        result["forward_chain"] = True
+        if matches(item.get("forward_operation_id"), r"fwd_[0-9a-f]{16}"):
+            result["forward_operation_id"] = item["forward_operation_id"]
     if result.get("id", "").startswith("ndg_") and allowed(
         item.get("state"), DIAGNOSTIC_STATES
     ):
         result["state"] = item["state"]
+        if item.get("summary_only") is True:
+            result["summary_only"] = True
     return result
 
 
@@ -288,6 +295,20 @@ def telemetry(item, *, booleans=(), integers=(), numbers=(), times=()):
 
 def project_rows(rows, projection):
     return [projection(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def measurement_record(row):
+    result = resource(row)
+    result.update(telemetry(row, booleans=("bidirectional", "reverse"), numbers=("value",), times=("created_at",)))
+    for field, choices in (("status", {"succeeded", "canceled", "failed", "unreached"}),
+                           ("tool", {"ping", "traceroute", "mtr", "iperf3"}),
+                           ("protocol", {"icmp", "tcp", "udp"}), ("family", {"IPv4", "IPv6"}),
+                           ("unit", {"ms", "Mbit/s", "跳"})):
+        if allowed(row.get(field), choices):
+            result[field] = row[field]
+    if matches(row.get("date"), r"[0-9]{4}-[0-9]{2}-[0-9]{2}"):
+        result["date"] = row["date"]
+    return result
 
 
 def forward_option(row):
@@ -424,8 +445,49 @@ def panel_metrics(item):
     return result
 
 
+def fleet_reading(row):
+    result = resource(row)
+    if allowed(row.get("status"), {"online", "offline"}):
+        result["status"] = row["status"]
+    result.update(telemetry(row, booleans=("can_manage",), times=("last_seen",)))
+    if isinstance(row.get("metrics"), dict):
+        metrics = row["metrics"]
+        result["metrics"] = panel_metric_sample(metrics)
+        result["metrics"].update(telemetry(metrics, integers=("cpu_cores", "network_rx_bytes", "network_tx_bytes")))
+    if isinstance(row.get("runtime"), dict):
+        result["runtime"] = {}
+        for engine, runtime in row["runtime"].items():
+            if engine not in ENGINES or not isinstance(runtime, dict):
+                continue
+            state = telemetry(runtime, booleans=("installed",))
+            if allowed(runtime.get("service_status"), {"active", "inactive", "failed", "unknown", "running"}):
+                state["service_status"] = runtime["service_status"]
+            result["runtime"][engine] = state
+    return result
+
+
+def traffic_bucket(row):
+    result = telemetry(row, booleans=("peak_sampled",), integers=(
+        "received_bytes", "sent_bytes", "used_bytes", "policy_count", "sample_count",
+        "undated_received_bytes", "undated_sent_bytes", "month_undated_received_bytes", "month_undated_sent_bytes",
+        "peak_receive_bps", "peak_send_bps", "current_policy_count", "current_received_bytes", "current_sent_bytes"))
+    for field, pattern in (("agent_id", r"agt_[0-9a-f]{16}"), ("day", r"[0-9]{4}-[0-9]{2}-[0-9]{2}"),
+                           ("undated_since", r"[0-9]{4}-[0-9]{2}-[0-9]{2}")):
+        if matches(row.get(field), pattern):
+            result[field] = row[field]
+    return result
+
+
 def project(path, value, contract):
-    path = urllib.parse.urlsplit(path).path
+    url = urllib.parse.urlsplit(path)
+    if url.path == "/agents" and urllib.parse.parse_qs(url.query).get("view") in (["monitor"], ["dashboard"], ["detail"]):
+        return project_rows(value, fleet_reading)
+    if url.path == "/traffic-usage" and urllib.parse.parse_qs(url.query).get("view") in (["summary"], ["dashboard"]) and isinstance(value, dict):
+        result = {"days": project_rows(value.get("days"), traffic_bucket)}
+        if value.get("timezone") == "UTC" and matches(value.get("month"), r"[0-9]{4}-[0-9]{2}"):
+            result.update(month=value["month"], timezone="UTC")
+        return result
+    path = url.path
     if path == "/openapi.json":
         if value != contract:
             raise Failure("contract_changed", recovery="download_management_skill")
@@ -450,7 +512,28 @@ def project(path, value, contract):
             return dashboard_probe_history(value) if probe[1] == "history" else dashboard_probe_pair(value)
         if path == "/panel-metrics":
             return panel_metrics(value)
+    if path == "/network-diagnostics/records" and isinstance(value, dict):
+        result = telemetry(value, integers=("total", "page", "limit"))
+        for field in ("start_cursor", "end_cursor"):
+            # Only echo the server's binary timestamp + diagnostic ID, never arbitrary text.
+            cursor = value.get(field)
+            if matches(cursor, r"[A-Za-z0-9_-]{38}"):
+                boundary = base64.urlsafe_b64decode(cursor + "==")
+                if re.fullmatch(rb"ndg_[0-9a-f]{16}", boundary[8:]):
+                    result[field] = cursor
+        result["dates"] = []
+        for day in project_rows(value.get("dates"), lambda row: row):
+            if matches(day.get("date"), r"[0-9]{4}-[0-9]{2}-[0-9]{2}") and type(day.get("count")) is int:
+                current = {"date": day["date"], "count": day["count"]}
+                if matches(day.get("membership"), r"[0-9a-f]{1,16}"):
+                    current["membership"] = day["membership"]
+                result["dates"].append(current)
+        result["records"] = project_rows(value.get("records"), measurement_record)
+        return result
     if path == "/port-forward-instances":
+        if isinstance(value, dict) and urllib.parse.parse_qs(url.query).get("view") == ["editor"]:
+            return {"instances": project_rows(value.get("instances"), forward_step),
+                    "targets": project_rows(value.get("targets"), forward_option)}
         return project_rows(value, forward_step)
     if path == "/port-forward-chains/preview" and isinstance(value, dict):
         result = {"changes": project_rows(value.get("changes"), lambda row: forward_step(row.get("node") or {})),

@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -38,7 +37,7 @@ type managedCoreUpdate struct {
 	spec      EngineSpec
 	manager   *ServiceManager
 	instances []coreUpdateInstance
-	locks     []*sync.RWMutex
+	locks     []*sharedAccountingGuard
 }
 
 func managedCoreUpdateTransaction(executor *Executor, engine core.Engine, spec EngineSpec, manager *ServiceManager) coreUpdateTransaction {
@@ -75,8 +74,7 @@ func (update *managedCoreUpdate) Preflight(ctx context.Context, root *os.Root, c
 		if !entry.IsDir() || !core.ValidAgentShareID(entry.Name()) {
 			return "", errors.New("unrecognized entry in shared configuration directory")
 		}
-		lock := update.executor.sharedAccountingLock(update.engine, entry.Name())
-		lock.Lock()
+		lock := update.executor.lockSharedAccounting(update.engine, entry.Name())
 		update.locks = append(update.locks, lock)
 		spec, err := sharedInstanceSpec(update.engine, update.spec, entry.Name(), update.manager.Kind())
 		if err != nil {

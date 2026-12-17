@@ -3,7 +3,7 @@ import { recordPages } from './page-size.js';
 import { patch } from './live-dom.js';
 
 // Live samples update cells without rebuilding focused controls or pagination.
-export function trafficTable(columns, { view = 'cards', onViewChange = () => {}, canSwitch = () => true } = {}) {
+export function trafficTable(columns, { describe, view = 'cards', onViewChange = () => {}, canSwitch = () => true }) {
   const body = node('tbody');
   const scroll = node('div', { className: 'a-table-scroll a-traffic-list', tabindex: '0', role: 'region', 'aria-label': '端口流量' },
     node('table', {}, node('thead', {}, node('tr', {}, columns.map(name => node('th', { scope: 'col' }, name)))), body));
@@ -30,41 +30,59 @@ export function trafficTable(columns, { view = 'cards', onViewChange = () => {},
   const next = button('下一页', () => { paging.setPage(paging.page + 1); });
   const pages = node('div', { className: 'a-pagination' }, count, actions(previous, next));
   const root = node('div', { className: 'a-stack a-traffic-results' }, records, listSection, cards, empty, pages);
+  function updateCard(card, content) {
+    const fresh = content.card();
+    if (card) patch(card, fresh);
+    return card || fresh;
+  }
+  function updateRow(row, key, content) {
+    row ||= node('tr', { 'data-traffic-key': key });
+    content.cells().forEach((value, column) => {
+      const next = node('td', { 'data-column': columns[column] }, value);
+      const old = row.children[column];
+      if (!old) row.append(next);
+      else patch(old, next);
+    });
+    return row;
+  }
   function paint() {
     const paged = paging.slice(items);
     const visible = view === 'cards' ? items : paged;
     const keys = new Set(visible.map(item => item.key));
-    for (const [key, row] of rows) if (!keys.has(key)) { row.remove(); rows.delete(key); }
+    for (const [key, { row }] of rows) if (!keys.has(key)) { row.remove(); rows.delete(key); }
     const container = view === 'cards' ? cards : body;
     visible.forEach((item, index) => {
-      if (view === 'cards') {
-        const fresh = item.card();
-        let card = rows.get(item.key);
-        if (card) patch(card, fresh); else { card = fresh; rows.set(item.key, card); }
-        if (container.children[index] !== card) {
-          if (container.moveBefore && card.parentNode === container) container.moveBefore(card, container.children[index] || null);
-          else container.insertBefore(card, container.children[index] || null);
-        }
-        return;
+      const previous = rows.get(item.key);
+      let row = previous?.row;
+      // A failed flag replaces its image with text. Keep the normal retry path.
+      const retryFlag = row?.querySelector('.a-probe-flag[data-region-code]')?.childElementCount === 0;
+      const content = describe(item, retryFlag ? null : previous?.snapshot);
+      if (content) {
+        row = view === 'cards' ? updateCard(row, content) : updateRow(row, item.key, content);
+        rows.set(item.key, { row, snapshot: content.snapshot });
       }
-      let row = rows.get(item.key);
-      if (!row) { row = node('tr', { 'data-traffic-key': item.key }); rows.set(item.key, row); }
-      (typeof item.cells === 'function' ? item.cells() : item.cells).forEach((content, column) => {
-        const next = node('td', { 'data-column': columns[column] }, content);
-        const old = row.children[column];
-        if (!old) row.append(next);
-        else patch(old, next);
-      });
-      if (body.children[index] !== row) {
-        if (body.moveBefore && row.parentNode === body) body.moveBefore(row, body.children[index] || null);
-        else body.insertBefore(row, body.children[index] || null);
+      if (container.children[index] !== row) {
+        if (container.moveBefore && row.parentNode === container) container.moveBefore(row, container.children[index] || null);
+        else container.insertBefore(row, container.children[index] || null);
       }
     });
     listSection.hidden = view !== 'list' || !items.length; cards.hidden = view !== 'cards' || !items.length;
-    records.textContent = `${items.length} 个端口 · 当前周期`;
+    const summary = `${items.length} 个端口 · 当前周期`;
+    if (records.textContent !== summary) records.textContent = summary;
     scroll.hidden = !items.length; empty.hidden = !!items.length; pages.hidden = view === 'cards' || paging.last <= 1;
-    count.textContent = paging.summary();
+    const pageSummary = paging.summary();
+    if (count.textContent !== pageSummary) count.textContent = pageSummary;
     previous.disabled = paging.page <= 1; next.disabled = paging.page >= paging.last;
   }
-  return { root, tools, restoreView(value) { if (!viewTouched) setView(value, true); }, setPageSize: value => paging.setSize(value), update(values, reset, emptyText) { items = values; if (reset) paging.setPage(1); empty.textContent = emptyText; paint(); } };
+  return {
+    root, tools,
+    restoreView(value) { if (!viewTouched) setView(value, true); },
+    setPageSize: value => paging.setSize(value),
+    update(values, reset, emptyText) {
+      items = values;
+      if (empty.textContent !== emptyText) empty.textContent = emptyText;
+      if (reset) paging.setPage(1);
+      else paint();
+    },
+  };
 }

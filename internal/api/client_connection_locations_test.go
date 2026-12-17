@@ -114,7 +114,7 @@ func TestClientConnectionGeographyPersistsAcrossServerRestart(t *testing.T) {
 }
 
 func TestClientConnectionGeographyStopsOnCancellation(t *testing.T) {
-	db, ctx, admin, _, _ := newConfigScopeAPIFixture(t)
+	db, ctx, admin, _ := newConfigScopeAccounts(t)
 	var calls atomic.Int32
 	server := New(db, Config{AdminToken: admin.token, GeoIPHTTPClient: &http.Client{Transport: connectionGeoTransport(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)

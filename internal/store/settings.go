@@ -54,21 +54,25 @@ func (s *Store) panelSettingsForOwner(ctx context.Context, executor storeExecuto
 		if err != nil {
 			return core.PanelSettings{}, err
 		}
-		content, err = s.decryptContent(content)
-		if err != nil {
-			return core.PanelSettings{}, err
-		}
-		settings := core.DefaultPanelSettings()
-		if err := json.Unmarshal([]byte(content), &settings); err != nil {
-			return core.PanelSettings{}, err
-		}
-		settings.Revision, settings.UpdatedAt = revision, updatedAt
-		return settings, nil
+		return s.decodeUserPanelSettings(content, revision, updatedAt)
 	}
 	settings, err := scanPanelSettings(executor.QueryRow(ctx, `SELECT `+panelSettingsColumns+` FROM panel_settings WHERE id=1`))
 	if err != nil {
 		return core.PanelSettings{}, fmt.Errorf("read panel settings: %w", err)
 	}
+	return settings, nil
+}
+
+func (s *Store) decodeUserPanelSettings(content string, revision int64, updatedAt time.Time) (core.PanelSettings, error) {
+	content, err := s.decryptContent(content)
+	if err != nil {
+		return core.PanelSettings{}, err
+	}
+	settings := core.DefaultPanelSettings()
+	if err := json.Unmarshal([]byte(content), &settings); err != nil {
+		return core.PanelSettings{}, err
+	}
+	settings.Revision, settings.UpdatedAt = revision, updatedAt
 	return settings, nil
 }
 

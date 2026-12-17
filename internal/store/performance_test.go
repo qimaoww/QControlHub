@@ -33,6 +33,96 @@ func (trace *queryBudget) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceB
 
 func (*queryBudget) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
+func TestFleetReadQueryBudgets(t *testing.T) {
+	base := openPerformanceStore(t)
+	ctx := WithConfigScope(context.Background(), "", true)
+	if _, err := base.pool.Exec(ctx, `
+		INSERT INTO agents(id,name,os,arch,capabilities,public_key,last_seen,enrolled_at)
+		SELECT 'agt_fleet_'||i,'fleet','linux','amd64','[]',decode(repeat(md5(i::text),2),'hex'),now(),now()
+		FROM generate_series(1,100) i;
+		INSERT INTO dashboard_probe_pairs(id,owner_id,group_name,node1_agent_id,node1_address,node2_agent_id,node2_address,parameters)
+		SELECT 'pair-'||i,'','group-'||i,'agt_fleet_'||i,'192.0.2.1','agt_fleet_'||(i+50),'192.0.2.2','{}'
+		FROM generate_series(1,50) i`); err != nil {
+		t.Fatal(err)
+	}
+	trace := &queryBudget{}
+	config := base.pool.Config()
+	config.ConnConfig.Tracer = trace
+	config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	measured := &Store{pool: pool, cryptor: base.cryptor}
+	nodes, err := measured.DiagnosticNodes(ctx)
+	if got := trace.queries.Swap(0); err != nil || len(nodes) != 100 || got != 1 {
+		t.Fatalf("diagnostic nodes=%d queries=%d: %v", len(nodes), got, err)
+	}
+	pairs, err := measured.ListDashboardProbePairs(ctx)
+	if got := trace.queries.Swap(0); err != nil || len(pairs) != 50 || got != 3 {
+		t.Fatalf("probe groups=%d queries=%d: %v", len(pairs), got, err)
+	}
+	for _, pair := range pairs {
+		if !pair.Availability.Node1Granted || !pair.Availability.Node2Granted {
+			t.Fatalf("missing endpoint in %s", pair.ID)
+		}
+	}
+	if _, err := base.pool.Exec(ctx, `UPDATE agents SET capabilities='["mihomo"]', runtime='{"mihomo":{"installed":true,"service_status":"active","version":"1.0","core_log_status":"running"}}',
+		features='["shared-core-lifecycle-v1","port-traffic-v1"]', labels='{"region_code":"JP"}',
+		last_seen=CASE WHEN id='agt_fleet_1' THEN now()-interval '1 hour' ELSE now() END WHERE id LIKE 'agt_fleet_%';
+		INSERT INTO agent_live_state(agent_id,metrics) SELECT id,jsonb_build_object('collected_at',now(),'network_available',true,'network_rx_bps',1500,
+		'network_tx_bps',300,'cpu_cores',4,'cpu_available',true,'cpu_percent',20,'network_interfaces','[{"name":"eth0","addresses":["10.0.0.1"]}]'::jsonb)
+		FROM agents WHERE id LIKE 'agt_fleet_%'`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	agents, err := measured.ListTrafficAgents(ctx, true)
+	trafficTime := time.Since(start)
+	if got := trace.queries.Swap(0); err != nil || len(agents) != 100 || got != 1 || trace.batches.Load() != 0 {
+		t.Fatalf("traffic agents=%d queries=%d batches=%d: %v", len(agents), got, trace.batches.Load(), err)
+	}
+	start = time.Now()
+	full, err := measured.ListAgentsWithEnrollmentCommands(ctx)
+	statements := trace.statements.Swap(0)
+	if err != nil || len(full) != 100 || statements != 2 || trace.batches.Swap(0) != 1 || trace.queries.Swap(0) != 0 {
+		t.Fatalf("full fleet rows=%d statements=%d err=%v", len(full), statements, err)
+	}
+	t.Logf("100 nodes: full SQL=%d read+decode=%v, duplicate traffic directory SQL=1 read+decode=%v", statements, time.Since(start), trafficTime)
+	for _, dashboard := range []bool{true, false} {
+		for _, metrics := range []bool{true, false} {
+			start = time.Now()
+			agents, err := measured.ListAgentMonitor(ctx, dashboard, metrics)
+			if got := trace.queries.Swap(0); err != nil || len(agents) != 100 || got != 1 || trace.batches.Load() != 0 {
+				t.Fatalf("dashboard=%v metrics=%v agents=%d queries=%d: %v", dashboard, metrics, len(agents), got, err)
+			}
+			t.Logf("100 nodes: dashboard=%v metrics=%v SQL=1 read+decode=%v", dashboard, metrics, time.Since(start))
+			for _, a := range agents {
+				state := a.Runtime[core.EngineMihomo]
+				if (a.Status == "offline") != (a.ID == "agt_fleet_1") {
+					t.Fatalf("wrong presence for %s: %s", a.ID, a.Status)
+				}
+				if !state.Installed || state.ServiceStatus != "active" || state.Version != "" || (a.Metrics.NetworkRXBPS == 1500) != metrics || (a.Metrics.CPUCores == 4) != (metrics && !dashboard) {
+					t.Fatal("monitor projection lost runtime or telemetry scope")
+				}
+			}
+		}
+	}
+	err = measured.MaintainAccountData(ctx, time.Now(), false)
+	if got := trace.queries.Swap(0); err != nil || got != 1 {
+		t.Fatalf("idle account maintenance queries=%d: %v", got, err)
+	}
+	if _, err := base.pool.Exec(ctx, `INSERT INTO user_panel_settings(owner_id,content,revision)
+		SELECT 'token_'||i,'{"audit_retention_days":30}',i FROM generate_series(1,100) i`); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := measured.accountRetentionPlan(ctx, time.Now())
+	if got := trace.queries.Swap(0); err != nil || got != 2 || len(plan.revisions) != 101 {
+		t.Fatalf("retention policy snapshot: revisions=%d SQL=%d err=%v", len(plan.revisions), got, err)
+	}
+	t.Log("retention: administrator and 100 saved account policies in 2 SQL statements")
+}
+
 func TestRemoteDatabaseQueryBudgets(t *testing.T) {
 	base := openPerformanceStore(t)
 	agentID, usages := seedPerformanceAgent(t, base, 64)

@@ -114,7 +114,7 @@ async function testNativeAccountReplacement(testAPI,originalFetch){
 }
 
 async function testNodeDialogBackdrop(reduced) {
-  openNodeSettings();
+  await openNodeSettings();
   const settings = document.querySelector('.ns-dialog:modal');
   const backdrop = dialog => getComputedStyle(dialog, '::backdrop').backgroundColor;
   await settle();

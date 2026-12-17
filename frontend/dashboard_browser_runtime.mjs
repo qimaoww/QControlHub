@@ -293,6 +293,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     if (path === "/settings") return json({ panel_name: "QControlHub", ui_font_scale: 100, time_zone: "Asia/Shanghai", time_display: "absolute-relative", task_poll_interval_ms: 5000 });
     if (path === "/agents") {
       assert(canSession("agents.read"), "unauthorized /agents request");
+      if (/^#(?:dashboard|topology)/.test(location.hash)) assert(url.searchParams.get('view') === 'dashboard', 'dashboard requested full agents');
       return json(agents.map((agent) => ({ ...agent, metrics: { ...agent.metrics, collected_at: new Date().toISOString() } })));
     }
     if (path === "/tasks") {
@@ -310,8 +311,9 @@ export async function testDashboardRuntime(mode, preview = false) {
       assert(canSession("traffic.read"), "unauthorized /traffic-usage request");
       if (fixture.trafficFailed) return json({ error: "test traffic temporarily unavailable" }, 503);
       const month = url.searchParams.get("month");
-      const current = new Date().toISOString().slice(0, 7);
-      const dayCount = month === current ? new Date().getUTCDate() : 28;
+      assert(url.searchParams.get("view") === "dashboard", "dashboard requested per-policy traffic history");
+      const currentMonth = new Date().toISOString().slice(0, 7);
+      const dayCount = month === currentMonth ? new Date().getUTCDate() : 28;
       const multiplier = month === fixture.wideAxisMonth ? 40 : (fixture.trafficMultiplier || 1);
       if (fixture.trafficGate) await fixture.trafficGate;
       return json({
@@ -323,7 +325,12 @@ export async function testDashboardRuntime(mode, preview = false) {
           const sent = (0.7 + ((index * 3) % 7) * 0.32) * GiB * multiplier;
           const agentID = agents[index % agents.length].id;
           return {
-            policy_id: policyID(agentID),
+            // A pre-upgrade server ignores view and continues to emit detail rows.
+            ...(mode === "dashboard-mobile" ? { policy_id: policyID(agentID) } : {
+              policy_count: 1, current_policy_count: Number(current(agentID)),
+              current_received_bytes: current(agentID) ? received : 0,
+              current_sent_bytes: current(agentID) ? sent : 0,
+            }),
             agent_id: agentID,
             day: `${month}-${String(index + 1).padStart(2, "0")}`,
             received_bytes: received,
@@ -337,8 +344,10 @@ export async function testDashboardRuntime(mode, preview = false) {
     }
     if (path === "/traffic-policies") {
       assert(canSession("traffic.read"), "unauthorized /traffic-policies request");
+      const page = url.searchParams.get('view') === 'page';
+      assert(page !== canSession('agents.read'), 'traffic-only scope must retain its own directory without duplicating fleet reads');
       const ts = new Date().toISOString();
-      return json({
+      const result = {
         agents: agents.map((a) => ({ id: a.id, name: a.name, region_code: a.region_code, status: a.status, is_current_user: current(a.id) })),
         policies: [
           { agent_id: "tokyo", port: 443, received_bytes: 18 * GiB, sent_bytes: 9 * GiB, used_bytes: 27 * GiB, receive_bps: 650 * 1024, send_bps: 310 * 1024, limit_bytes: 40 * GiB, quota_enabled: true, auto_block: true, is_current_user: true, last_collected_at: ts },
@@ -346,7 +355,8 @@ export async function testDashboardRuntime(mode, preview = false) {
           { agent_id: "singapore", port: 443, received_bytes: 25 * GiB, sent_bytes: 10 * GiB, used_bytes: 35 * GiB, receive_bps: 0, send_bps: 0, limit_bytes: 30 * GiB, quota_enabled: true, auto_block: true, blocked: true, is_current_user: false, owner_name: "partner", last_collected_at: ts },
           ...agents.slice(3).map(agent => ({ agent_id: agent.id, port: 443, is_current_user: current(agent.id) })),
         ].map(policy => ({ id: policyID(policy.agent_id), ...policy })),
-      });
+      };
+      return json(page ? result : result.policies);
     }
     if (path === "/dashboard/probes") {
       assert(canSession("agents.read") && canSession("tasks.read"), "unauthorized /dashboard/probes read");

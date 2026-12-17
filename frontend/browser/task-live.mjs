@@ -19,7 +19,11 @@ export async function testLiveTaskRuntime(preview = false) {
     const parsed = new URL(url, location.href), path = parsed.pathname.slice(7);
     if (path === '/auth/session') return reply(session);
     if (path === '/settings') { settingsReads++; return settingsFailed ? reply({ error: '设置暂不可用' }, 503) : reply(settings); }
-    if (path === '/agents') { agentReads++; return reply(agentsStatus === 200 ? agents : {error: '节点读取失败'}, agentsStatus); }
+    if (path === '/agents') {
+      assert.equal(parsed.searchParams.get('view'), 'picker', '任务筛选不应读取节点管理详情');
+      agentReads++;
+      return reply(agentsStatus === 200 ? agents : {error: '节点读取失败'}, agentsStatus);
+    }
     if (path === '/preferences/node-order') { orderReads++; return reply({ids: ['beta', 'alpha'], revision: 1}); }
     if (path === '/tasks') {
       assert.equal(parsed.searchParams.get('exclude_topology_probes'), 'true', '任务列表未排除拓扑探测');
@@ -217,6 +221,20 @@ export async function testLiveTaskRuntime(preview = false) {
     assert.equal(document.querySelector('.a-main input[name=limit]').value,'50','设置更新覆盖当前查询');
     await refresh();assert.equal(settingsReads,2,'普通任务刷新重复读取未过期设置');
     assert.equal(agentReads,2,'普通任务刷新重复读取未过期节点目录');
+    const activeTasks = tasks;
+    tasks = [];
+    await refresh(() => !row('live-0'));
+    await waitFor(() => delays.at(-1) === 1200, '空闲任务未退避');
+    Object.defineProperty(document, 'hidden', {configurable:true, value:true});
+    const beforeHidden = reads;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await delay(1300);
+    assert.equal(reads, beforeHidden, '后台任务列表仍在读取');
+    tasks = activeTasks;
+    delete document.hidden;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => row('live-0') && delays.at(-1) === 600, '恢复可见后未立即读取并还原用户周期');
+    assert.equal(pollTimers.size,1,'恢复后任务计时器重复');
     clockOffset=62000;settingsFailed=true;agentsStatus=503;
     await refresh(()=>!readError());
     assert.ok(row('live-0'),'设置失败清空仍获授权的任务');

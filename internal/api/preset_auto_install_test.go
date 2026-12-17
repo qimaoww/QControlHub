@@ -109,7 +109,7 @@ func TestPresetAutoInstallAPI(t *testing.T) {
 }
 
 func TestConfigWorkspaceNativeInboundTargets(t *testing.T) {
-	db, ctx, admin, _, _ := newConfigScopeAPIFixture(t)
+	db, ctx, admin, _ := newConfigScopeAccounts(t)
 	agent := enrollConfigScopeAPIAgent(t, ctx, db)
 	saved, err := db.SaveAgentConfig(ctx, core.Config{
 		AgentID: agent.ID, Engine: core.EngineMihomo, Name: "native listener",

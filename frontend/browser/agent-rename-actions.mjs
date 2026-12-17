@@ -5,7 +5,7 @@ export async function testAgentRenameActions({ testAPI, onlineAgent, populatedAg
   testAPI.agents = [onlineAgent('alpha'), onlineAgent('bravo')];
   await startNativeNodes();
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
-  openNodeSettings('alpha');
+  await openNodeSettings('alpha');
   const box = await waitFor(() => document.querySelector('dialog[open] input[name=name]')?.closest('dialog'), '改名设置未打开');
   box.querySelector('[data-ns-tab=node]').click();
   const form = box.querySelector('input[name=name]').form, input = form.elements.name;

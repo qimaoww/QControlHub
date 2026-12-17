@@ -26,7 +26,7 @@ export async function testRegionRuntime({ testAPI }) {
     location.hash = hash;
   };
   const open = async () => {
-    openNodeSettings('alpha');
+    await openNodeSettings('alpha');
     modal().querySelector('[data-ns-tab=node]').click();
     await waitFor(() => mode()?.checkVisibility(), '节点基本资料未打开');
   };

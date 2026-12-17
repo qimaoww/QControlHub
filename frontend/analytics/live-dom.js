@@ -67,6 +67,11 @@ export function patch(current, fresh) {
 }
 
 export function poll(ctx, run, delay = 2000) {
+  return startPagePoller(ctx, run, delay).trigger;
+}
+
+// Callers that receive fresh data outside a tick can re-arm the same timer.
+export function startPagePoller(ctx, run, delay) {
   const poller = createPoller({
     isActive: () => ctx.current(),
     coalesce: false,
@@ -79,5 +84,5 @@ export function poll(ctx, run, delay = 2000) {
   document.addEventListener('visibilitychange', poller.trigger, { signal: ctx.signal });
   ctx.signal.addEventListener('abort', poller.stop, { once: true });
   poller.start();
-  return poller.trigger;
+  return poller;
 }

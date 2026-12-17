@@ -8,9 +8,12 @@ import (
 )
 
 func (s *Store) RetryEditor(ctx context.Context, id string) (core.Task, core.Config, error) {
-	task, err := s.GetTask(ctx, id)
+	task, err := s.GetTaskState(ctx, id)
 	if err != nil {
 		return core.Task{}, core.Config{}, err
+	}
+	if task.ForwardChain {
+		return core.Task{}, core.Config{}, fmt.Errorf("%w: 请通过转发链部署回执继续部署", ErrConflict)
 	}
 	if (task.Status != core.TaskFailed && task.Status != core.TaskCanceled) || (task.Action != core.ActionValidate && task.Action != core.ActionDeploy) || task.ConfigID == "" {
 		return core.Task{}, core.Config{}, fmt.Errorf("%w: only failed or canceled configuration validation/deployment tasks support edited retry", ErrConflict)

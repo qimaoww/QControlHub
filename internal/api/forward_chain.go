@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -78,30 +79,43 @@ type forwardKey struct {
 	engine  core.Engine
 }
 
-func (s *Server) forwardWorkspaces(r *http.Request, nodes []forwardNode) ([]forwardWorkspace, map[string]core.Agent, error) {
-	agents, err := s.store.ListAgents(r.Context())
-	if err != nil {
-		return nil, nil, err
-	}
-	if nodes == nil {
-		s.resolveAgentRegions(r, agents)
-	}
+func (s *Server) forwardWorkspaces(r *http.Request, nodes []forwardNode) ([]forwardWorkspace, error) {
 	var ids []string
 	for _, node := range nodes {
 		ids = append(ids, node.AgentID)
 	}
-	configs, err := s.store.ForwardConfigs(r.Context(), ids...)
-	if err != nil {
-		return nil, nil, err
+	var agents []core.Agent
+	var err error
+	if nodes == nil {
+		agents, err = s.store.ListAgents(r.Context())
+	} else {
+		agents, err = s.store.ListAgentsByID(r.Context(), ids)
 	}
+	if err != nil {
+		return nil, err
+	}
+	if nodes == nil {
+		s.resolveAgentRegions(r, agents)
+	}
+	var configs []store.ForwardConfig
+	if nodes == nil {
+		configs, err = s.store.ForwardInstanceConfigs(r.Context())
+	} else {
+		configs, err = s.store.ForwardConfigs(r.Context(), ids...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return buildForwardWorkspaces(agents, configs), nil
+}
+
+func buildForwardWorkspaces(agents []core.Agent, configs []store.ForwardConfig) []forwardWorkspace {
 	byKey := make(map[forwardKey]store.ForwardConfig, len(configs))
 	for _, item := range configs {
 		byKey[forwardKey{item.Config.AgentID, item.Config.Engine}] = item
 	}
 	var workspaces []forwardWorkspace
-	byID := make(map[string]core.Agent, len(agents))
 	for _, agent := range agents {
-		byID[agent.ID] = agent
 		for _, engine := range agent.Capabilities {
 			item := byKey[forwardKey{agent.ID, engine}]
 			if protocol, ok := serverconfig.FindProtocol(engine, serverconfig.ProtocolPortForward); !ok || !protocol.PortForward {
@@ -127,7 +141,9 @@ func (s *Server) forwardWorkspaces(r *http.Request, nodes []forwardNode) ([]forw
 				}
 			}
 			instance.Address, _, _ = serverconfig.ClientDialAddress(engine, serverconfig.Input{}, serverconfig.ClientAddressCandidates(agent), agent.Labels)
-			if item.Config.ID != "" {
+			if item.NativePorts != nil {
+				instance.Ports = item.NativePorts
+			} else if item.Config.ID != "" {
 				inventory, err := serverconfig.DiscoverNativeInbounds(engine, item.Config.Content)
 				if err != nil {
 					continue
@@ -143,20 +159,48 @@ func (s *Server) forwardWorkspaces(r *http.Request, nodes []forwardNode) ([]forw
 			workspaces = append(workspaces, forwardWorkspace{agent, item, instance})
 		}
 	}
-	return workspaces, byID, nil
+	return workspaces
+}
+
+type forwardEditor struct {
+	Instances []forwardInstance `json:"instances"`
+	Targets   []forwardOption   `json:"targets"`
 }
 
 func (s *Server) listForwardInstances(w http.ResponseWriter, r *http.Request) {
-	workspaces, _, err := s.forwardWorkspaces(r, nil)
-	if err != nil {
-		writeStoreError(w, err)
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	view := query.Get("view")
+	if err != nil || !validQueryText(query, "view") || (view != "" && view != "editor") {
+		writeError(w, http.StatusBadRequest, "转发实例查询参数无效")
 		return
+	}
+	var workspaces []forwardWorkspace
+	var targets []forwardOption
+	if view == "editor" {
+		agents, configs, listeners, err := s.store.ForwardEditor(r.Context())
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		s.resolveAgentRegions(r, agents)
+		workspaces = buildForwardWorkspaces(agents, configs)
+		targets = forwardTargetOptions(agents, listeners)
+	} else {
+		workspaces, err = s.forwardWorkspaces(r, nil)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
 	}
 	var instances []forwardInstance = make([]forwardInstance, 0, len(workspaces))
 	for _, workspace := range workspaces {
 		instances = append(instances, workspace.instance)
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if view == "editor" {
+		writeJSON(w, http.StatusOK, forwardEditor{Instances: instances, Targets: targets})
+		return
+	}
 	writeJSON(w, http.StatusOK, instances)
 }
 
@@ -229,10 +273,13 @@ func (s *Server) submitForwardChain(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, chain)
 		return
 	}
+	// A queued revision does not change the applied listeners. The successful
+	// deployment transaction reconciles them, including shared allocations.
+	entries := make([]core.AuditLogEntry, 0, len(chain.Steps))
 	for _, step := range chain.Steps {
-		s.refreshSavedAgentTrafficMonitoring(r.Context(), step.AgentID)
-		s.recordAudit(r, "agent_config.server_saved", step.ConfigID, "add port-forward "+step.AgentID+" "+input.OperationID)
+		entries = append(entries, s.auditEntry(r, "agent_config.server_saved", step.ConfigID, "add port-forward "+step.AgentID+" "+input.OperationID))
 	}
+	s.recordAuditEntries(r, entries)
 	w.Header().Set("Location", "/api/v1/port-forward-chains/"+chain.OperationID)
 	writeJSON(w, http.StatusAccepted, chain)
 }
@@ -255,12 +302,7 @@ func (s *Server) retryForwardChain(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "请提供失败的任务标识")
 		return
 	}
-	chain, err := s.store.ForwardChain(r.Context(), r.PathValue("id"))
-	if err != nil {
-		writeStoreError(w, err)
-		return
-	}
-	chain, err = s.store.RetryForwardChain(r.Context(), chain.OperationID, input.FailedTaskID)
+	chain, err := s.store.RetryForwardChain(r.Context(), r.PathValue("id"), input.FailedTaskID)
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -275,7 +317,7 @@ func (s *Server) prepareForwardChain(r *http.Request, draft forwardDraft) (forwa
 	if len(draft.Nodes) == 0 || (draft.Network != "tcp" && draft.Network != "udp" && draft.Network != "tcp,udp") {
 		return preview, nil, nil, fmt.Errorf("%w: 请选择入口和网络", store.ErrInvalid)
 	}
-	workspaces, agents, err := s.forwardWorkspaces(r, draft.Nodes)
+	workspaces, err := s.forwardWorkspaces(r, draft.Nodes)
 	if err != nil {
 		return preview, nil, nil, err
 	}
@@ -349,11 +391,23 @@ func (s *Server) prepareForwardChain(r *http.Request, draft forwardDraft) (forwa
 	if err != nil {
 		return preview, nil, nil, err
 	}
-	for i := range references {
-		o := &references[i]
-		if seen[o.Target.AgentID] {
+	referenceIDs := make([]string, 0, len(references))
+	for _, ref := range references {
+		if seen[ref.Target.AgentID] {
 			return preview, nil, nil, fmt.Errorf("%w: 转发链不能引用本次写入的节点", store.ErrInvalid)
 		}
+		referenceIDs = append(referenceIDs, ref.Target.AgentID)
+	}
+	referenceAgents, err := s.store.ListAgentsByID(r.Context(), referenceIDs)
+	if err != nil {
+		return preview, nil, nil, err
+	}
+	agents := make(map[string]core.Agent, len(referenceAgents))
+	for _, agent := range referenceAgents {
+		agents[agent.ID] = agent
+	}
+	for i := range references {
+		o := &references[i]
 		agent, ok := agents[o.Target.AgentID]
 		if !ok || !slices.Contains(agent.Capabilities, o.Target.Engine) {
 			return preview, nil, nil, store.ErrConflict

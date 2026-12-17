@@ -144,25 +144,92 @@ func (e *Executor) sharedInstanceStatus(ctx context.Context, engine core.Engine,
 }
 
 func (e *Executor) deploymentStatus(ctx context.Context, engine core.Engine, spec EngineSpec, shareID string) core.SharedInstanceStatus {
-	result := core.SharedInstanceStatus{Engine: engine, ShareID: shareID, Status: "unknown"}
-	var err error
-	result.Status, err = serviceStatusWithManager(ctx, e.serviceManager(), spec.Service)
-	if err != nil {
-		result.Status, result.Reason = "unknown", "实例服务状态查询失败"
+	status, _ := e.inspectDeployment(ctx, engine, spec, shareID, "", nil)
+	return status
+}
+
+// A proof lives only for one active instance in one heartbeat worker. The
+// root-owned deployment sidecar remains the authority, not a second cache of
+// configuration bytes. A manual inspection always reads the actual file.
+type listenerProof struct {
+	file  os.FileInfo
+	state sharedDeploymentState
+}
+
+func (e *Executor) inspectDeployment(ctx context.Context, engine core.Engine, spec EngineSpec, shareID, status string, proof *listenerProof) (core.SharedInstanceStatus, error) {
+	result := core.SharedInstanceStatus{Engine: engine, ShareID: shareID, Status: status}
+	if status == "" {
+		var err error
+		result.Status, err = serviceStatusWithManager(ctx, e.serviceManager(), spec.Service)
+		if err != nil {
+			result.Status = "unknown"
+		}
 	}
-	if state, stateErr := readSharedDeploymentState(spec); stateErr == nil {
+	if result.Status == "unknown" {
+		result.Reason = "实例服务状态查询失败"
+	}
+	if proof != nil && result.Status != "active" {
+		*proof = listenerProof{}
+		proof = nil
+	}
+	state, stateErr := readSharedDeploymentState(spec)
+	if stateErr != nil {
+		state = sharedDeploymentState{} // Ignore partially decoded sidecars.
+	}
+	var matched bool
+	var listenerErr error
+	if (stateErr == nil && !state.Applying) || proof != nil {
+		matched, listenerErr = checkDeploymentFile(engine, spec.ConfigPath, state, proof)
+	}
+	if stateErr == nil {
 		result.TaskID = state.TaskID
-		if err == nil {
+		if result.Reason == "" {
 			result.Reason = state.Reason
 		}
-		if content, readErr := readConfigurationFile(spec.ConfigPath); !state.Applying && readErr == nil && configurationDigest(content) == state.Digest {
+		if matched {
 			result.ConfigID, result.ConfigVersion, result.AppliedTaskID = state.ConfigID, state.ConfigVersion, state.AppliedTaskID
 		} else if result.Reason == "" {
 			result.Reason = "实例配置文件与部署版本不一致，请重新部署"
 		}
 	}
 	result.ObservedAt = time.Now().UTC()
-	return result
+	return result, listenerErr
+}
+
+func checkDeploymentFile(engine core.Engine, path string, state sharedDeploymentState, proof *listenerProof) (bool, error) {
+	var previous listenerProof
+	if proof != nil {
+		previous, *proof = *proof, listenerProof{}
+	}
+	// Recheck ownership, permissions, the directory chain and the opened file
+	// even on a hit. Uncommitted and legacy files always take the full path.
+	file, info, err := openConfigurationFile(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	if proof != nil && previous.state == state && sameFileRevision(previous.file, info) {
+		*proof = previous
+		return true, nil
+	}
+	content, err := readConfigurationContent(file)
+	if err != nil {
+		return false, err
+	}
+	matched := !state.Applying && state.Digest != "" && configurationDigest(content) == state.Digest
+	if proof != nil {
+		endpoints, err := serverconfig.SharedTrafficEndpoints(engine, content)
+		if err != nil {
+			return matched, err
+		}
+		if len(endpoints) == 0 {
+			return matched, errors.New("shared instance has no listeners")
+		}
+		if matched {
+			*proof = listenerProof{file: info, state: state}
+		}
+	}
+	return matched, nil
 }
 
 // A status task may bootstrap pre-sidecar deployments, but only by reproducing

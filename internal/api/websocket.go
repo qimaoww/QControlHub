@@ -91,7 +91,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	// report an oversized legacy set. Never send a truncated or empty fallback.
 	waitForTrafficHello := connection.Subprotocol() == trafficwire.Legacy && len(trafficPolicies) > core.LegacyTrafficPorts
 	if !waitForTrafficHello {
-		if err := writeWire(ctx, connection, trafficPolicyHello(trafficPolicies, false)); err != nil {
+		if err := writeWire(ctx, connection, trafficPolicyHello(trafficPolicies, false, false)); err != nil {
 			return
 		}
 	}
@@ -113,12 +113,14 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	var lastStoredMetrics *core.HostMetrics
 	var lastMetricsTrust store.PublicIPProbeTrust
 	var lastMetricsStoredAt time.Time
+	// Only heartbeat and metrics frames advance the peer's wire baseline.
+	// Policy pushes and task settlements do not replace that ordered sample.
 	var lastTrafficUsage []core.PortTrafficUsage
 	nowInit := time.Now()
 	allInboundBucket := newWSRateBucket(wsInboundGlobalRatePerSec, wsInboundGlobalBurst, nowInit)
 	telemetryBucket := newWSRateBucket(wsInboundTelemetryRatePerSec, wsInboundTelemetryBurst, nowInit)
 	var droppedTelemetry int
-	var compactTelemetryCapable bool
+	var compactTelemetryCapable, trafficWatermarks bool
 	var telemetryResyncNeeded bool
 	var inFlightTask string
 	var inFlightAction core.Action
@@ -242,7 +244,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 			if err != nil {
 				return err
 			}
-			if err := writeWire(ctx, connection, trafficPolicyHello(policies, heartbeatReceived)); err != nil {
+			if err := writeWire(ctx, connection, trafficPolicyHello(policies, heartbeatReceived, trafficWatermarks)); err != nil {
 				return err
 			}
 		}
@@ -302,12 +304,11 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	for {
 		select {
 		case <-trafficRefresh:
-			lastTrafficUsage = nil
 			policies, err := s.store.AgentPortTrafficPolicies(ctx, id)
 			if err != nil {
 				return
 			}
-			if err := writeWire(ctx, connection, trafficPolicyHello(policies, heartbeatReceived)); err != nil {
+			if err := writeWire(ctx, connection, trafficPolicyHello(policies, heartbeatReceived, trafficWatermarks)); err != nil {
 				return
 			}
 			if err := reconcileCertificateChallenges(); err != nil {
@@ -418,6 +419,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					message.Heartbeat.Features = slices.DeleteFunc(message.Heartbeat.Features, func(f string) bool { return f == core.AgentFeatureTrafficBatches })
 				}
 				compactTelemetryCapable = agentHasFeature(message.Heartbeat.Features, core.AgentFeatureCompactTelemetry)
+				trafficWatermarks = compactTelemetryCapable && agentHasFeature(message.Heartbeat.Features, core.AgentFeatureTrafficWatermarks)
 				networkDiagnostics = agentHasFeature(message.Heartbeat.Features, core.AgentFeatureNetworkDiagnostics)
 				if err := s.store.UpdateDiagnosticCapabilities(ctx, id, message.Heartbeat.Diagnostics); err != nil {
 					return
@@ -445,9 +447,9 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					slog.Error("store agent heartbeat", "agent_id", id, "error", err)
 					return
 				}
-				if len(message.Heartbeat.TrafficUsage) > 0 {
-					lastTrafficUsage = clonePortTrafficUsageSlice(message.Heartbeat.TrafficUsage)
-				}
+				// Like metrics, each heartbeat owns freshly decoded rows. The
+				// store normalizes a copy; task settlements never replace this baseline.
+				lastTrafficUsage = message.Heartbeat.TrafficUsage
 				if message.Heartbeat.Metrics != nil {
 					lastStoredMetrics = mergeCompactHostMetrics(lastStoredMetrics, *message.Heartbeat.Metrics)
 					lastMetricsTrust = trust
@@ -492,10 +494,10 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					if err != nil {
 						return
 					}
-					// Send even an empty policy set: a share may have been revoked
-					// while this Agent was disconnected.
-					if waitForTrafficHello || hasSharedTrafficPolicies(trafficPolicies) || hasSharedTrafficPolicies(policies) {
-						if err := writeWire(ctx, connection, trafficPolicyHello(policies, true)); err != nil {
+					// Acknowledge watermarks only after this connection's heartbeat.
+					// Even an empty set matters if a share was revoked offline.
+					if trafficWatermarks || waitForTrafficHello || hasSharedTrafficPolicies(trafficPolicies) || hasSharedTrafficPolicies(policies) {
+						if err := writeWire(ctx, connection, trafficPolicyHello(policies, true, trafficWatermarks)); err != nil {
 							return
 						}
 					}
@@ -564,8 +566,29 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					continue
 				}
 				droppedTelemetry = 0
+				if !message.TrafficSampledAt.IsZero() {
+					if !trafficWatermarks || message.TelemetryFullSync {
+						_ = connection.Close(websocket.StatusPolicyViolation, "unexpected traffic watermark")
+						return
+					}
+					// A missing traffic baseline must not discard independent host
+					// metrics or prevent this valid frame from renewing liveness.
+					var usage []core.PortTrafficUsage
+					if !telemetryResyncNeeded {
+						var ok bool
+						usage, ok = trafficwire.ExpandSamples(lastTrafficUsage, message.TrafficUsage, message.TrafficSampledAt)
+						if !ok {
+							telemetryResyncNeeded = true
+							if err := writeWire(ctx, connection, core.WireMessage{Type: core.WireTelemetryResync}); err != nil {
+								return
+							}
+						}
+					}
+					message.TrafficUsage = usage
+				}
 				if message.TelemetryFullSync {
 					telemetryResyncNeeded = false
+					lastTrafficUsage = nil
 				}
 				message.Metrics.ObservedPublicIP = observedPublicIP
 				trust := publicIPProbeTrust()
@@ -592,7 +615,9 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 						slog.Error("store agent traffic metrics", "agent_id", id, "error", err)
 						return
 					}
-					lastTrafficUsage = clonePortTrafficUsageSlice(message.TrafficUsage)
+					// The reader decodes each frame into fresh storage, and the store
+					// copies it before normalization. Keep this session's immutable rows.
+					lastTrafficUsage = message.TrafficUsage
 				}
 				resetHeartbeatDeadline()
 			case core.WireCoreLogs:
@@ -627,7 +652,6 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 						slog.Warn("flush task traffic result", "agent_id", id, "error", err)
 						return
 					}
-					lastTrafficUsage = clonePortTrafficUsageSlice(message.TrafficUsage)
 				}
 				if err := s.completeAgentTask(ctx, id, message.Result.TaskID, &message.Result.Result); err != nil {
 					slog.Warn("store task result", "agent_id", id, "task_id", message.Result.TaskID, "error", err)

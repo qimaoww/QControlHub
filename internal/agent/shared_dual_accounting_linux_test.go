@@ -355,22 +355,25 @@ func TestSharedPortReplacementSettlesOldCountersWithoutStoppingInstance(t *testi
 func TestSharedAccountingDoesNotReadAnUncommittedDeployment(t *testing.T) {
 	e := &Executor{Specs: DefaultSpecs()}
 	share := "shr_0000000000000001"
-	lock := e.sharedAccountingLock(core.EngineSingBox, share)
-	lock.Lock()
+	lock := e.lockSharedAccounting(core.EngineSingBox, share)
 	_, err := e.sharedAccounting(context.Background(), core.EngineSingBox, share)
 	if !errors.Is(err, errSharedAccountingTransition) {
 		lock.Unlock()
 		t.Fatalf("uncommitted source was read: %v", err)
 	}
-	if !e.sharedAccountingLock(core.EngineSingBox, "shr_0000000000000002").TryLock() {
+	other := e.tryReadSharedAccounting(core.EngineSingBox, "shr_0000000000000002")
+	if other == nil {
 		lock.Unlock()
 		t.Fatal("another user's deployment shares the lock")
 	}
-	e.sharedAccountingLock(core.EngineSingBox, "shr_0000000000000002").Unlock()
+	other.RUnlock()
 	lock.Unlock()
 	_, err = e.sharedAccounting(context.Background(), core.EngineSingBox, share)
 	if errors.Is(err, errSharedAccountingTransition) {
 		t.Fatal("sampling did not resume after deployment")
+	}
+	if len(e.sharedAccountingLocks) != 0 {
+		t.Fatal("finished samples and failed acquisitions retained allocation locks")
 	}
 }
 

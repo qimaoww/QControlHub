@@ -3,19 +3,14 @@ package api
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/store"
 	"github.com/qimaoww/qcontrolhub/internal/testdb"
@@ -51,48 +46,36 @@ func configScopeFixtureUser(name string) core.UserRequest {
 }
 
 var configScopeTemplate struct {
-	once    sync.Once
-	baseURL string
-	name    string
-	users   map[string]core.User
-	err     error
+	testdb.Template
+	users map[string]core.User
 }
 
-// CI has CREATEDB privileges. Build the common precondition once per process
-// using current migrations and real API user creation, then clone the database.
-// Tests still get separate catalogs, rows, sequences, pools and API sessions;
-// all logins and subsequent business operations execute normally in each test.
-// Local callers without CREATEDB keep the original fresh-schema fixture.
-func configScopeFixtureDatabase(ctx context.Context, baseURL string) (string, func(context.Context) error, map[string]core.User, error) {
+// Only independent clones run concurrently. Keep dependent protocol steps
+// serial within a scope, and release the slot after database cleanup.
+var configScopeSlots = make(chan struct{}, 2)
+
+func parallelConfigScope(t *testing.T) {
+	t.Helper()
 	if os.Getenv("QCH_TEST_API_FIXTURE_TEMPLATE") != "1" {
-		schema, err := testdb.IsolatePostgres(ctx, baseURL)
-		if err != nil {
-			return "", nil, nil, err
-		}
-		return schema.URL, schema.Close, nil, nil
+		return
 	}
-	configScopeTemplate.once.Do(func() {
-		configScopeTemplate.baseURL = baseURL
-		configScopeTemplate.err = prepareConfigScopeTemplate(ctx, baseURL)
-	})
-	if configScopeTemplate.err != nil {
-		return "", nil, nil, configScopeTemplate.err
-	}
-	databaseURL, name, err := createConfigScopeDatabase(ctx, baseURL, configScopeTemplate.name)
-	if err != nil {
-		return "", nil, nil, err
-	}
-	return databaseURL, func(ctx context.Context) error {
-		return dropConfigScopeDatabase(ctx, baseURL, name)
-	}, configScopeTemplate.users, nil
+	t.Parallel()
+	configScopeSlots <- struct{}{}
+	t.Cleanup(func() { <-configScopeSlots })
 }
 
-func prepareConfigScopeTemplate(ctx context.Context, baseURL string) error {
-	databaseURL, name, err := createConfigScopeDatabase(ctx, baseURL, "")
-	if err != nil {
-		return err
+// Clone the migrated API users, not their sessions. Each requested session
+// logs in through a new fixture handler. Schema-only runners create their own users.
+func configScopeFixtureDatabase(ctx context.Context, baseURL string) (string, func(context.Context) error, map[string]core.User, error) {
+	clone := os.Getenv("QCH_TEST_API_FIXTURE_TEMPLATE") == "1"
+	databaseURL, cleanup, err := configScopeTemplate.Isolate(ctx, baseURL, clone, prepareConfigScopeTemplate)
+	if err != nil || !clone {
+		return databaseURL, cleanup, nil, err
 	}
-	configScopeTemplate.name = name
+	return databaseURL, cleanup, configScopeTemplate.users, nil
+}
+
+func prepareConfigScopeTemplate(ctx context.Context, databaseURL string) error {
 	db, err := store.OpenWithConfigKey(ctx, databaseURL, true, strings.Repeat("s", 32))
 	if err != nil {
 		return err
@@ -120,52 +103,6 @@ func prepareConfigScopeTemplate(ctx context.Context, baseURL string) error {
 		configScopeTemplate.users[username] = user
 	}
 	return nil
-}
-
-func createConfigScopeDatabase(ctx context.Context, baseURL, template string) (string, string, error) {
-	parsed, err := url.Parse(baseURL)
-	if err != nil {
-		return "", "", err
-	}
-	identifier := make([]byte, 8)
-	if _, err := rand.Read(identifier); err != nil {
-		return "", "", err
-	}
-	name := "qch_api_fixture_" + hex.EncodeToString(identifier)
-	connection, err := pgx.Connect(ctx, baseURL)
-	if err != nil {
-		return "", "", err
-	}
-	defer connection.Close(ctx)
-	statement := "CREATE DATABASE " + pgx.Identifier{name}.Sanitize()
-	if template != "" {
-		statement += " TEMPLATE " + pgx.Identifier{template}.Sanitize()
-	}
-	if _, err := connection.Exec(ctx, statement); err != nil {
-		return "", "", fmt.Errorf("create isolated API fixture database: %w", err)
-	}
-	parsed.Path = "/" + name
-	query := parsed.Query()
-	query.Del("search_path") // TestMain's schema belongs to the parent database.
-	parsed.RawQuery = query.Encode()
-	return parsed.String(), name, nil
-}
-
-func dropConfigScopeDatabase(ctx context.Context, baseURL, name string) error {
-	connection, err := pgx.Connect(ctx, baseURL)
-	if err != nil {
-		return err
-	}
-	defer connection.Close(ctx)
-	_, err = connection.Exec(ctx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize())
-	return err
-}
-
-func closeConfigScopeTemplate(ctx context.Context) error {
-	if configScopeTemplate.name == "" {
-		return nil
-	}
-	return dropConfigScopeDatabase(ctx, configScopeTemplate.baseURL, configScopeTemplate.name)
 }
 
 func TestConfigScopeFixtureIsolation(t *testing.T) {
@@ -210,7 +147,15 @@ func TestConfigScopeFixtureIsolation(t *testing.T) {
 				t.Fatalf("fixture node ownership changed: %+v", agents)
 			}
 			// A later clone must still contain the pristine users and no nodes.
-			_, _, thirdAdmin, thirdAlice, thirdBob := newConfigScopeAPIFixture(t)
+			third, thirdContext, thirdAdmin, accounts := newConfigScopeAccounts(t)
+			for name, id := range map[string]string{"alice": accounts.aliceID, "bob": accounts.bobID} {
+				user, err := third.UserForSession(thirdContext, id)
+				if err != nil || user.Username != name || user.LastLoginAt != nil {
+					t.Fatalf("expected a pristine account for %s before login: %v", name, err)
+				}
+			}
+			thirdAlice := loginConfigScopeUser(thirdAdmin, "alice", accounts.aliceID)
+			thirdBob := loginConfigScopeUser(thirdAdmin, "bob", accounts.bobID)
 			thirdAlice.call("GET", "/auth/session", nil, http.StatusOK, nil)
 			thirdBob.call("GET", "/auth/session", nil, http.StatusOK, nil)
 			thirdAdmin.call("GET", "/agents", nil, http.StatusOK, &agents)

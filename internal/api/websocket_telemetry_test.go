@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -133,7 +134,14 @@ func TestSamePortTrafficUsageSliceAndClone(t *testing.T) {
 			Counters:       map[string]uint64{"tcp": 500},
 		},
 	}}
-	cloned := clonePortTrafficUsageSlice(items)
+	data, err := json.Marshal(items)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cloned []core.PortTrafficUsage
+	if err := json.Unmarshal(data, &cloned); err != nil {
+		t.Fatal(err)
+	}
 	if !samePortTrafficUsageSlice(items, cloned) {
 		t.Fatal("cloned slice does not compare equal")
 	}

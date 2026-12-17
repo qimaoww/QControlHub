@@ -80,6 +80,16 @@ func (s *Store) createTaskTx(ctx context.Context, tx pgx.Tx, request core.TaskRe
 	if request.ExpectedConfigVersion < 0 || (request.ExpectedConfigVersion != 0 && request.Action != core.ActionDeploy && request.Action != core.ActionValidate && request.Action != core.ActionImportExisting) {
 		return core.Task{}, fmt.Errorf("%w: expected configuration version requires a configuration task", ErrInvalid)
 	}
+	if expected := request.ExpectedTCPParameters; expected != nil {
+		if request.Action != core.ActionConfigureTCP || len(expected) != len(request.TCPSettings) {
+			return core.Task{}, fmt.Errorf("%w: expected_tcp_parameters must match configure-tcp settings", ErrInvalid)
+		}
+		for key := range request.TCPSettings {
+			if strings.TrimSpace(expected[key]) == "" || len(expected[key]) > 100 {
+				return core.Task{}, fmt.Errorf("%w: missing or invalid TCP baseline", ErrInvalid)
+			}
+		}
+	}
 	if request.Action == core.ActionConfigureTCP {
 		settings, err := core.NormalizeTCPSettings(request.TCPSettings)
 		if err != nil {
@@ -210,16 +220,8 @@ func (s *Store) createTaskTx(ctx context.Context, tx pgx.Tx, request core.TaskRe
 		}
 	}
 	if request.Action.SystemBBR() {
-		// TCP settings affect the whole host. Keep the shared exclusion even
-		// though task reuse and visibility are scoped to their submitter.
-		var busy bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tasks
-			WHERE agent_id=$1 AND action IN ('enable-bbr','disable-bbr','configure-tcp')
-			  AND status IN ('pending','running') AND owner_id<>$2)`, request.AgentID, scope.OwnerID).Scan(&busy); err != nil {
+		if err := checkSystemTCPTask(ctx, tx, request, scope.OwnerID); err != nil {
 			return core.Task{}, err
-		}
-		if busy {
-			return core.Task{}, fmt.Errorf("%w: another system TCP task is pending or running", ErrConflict)
 		}
 	}
 	if !request.Action.AgentLevel() {
@@ -544,7 +546,7 @@ func (s *Store) createTaskTx(ctx context.Context, tx pgx.Tx, request core.TaskRe
 	}
 	existing, existingErr := scanTask(tx.QueryRow(ctx, `
 		SELECT id,agent_id,action,engine,COALESCE(config_id,''),COALESCE(config_version,0),COALESCE(core_version,''),COALESCE(core_source,''),status,attempt,
-		       COALESCE(output,''),COALESCE(error,''),created_at,started_at,finished_at,tcp_settings,install_if_missing,shared_instance,shared_traffic_id
+		       COALESCE(output,''),COALESCE(error,''),created_at,started_at,finished_at,tcp_settings,install_if_missing,shared_instance,shared_traffic_id,'',false
 		FROM tasks existing
 		WHERE agent_id=$1 AND (action=$2 OR ($2 IN ('enable-bbr','disable-bbr','configure-tcp') AND action IN ('enable-bbr','disable-bbr','configure-tcp'))) AND engine=$3
 		  AND COALESCE(config_id,'')=$4 AND COALESCE(config_version,0)=$5 AND COALESCE(core_version,'')=$6

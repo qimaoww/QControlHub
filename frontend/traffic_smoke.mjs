@@ -29,5 +29,12 @@ assert.deepEqual(mergeTrafficPorts([{ ...policy, monitoring_enabled: false }], [
 assert.deepEqual(mergeTrafficPorts([{ ...policy, deployment_confirmed: false }], []), [], "a policy alone never proves deployment");
 assert.deepEqual(mergeTrafficPorts([policy], []), [], "a stale policy cannot outlive its confirmed endpoint");
 assert.deepEqual(mergeTrafficPorts([{ ...policy, config_id: "old", config_version: 1 }], [{ ...policy, config_id: "new", config_version: 1 }]).map(item => item.kind), ["endpoint"], "a different instance never inherits an old policy");
+const current = { ...policy, owner_id: 'alice', config_id: 'cfg', config_version: 2 };
+const legacy = { ...policy, owner_id: 'alice' };
+for (const mismatch of [{owner_id:'bob'}, {engine:'xray'}, {agent_id:'beta'}, {port:8443}]) {
+  assert.deepEqual(mergeTrafficPorts([legacy,current], [{...current,...mismatch}]).map(item => item.kind), ['endpoint']);
+}
+assert.deepEqual(mergeTrafficPorts([legacy, {...current, config_version:1}], [current]).map(item => item.policy), [legacy]);
+assert.deepEqual(mergeTrafficPorts([current], [{...current, config_version:1}, current]).map(item => item.policy), [current]);
 assert.deepEqual(mixedItems.map(item => (item.policy || item.endpoint).agent_id), ["alpha", "beta", "alpha", "gamma", "missing", "beta"], "sorting must not mutate API data");
 console.log("traffic deployment and ordering model smoke passed");

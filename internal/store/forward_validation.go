@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -165,10 +166,7 @@ func (s *Store) PreviewForwardTargets(ctx context.Context, writes []ForwardWrite
 	if len(writes) == 0 {
 		return nil, nil, ErrInvalid
 	}
-	hops, err := s.forwardHops(ctx, s.pool, nil, nil)
-	if err != nil {
-		return nil, nil, err
-	}
+	var hops []forwardHop
 	proposed := make(map[string]int, len(writes))
 	next := writes[len(writes)-1].Input.ForwardTarget
 	for i := len(writes) - 1; i >= 0; i-- {
@@ -187,7 +185,13 @@ func (s *Store) PreviewForwardTargets(ctx context.Context, writes []ForwardWrite
 		})
 		next = &target
 	}
-	g, err := newForwardGraph(ctx, hops)
+	// Resolve the entire preview under one snapshot, even across batches.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	g, err := s.loadForwardGraph(ctx, tx, proposed, hops, nil)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -254,12 +258,65 @@ func (s *Store) checkQueuedForwardTargets(ctx context.Context, tx pgx.Tx, task c
 	return err
 }
 
-func (s *Store) forwardDependencies(ctx context.Context, tx pgx.Tx, sources map[string]int, edit *forwardSelection) (forwardGraph, map[string]int, error) {
-	hops, err := s.forwardHops(ctx, tx, nil, edit)
-	if err != nil {
-		return forwardGraph{}, nil, err
+// Follow explicit identities in batches. Manual links require *all* possible
+// listeners on that native or overridden port, not just the first match.
+// After three frontiers load the remainder in one query: no depth cutoff or
+// unbounded round trips on long chains. The SQL always reapplies live grants.
+func (s *Store) loadForwardGraph(ctx context.Context, reader requestExecutor, sources map[string]int, proposed []forwardHop, edit *forwardSelection) (forwardGraph, error) {
+	loaded := make(map[string]bool)
+	ports := make(map[int]bool)
+	var ids []string
+	for id := range sources {
+		if proposed == nil {
+			ids = append(ids, id)
+		} else {
+			loaded[id] = true
+		}
 	}
-	graph, err := newForwardGraph(ctx, hops)
+	hops := proposed
+	frontier := proposed
+	for round := 0; ; round++ {
+		if err := ctx.Err(); err != nil {
+			return forwardGraph{}, err
+		}
+		query := forwardCandidates{ids: append([]string{}, ids...), loaded: loaded}
+		for _, hop := range frontier {
+			if hop.option.Target.Protocol != serverconfig.ProtocolPortForward {
+				continue
+			}
+			if hop.next != nil {
+				if !loaded[hop.next.ConfigID] {
+					query.ids = append(query.ids, hop.next.ConfigID)
+				}
+			} else if !ports[hop.nextPort] {
+				ports[hop.nextPort] = true
+				query.ports = append(query.ports, hop.nextPort)
+			}
+		}
+		if len(query.ids) == 0 && len(query.ports) == 0 {
+			break
+		}
+		if round == 3 {
+			query.ids = nil
+		}
+		batch, err := s.forwardHops(ctx, reader, query, edit, nil)
+		if err != nil {
+			return forwardGraph{}, err
+		}
+		hops = append(hops, batch...)
+		if query.ids == nil {
+			break
+		}
+		for _, id := range query.ids {
+			loaded[id] = true
+		}
+		ids, frontier, edit = nil, batch, nil
+	}
+	return newForwardGraph(ctx, hops)
+}
+
+func (s *Store) forwardDependencies(ctx context.Context, tx pgx.Tx, sources map[string]int, edit *forwardSelection) (forwardGraph, map[string]int, error) {
+	graph, err := s.loadForwardGraph(ctx, tx, sources, nil, edit)
 	if err != nil {
 		return forwardGraph{}, nil, err
 	}
@@ -315,18 +372,32 @@ func (s *Store) validateForwardSources(ctx context.Context, tx pgx.Tx, sources, 
 		}
 		return err
 	}
-	// Re-resolve only locked dependencies, including preferences and live
-	// addresses which can change without creating a new configuration.
-	fresh, err := s.forwardHops(ctx, tx, ids, edit)
+	// Recheck live addresses and manual ambiguity after locking. A new
+	// candidate can turn a previously unique manual link into a different
+	// graph, even when none of the locked revisions changed.
+	query := forwardCandidates{ids: ids}
+	for target, hop := range graph.byTarget {
+		if _, used := versions[target.ConfigID]; used && hop.next == nil && target.Protocol == serverconfig.ProtocolPortForward {
+			query.ports = append(query.ports, hop.nextPort)
+		}
+	}
+	fresh, err := s.forwardHops(ctx, tx, query, edit, nil)
 	if err != nil {
 		return err
 	}
-	refreshed := make(map[serverconfig.ForwardTarget]ForwardOption, len(fresh))
-	for _, hop := range fresh {
-		refreshed[hop.option.Target] = hop.option
+	refreshed, err := newForwardGraph(ctx, fresh)
+	if err != nil {
+		return err
+	}
+	actual, err := refreshed.dependencies(ctx, sources)
+	if err != nil {
+		return err
+	}
+	if !maps.Equal(actual, versions) {
+		return errForwardStale
 	}
 	for target, hop := range graph.byTarget {
-		if _, used := versions[target.ConfigID]; used && refreshed[target] != hop.option {
+		if _, used := versions[target.ConfigID]; used && refreshed.byTarget[target].option != hop.option {
 			return errForwardStale
 		}
 	}

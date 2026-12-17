@@ -158,7 +158,7 @@ export async function createConfigFixture(engine, options = {}) {
       if (path.startsWith('/port-forward-')) return options.forwardChain.request(path,body);
       if (path.endsWith('/plans') && body.protocol === 'port-forward') return options.forwardChain.plan(path);
     }
-    if (path === '/port-forward-instances') return [{agent_id:agent.id, agent_name:agent.name, region_code:agent.region_code,
+    if (path === '/port-forward-instances' || path === '/port-forward-instances?view=editor') return [{agent_id:agent.id, agent_name:agent.name, region_code:agent.region_code,
       engine,instance_id:agent.shared_allocation?.id || '',agent_status:agent.status,version:saved?.version || 0,ports:inbounds.map(item => item.port)}];
     if (path === '/port-forward-targets') {
       if (test.forwardGate) await test.forwardGate;
@@ -420,7 +420,7 @@ export async function createConfigFixture(engine, options = {}) {
     } catch(error) {
       if (error.name==='AbortError') throw error;
       if (!error.status || error.status===200) throw error;
-      return new Response(JSON.stringify({error:error.message,code:error.code,field:error.field,recovery_engine:error.recovery_engine}),{status:error.status,headers:{'Content-Type':'application/json'}});
+      return new Response(JSON.stringify({error:error.message,code:error.code,field:error.field,recovery_engine:error.recovery_engine}),{status:error.status,headers:{'Content-Type':'application/json', ...error.headers}});
     }
   };
   // The smoke document already loads the production sheet. pagehide disables

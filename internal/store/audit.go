@@ -22,6 +22,21 @@ func (s *Store) RecordAudit(ctx context.Context, entry core.AuditLogEntry) error
 }
 
 func recordAuditWithExecutor(ctx context.Context, executor auditExecutor, entry core.AuditLogEntry) error {
+	entry, err := normalizeAuditEntry(entry)
+	if err != nil {
+		return err
+	}
+	_, err = executor.Exec(ctx, `
+		INSERT INTO audit_logs (acted_at, actor, action, target, detail, remote_ip,owner_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+		entry.ActedAt, entry.Actor, entry.Action, entry.Target, entry.Detail, entry.RemoteIP, scopeForConfig(ctx).OwnerID)
+	if err != nil {
+		return fmt.Errorf("record audit log: %w", err)
+	}
+	return nil
+}
+
+func normalizeAuditEntry(entry core.AuditLogEntry) (core.AuditLogEntry, error) {
 	entry.Actor = truncateAuditField(strings.TrimSpace(entry.Actor), 40)
 	entry.Action = truncateAuditField(strings.TrimSpace(entry.Action), 40)
 	entry.Target = truncateAuditField(entry.Target, 500)
@@ -31,19 +46,36 @@ func recordAuditWithExecutor(ctx context.Context, executor auditExecutor, entry 
 		entry.Actor = "admin"
 	}
 	if entry.Action == "" {
-		return fmt.Errorf("%w: audit action is required", ErrInvalid)
+		return entry, fmt.Errorf("%w: audit action is required", ErrInvalid)
 	}
 	if entry.ActedAt.IsZero() {
 		entry.ActedAt = time.Now().UTC()
 	}
-	_, err := executor.Exec(ctx, `
-		INSERT INTO audit_logs (acted_at, actor, action, target, detail, remote_ip,owner_id)
-		VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-		entry.ActedAt, entry.Actor, entry.Action, entry.Target, entry.Detail, entry.RemoteIP, scopeForConfig(ctx).OwnerID)
-	if err != nil {
-		return fmt.Errorf("record audit log: %w", err)
+	return entry, nil
+}
+
+// RecordAuditEntries retains one independently attributable event per step
+// while writing all entries on the same connection in one statement.
+func (s *Store) RecordAuditEntries(ctx context.Context, entries []core.AuditLogEntry) error {
+	if len(entries) == 0 {
+		return nil
 	}
-	return nil
+	if len(entries) == 1 {
+		return s.RecordAudit(ctx, entries[0])
+	}
+	args := []any{scopeForConfig(ctx).OwnerID}
+	values := make([]string, len(entries))
+	for i, raw := range entries {
+		entry, err := normalizeAuditEntry(raw)
+		if err != nil {
+			return err
+		}
+		n := len(args)
+		values[i] = fmt.Sprintf("($%d,$%d,$%d,$%d,$%d,$%d,$1)", n+1, n+2, n+3, n+4, n+5, n+6)
+		args = append(args, entry.ActedAt, entry.Actor, entry.Action, entry.Target, entry.Detail, entry.RemoteIP)
+	}
+	_, err := s.pool.Exec(ctx, `INSERT INTO audit_logs (acted_at,actor,action,target,detail,remote_ip,owner_id) VALUES `+strings.Join(values, ","), args...)
+	return err
 }
 
 // truncateAuditField cuts a field to a byte limit without breaking UTF-8.

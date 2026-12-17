@@ -801,7 +801,7 @@ func TestWSSTelemetryConvergenceAcrossRateDropAndCompactResyncWithPostgreSQL(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	features := []string{core.AgentFeaturePortTraffic, core.AgentFeatureCompactTelemetry}
+	features := []string{core.AgentFeaturePortTraffic, core.AgentFeatureCompactTelemetry, core.AgentFeatureTrafficWatermarks}
 	enrolled, err := db.EnrollAgent(ctx, core.EnrollRequest{
 		Name: "wss-resync-agent", OS: "linux", Arch: "amd64", Capabilities: []core.Engine{core.EngineXray}, Features: features, PublicKey: authn.EncodePublicKey(pub),
 	}, token.Token)
@@ -843,8 +843,8 @@ func TestWSSTelemetryConvergenceAcrossRateDropAndCompactResyncWithPostgreSQL(t *
 	defer conn.Close(websocket.StatusNormalClosure, "test complete")
 	frames := startWSSFrameReader(ctx, conn)
 	hello := readWSSFrameType(t, frames, core.WireHello, 3*time.Second)
-	if !hello.CompactTelemetry {
-		t.Fatalf("expected WireHello.CompactTelemetry=true, got %+v", hello)
+	if !hello.CompactTelemetry || hello.TrafficWatermarks {
+		t.Fatalf("provisional hello must not enable traffic watermarks: %+v", hello)
 	}
 
 	clock1 := &core.ClockSyncStatus{Status: "synchronized", CheckedAt: t0}
@@ -869,6 +869,10 @@ func TestWSSTelemetryConvergenceAcrossRateDropAndCompactResyncWithPostgreSQL(t *
 		},
 	}); err != nil {
 		t.Fatalf("write initial heartbeat: %v", err)
+	}
+
+	if verified := readWSSFrameType(t, frames, core.WireHello, 3*time.Second); !verified.TrafficWatermarks {
+		t.Fatal("watermarks not negotiated after the first verified heartbeat")
 	}
 
 	// Exhaust telemetryBucket burst (10.0), then send a diff frame carrying 10.0.0.2/cubic/rx=250 that gets dropped!
@@ -911,7 +915,7 @@ func TestWSSTelemetryConvergenceAcrossRateDropAndCompactResyncWithPostgreSQL(t *
 	// followed by TelemetryFullSync frame — verify server converges completely to 10.0.0.2/cubic/rx=250.
 	time.Sleep(500 * time.Millisecond)
 	if err := wsjson.Write(ctx, conn, core.WireMessage{
-		Type: core.WireMetrics,
+		Type: core.WireMetrics, TrafficSampledAt: t0.Add(3 * time.Second),
 		Metrics: &core.HostMetrics{
 			CollectedAt:  t0.Add(3 * time.Second),
 			CPUAvailable: true, CPUPercent: 46,
@@ -919,6 +923,17 @@ func TestWSSTelemetryConvergenceAcrossRateDropAndCompactResyncWithPostgreSQL(t *
 		},
 	}); err != nil {
 		t.Fatalf("write stale in-flight compact frame: %v", err)
+	}
+	// The lost port delta requires resync, not a blackout of CPU samples.
+	for until := time.Now().Add(3 * time.Second); ; {
+		stored, err := db.GetAgent(aliceScope, enrolled.ID)
+		if err == nil && stored.Metrics.CPUPercent == 46 {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatalf("host sample during traffic resync not persisted: %v", err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	time.Sleep(500 * time.Millisecond)
 	if err := wsjson.Write(ctx, conn, core.WireMessage{
@@ -956,9 +971,32 @@ func TestWSSTelemetryConvergenceAcrossRateDropAndCompactResyncWithPostgreSQL(t *
 	}); err != nil {
 		t.Fatalf("write interleaved heartbeat: %v", err)
 	}
+	// Neither a policy refresh nor an out-of-band task settlement advances
+	// the sender's telemetry baseline. The next watermark must still decode.
+	queued, err := db.CreateTask(aliceScope, core.TaskRequest{AgentID: enrolled.ID, Action: core.ActionStatus, Engine: core.EngineXray})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := readWSSFrameType(t, frames, core.WireTask, 3*time.Second).Task
+	if task == nil || task.ID != queued.ID {
+		t.Fatalf("unexpected status task: %+v", task)
+	}
+	result := core.WireMessage{Type: core.WireResult, TrafficUsage: usage2, Result: &core.TaskResultEnvelope{
+		TaskID: task.ID, Result: core.TaskResultRequest{LeaseID: task.LeaseID, Success: true},
+	}}
+	if err := wsjson.Write(ctx, conn, result); err != nil {
+		t.Fatal(err)
+	}
+	if ack := readWSSFrameType(t, frames, core.WireResultAck, 3*time.Second); ack.TaskID != task.ID {
+		t.Fatal("missing task settlement acknowledgement")
+	}
+	server.refreshAgentTrafficPolicies(enrolled.ID)
+	if refreshed := readWSSFrameType(t, frames, core.WireHello, 3*time.Second); !refreshed.TrafficWatermarks {
+		t.Fatal("policy refresh lost negotiated traffic watermarks")
+	}
 	time.Sleep(500 * time.Millisecond)
 	if err := wsjson.Write(ctx, conn, core.WireMessage{
-		Type: core.WireMetrics,
+		Type: core.WireMetrics, TrafficSampledAt: t0.Add(6 * time.Second),
 		Metrics: &core.HostMetrics{
 			CollectedAt: t0.Add(6 * time.Second), CPUAvailable: true, CPUPercent: 60,
 			MemoryAvailable: true, MemoryUsedBytes: 4096, MemoryTotalBytes: 8192,
@@ -976,7 +1014,8 @@ func TestWSSTelemetryConvergenceAcrossRateDropAndCompactResyncWithPostgreSQL(t *
 			len(stored.Metrics.NetworkInterfaces) == 1 && stored.Metrics.NetworkInterfaces[0].Addresses[0] == "10.0.0.3" &&
 			stored.Metrics.BBR != nil && stored.Metrics.BBR.CongestionControl == "cubic" &&
 			stored.Metrics.ClockSync != nil && stored.Metrics.ClockSync.Status == "unsynchronized" &&
-			policies[0].ReceivedBytes == 320 {
+			policies[0].ReceivedBytes == 320 && policies[0].LastCollectedAt != nil &&
+			policies[0].LastCollectedAt.Equal(t0.Add(6*time.Second).Truncate(time.Microsecond)) && policies[0].ReceiveBPS == 0 {
 			return
 		}
 		if time.Now().After(deadline) {

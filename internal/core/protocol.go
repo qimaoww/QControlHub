@@ -92,7 +92,12 @@ type WireMessage struct {
 	// CompactTelemetry lets the control plane advertise on WireHello that it
 	// preserves omitted static host snapshots (network_interfaces, bbr,
 	// clock_sync) across incremental WireMetrics frames.
-	CompactTelemetry    bool                  `json:"compact_telemetry,omitempty"`
+	CompactTelemetry bool `json:"compact_telemetry,omitempty"`
+	// TrafficWatermarks on hello negotiates TrafficSampledAt on metrics.
+	// A watermark reuses the last nonempty traffic section of this session,
+	// replacing explicit rows and advancing the collection time of the rest.
+	TrafficWatermarks   bool                  `json:"traffic_watermarks,omitempty"`
+	TrafficSampledAt    time.Time             `json:"traffic_sampled_at,omitzero"`
 	TelemetryFullSync   bool                  `json:"telemetry_full_sync,omitempty"`
 	PublicIPProbe       *PublicIPProbeConfig  `json:"public_ip_probe,omitempty"`
 	AgentPolicy         *AgentPolicy          `json:"agent_policy,omitempty"`

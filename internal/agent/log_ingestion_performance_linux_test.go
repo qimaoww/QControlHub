@@ -157,7 +157,7 @@ func TestCoreLogProcessMeasurements(t *testing.T) {
 				child.appendFileEntry(source, []byte(message))
 			}
 		}
-		maxQueue = max(maxQueue, len(collector.queued))
+		maxQueue = max(maxQueue, collector.queued.size)
 		for batch := collector.NextBatch(); batch != nil; batch = collector.NextBatch() {
 			retry := collector.NextBatch()
 			if retry.ID != batch.ID || len(retry.Entries) != len(batch.Entries) {
@@ -183,9 +183,9 @@ func TestCoreLogProcessMeasurements(t *testing.T) {
 	runtime.GC()
 	var recovered runtime.MemStats
 	runtime.ReadMemStats(&recovered)
-	if sent != rate*seconds || len(collector.queued) != 0 || collector.pending != nil || endGoroutines != goroutines || endDescriptors != descriptors {
+	if sent != rate*seconds || collector.queued.size != 0 || collector.pending != nil || endGoroutines != goroutines || endDescriptors != descriptors {
 		t.Fatalf("resource or record mismatch: sent=%d expected=%d", sent, rate*seconds)
 	}
 	cpu := time.Duration(endCPU.Utime.Nano() + endCPU.Stime.Nano() - startCPU.Utime.Nano() - startCPU.Stime.Nano())
-	t.Logf("mode=%s records=%d seconds=%.3f process_cpu_ms=%.3f process_cpu_percent=%.3f allocated_bytes=%d allocs=%d gc=%d heap_after_gc=%d rss_kib=%d->%d goroutines=%d->%d fds=%d->%d queue_max=%d queue_end=%d json_bytes=%d", mode, sent, elapsed.Seconds(), float64(cpu)/float64(time.Millisecond), 100*cpu.Seconds()/elapsed.Seconds(), after.TotalAlloc-before.TotalAlloc, after.Mallocs-before.Mallocs, after.NumGC-before.NumGC, recovered.HeapAlloc, rss, endRSS, goroutines, endGoroutines, descriptors, endDescriptors, maxQueue, len(collector.queued), wireBytes)
+	t.Logf("mode=%s records=%d seconds=%.3f process_cpu_ms=%.3f process_cpu_percent=%.3f allocated_bytes=%d allocs=%d gc=%d heap_after_gc=%d rss_kib=%d->%d goroutines=%d->%d fds=%d->%d queue_max=%d queue_end=%d json_bytes=%d", mode, sent, elapsed.Seconds(), float64(cpu)/float64(time.Millisecond), 100*cpu.Seconds()/elapsed.Seconds(), after.TotalAlloc-before.TotalAlloc, after.Mallocs-before.Mallocs, after.NumGC-before.NumGC, recovered.HeapAlloc, rss, endRSS, goroutines, endGoroutines, descriptors, endDescriptors, maxQueue, collector.queued.size, wireBytes)
 }

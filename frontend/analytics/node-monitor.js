@@ -55,7 +55,7 @@ function updateReadings(card,p) {
     setLevel(el,v);
   }
 }
-export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,toggle,expanded,openHistory,peers=()=>[]}){
+export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,toggle,expanded,openHistory,peers}){
   function tools(a,quick=false){
     if(a.can_manage===false && quick)return null;
     if(a.can_manage===false)return actions(link('查看实例','#node-settings?instance='+pathID(a.id)));
@@ -113,22 +113,34 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
   }
   const columns=[['grip',''],['identity','节点'],['ip','公网 IP'],['status','状态'],['cpu','CPU'],['mem','内存'],['disk','磁盘'],['rx','接收 MiB/s'],['tx','发送 MiB/s'],['commands','操作']];
   const cell=(key,content,attrs={})=>node('td',{className:'nm-'+key,...attrs},content);
+  function signature(a, cards) {
+    const point = snapshot(a);
+    // A fresh sample timestamp alone has no visible effect on a collapsed row.
+    const open = !cards && expanded() === a.id;
+    const values = open ? [point, a.runtime, a.metrics?.network_rx_bytes, a.metrics?.network_tx_bytes] :
+      cards ? [point.cpu,point.cores,point.memoryUsed,point.memoryTotal,point.diskUsed,point.diskTotal,point.rx,point.tx,point.total,a.arch,a.reported_arch,a.platform_arch] :
+      [point.cpu,point.mem,point.disk,point.rx,point.tx];
+    return [a.name,a.status,a.can_manage,a.labels?.region_code,a.region_code,peers().has(a.name),canManage(a),
+      (cards || a.status !== 'online') && date(a.last_seen),a.status !== 'online' && relative(a),values];
+  }
+  function listRows(a) {
+    const p=snapshot(a), on=a.status==='online', open=expanded()===a.id;
+    const address=addresses(a),net={dual:'双栈',v4:'仅 IPv4',v6:'仅 IPv6',none:'无公网地址'}[address.dataset.ipStack];
+    const meter=(k,val)=>cell(k,node('div',{className:'nm-meter'},node('b',{},percent(val)),bar(val)));
+    const toggleButton=button('',()=>toggle(a),{className:'nm-expand a-node-expand',glyph:'chevron',title:open?'收起详情':'展开详情','aria-label':open?'收起详情':'展开详情','aria-expanded':String(open),'aria-controls':'overview-'+a.id});
+    return [node('tr',{'data-refresh-key':a.id,className:'nm-row'+(open?' expanded':''),onkeydown:e=>{
+      if(e.target===e.currentTarget && ['Enter',' '].includes(e.key)){e.preventDefault();toggle(a);}
+    },tabindex:'0','aria-expanded':String(open),'aria-controls':'overview-'+a.id},cell('grip',dragControl(a)),
+    cell('identity',node('div',{},identity(a,a.can_manage===false?'共享实例':''),node('div',{className:'nm-phone-meta'},state(a),muted(net)))),
+    cell('ip',address),cell('status',state(a)),
+    on?[meter('cpu',p.cpu),meter('mem',p.mem),meter('disk',p.disk),cell('rx',rate(p.rx)),cell('tx',rate(p.tx))]:
+      [cell('lastseen','最近在线 · '+relative(a),{colspan:3,title:date(a.last_seen)}),cell('norate','暂无实时速率',{colspan:2})],
+    cell('commands',node('div',{},tools(a,true),toggleButton))),
+    open && node('tr',{className:'a-node-detail-row','data-refresh-key':'detail-'+a.id},node('td',{colspan:columns.length},overview(a)))];
+  }
   function table(shown,loading=false){
-    const rows=loading?Array.from({length:5},()=>node('tr',{className:'nm-row a-skeleton-row','aria-hidden':'true'},columns.map(([key])=>cell(key,node('i',{className:'a-skeleton'}))))):shown.flatMap(a=>{
-      const p=snapshot(a), on=a.status==='online', open=expanded()===a.id;
-      const address=addresses(a),net={dual:'双栈',v4:'仅 IPv4',v6:'仅 IPv6',none:'无公网地址'}[address.dataset.ipStack];
-      const meter=(k,val)=>cell(k,node('div',{className:'nm-meter'},node('b',{},percent(val)),bar(val)));
-      const toggleButton=button('',()=>toggle(a),{className:'nm-expand a-node-expand',glyph:'chevron',title:open?'收起详情':'展开详情','aria-label':open?'收起详情':'展开详情','aria-expanded':String(open),'aria-controls':'overview-'+a.id});
-      return [node('tr',{'data-refresh-key':a.id,className:'nm-row'+(open?' expanded':''),onkeydown:e=>{
-        if(e.target===e.currentTarget && ['Enter',' '].includes(e.key)){e.preventDefault();toggle(a);}
-      },tabindex:'0','aria-expanded':String(open),'aria-controls':'overview-'+a.id},cell('grip',dragControl(a)),
-      cell('identity',node('div',{},identity(a,a.can_manage===false?'共享实例':''),node('div',{className:'nm-phone-meta'},state(a),muted(net)))),
-      cell('ip',address),cell('status',state(a)),
-      on?[meter('cpu',p.cpu),meter('mem',p.mem),meter('disk',p.disk),cell('rx',rate(p.rx)),cell('tx',rate(p.tx))]:
-        [cell('lastseen','最近在线 · '+relative(a),{colspan:3,title:date(a.last_seen)}),cell('norate','暂无实时速率',{colspan:2})],
-      cell('commands',node('div',{},tools(a,true),toggleButton))),
-      open && node('tr',{className:'a-node-detail-row','data-refresh-key':'detail-'+a.id},node('td',{colspan:columns.length},overview(a)))];
-    });
+    const rows=loading?Array.from({length:5},()=>node('tr',{className:'nm-row a-skeleton-row','aria-hidden':'true'},columns.map(([key])=>cell(key,node('i',{className:'a-skeleton'}))))):shown.flatMap(listRows);
+
     return node('div',{className:'nm-list a-table-scroll'},node('table',{'aria-label':'节点监控'},node('thead',{},node('tr',{},columns.map(([k,v])=>node('th',{scope:'col',className:'nm-'+k},v)))),node('tbody',{},rows)));
   }
   function sync(root,agents){
@@ -143,5 +155,5 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
         preview:isCard?sample=>updateReadings(el.closest('article'),sample || snapshot(a)):null});
     }
   }
-  return {card,table,sync};
+  return {card,table,listRows,signature,sync};
 }

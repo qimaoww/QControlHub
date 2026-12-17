@@ -4,15 +4,18 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 func (s *Server) listTasks(w http.ResponseWriter, request *http.Request) {
+	query := request.URL.Query()
 	limit := core.DefaultPanelSettings().TaskPageSize
-	if rawLimit := request.URL.Query().Get("limit"); rawLimit != "" {
+	if rawLimit := query.Get("limit"); rawLimit != "" {
 		parsed, err := strconv.Atoi(rawLimit)
 		if err != nil || parsed < 1 {
 			writeError(w, http.StatusBadRequest, "limit must be a positive integer")
@@ -23,27 +26,54 @@ func (s *Server) listTasks(w http.ResponseWriter, request *http.Request) {
 		}
 		limit = parsed
 	}
-	status := core.TaskStatus(request.URL.Query().Get("status"))
+	status := core.TaskStatus(query.Get("status"))
 	if status != "" && !status.Valid() {
 		writeError(w, http.StatusBadRequest, "invalid task status filter")
 		return
 	}
-	action := core.Action(request.URL.Query().Get("action"))
+	action := core.Action(query.Get("action"))
 	if action != "" && !action.Valid() && action != core.ActionPanelFailure {
 		writeError(w, http.StatusBadRequest, "invalid task action filter")
 		return
 	}
-	agentID := request.URL.Query().Get("agent_id")
-	var tasks []core.Task
-	var err error
-	if request.URL.Query().Get("exclude_topology_probes") == "true" {
-		tasks, err = s.store.ListForegroundTasks(request.Context(), agentID, status, action, limit)
-	} else {
-		tasks, err = s.store.ListTasksFiltered(request.Context(), agentID, status, action, limit)
+	filter := store.TaskFilter{
+		AgentID: query.Get("agent_id"), Status: status, Action: action, Limit: limit,
+		ExcludeTopologyProbes: query.Get("exclude_topology_probes") == "true",
+		View:                  query.Get("view"),
 	}
+	if filter.View != "" && filter.View != "summary" && filter.View != "status" {
+		writeError(w, http.StatusBadRequest, "不支持的任务视图")
+		return
+	}
+	if !utf8.ValidString(filter.AgentID) || strings.ContainsRune(filter.AgentID, 0) {
+		writeError(w, http.StatusBadRequest, "invalid agent_id filter")
+		return
+	}
+	if raw := query.Get("task_ids"); raw != "" {
+		filter.IDs = strings.Split(raw, ",")
+		if len(filter.IDs) > 100 {
+			writeError(w, http.StatusBadRequest, "at most 100 task IDs per request")
+			return
+		}
+		for _, id := range filter.IDs {
+			if id == "" || len(id) > 128 || !utf8.ValidString(id) || strings.ContainsRune(id, 0) || strings.TrimSpace(id) != id {
+				writeError(w, http.StatusBadRequest, "invalid task ID")
+				return
+			}
+		}
+		if query.Get("limit") == "" {
+			filter.Limit = len(filter.IDs)
+		}
+	}
+	tasks, err := s.store.QueryTasks(request.Context(), filter)
 	if err != nil {
 		writeInternalError(w, err)
 		return
+	}
+	if !s.sessionAllows(request, core.PermissionAgentConfigRead) {
+		for i := range tasks {
+			tasks[i].ForwardOperationID = ""
+		}
 	}
 	writeJSON(w, http.StatusOK, tasks)
 }
@@ -74,6 +104,10 @@ func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if input.ExpectedTCPParameters != nil && !s.sessionAllows(request, core.PermissionMetricsRead) {
+		writeError(w, http.StatusForbidden, "TCP baseline comparison requires metrics.read")
+		return
+	}
 	if input.PreferCached && input.Action != core.ActionReadConfig && input.Action != core.ActionReadManagedConfig {
 		writeError(w, http.StatusBadRequest, "prefer_cached is only supported for configuration read tasks")
 		return
@@ -88,7 +122,7 @@ func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 	if !s.authorizeProxyTask(w, request, input.Action) {
 		return
 	}
-	if input.Action.SystemBBR() && !s.authorizeSystemBBR(w, request, input.AgentID) {
+	if input.Action.SystemBBR() && !s.authorizeSystemBBR(w, request) {
 		return
 	}
 	if input.Action == core.ActionIPQuality && !s.authorizeIPQuality(w, request) {
@@ -122,13 +156,21 @@ func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 
 func (s *Server) getTask(w http.ResponseWriter, request *http.Request) {
 	read := s.store.GetTask
-	if request.URL.Query().Get("view") == "status" {
+	switch request.URL.Query().Get("view") {
+	case "status":
 		read = s.store.GetTaskState
+	case "":
+	default:
+		writeError(w, http.StatusBadRequest, "不支持的任务视图")
+		return
 	}
 	task, err := read(request.Context(), request.PathValue("id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	if !s.sessionAllows(request, core.PermissionAgentConfigRead) {
+		task.ForwardOperationID = ""
 	}
 	writeJSON(w, http.StatusOK, task)
 }
@@ -165,7 +207,7 @@ func (s *Server) cancelTask(w http.ResponseWriter, request *http.Request) {
 }
 
 func (s *Server) retryTask(w http.ResponseWriter, request *http.Request) {
-	previous, err := s.store.GetTask(request.Context(), request.PathValue("id"))
+	previous, err := s.store.GetTaskState(request.Context(), request.PathValue("id"))
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -173,7 +215,7 @@ func (s *Server) retryTask(w http.ResponseWriter, request *http.Request) {
 	if !s.authorizeProxyTask(w, request, previous.Action) {
 		return
 	}
-	if previous.Action.SystemBBR() && !s.authorizeSystemBBR(w, request, previous.AgentID) {
+	if previous.Action.SystemBBR() && !s.authorizeSystemBBR(w, request) {
 		return
 	}
 	if previous.Action == core.ActionIPQuality && !s.authorizeIPQuality(w, request) {

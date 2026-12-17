@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -148,5 +149,48 @@ func TestTopologyPingCountersOverrideReportedLoss(t *testing.T) {
 	chain := aggregateChainDirectionMetrics([]*core.DashboardProbeDirectionMetrics{good, d}, make([]core.DiagnosticEndpoint, 3), false, "succeeded")
 	if chain.AvgMS == nil || *chain.AvgMS != 30 || chain.StdevMS != nil || chain.LossPercent != 12.5 {
 		t.Fatalf("incomplete jitter exposed as a full chain metric: %+v", chain)
+	}
+}
+
+func TestDashboardProbeHistorySparseChain(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	if _, err := db.pool.Exec(ctx, `INSERT INTO dashboard_probe_pairs(id,owner_id,group_name,node1_agent_id,node1_address,node2_address,parameters,nodes,bidirectional)
+	 VALUES ('chain','','chain',$1,'','','{}','[{},{},{}]',true)`, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO dashboard_probe_samples(id,pair_id,session_id,state,forward,reverse,hops,sampled_at)
+	 VALUES ('legacy','chain','a','succeeded','{"reached":true,"avg_ms":77}',NULL,
+	 '[{"hop_index":1,"forward":{"outcome":"reachable","avg_ms":9}},{"forward":{"outcome":"unreachable"}}]',now()),
+	 ('current','chain','b','succeeded',NULL,'{"outcome":"reachable","avg_ms":8}',
+	 '[{"hop_index":1,"reverse":{"outcome":"reachable","avg_ms":4}}]',now())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.DashboardProbeHistory(WithConfigScope(ctx, "other", false), "chain", "1h", nil); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other owner: %v", err)
+	}
+	for _, hop := range []*int{nil, new(0), new(1)} {
+		h, err := db.DashboardProbeHistory(ctx, "chain", "1h", hop)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, r := h.Summary.Forward, h.Summary.Reverse
+		if f == nil || f.SampleCount != 1 {
+			t.Fatalf("missing forward: %+v", f)
+		}
+		switch {
+		case hop == nil:
+			if f.LossPercent != 100 || r == nil || r.AvgMS == nil || *r.AvgMS != 8 {
+				t.Fatalf("legacy total: %+v %+v", f, r)
+			}
+		case *hop == 0:
+			if h.Summary.SampleCount != 1 || f.LossPercent != 100 || r != nil {
+				t.Fatalf("empty hop counted: %+v", h.Summary)
+			}
+		default:
+			if h.Summary.SampleCount != 2 || f.AvgMS == nil || *f.AvgMS != 9 || r == nil || r.AvgMS == nil || *r.AvgMS != 4 {
+				t.Fatalf("out of order: %+v %+v", f, r)
+			}
+		}
 	}
 }

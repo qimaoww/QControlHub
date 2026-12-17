@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -333,10 +334,14 @@ func (c *Client) Run(ctx context.Context) error {
 			// ordinary transport reconnect.
 			backoff = maxBackoff
 		}
+		delay := backoff
 		if !rejected {
-			slog.Warn("WSS connection lost", "error", err, "reconnect_in", backoff)
+			// Spread fleet reconnects over the last fifth of each backoff window.
+			// Grow the original window, not the randomized wait.
+			delay -= mathrand.N(backoff / 5)
+			slog.Warn("WSS connection lost", "error", err, "reconnect_in", delay)
 		}
-		timer := time.NewTimer(backoff)
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -419,7 +424,11 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	// Bound the entire handshake, including a proxy/server that accepts TCP
 	// but never returns HTTP headers. The established session keeps ctx, not
 	// this short-lived context, so healthy long-running connections survive.
-	handshakeContext, handshakeCancel := context.WithTimeout(ctx, webSocketHandshakeTimeout)
+	timeout := c.handshakeTimeout
+	if timeout <= 0 {
+		timeout = webSocketHandshakeTimeout
+	}
+	handshakeContext, handshakeCancel := context.WithTimeout(ctx, timeout)
 	defer handshakeCancel()
 	handshake, err := http.NewRequestWithContext(handshakeContext, http.MethodGet, c.websocketURL, nil)
 	if err != nil {
@@ -551,10 +560,14 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	}
 
 	heartbeatTrigger := make(chan struct{}, 1)
-	var pendingPolicyApply atomic.Bool
+	var pendingPolicyApply, refreshRuntime atomic.Bool
 	triggerHeartbeat := func(applyPolicies bool) {
 		if applyPolicies {
 			pendingPolicyApply.Store(true)
+		} else {
+			// Initial heartbeats and explicit refreshes must survive a
+			// coalesced periodic tick, including after reconnect.
+			refreshRuntime.Store(true)
 		}
 		select {
 		case heartbeatTrigger <- struct{}{}:
@@ -564,6 +577,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
+		var survey heartbeatSurvey
 		for {
 			select {
 			case <-sessionContext.Done():
@@ -575,7 +589,10 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 						return
 					}
 				}
-				heartbeatMsg := c.buildHeartbeatMessage(sessionContext)
+				if refreshRuntime.Swap(false) {
+					survey = heartbeatSurvey{}
+				}
+				heartbeatMsg := c.collectHeartbeat(sessionContext, &survey)
 				if sessionContext.Err() != nil {
 					return
 				}
@@ -641,7 +658,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 		if sentLogBatch != "" || c.logs == nil {
 			return
 		}
-		if batch := c.logs.NextBatch(); batch != nil {
+		if batch := c.logs.pendingBatch(); batch != nil {
 			if outbox.TryEnqueueLogs(core.WireMessage{Type: core.WireCoreLogs, CoreLogs: batch}) {
 				sentLogBatch = batch.ID
 			}
@@ -699,6 +716,9 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 					}
 				}
 				if message.CompactTelemetry {
+					telemetryBaseline.mu.Lock()
+					telemetryBaseline.watermarks = message.TrafficWatermarks
+					telemetryBaseline.mu.Unlock()
 					compactEnabled.Store(true)
 				}
 				// The result ACK can be lost after the control plane committed

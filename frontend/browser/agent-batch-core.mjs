@@ -40,7 +40,7 @@ export async function testBatchCoreUpdates({ testAPI, form }) {
   const original = { ...testAPI.pendingTasks[next].payload };
   assert.equal(original.core_version, 'v1.19.29');
   assert.ok(form.elements.custom_version.matches(':disabled'), '指定版本未锁定');
-  testAPI.pendingTasks[next++].fail('temporary core update failure'); await idle();
+  testAPI.pendingTasks[next++].fail('temporary core update failure',409); await idle();
   change('custom_version', 'v9.9.9'); change('action', 'restart');
   assert.ok(form.elements.release_channel.closest('.a-field').hidden && !form.elements.custom_version.required, '普通服务操作仍要求版本');
   const row = alpha.closest('tr'); nativeBatchButton('重试此项', row).click();

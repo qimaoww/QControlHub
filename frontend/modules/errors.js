@@ -217,6 +217,10 @@ async function performJSON(url, options, {
     const safeRequestID = typeof requestID === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(requestID) ? requestID : "";
     const error = new Error(`${message}${safeRequestID ? `（请求 ID：${safeRequestID}）` : ""}`);
     error.status = response.status;
+    if (response.status === 429 || response.status === 503) {
+      const after = response.headers?.get?.('Retry-After')?.trim();
+      if (after) error.retryAt = /^\d+$/.test(after) ? Date.now() + Number(after) * 1000 : Date.parse(after);
+    }
     error.requestID = safeRequestID;
     error.code = body?.code;
     error.stage = body?.stage || "api_request";

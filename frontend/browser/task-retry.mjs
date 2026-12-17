@@ -2,10 +2,17 @@ import { readableConfigSource } from '../modules/code-format.js';
 import { startAnalytics } from "../analytics/app.js";
 import { rowAction, assert, delay, waitFor } from "./assertions.mjs";
 
-export async function testEditedRetryDialog(preview = false) {
+export async function testEditedRetryDialog(preview = false, anchor = location.hash) {
   const nativeFetch = globalThis.fetch;
   const task = { id: "failed", agent_id: "node", engine: "sing-box", action: "deploy", config_id: "cfg", config_version: 2, status: "failed", attempt:1, error: "模拟部署失败\n" + "诊断内容，保留草稿后可重新校验。".repeat(80), created_at: "2026-11-04T10:00:00Z" };
   const originalTask = structuredClone(task);
+  const operation = 'fwd_0123456789abcdef';
+  const chain = { operation_id: operation, steps: [
+    {agent_id:'HK-01',engine:'xray',tag:'入口',port:21001,task_id:'entry',status:'canceled'},
+    {agent_id:'SG-02',engine:'sing-box',tag:'中转',port:21002,task_id:task.id,status:'failed'},
+    {agent_id:'JP-03',engine:'mihomo',tag:'出口',port:21003,task_id:'exit',status:'succeeded'},
+  ] };
+  let resumed = 0;
   const config = { id: "cfg", name: "重试测试配置", agent_id: "node", engine: "sing-box", version: 5, content: '{"inbounds":[]}', updated_at: "2026-11-04T11:00:00Z" };
   const gate = {};
   gate.promise = new Promise(resolve => { gate.resolve = resolve; });
@@ -16,9 +23,20 @@ export async function testEditedRetryDialog(preview = false) {
     const path = new URL(String(url),location.href).pathname.slice(7), method = options.method || "GET";
     let value;
     if (path === "/auth/session") value = session;
+    else if (path === '/preferences/ui') value = {revision:1,values:{}};
     else if (path === "/tasks") { reads++; value = [task]; }
     else if (path === "/tasks/failures" && method === "POST") value = {id:"fixture-failure"};
     else if (path.endsWith("/diagnostics")) value = {source:"fixture",output:path.includes("/retry/") ? "部署完成" : "",error:path.includes("/retry/") ? "" : task.error};
+    else if (path === `/port-forward-chains/${operation}` && method === 'GET') value = chain;
+    else if (path === `/port-forward-chains/${operation}/retry` && method === 'POST') {
+      assert.equal(new Headers(options.headers).get('X-QControlHub-CSRF'), 'retry-fixture');
+      assert.equal(JSON.parse(options.body).failed_task_id, task.id);
+      resumed++;
+      Object.assign(chain.steps[0],{task_id:'new-entry',status:'pending'});
+      Object.assign(chain.steps[1],{task_id:'new-relay',status:'running'});
+      if (!preview) throw new TypeError('lost response');
+      value = chain;
+    }
     else if (path === "/tasks/failed") value = task;
     else if (path === "/tasks/failed/retry" && method === 'POST') {
       assert.equal(new Headers(options.headers).get('X-QControlHub-CSRF'), 'retry-fixture', 'ordinary retry missing CSRF');
@@ -56,6 +74,31 @@ export async function testEditedRetryDialog(preview = false) {
   const confirm = async(accept)=>{
     const confirmation=await waitFor(()=>box("保存并重试"),"retry confirmation missing");button(accept?"保存并重试":"取消",confirmation).click();await waitFor(()=>!confirmation.open,"retry confirmation did not close");
   };
+  const scene = new URLSearchParams(anchor.split('?')[1]).get('chain');
+  if (!preview || scene) {
+    Object.assign(task, {agent_id:'SG-02',forward_chain:true,forward_operation_id:operation,error:'中转节点部署失败'});
+    await mount(['tasks.read','tasks.execute','agent-config.read','agent-config.write','configs.write']);
+    assert.ok(!button('重试配置') && !button('编辑后重试'), '转发链不能按单任务恢复');
+    button('详情').click();
+    const panel = await waitFor(() => box('任务详情')?.querySelector('[data-forward-receipt]'), '任务详情没有原链路回执');
+    assert.match(panel.textContent,/未部署.*部署失败.*已生效/);
+    const receipt = box('任务详情');
+    const body = receipt.querySelector('.a-dialog-body'), footer = receipt.querySelector('.a-ops-footer');
+    assert.ok(body.getBoundingClientRect().bottom <= footer.getBoundingClientRect().top + 1,'操作栏遮住任务回执');
+    if (scene === 'failed') return;
+    button('继续部署',box('任务详情')).click();
+    const prompt = await waitFor(() => box('继续部署'), '未确认就重新部署');
+    assert.equal(resumed,0);
+    if (scene === 'confirm') return;
+    button('继续部署',prompt).click();
+    await waitFor(() => panel.textContent.includes('部署中'), '未核对恢复后的实际状态');
+    assert.equal(resumed,1);
+    assert.ok(button('继续部署',box('任务详情')).hidden, '可重复提交部署中的任务');
+    if (preview) return;
+    delete task.forward_chain;
+    delete task.forward_operation_id;
+    Object.assign(task, originalTask);
+  }
   await mount();
   if(preview){await open();return;}
   try{

@@ -10,7 +10,21 @@ export async function checkAnalyticsNodeBatch({ page, mode, fixture, evaluate, w
   await evaluate(page, `document.querySelector('dialog[open] [name=${JSON.stringify('batch:' + fixture.analyticsAgent)}]').click()`);
   assert.deepEqual(await evaluate(page, "[...document.querySelector('dialog[open] [name=action]').options].map(option=>option.value)"), ['upgrade-agent', 'start', 'restart', 'stop', 'install']);
   assert.equal(await evaluate(page, "document.querySelector('dialog[open] [name=action]').value"), 'upgrade-agent', 'Agent update is the initial action');
-  await evaluate(page, `window.__batchOriginalFetch=window.fetch;window.__batchBodies=[];window.__batchFailures=1;window.fetch=(url,options)=>{if(String(url).endsWith('/api/v1/tasks')&&options?.method==='POST'){window.__batchBodies.push(JSON.parse(options.body));if(window.__batchFailures-->0)return Promise.resolve(new Response(JSON.stringify({error:'批量提交暂时失败'}),{status:503,headers:{'Content-Type':'application/json'}}));}return window.__batchOriginalFetch(url,options);}`);
+  await evaluate(page, `
+    window.__batchOriginalFetch = window.fetch;
+    window.__batchBodies = [];
+    window.__batchFailures = [429];
+    window.fetch = (url, options) => {
+      if (String(url).endsWith('/api/v1/tasks') && options?.method === 'POST') {
+        window.__batchBodies.push(JSON.parse(options.body));
+        const status = window.__batchFailures.shift();
+        if (status) return Promise.resolve(new Response(JSON.stringify({error:'批量提交暂时失败'}), {
+          status, headers:{'Content-Type':'application/json'},
+        }));
+      }
+      return window.__batchOriginalFetch(url, options);
+    };
+  `);
   try {
     await evaluate(page, "document.querySelector('dialog[open] [name=action]').form.requestSubmit()");
     await wait(page, "document.querySelectorAll('dialog[open]').length===2");
@@ -27,19 +41,22 @@ export async function checkAnalyticsNodeBatch({ page, mode, fixture, evaluate, w
     assert.equal(bodies[0].action, 'upgrade-agent');
     await click('返回选择','dialog[open]');
     assert.ok(!('engine' in bodies[0]), 'Agent update does not target a core');
-    await evaluate(page, `(() => {const form=document.querySelector('dialog[open] form');form.elements.action.value='install';form.elements.action.dispatchEvent(new Event('change',{bubbles:true}));form.elements.release_channel.value='development';form.elements.release_channel.dispatchEvent(new Event('change',{bubbles:true}));form.elements.core_source.value='mirror';window.__batchFailures=2;form.requestSubmit()})()`);
+    await evaluate(page, `(() => {const form=document.querySelector('dialog[open] form');form.elements.action.value='install';form.elements.action.dispatchEvent(new Event('change',{bubbles:true}));form.elements.release_channel.value='development';form.elements.release_channel.dispatchEvent(new Event('change',{bubbles:true}));form.elements.core_source.value='mirror';window.__batchFailures=[429,503];form.requestSubmit()})()`);
     await wait(page, "document.querySelectorAll('dialog[open]').length===2");
     await click('执行批量操作', 'dialog[open]:last-of-type');
     await wait(page, "!document.querySelector('[aria-busy=true]') && window.__batchBodies.length===3");
     await evaluate(page, "document.querySelector('dialog[open] [name=release_channel]').value='stable'");
     await click('重试此项', 'dialog[open]');
     await wait(page, "!document.querySelector('[aria-busy=true]') && window.__batchBodies.length===4");
+    assert.ok(await evaluate(page, `document.querySelector('dialog[open]').textContent.includes('待核实 1') &&
+      ![...document.querySelectorAll('dialog[open] button')].some(button=>button.textContent==='重试此项'&&!button.hidden)`),
+      'an ambiguous 503 must not offer replay of a possibly accepted install');
     const installs = await evaluate(page, 'window.__batchBodies.slice(2)');
     assert.deepEqual(installs[1], installs[0], 'retry retains the submitted channel/source after form changes');
     assert.equal(installs[0].core_version, 'development');
     assert.equal(installs[0].core_source, 'mirror');
     assert.ok(await evaluate(page, "document.documentElement.scrollWidth<=innerWidth+1"));
-    record(`${mode}: node batch defaults to Agent update without status query; real Agent-update API submission, failed-request retry, and captured install version/source across form changes`);
+    record(`${mode}: node batch defaults to Agent update without status query; real Agent-update API submission, rejected-request retry, preserved install version/source and no replay after an ambiguous response`);
   } finally {
     await evaluate(page, "window.fetch=window.__batchOriginalFetch;document.querySelectorAll('dialog[open]').forEach(box=>box.close())");
   }

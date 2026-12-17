@@ -10,7 +10,7 @@ const fits = root => {
 };
 const settings = async id => {
   const card = await waitFor(() => document.querySelector(`article.a-node-card[data-agent-id="${id}"]`), '节点卡片未加载');
-  if (button('节点设置',card)) openNodeSettings(id);
+  if (button('节点设置',card)) await openNodeSettings(id);
   else {
     // A shared card links to the recipient's workspace. The legacy direct URL
     // still reaches a permission-scoped settings dialog.

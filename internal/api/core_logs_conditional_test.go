@@ -5,13 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/qimaoww/qcontrolhub/internal/store"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 func TestCoreLogConditionalReadRechecksOwnership(t *testing.T) {
@@ -46,11 +46,44 @@ func TestCoreLogConditionalReadRechecksOwnership(t *testing.T) {
 	query := "?agent_id=" + agent.ID
 	tag := fetch(alice, query, "", http.StatusOK).Header().Get("ETag")
 	fetch(alice, query, tag, http.StatusNotModified)
+	if got := fetch(alice, query, tag, http.StatusNotModified); got.Header().Get("ETag") != tag || got.Body.Len() != 0 {
+		t.Fatal("warm validator did not preserve the exact 304 response")
+	}
+	fetch(alice, query+"&limit=1", tag, http.StatusOK)
 	fetch(bob, query, tag, http.StatusNotFound)
 	// Aggregate reads must also evaluate ownership before comparing the tag.
 	fetch(bob, "", tag, http.StatusOK)
 	alice.call(http.MethodDelete, "/agents/"+agent.ID, nil, http.StatusNoContent, nil)
 	fetch(alice, query, tag, http.StatusNotFound)
+}
+
+func TestLogValidatorScopeCollisionAndRestart(t *testing.T) {
+	var validators coreLogValidators
+	scope := sha256.Sum256([]byte("session"))
+	other := scope
+	other[1]++ // Same bounded slot; never reuse another session's proof.
+	const tag = `W/"example"`
+	if _, ok := validators.lookup(tag, scope); ok {
+		t.Fatal("a cold process must use the full validator")
+	}
+	validators.remember(coreLogValidator{scope: scope, tag: tag})
+	if got, ok := validators.lookup(`"example"`, scope); !ok || got.tag != tag {
+		t.Fatal("weak tag not matched")
+	}
+	if _, ok := validators.lookup(tag, other); ok {
+		t.Fatal("foreign scope")
+	}
+	validators.remember(coreLogValidator{scope: other, tag: tag})
+	if _, ok := validators.lookup(tag, scope); ok {
+		t.Fatal("slot collision did not invalidate the old proof")
+	}
+	if _, ok := validators.lookup(`"another"`, other); ok {
+		t.Fatal("nonmatching validator")
+	}
+	var restarted coreLogValidators
+	if _, ok := restarted.lookup("*", other); ok {
+		t.Fatal("after restart wildcard must also authorize a fresh read")
+	}
 }
 
 func TestCoreLogSharedSessionsAndPrivacy(t *testing.T) {

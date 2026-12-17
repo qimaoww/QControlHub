@@ -88,7 +88,7 @@ function connectionRow(data, state) {
     hrefLabel: "明细",
     figure: [String(pulse.flows), ""],
     subs,
-  }, pulseBars(pulse.buckets)];
+  }, () => pulseBars(pulse.buckets), pulse.buckets.slice(-24).map(item => item.flows)];
 }
 
 function certificateRow(data, state) {
@@ -107,7 +107,7 @@ function certificateRow(data, state) {
     hrefLabel: "管理",
     figure: [String(summary.valid), ""],
     subs: !summary.valid && !summary.abnormal ? [{ text: "暂无托管证书" }] : [],
-  }, urgent ? node("span", { className: "a-edge-cert-summary", title: urgent.name }, urgent.name) : null];
+  }, urgent ? () => node("span", { className: "a-edge-cert-summary", title: urgent.name }, urgent.name) : null, urgent?.name];
 }
 
 function qualityRow(data, state) {
@@ -120,15 +120,6 @@ function qualityRow(data, state) {
   if (!summary.total) subs.push({ text: "暂无检测记录", tone: "" });
 
   const fails = summary.total ? summary.failed / summary.total * 100 : 0;
-  const viz = summary.total ? createSVGEl("svg", {
-    class: "a-edge-quality-viz", viewBox: "0 0 100 4", preserveAspectRatio: "none", "aria-hidden": "true",
-  }) : null;
-  if (viz) viz.append(
-    createSVGEl("rect", { class: "a-edge-quality-track", width: 100, height: 4 }),
-    createSVGEl("rect", { class: "a-edge-quality-pass", width: pass, height: 4 }),
-    createSVGEl("rect", { class: "a-edge-quality-fail", x: pass, width: fails, height: 4 }),
-  );
-
   return [{
     key: "ipQuality",
     label: "IP 质量",
@@ -137,7 +128,19 @@ function qualityRow(data, state) {
     hrefLabel: "记录",
     figure: [String(summary.total), ""],
     subs,
-  }, viz];
+  }, summary.total ? () => qualityBars(pass, fails) : null, [pass, fails]];
+}
+
+function qualityBars(pass, fails) {
+  const viz = createSVGEl("svg", {
+    class: "a-edge-quality-viz", viewBox: "0 0 100 4", preserveAspectRatio: "none", "aria-hidden": "true",
+  });
+  viz.append(
+    createSVGEl("rect", { class: "a-edge-quality-track", width: 100, height: 4 }),
+    createSVGEl("rect", { class: "a-edge-quality-pass", width: pass, height: 4 }),
+    createSVGEl("rect", { class: "a-edge-quality-fail", x: pass, width: fails, height: 4 }),
+  );
+  return viz;
 }
 
 const EDGE_SOURCES = [
@@ -159,11 +162,11 @@ export function createEdgeTelemetryController(ctx, { readEdgeState }) {
   function paint() {
     for (const [key, , build] of sources) {
       const { data, state } = readEdgeState(key);
-      const [model, viz] = build(data, state || "");
-      const signature = JSON.stringify([model, viz?.outerHTML || ""]);
+      const [model, render, values] = build(data, state || "");
+      const signature = JSON.stringify([model, values]);
       if (signatures.get(key) === signature) continue;
       signatures.set(key, signature);
-      patch(hosts.get(key), edgeRowNode(model, viz));
+      patch(hosts.get(key), edgeRowNode(model, render?.()));
     }
   }
 

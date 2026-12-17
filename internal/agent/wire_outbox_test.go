@@ -6,13 +6,16 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/authn"
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/trafficwire"
 )
 
 func TestWireOutboxPriorityAndCoalescing(t *testing.T) {
@@ -81,6 +84,38 @@ func TestCompactInterfaceClearOnWire(t *testing.T) {
 		if got := string(wire.Metrics["network_interfaces"]); got != step.want {
 			t.Fatalf("network_interfaces = %q, want %q", got, step.want)
 		}
+	}
+}
+
+func TestRepeatedHeartbeatKeepsFullSamplesAndTracksSnapshotReplacement(t *testing.T) {
+	state := newCompactTelemetryState()
+	sample := &core.HostMetrics{
+		NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{"192.0.2.1"}}},
+		BBR:               &core.SystemBBRStatus{Parameters: map[string]string{"algorithm": "bbr"}},
+		ClockSync:         &core.ClockSyncStatus{Status: "synchronized"},
+	}
+	heartbeat := core.WireMessage{Heartbeat: &core.HeartbeatRequest{Metrics: sample}}
+	state.RecordHeartbeat(heartbeat)
+	state.RecordHeartbeat(heartbeat)
+	if sample.BBR == nil || sample.ClockSync == nil || len(sample.NetworkInterfaces) != 1 {
+		t.Fatal("the baseline stripped fields from a full heartbeat")
+	}
+	// The sampler may reuse its address storage; BBR and clock publish new objects.
+	sample.NetworkInterfaces[0].Addresses[0] = "192.0.2.2"
+	sample.BBR = &core.SystemBBRStatus{Parameters: map[string]string{"algorithm": "cubic"}}
+	sample.ClockSync = &core.ClockSyncStatus{Status: "unsynchronized"}
+	frame := core.WireMessage{Metrics: sample}
+	changed := state.CompactMetrics(frame)
+	if changed.Metrics.BBR == nil || changed.Metrics.ClockSync == nil || len(changed.Metrics.NetworkInterfaces) != 1 {
+		t.Fatal("snapshot replacement was suppressed")
+	}
+	if next := state.CompactMetrics(frame); next.Metrics.BBR != nil || next.Metrics.ClockSync != nil || next.Metrics.NetworkInterfaces != nil {
+		t.Fatal("unchanged snapshot sent twice")
+	}
+	state.Invalidate()
+	state.RecordHeartbeat(heartbeat)
+	if next := state.CompactMetrics(frame); next.TelemetryFullSync || next.Metrics.BBR != nil || next.Metrics.ClockSync != nil || next.Metrics.NetworkInterfaces != nil {
+		t.Fatal("heartbeat did not restore the complete baseline")
 	}
 }
 
@@ -355,5 +390,82 @@ func TestTrafficDeltaPreservesPublishedSamples(t *testing.T) {
 	baseline.CompactMetrics(core.WireMessage{Metrics: &core.HostMetrics{}})
 	if got := baseline.CompactMetrics(message).TrafficUsage; len(got) != len(current) {
 		t.Fatal("an empty snapshot did not clear the previous baseline")
+	}
+}
+
+func TestTrafficWatermarkRoundTripAndFallback(t *testing.T) {
+	at := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	previous := make([]core.PortTrafficUsage, 6400)
+	for i := range previous {
+		previous[i] = core.PortTrafficUsage{
+			PolicyID: fmt.Sprintf("trf_%016x", i), ResetGeneration: 1,
+			CounterEpoch: strings.Repeat("a", 32), CollectedAt: at, EnforcementAvailable: true,
+			PeriodStart: at, PeriodEnd: at.Add(24 * time.Hour),
+		}
+	}
+	current := slices.Clone(previous)
+	for i := range current {
+		current[i].CollectedAt = at.Add(time.Second)
+	}
+	state := newCompactTelemetryState()
+	heartbeat := core.WireMessage{Heartbeat: &core.HeartbeatRequest{TrafficUsage: previous}}
+	msg := core.WireMessage{Type: core.WireMetrics, Metrics: &core.HostMetrics{}, TrafficUsage: current}
+	state.RecordHeartbeat(heartbeat)
+	legacy := state.CompactMetrics(msg)
+	if !legacy.TrafficSampledAt.IsZero() || len(legacy.TrafficUsage) != len(current) {
+		t.Fatal("sent watermark without peer support")
+	}
+	// A control plane from before the handshake fix can advertise support
+	// while the first heartbeat is still being built. Exercise two early ticks.
+	state = newCompactTelemetryState()
+	state.watermarks = true
+	state.CompactMetrics(core.WireMessage{Metrics: &core.HostMetrics{}, TrafficUsage: previous})
+	if early := state.CompactMetrics(msg); !early.TrafficSampledAt.IsZero() || len(early.TrafficUsage) != len(current) {
+		t.Fatal("used a traffic watermark before sending the first heartbeat")
+	}
+	state.RecordHeartbeat(heartbeat)
+	idle := state.CompactMetrics(msg)
+	if len(idle.TrafficUsage) != 0 || !idle.TrafficSampledAt.Equal(current[0].CollectedAt) {
+		t.Fatal("idle counters were resent or lost freshness")
+	}
+	full, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(idle)
+	if err != nil || len(encoded) >= len(full) {
+		t.Fatalf("watermark encoding: %v, %d vs %d", err, len(encoded), len(full))
+	}
+	t.Logf("6400 idle ports: %d -> %d JSON bytes before batching", len(full), len(encoded))
+	next := slices.Clone(current)
+	for i := range next {
+		next[i].CollectedAt = at.Add(2 * time.Second)
+	}
+	next[0].CounterEpoch = strings.Repeat("b", 32)
+	next[20].ReceiveBPS = 4
+	next[99].Blocked = true
+	next[100].EnforcementAvailable = false
+	next[300].ResetGeneration++
+	next[400].PeriodEnd = at.Add(48 * time.Hour)
+	next[500].ProcessUsage = &core.SharedProcessUsage{Epoch: strings.Repeat("c", 32), Bytes: 9}
+	next[600].SentBytes = 5
+	msg.TrafficUsage = next
+	mixed := state.CompactMetrics(msg)
+	if len(mixed.TrafficUsage) != 8 {
+		t.Fatalf("unexpected explicit rows: %d", len(mixed.TrafficUsage))
+	}
+	restored, ok := trafficwire.ExpandSamples(current, mixed.TrafficUsage, mixed.TrafficSampledAt)
+	if !ok || !slices.Equal(restored, next) || current[1].CollectedAt != at.Add(time.Second) {
+		t.Fatal("mixed delta failed to round trip or modified the previous sample")
+	}
+	if _, ok := trafficwire.ExpandSamples(nil, nil, mixed.TrafficSampledAt); ok {
+		t.Fatal("missing baseline accepted")
+	}
+	if _, ok := trafficwire.ExpandSamples(current, []core.PortTrafficUsage{next[20], next[0]}, mixed.TrafficSampledAt); ok {
+		t.Fatal("out-of-order replacements accepted")
+	}
+	state.Invalidate()
+	if got := state.CompactMetrics(msg); !got.TelemetryFullSync || !got.TrafficSampledAt.IsZero() || len(got.TrafficUsage) != len(next) {
+		t.Fatal("resynchronization omitted counters")
 	}
 }

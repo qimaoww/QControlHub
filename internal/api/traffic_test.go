@@ -56,6 +56,11 @@ func TestTrafficUsageQueryValidation(t *testing.T) {
 		path string
 		want string
 	}{
+		{name: "unknown view", path: "/api/v1/traffic-usage?view=other", want: "流量查询视图无效"},
+		{name: "duplicate view", path: "/api/v1/traffic-usage?view=summary&view=dashboard", want: "流量查询参数无效"},
+		{name: "nul", path: "/api/v1/traffic-usage?agent_id=ag%00t&view=summary", want: "流量查询参数无效"},
+		{name: "invalid UTF-8", path: "/api/v1/traffic-usage?view=summary&agent_id=%FF", want: "流量查询参数无效"},
+		{name: "escape", path: "/api/v1/traffic-usage?view=%zz", want: "流量查询参数无效"},
 		{name: "month", path: "/api/v1/traffic-usage?month=2026-13", want: "月份格式应为 YYYY-MM"},
 		{name: "policy", path: "/api/v1/traffic-usage?month=2026-08&policy_id=invalid", want: "流量策略标识无效"},
 		{name: "agent", path: "/api/v1/traffic-usage?month=2026-08&agent_id=" + strings.Repeat("a", 101), want: "节点标识无效"},

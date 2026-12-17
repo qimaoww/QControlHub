@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"time"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -57,6 +59,27 @@ func (p *requestPool) BeginTx(ctx context.Context, o pgx.TxOptions) (pgx.Tx, err
 	}
 	return p.Pool.BeginTx(ctx, o)
 }
+func (s *Store) withReadOnlyNoJIT(ctx context.Context, isolation pgx.TxIsoLevel, read func(requestExecutor) error) (err error) {
+	// Compiling the access predicates can cost more than reading a whole page.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Roll back even on success: releasing a nested savepoint would carry
+		// SET LOCAL into the rest of the caller's request transaction.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if rollbackErr := tx.Rollback(cleanup); err == nil {
+			err = rollbackErr
+		}
+	}()
+	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+		return err
+	}
+	return read(tx)
+}
+
 func (p *requestPool) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	return p.executor(ctx).Exec(ctx, sql, args...)
 }

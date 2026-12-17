@@ -15,14 +15,52 @@ func (s *Store) ListTasks(ctx context.Context, agentID string, limit int) ([]cor
 }
 
 func (s *Store) ListTasksFiltered(ctx context.Context, agentID string, status core.TaskStatus, action core.Action, limit int) ([]core.Task, error) {
-	return s.listTasksFiltered(ctx, agentID, status, action, limit, false)
+	return s.QueryTasks(ctx, TaskFilter{AgentID: agentID, Status: status, Action: action, Limit: limit})
 }
 
 func (s *Store) ListForegroundTasks(ctx context.Context, agentID string, status core.TaskStatus, action core.Action, limit int) ([]core.Task, error) {
-	return s.listTasksFiltered(ctx, agentID, status, action, limit, true)
+	return s.QueryTasks(ctx, TaskFilter{AgentID: agentID, Status: status, Action: action, Limit: limit, ExcludeTopologyProbes: true})
 }
 
-func (s *Store) listTasksFiltered(ctx context.Context, agentID string, status core.TaskStatus, action core.Action, limit int, excludeTopologyProbes bool) ([]core.Task, error) {
+type TaskFilter struct {
+	AgentID               string
+	Status                core.TaskStatus
+	Action                core.Action
+	Limit                 int
+	ExcludeTopologyProbes bool
+	View                  string
+	IDs                   []string
+}
+
+// A retry replaces the step's task_id, not its saved revision. Keep earlier
+// failures for that exact revision and instance under the same dependency
+// gate, including receipts from before this version. Later standalone
+// deployments and other owners must not inherit the operation.
+const taskForwardOperationSQL = `CASE WHEN action='deploy' THEN COALESCE(
+	(SELECT operation_id FROM port_forward_steps WHERE task_id=tasks.id),
+	CASE WHEN status IN ('failed','canceled') THEN (
+		SELECT step.operation_id FROM tasks replacement JOIN port_forward_steps step ON step.task_id=replacement.id
+		WHERE replacement.agent_id=tasks.agent_id AND replacement.created_at>=tasks.created_at
+		AND replacement.engine=tasks.engine AND replacement.owner_id=tasks.owner_id
+		AND replacement.shared_traffic_id=tasks.shared_traffic_id AND replacement.shared_instance=tasks.shared_instance
+		AND replacement.config_id=tasks.config_id AND replacement.config_version=tasks.config_version
+		LIMIT 1) END) END`
+
+func taskReadColumns(view string, ownerIndex int) string {
+	output := "COALESCE(output,'')"
+	switch view {
+	case "status":
+		output = "''"
+	case "summary":
+		output = `CASE WHEN status='failed' AND COALESCE(error,'')='' THEN COALESCE(output,'') ELSE '' END`
+	}
+	return `id,COALESCE(agent_id,''),action,engine,COALESCE(config_id,''),COALESCE(config_version,0),COALESCE(core_version,''),COALESCE(core_source,''),status,attempt,
+	       ` + output + `,COALESCE(error,''),created_at,started_at,finished_at,tcp_settings,install_if_missing,shared_instance,shared_traffic_id,
+	       COALESCE(` + taskForwardOperationSQL + `,''),` + fmt.Sprintf("owner_id=$%d", ownerIndex)
+}
+
+func taskListStatement(ctx context.Context, filter TaskFilter) (string, []any) {
+	limit := filter.Limit
 	if limit < 1 {
 		limit = core.DefaultPanelSettings().TaskPageSize
 	}
@@ -34,24 +72,48 @@ func (s *Store) listTasksFiltered(ctx context.Context, agentID string, status co
 	where := "true"
 	args := make([]any, 0, 4)
 	for _, filter := range []struct{ column, value string }{
-		{"agent_id", agentID}, {"status", string(status)}, {"action", string(action)},
+		{"agent_id", filter.AgentID}, {"status", string(filter.Status)}, {"action", string(filter.Action)},
 	} {
 		if filter.value != "" {
 			args = append(args, filter.value)
 			where += fmt.Sprintf(" AND %s=$%d", filter.column, len(args))
 		}
 	}
+	if filter.IDs != nil {
+		args = append(args, filter.IDs)
+		where += fmt.Sprintf(" AND id=ANY($%d::text[])", len(args))
+	}
 	where += ownerClause(ctx, "owner_id", &args)
 	where += taskAccessClause(ctx, &args)
-	if excludeTopologyProbes && (action == "" || action == core.ActionNetworkDiagnostic) {
+	if filter.ExcludeTopologyProbes && (filter.Action == "" || filter.Action == core.ActionNetworkDiagnostic) {
 		where += excludeTopologyProbeTasks
 	}
-	args = append(args, limit)
-	rows, err := s.pool.Query(ctx, `
-		SELECT id,COALESCE(agent_id,''),action,engine,COALESCE(config_id,''),COALESCE(config_version,0),COALESCE(core_version,''),COALESCE(core_source,''),status,attempt,
-		       COALESCE(output,''),COALESCE(error,''),created_at,started_at,finished_at,tcp_settings,install_if_missing,shared_instance,shared_traffic_id
+	args = append(args, scopeForConfig(ctx).OwnerID, limit)
+	return `SELECT ` + taskReadColumns(filter.View, len(args)-1) + `
 		FROM tasks
-		WHERE `+where+fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, len(args)), args...)
+		WHERE ` + where + fmt.Sprintf(` ORDER BY created_at DESC, id DESC LIMIT $%d`, len(args)), args
+}
+
+func (s *Store) QueryTasks(ctx context.Context, filter TaskFilter) ([]core.Task, error) {
+	var tasks []core.Task
+	err := s.withTaskListReader(ctx, func(reader requestExecutor) error {
+		var err error
+		tasks, err = readTaskList(ctx, reader, filter)
+		return err
+	})
+	return tasks, err
+}
+
+func (s *Store) withTaskListReader(ctx context.Context, read func(requestExecutor) error) error {
+	if _, scoped := requestConfigScope(ctx); !scoped {
+		return read(s.pool)
+	}
+	return s.withReadOnlyNoJIT(ctx, "", read)
+}
+
+func readTaskList(ctx context.Context, reader requestExecutor, filter TaskFilter) ([]core.Task, error) {
+	statement, args := taskListStatement(ctx, filter)
+	rows, err := reader.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -68,43 +130,29 @@ func (s *Store) listTasksFiltered(ctx context.Context, agentID string, status co
 }
 
 func (s *Store) GetTask(ctx context.Context, id string) (core.Task, error) {
-	return s.getTask(ctx, id, false)
+	return s.getTask(ctx, id, "")
 }
 
 // GetTaskState omits the potentially large execution log from frequent
 // status polls. The full task endpoint still returns that log on demand.
 func (s *Store) GetTaskState(ctx context.Context, id string) (core.Task, error) {
-	return s.getTask(ctx, id, true)
+	return s.getTask(ctx, id, "status")
 }
 
-func (s *Store) getTask(ctx context.Context, id string, stateOnly bool) (core.Task, error) {
-	output := "COALESCE(output,'')"
-	if stateOnly {
-		output = "''"
-	}
-	submissionID := ""
+func (s *Store) getTask(ctx context.Context, id string, view string) (core.Task, error) {
 	keyID, _ := apiKeyTaskIdentity(ctx)
-	var resolved string
-	err := s.pool.QueryRow(ctx, `SELECT task_id FROM config_binding_receipts WHERE submission_id=$1 AND owner_id=$2 AND api_key_id=$3`, id, scopeForConfig(ctx).OwnerID, keyID).Scan(&resolved)
-	if err == nil {
-		submissionID = id
-		id = resolved
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return core.Task{}, err
-	}
-	args := []any{id}
+	args := []any{id, scopeForConfig(ctx).OwnerID, keyID}
 	ownerWhere := ownerClause(ctx, "owner_id", &args)
 	ownerWhere += taskAccessClause(ctx, &args)
-	row := s.pool.QueryRow(ctx, `
-		SELECT id,COALESCE(agent_id,''),action,engine,COALESCE(config_id,''),COALESCE(config_version,0),COALESCE(core_version,''),COALESCE(core_source,''),status,attempt,
-		       `+output+`,COALESCE(error,''),created_at,started_at,finished_at,tcp_settings,install_if_missing,shared_instance,shared_traffic_id
-		FROM tasks WHERE id=$1`+ownerWhere, args...)
+	row := s.pool.QueryRow(ctx, `SELECT `+taskReadColumns(view, 2)+`
+		FROM tasks WHERE id=COALESCE((SELECT task_id FROM config_binding_receipts
+		 WHERE submission_id=$1 AND owner_id=$2 AND api_key_id=$3),$1)`+ownerWhere, args...)
 	task, err := scanTask(row, false)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return core.Task{}, ErrNotFound
 	}
-	if submissionID != "" {
-		task.SubmissionID = submissionID
+	if err == nil && task.ID != id {
+		task.SubmissionID = id
 		task.Reused = true
 	}
 	return task, err
@@ -127,9 +175,14 @@ func scanTask(row rowScanner, includeContent bool) (core.Task, error) {
 			err = json.Unmarshal(mainlandPoliciesJSON, &task.MainlandAccessPolicies)
 		}
 	} else {
+		var own bool
 		err = row.Scan(&task.ID, &task.AgentID, &task.Action, &task.Engine, &task.ConfigID, &task.ConfigVersion,
 			&task.CoreVersion, &task.CoreSource, &task.Status, &task.Attempt, &task.Output, &task.Error,
-			&task.CreatedAt, &task.StartedAt, &task.FinishedAt, &tcpSettingsJSON, &task.InstallIfMissing, &task.SharedInstance, &task.SharedTrafficID)
+			&task.CreatedAt, &task.StartedAt, &task.FinishedAt, &tcpSettingsJSON, &task.InstallIfMissing, &task.SharedInstance, &task.SharedTrafficID, &task.ForwardOperationID, &own)
+		task.ForwardChain = task.ForwardOperationID != ""
+		if !own {
+			task.ForwardOperationID = ""
+		}
 	}
 	if err == nil && len(tcpSettingsJSON) > 0 {
 		err = json.Unmarshal(tcpSettingsJSON, &task.TCPSettings)

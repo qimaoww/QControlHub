@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/qimaoww/qcontrolhub"
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -215,6 +217,10 @@ func prepareSharedStateDirectory(path string) error {
 }
 
 func sharedInstanceSpec(engine core.Engine, base EngineSpec, shareID, managerKind string) (EngineSpec, error) {
+	return sharedInstanceSpecAtRoot(engine, base, shareID, managerKind, sharedInstanceRoot(engine))
+}
+
+func sharedInstanceSpecAtRoot(engine core.Engine, base EngineSpec, shareID, managerKind, root string) (EngineSpec, error) {
 	if !engine.Valid() || !core.ValidAgentShareID(shareID) {
 		return EngineSpec{}, errors.New("invalid shared core instance identity")
 	}
@@ -222,7 +228,7 @@ func sharedInstanceSpec(engine core.Engine, base EngineSpec, shareID, managerKin
 	if engine == core.EngineMihomo {
 		name = "config.yaml"
 	}
-	base.ConfigPath = filepath.Join(sharedInstanceRoot(engine), shareID, name)
+	base.ConfigPath = filepath.Join(root, shareID, name)
 	base.Service = fmt.Sprintf("qagent-%s@%s.service", managedCoreAssetName(engine), shareID)
 	if managerKind == ServiceManagerOpenRC {
 		base.Service = fmt.Sprintf("qagent-%s-%s", managedCoreAssetName(engine), shareID)
@@ -372,62 +378,122 @@ func stopLegacySharedBase(ctx context.Context, manager *ServiceManager, engine c
 }
 
 func (e *Executor) SharedInstanceStatuses(ctx context.Context) []core.SharedInstanceStatus {
+	return e.sharedInstanceStatuses(ctx, make(map[core.Engine]*sharedInstanceSurvey))
+}
+
+func (e *Executor) sharedInstanceStatuses(ctx context.Context, surveys map[core.Engine]*sharedInstanceSurvey) []core.SharedInstanceStatus {
 	e.specsMu.RLock()
-	specs := make(map[core.Engine]EngineSpec, len(e.Specs))
-	for engine, spec := range e.Specs {
-		specs[engine] = spec
-	}
+	specs := maps.Clone(e.Specs)
 	e.specsMu.RUnlock()
+	for engine := range surveys {
+		if _, ok := specs[engine]; !ok {
+			delete(surveys, engine)
+		}
+	}
 	var statuses []core.SharedInstanceStatus
 	for engine, base := range specs {
-		entries, err := os.ReadDir(sharedInstanceRoot(engine))
-		if err != nil {
-			continue
+		if surveys[engine] == nil {
+			surveys[engine] = &sharedInstanceSurvey{}
 		}
+		statuses = append(statuses, surveys[engine].collect(ctx, e, engine, base, sharedInstanceRoot(engine))...)
+	}
+	return statuses
+}
+
+// Only the heartbeat worker retains these observations. Rescan on directory
+// changes and periodically rebuild from scratch, dropping removed instances
+// and all listener proofs. Never reuse a previous process status.
+type sharedInstanceSurvey struct {
+	revision  uint64
+	directory os.FileInfo
+	scannedAt time.Time
+	base      EngineSpec
+	kind      string
+	instances []sharedInstanceProbe
+}
+
+type sharedInstanceProbe struct {
+	id    string
+	spec  EngineSpec
+	proof listenerProof
+}
+
+func (s *sharedInstanceSurvey) collect(ctx context.Context, e *Executor, engine core.Engine, base EngineSpec, root string) []core.SharedInstanceStatus {
+	manager := e.serviceManager()
+	info, err := os.Lstat(root)
+	if err != nil {
+		*s = sharedInstanceSurvey{}
+		return nil
+	}
+	revision := e.sharedRevision.Load()
+	if !info.IsDir() || s.base != base || s.kind != manager.Kind() || s.revision != revision ||
+		time.Since(s.scannedAt) >= managedTargetValidCacheTTL || !sameFileRevision(s.directory, info) {
+		*s = sharedInstanceSurvey{}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return nil
+		}
+		s.directory, s.scannedAt, s.base, s.kind, s.revision = info, time.Now(), base, manager.Kind(), revision
 		for _, entry := range entries {
 			if !entry.IsDir() || !core.ValidAgentShareID(entry.Name()) {
 				continue
 			}
-			spec, err := sharedInstanceSpec(engine, base, entry.Name(), e.serviceManager().Kind())
-			if err != nil {
+			spec, err := sharedInstanceSpecAtRoot(engine, base, entry.Name(), manager.Kind(), root)
+			if err == nil {
+				s.instances = append(s.instances, sharedInstanceProbe{id: entry.Name(), spec: spec})
+			}
+		}
+	}
+	// Don't pin other users' lifecycle guards during a slow probe or a
+	// protective stop. If a writer finished since the batch started, repeat
+	// the affected check under the guard, as for OpenRC or partial replies.
+	var statuses []core.SharedInstanceStatus
+	for batch := range slices.Chunk(s.instances, 32) {
+		if ctx.Err() != nil {
+			break
+		}
+		services := make([]string, len(batch))
+		for i := range batch {
+			services[i] = batch[i].spec.Service
+		}
+		states := manager.runtimeStatuses(ctx, services)
+		for i := range batch {
+			instance := &batch[i]
+			lock := e.tryReadSharedAccounting(engine, instance.id)
+			if lock == nil {
+				instance.proof = listenerProof{}
 				continue
 			}
-			// The heartbeat may stop an unsafe service. Inspect a settled
-			// configuration while holding the same lock as lifecycle operations.
-			lock := e.sharedAccountingLock(engine, entry.Name())
-			if !lock.TryRLock() {
-				continue
+			status := ""
+			if e.sharedRevision.Load() != revision {
+				instance.proof = listenerProof{}
+			} else if states != nil {
+				status = states[i]
 			}
-			observation := e.deploymentStatus(ctx, engine, spec, entry.Name())
-			status := observation.Status
-			if status == "active" {
-				content, readErr := readConfigurationFile(spec.ConfigPath)
-				if readErr == nil {
-					var endpoints []core.PortTrafficEndpoint
-					endpoints, readErr = serverconfig.SharedTrafficEndpoints(engine, content)
-					if readErr == nil && len(endpoints) == 0 {
-						readErr = errors.New("shared instance has no listeners")
-					}
-				}
-				if readErr != nil {
-					if _, stopErr := e.serviceManager().command(ctx, spec.Service, core.ActionStop); stopErr == nil {
-						status = "inactive"
-						_ = stopServiceTLSFrontends(ctx, e.serviceManager(), engine, spec)
-					} else {
-						status = "unknown"
-					}
-					observation.Reason = "共享监听检查失败，实例被保护性停止：" + limitStateValue(readErr.Error(), 500)
-					e.sharedStateMu.Lock()
-					rememberSharedStopReason(spec, observation.Reason)
-					e.sharedStateMu.Unlock()
-				}
-			}
-			observation.Status = status
-			statuses = append(statuses, observation)
+			statuses = append(statuses, instance.observe(ctx, e, engine, status))
 			lock.RUnlock()
 		}
 	}
 	return statuses
+}
+
+func (instance *sharedInstanceProbe) observe(ctx context.Context, e *Executor, engine core.Engine, status string) core.SharedInstanceStatus {
+	observation, err := e.inspectDeployment(ctx, engine, instance.spec, instance.id, status, &instance.proof)
+	if err == nil || observation.Status != "active" {
+		return observation
+	}
+	manager := e.serviceManager()
+	if _, stopErr := manager.command(ctx, instance.spec.Service, core.ActionStop); stopErr == nil {
+		observation.Status = "inactive"
+		_ = stopServiceTLSFrontends(ctx, manager, engine, instance.spec)
+	} else {
+		observation.Status = "unknown"
+	}
+	observation.Reason = "共享监听检查失败，实例被保护性停止：" + limitStateValue(err.Error(), 500)
+	e.sharedStateMu.Lock()
+	rememberSharedStopReason(instance.spec, observation.Reason)
+	e.sharedStateMu.Unlock()
+	return observation
 }
 
 // Only create protected managed directories. The owner's configuration, unit,

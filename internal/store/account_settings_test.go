@@ -198,3 +198,87 @@ func TestSubStoreCanonicalBackendsAndIndependentLocks(t *testing.T) {
 		t.Fatal("personal Sub-Store credentials were stored in plaintext")
 	}
 }
+
+func TestRetentionBatchesRecheckPolicyAndResume(t *testing.T) {
+	db, ctx, url := isolatedConfigScopeStore(t)
+	user, alice := sharedTestUser(t, db, ctx, "prune-resume")
+	settings := core.DefaultPanelSettings()
+	settings.TaskRetentionDays = 7
+	saved, err := db.SavePanelSettings(alice, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	agent := sharedTestAgent(t, db, alice)
+	if _, err := db.pool.Exec(ctx, `INSERT INTO tasks(id,agent_id,engine,action,status,owner_id,created_at,finished_at)
+		SELECT 'old-'||i,$1,'mihomo','status','succeeded',$2,$3::timestamptz,$3::timestamptz FROM generate_series(1,$4::int) i
+		UNION ALL SELECT 'deploy-'||i,$1,'mihomo','deploy','succeeded',$2,$3::timestamptz,$3::timestamptz FROM generate_series(1,2) i`, agent.ID, user.ID, now.AddDate(0, 0, -30), 2*retentionBatchSize); err != nil {
+		t.Fatal(err)
+	}
+	count := func(want int) {
+		t.Helper()
+		var n int
+		if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE owner_id=$1`, user.ID).Scan(&n); err != nil || n != want {
+			t.Fatalf("remaining tasks=%d want=%d: %v", n, want, err)
+		}
+	}
+	plan, err := db.accountRetentionPlan(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.pruneAccountBatch(ctx, plan, pruneTasksSQL); err != nil || n != retentionBatchSize {
+		t.Fatalf("first batch=%d %v", n, err)
+	}
+	remaining := retentionBatchSize + 2
+	count(remaining)
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := db.pruneAccountBatch(canceled, plan, pruneTasksSQL); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled batch: %v", err)
+	}
+	// A revision committed after selection but before the final fence must
+	// roll back only this uncommitted batch.
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if n, err := pruneRetentionBatch(ctx, tx, pruneTasksSQL, plan.policies); err != nil || n != retentionBatchSize {
+		t.Fatalf("second batch=%d %v", n, err)
+	}
+	saved.TaskRetentionDays = 0
+	saved, err = db.SavePanelSettingsRevision(alice, saved, saved.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.commit(ctx, tx); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale policy commit: %v", err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	count(remaining)
+	reopened, err := OpenWithConfigKey(ctx, url, true, testEncryptionKey("config-scope"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if err := reopened.PruneAccountData(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	count(remaining)
+	saved.TaskRetentionDays = 7
+	if _, err := db.SavePanelSettingsRevision(alice, saved, saved.Revision); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := reopened.PruneAccountData(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		count(1)
+		var id string
+		if err := db.pool.QueryRow(ctx, `SELECT id FROM tasks WHERE owner_id=$1`, user.ID).Scan(&id); err != nil || id != "deploy-2" {
+			t.Fatalf("latest deployment=%s %v", id, err)
+		}
+	}
+}

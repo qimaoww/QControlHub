@@ -5,8 +5,10 @@ import { createServiceActionGuard } from '../modules/agent-service-state.js';
 import { nodeName } from './node-region.js';
 import { pageSizes } from './page-size.js';
 import { poll } from './live-dom.js';
-import { node, button, actions, stack, table, field, muted, notice, list, pathID } from './ui.js';
+import { node, button, actions, stack, table, field, muted, notice, list } from './ui.js';
 import { actionName, taskDetail } from './operations.js';
+
+import { batchProgress } from './batch-progress.js';
 
 const alreadyCurrent = '已是最新版';
 
@@ -28,7 +30,8 @@ export function openNodeBatch(ctx, getAgents) {
   let showingResults = false;
   selection.setAttribute('role', 'status');
   let agents = getAgents(), busy = false, box, targetTable, refreshSequence = 0;
-  const active = () => ctx.current() && box?.isConnected;
+  let byID = new Map();
+  const active = () => ctx.current() && box?.open;
   const terminal = task => ['succeeded', 'failed', 'canceled'].includes(task?.status);
   // This model includes unmounted pages. No state is shared with the parent page.
   const rows = new Map();
@@ -88,7 +91,7 @@ export function openNodeBatch(ctx, getAgents) {
       core_source: coreSourceForInstall(element(engine).value, element(channel).value, element(source).value) };
     let eligible = 0, selected = 0;
     for (const [id, row] of rows) {
-      row.reason = eligibility(agents.find(agent => agent.id === id), options);
+      row.reason = eligibility(byID.get(id), options);
       if (row.reason && !busy) row.selected = false;
       if (!row.reason) { eligible++; if (row.selected) selected++; }
     }
@@ -117,13 +120,16 @@ export function openNodeBatch(ctx, getAgents) {
   function count(announce = false) {
     const values = [...rows.values()].map(row => row.result).filter(Boolean);
     const submitted = values.filter(value => value.task).length;
-    const failed = values.filter(value => value.error).length;
+    const failed = values.filter(value => value.error && !value.uncertain).length;
+    const uncertain = values.filter(value => value.uncertain).length;
+    const unsent = values.filter(value => value.unsent).length;
     const skipped = values.filter(value => value.skipped).length;
-    const text = values.length ? `已提交 ${submitted}，提交失败 ${failed}${skipped ? `，已跳过 ${skipped}` : ''}${busy ? ' · 提交中' : ''}` : '';
+    const text = values.length ? `已提交 ${submitted}，提交失败 ${failed}${uncertain ? `，待核实 ${uncertain}` : ''}${unsent ? `，未提交 ${unsent}` : ''}${skipped ? `，已跳过 ${skipped}` : ''}${busy ? ' · 提交中' : ''}` : '';
     if (summary.textContent !== text) summary.textContent = text;
-    if (announce && text) ctx.announce(text, failed ? 'error' : 'ok');
+    if (announce && text) ctx.announce(text, failed ? 'error' : uncertain || unsent ? 'warn' : 'ok');
   }
   function syncCandidates() {
+    byID = new Map(agents.map(agent => [agent.id,agent]));
     for (const agent of agents) {
       if (!rows.has(agent.id)) {
         openedScopes.set(agent.id, new Map([undefined, 'mihomo', 'xray', 'sing-box', 'ss-rust'].map(engine => [engine, scope(agent, engine)])));
@@ -132,7 +138,7 @@ export function openNodeBatch(ctx, getAgents) {
     }
     // Clear revoked data, including previous receipts. A removed target never
     // becomes selected again if its ID reappears in a later response.
-    for (const [id, row] of rows) if (!agents.some(agent => agent.id === id)) {
+    for (const [id, row] of rows) if (!byID.has(id)) {
       row.selected = false; row.name = '节点已不在当前授权范围'; row.result = null;
     }
     controls(); count();
@@ -155,7 +161,7 @@ export function openNodeBatch(ctx, getAgents) {
   async function submitOne(id, options) {
     const row = rows.get(id);
     if (!active()) return;
-    const reason = eligibility(agents.find(agent => agent.id === id), options);
+    const reason = eligibility(byID.get(id), options);
     row.result = { options: { ...options } };
     if (reason === alreadyCurrent) row.result.skipped = true;
     else if (reason) row.result.error = reason;
@@ -169,9 +175,9 @@ export function openNodeBatch(ctx, getAgents) {
         if (error.name === 'AbortError') throw error;
         if (!active()) return;
         row.result.error = error.message;
+        row.result.uncertain = !error.status || error.status === 408 || error.status >= 500;
       }
     }
-    controls(); count();
   }
   const form = ctx.form([
     operationFields,
@@ -191,7 +197,7 @@ export function openNodeBatch(ctx, getAgents) {
       const facts = node('dl', {className:'a-confirm-facts'},
         node('div',{},node('dt',{},'操作'),node('dd',{},[actionName(options.action),context].filter(Boolean).join(' · '))),
         node('div',{},node('dt',{},'所选目标'),node('dd',{},`${targets.length} 个节点`)));
-      const names = targets.map(id => nodeName(ctx, agents.find(agent => agent.id === id)));
+      const names = targets.map(id => nodeName(ctx, byID.get(id)));
       const targetsList = node('div', {className:'a-confirm-targets'}, names.slice(0,3));
       if (names.length > 3) targetsList.append(node('details',{className:'a-node-fold'},
         node('summary',{},'其余 ' + (names.length-3) + ' 个节点'),node('div',{className:'a-stack'},names.slice(3))));
@@ -200,35 +206,49 @@ export function openNodeBatch(ctx, getAgents) {
       }) || !active()) return;
       if (!await refresh()) return;
       for (const row of rows.values()) row.result = null;
-      for (const id of targets) {
-        if (!active()) break;
+      dismiss.hidden = true;
+      const completed = await dispatch(box,targets,async id => {
         const original = JSON.parse(openedScopes.get(id).get(options.engine));
         await submitOne(id, { ...options, expected_instance_id: original[2] });
+      }, active);
+      for (const id of targets.slice(completed)) rows.get(id).result = {unsent:true};
+      if (completed < targets.length) {
+        for (const row of rows.values()) row.selected = Boolean(row.result?.unsent);
       }
+      dismiss.hidden = false;
       if (active()) showPhase(true);
-    } finally { busy = false; if (active()) { controls(); count(showingResults); } }
+    } finally { busy = false; dismiss.hidden = false; if (active()) { controls(); count(showingResults); } }
   });
+  const dispatch = batchProgress(form,'批量操作');
+  function updateReceipt(row, task) {
+    // Missing or unauthorized details do not undo an accepted submission.
+    // Retain only the ID for reconciliation, never the old result or error.
+    const result = row.result;
+    result.unavailable = task?.agent_id !== row.id;
+    result.task = result.unavailable ? {id:result.task.id} : task;
+  }
   function renderRow(row) {
     return Object.assign(() => {
       const result = row.result;
-      const text = result?.skipped ? '已跳过'
+      const text = result?.unsent ? '未提交' : result?.uncertain ? '待核实' : result?.skipped ? '已跳过'
+        : result?.unavailable ? '结果暂不可查'
         : result?.task ? ({pending:'等待执行',running:'执行中',succeeded:'执行成功',failed:'执行失败',canceled:'已取消'}[result.task.status] || '已提交') : result?.error || (result ? '正在提交' : '');
-      const agent = agents.find(item => item.id === row.id);
+      const agent = byID.get(row.id);
       const error = result?.error || result?.task?.error;
       const receipt = error
-        ? node('details',{className:'a-batch-receipt'},node('summary',{},result?.error ? '提交失败 · 查看原因' : text + ' · 查看原因'),node('p',{},error))
+        ? node('details',{className:'a-batch-receipt'},node('summary',{},result?.error && !result.uncertain ? '提交失败 · 查看原因' : text + ' · 查看原因'),node('p',{},error))
         : node('span',{className:'a-batch-receipt'},text);
       const reason = showingResults && result?.skipped ? alreadyCurrent : row.reason;
       return [field(nodeName(ctx, agent || {id:row.id, name:row.name, region_code:''}), `batch:${row.id}`, row.selected, { type: 'checkbox', disabled: busy || showingResults || Boolean(row.reason), 'aria-label': `批量操作：${row.name}`,
         onchange(event) { row.selected = event.target.checked; controls(); } }), node('span', {className:reason?'a-muted':'a-batch-eligible'},reason || '可执行'), stack(receipt,actions(
         button('重试此项', () => void ctx.mutate(null, async () => {
-          if (busy || !row.result?.error) return;
+          if (busy || !row.result?.error || row.result.uncertain) return;
           const options = { ...row.result.options };
           busy = true; controls();
           try { if (await refresh()) await submitOne(row.id, options); }
           finally { busy = false; if (active()) { controls(); count(showingResults); } }
-        }), { hidden: !result?.error, disabled: busy || Boolean(result && eligibility(agents.find(agent => agent.id === row.id), result.options)) }),
-        button('任务详情', event => void ctx.mutate(event.currentTarget, () => taskDetail(ctx, row.result.task.id)), { hidden: !result?.task || !ctx.can('tasks.read') }),
+        }), { hidden: !result?.error || result.uncertain, disabled: busy || Boolean(result?.error && eligibility(byID.get(row.id), result.options)) }),
+        button('任务详情', event => void ctx.mutate(event.currentTarget, () => taskDetail(ctx, row.result.task.id)), { hidden: !result?.task || result.unavailable || !ctx.can('tasks.read') }),
       ))];
     }, { id: row.id });
   }
@@ -266,18 +286,27 @@ export function openNodeBatch(ctx, getAgents) {
     const sequence = refreshSequence;
     if (!await refresh() || busy) return;
     if (!ctx.can('tasks.read')) return;
-    for (const row of rows.values()) {
-      if (!row.result?.task || terminal(row.result.task)) continue;
-      const result = row.result, id = result.task.id;
+    const pending = [...rows.values()].filter(row => row.result?.task && !terminal(row.result.task));
+    const valid = () => active() && !busy && sequence + 1 === refreshSequence;
+    for (let start = 0; start < pending.length; start += 100) {
+      const group = pending.slice(start,start+100);
+      const ids = group.map(row => row.result.task.id).join(',');
       try {
-        const task = await ctx.api(`/tasks/${pathID(id)}?view=status`);
-        if (!active() || busy || sequence + 1 !== refreshSequence) return;
-        if (row.result === result) { result.task = task; controls(); }
+        const tasks = await ctx.api(`/tasks?view=status&task_ids=${encodeURIComponent(ids)}`);
+        if (!valid()) return;
+        const received = new Map(tasks.map(task => [task.id,task]));
+        for (const row of group) {
+          updateReceipt(row, received.get(row.result.task.id));
+        }
       } catch (error) {
-        if (active() && error.status === 403) { row.result = null; controls(); count(); }
+        if (valid() && [401,403].includes(error.status)) {
+          for (const row of rows.values()) if (row.result?.task) updateReceipt(row);
+          controls(); count();
+        }
         throw error;
       }
     }
+    if (pending.length) { controls(); count(); }
   });
   return box;
 }

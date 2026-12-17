@@ -1,14 +1,18 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/serverconfig"
@@ -49,12 +53,13 @@ func trafficPoliciesForSession(policies []core.PortTrafficPolicy, heartbeatVerif
 	return prepared
 }
 
-func trafficPolicyHello(policies []core.PortTrafficPolicy, verified bool) core.WireMessage {
+func trafficPolicyHello(policies []core.PortTrafficPolicy, verified, watermarks bool) core.WireMessage {
 	return core.WireMessage{
 		Type:                   core.WireHello,
 		TrafficPolicies:        trafficPoliciesForSession(policies, verified),
 		TrafficPoliciesPending: !verified && hasSharedTrafficPolicies(policies),
 		CompactTelemetry:       true,
+		TrafficWatermarks:      verified && watermarks,
 		TopologyProbeReceipts:  true,
 	}
 }
@@ -68,8 +73,30 @@ func hasSharedTrafficPolicies(policies []core.PortTrafficPolicy) bool {
 	return false
 }
 
+// Never let a malformed escape silently remove a filter, or let a second
+// value change the meaning of a single-valued parameter across clients.
+func validQueryText(query url.Values, keys ...string) bool {
+	for _, key := range keys {
+		value := query.Get(key)
+		if len(query[key]) > 1 || !utf8.ValidString(value) || strings.ContainsRune(value, 0) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Server) listPortTrafficUsage(w http.ResponseWriter, request *http.Request) {
-	monthValue := strings.TrimSpace(request.URL.Query().Get("month"))
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	if err != nil || !validQueryText(query, "view", "month", "agent_id", "policy_id") {
+		writeError(w, http.StatusBadRequest, "流量查询参数无效")
+		return
+	}
+	view := query.Get("view")
+	if view != "" && view != "summary" && view != "dashboard" {
+		writeError(w, http.StatusBadRequest, "流量查询视图无效")
+		return
+	}
+	monthValue := strings.TrimSpace(query.Get("month"))
 	if monthValue == "" {
 		monthValue = time.Now().UTC().Format("2006-01")
 	}
@@ -78,8 +105,8 @@ func (s *Server) listPortTrafficUsage(w http.ResponseWriter, request *http.Reque
 		writeError(w, http.StatusBadRequest, "month must use YYYY-MM")
 		return
 	}
-	agentID := strings.TrimSpace(request.URL.Query().Get("agent_id"))
-	policyID := strings.TrimSpace(request.URL.Query().Get("policy_id"))
+	agentID := strings.TrimSpace(query.Get("agent_id"))
+	policyID := strings.TrimSpace(query.Get("policy_id"))
 	if len(agentID) > 100 {
 		writeError(w, http.StatusBadRequest, "agent_id is invalid")
 		return
@@ -88,28 +115,59 @@ func (s *Server) listPortTrafficUsage(w http.ResponseWriter, request *http.Reque
 		writeError(w, http.StatusBadRequest, "policy_id is invalid")
 		return
 	}
-	usage, err := s.store.ListPortTrafficDailyUsage(request.Context(), agentID, policyID, month)
+	if view != "" {
+		days, err := s.store.TrafficSummary(request.Context(), agentID, policyID, month, view == "dashboard")
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"month": monthValue, "timezone": "UTC", "days": days})
+		return
+	}
+	// Keep the panel's existing single JSON document without buffering both
+	// the full month of Go structs and a second copy of the encoded response.
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	var chunk bytes.Buffer
+	chunk.WriteString(`{"month":` + strconv.Quote(monthValue) + `,"timezone":"UTC","days":[`)
+	encoder := json.NewEncoder(&chunk)
+	first, started := true, false
+	err = s.store.VisitPortTrafficDailyUsage(request.Context(), agentID, policyID, month, func(item core.PortTrafficDailyUsage) error {
+		if !first {
+			chunk.WriteByte(',')
+		}
+		first = false
+		if err := encoder.Encode(&item); err != nil {
+			return err
+		}
+		if chunk.Len() < 32<<10 {
+			return nil
+		}
+		started = true
+		_, err := chunk.WriteTo(w)
+		return err
+	})
 	if err != nil {
+		// Key responses are still buffered for redaction. Otherwise abort an
+		// open stream rather than delivering a valid but incomplete month.
+		if key, ok := w.(*apiKeyResponseWriter); ok {
+			key.body.Reset()
+			key.status = 0
+		} else if started {
+			slog.Error("stream traffic usage", "error", safeInternalDiagnostic(err))
+			panic(http.ErrAbortHandler)
+		}
 		writeInternalError(w, err)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"month":    monthValue,
-		"timezone": "UTC",
-		"days":     usage,
-	})
+	chunk.WriteString("]}\n")
+	_, _ = chunk.WriteTo(w)
 }
 
 func (s *Server) listPortTrafficPolicies(w http.ResponseWriter, request *http.Request) {
-	changed, err := s.store.RepairAppliedTrafficPolicies(request.Context(), "")
-	if err != nil {
-		writeInternalError(w, err)
-		return
-	}
-	for _, agentID := range changed {
-		afterRequestCommit(request.Context(), func() { s.refreshAgentTrafficPolicies(agentID) })
-	}
+	// Deployment receipts and Agent reconnects reconcile monitors. A polling
+	// request must never lock the fleet or change accounting generations.
 	policies, err := s.store.CurrentPortTrafficPolicies(request.Context())
 	if err != nil {
 		writeInternalError(w, err)
@@ -119,7 +177,7 @@ func (s *Server) listPortTrafficPolicies(w http.ResponseWriter, request *http.Re
 	if request.URL.Query().Get("view") == "page" {
 		// Traffic visibility is independent of agents.read. Supply only the
 		// node metadata needed to display and manage this authorized scope.
-		agents, err := s.store.ListAgents(request.Context())
+		agents, err := s.store.ListTrafficAgents(request.Context(), s.sessionAllows(request, core.PermissionMetricsRead))
 		if err != nil {
 			writeInternalError(w, err)
 			return
@@ -136,13 +194,7 @@ func (s *Server) listPortTrafficPolicies(w http.ResponseWriter, request *http.Re
 		}
 		sources := make([]trafficAgent, 0, len(agents))
 		for _, agent := range agents {
-			features := []string{}
-			for _, feature := range agent.Features {
-				if feature == "port-traffic-v1" {
-					features = append(features, feature)
-				}
-			}
-			sources = append(sources, trafficAgent{agent.ID, agent.Name, agent.Status, agent.CanManage, agent.Capabilities, features, agent.RegionCode})
+			sources = append(sources, trafficAgent{agent.ID, agent.Name, agent.Status, agent.CanManage, agent.Capabilities, agent.Features, agent.RegionCode})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"policies": policies, "agents": sources})
 		return

@@ -54,12 +54,44 @@ func (client configScopeAPIClient) call(method, path string, body any, status in
 	return response.Body.Bytes()
 }
 
+const configScopeFixtureTimeout = 45 * time.Second
+
 func newConfigScopeAPIFixture(t *testing.T) (*store.Store, context.Context, configScopeAPIClient, configScopeAPIClient, configScopeAPIClient) {
 	t.Helper()
-	return newConfigScopeAPIFixtureWithin(t, 45*time.Second)
+	return newConfigScopeAPIFixtureWithin(t, configScopeFixtureTimeout)
 }
 
 func newConfigScopeAPIFixtureWithin(t *testing.T, timeout time.Duration) (*store.Store, context.Context, configScopeAPIClient, configScopeAPIClient, configScopeAPIClient) {
+	t.Helper()
+	db, ctx, admin, accounts := newConfigScopeAccountsWithin(t, timeout)
+	alice := loginConfigScopeUser(admin, "alice", accounts.aliceID)
+	bob := loginConfigScopeUser(admin, "bob", accounts.bobID)
+	return db, ctx, admin, alice, bob
+}
+
+func loginConfigScopeUser(admin configScopeAPIClient, name, userID string) configScopeAPIClient {
+	admin.t.Helper()
+	client, session := managementLogin(admin.t, admin.handler, name, configScopeFixturePassword, http.StatusOK)
+	if userID == "" || session["user_id"] != userID || session["workspace_id"] != userID {
+		admin.t.Fatalf("login for %s did not select the seeded account and workspace", name)
+	}
+	client.userID = userID
+	return client
+}
+
+type configScopeAccountIDs struct {
+	aliceID string
+	bobID   string
+}
+
+// Keep both account rows for ownership and allocation checks, without creating
+// cookie sessions when the test only uses the administrator or a separate login.
+func newConfigScopeAccounts(t *testing.T) (*store.Store, context.Context, configScopeAPIClient, configScopeAccountIDs) {
+	t.Helper()
+	return newConfigScopeAccountsWithin(t, configScopeFixtureTimeout)
+}
+
+func newConfigScopeAccountsWithin(t *testing.T, timeout time.Duration) (*store.Store, context.Context, configScopeAPIClient, configScopeAccountIDs) {
 	t.Helper()
 	database := os.Getenv("QCH_TEST_DATABASE_URL")
 	if database == "" {
@@ -85,31 +117,16 @@ func newConfigScopeAPIFixtureWithin(t *testing.T, timeout time.Duration) (*store
 	t.Cleanup(db.Close)
 	handler := New(db, configScopeFixtureConfig()).Handler()
 	admin := configScopeAPIClient{t: t, handler: handler, token: configScopeFixtureAdminToken}
-	login := func(name string) configScopeAPIClient {
+	accountID := func(name string) string {
 		t.Helper()
+		if fixtureUsers != nil {
+			return fixtureUsers[name].ID
+		}
 		var user core.User
-		if fixtureUsers == nil {
-			admin.call("POST", "/users", configScopeFixtureUser(name), http.StatusCreated, &user)
-		} else {
-			user = fixtureUsers[name]
-		}
-		payload, _ := json.Marshal(map[string]string{"username": name, "token": configScopeFixturePassword})
-		request := httptest.NewRequest("POST", "/api/v1/auth/login", bytes.NewReader(payload))
-		request.Header.Set("Content-Type", "application/json")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("login %s: %d %s", name, response.Code, response.Body.String())
-		}
-		var session struct {
-			CSRF string `json:"csrf_token"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &session); err != nil {
-			t.Fatal(err)
-		}
-		return configScopeAPIClient{t: t, handler: handler, userID: user.ID, cookie: response.Result().Cookies()[0], csrf: session.CSRF}
+		admin.call("POST", "/users", configScopeFixtureUser(name), http.StatusCreated, &user)
+		return user.ID
 	}
-	return db, ctx, admin, login("alice"), login("bob")
+	return db, ctx, admin, configScopeAccountIDs{aliceID: accountID("alice"), bobID: accountID("bob")}
 }
 
 func enrollConfigScopeAPIAgent(t *testing.T, ctx context.Context, db *store.Store) core.Agent {
@@ -201,6 +218,23 @@ func configScopeAPIConfig(t *testing.T, port int) core.Config {
 		t.Fatal(err)
 	}
 	return core.Config{Name: "personal config", Engine: core.EngineMihomo, Content: content}
+}
+
+func TestFleetQueryValidation(t *testing.T) {
+	_, _, admin, _ := newConfigScopeAccounts(t)
+	for _, path := range []string{
+		"/tasks?task_ids=tsk_1,tsk_%001", "/tasks?task_ids=tsk_%FF", "/tasks?agent_id=ag_%00",
+		"/tasks?view=picker", "/agents?view=summary", "/tasks/tsk_1?view=summary",
+	} {
+		t.Run(path, func(t *testing.T) {
+			client := admin
+			client.t = t
+			client.call("GET", path, nil, http.StatusBadRequest, nil)
+		})
+	}
+	for _, path := range []string{"/tasks", "/tasks?view=status", "/tasks?view=summary", "/agents", "/agents?view=tcp", "/agents?view=picker"} {
+		admin.call("GET", path, nil, http.StatusOK, nil)
+	}
 }
 
 func TestAuthenticatedUsersCannotSelectForeignConfigurations(t *testing.T) {
