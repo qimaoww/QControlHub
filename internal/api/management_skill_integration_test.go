@@ -178,6 +178,16 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	if err := db.SetAgentClientAddress(ctx, endpoints[0].AgentID, "target.example.test"); err != nil {
 		t.Fatal(err)
 	}
+	for _, view := range []string{"monitor", "dashboard", "detail&agent_id=" + endpoints[0].AgentID} {
+		result := run(server.URL+"/api/v1", "GET", "/agents?view="+view, nil, true)
+		var nodes []core.Agent
+		if err := json.Unmarshal(result, &nodes); err != nil || len(nodes) == 0 || !nodes[0].Runtime[core.EngineMihomo].Installed || nodes[0].Status != "online" {
+			t.Fatalf("missing node status for %s: %v", view, err)
+		}
+		if bytes.Contains(result, []byte("target.example.test")) || bytes.Contains(result, []byte("skill-node")) || bytes.Contains(result, []byte("labels")) {
+			t.Fatal("node projection exposed identifying metadata")
+		}
+	}
 	admin.call("PUT", "/agents/"+endpoints[0].AgentID+"/configs/mihomo", configScopeAPIConfig(t, 21001), http.StatusOK, nil)
 	raw = run(base, "GET", "/port-forward-targets", nil, true)
 	rejectText(raw, "target.example.test", "same-tag", "skill-node-a")

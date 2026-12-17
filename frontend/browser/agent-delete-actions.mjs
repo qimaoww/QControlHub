@@ -7,7 +7,7 @@ export async function testAgentDeleteActions({ testAPI, onlineAgent }) {
   const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
   const modal = () => [...document.querySelectorAll('dialog[open]')].at(-1);
   const idle = () => waitFor(() => !document.querySelector('#app[aria-busy=true]'), '删除未结束');
-  const open = async id => { await idle(); openNodeSettings(id); return await waitFor(() => modal()?.matches('.ns-dialog') && modal(), '删除节点设置未打开'); };
+  const open = async id => { await idle(); await openNodeSettings(id); return await waitFor(() => modal()?.matches('.ns-dialog') && modal(), '删除节点设置未打开'); };
   let settings = await open('alpha');
   assert.ok(settings.textContent.includes('离线'), '离线删除测试状态错误');
   const remove = () => {settings.querySelector('[data-ns-tab=maintenance]').click();return button('删除节点',settings);};

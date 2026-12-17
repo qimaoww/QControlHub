@@ -67,7 +67,7 @@ export async function testReopenedProxyTasks(agent, refresh) {
   agent.features = [...agent.features, 'managed-proxies-v1'];
   await refresh();
   const open = async () => {
-    openNodeSettings('alpha');
+    await openNodeSettings('alpha');
     return waitFor(() => document.querySelector('dialog[open] .a-node-proxies'), '节点设置未重新打开');
   };
   const previous = window.fetch;

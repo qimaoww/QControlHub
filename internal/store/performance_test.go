@@ -68,9 +68,45 @@ func TestFleetReadQueryBudgets(t *testing.T) {
 			t.Fatalf("missing endpoint in %s", pair.ID)
 		}
 	}
+	if _, err := base.pool.Exec(ctx, `UPDATE agents SET capabilities='["mihomo"]', runtime='{"mihomo":{"installed":true,"service_status":"active","version":"1.0","core_log_status":"running"}}',
+		features='["shared-core-lifecycle-v1","port-traffic-v1"]', labels='{"region_code":"JP"}',
+		last_seen=CASE WHEN id='agt_fleet_1' THEN now()-interval '1 hour' ELSE now() END WHERE id LIKE 'agt_fleet_%';
+		INSERT INTO agent_live_state(agent_id,metrics) SELECT id,jsonb_build_object('collected_at',now(),'network_available',true,'network_rx_bps',1500,
+		'network_tx_bps',300,'cpu_cores',4,'cpu_available',true,'cpu_percent',20,'network_interfaces','[{"name":"eth0","addresses":["10.0.0.1"]}]'::jsonb)
+		FROM agents WHERE id LIKE 'agt_fleet_%'`); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
 	agents, err := measured.ListTrafficAgents(ctx, true)
+	trafficTime := time.Since(start)
 	if got := trace.queries.Swap(0); err != nil || len(agents) != 100 || got != 1 || trace.batches.Load() != 0 {
 		t.Fatalf("traffic agents=%d queries=%d batches=%d: %v", len(agents), got, trace.batches.Load(), err)
+	}
+	start = time.Now()
+	full, err := measured.ListAgentsWithEnrollmentCommands(ctx)
+	statements := trace.statements.Swap(0)
+	if err != nil || len(full) != 100 || statements != 2 || trace.batches.Swap(0) != 1 || trace.queries.Swap(0) != 0 {
+		t.Fatalf("full fleet rows=%d statements=%d err=%v", len(full), statements, err)
+	}
+	t.Logf("100 nodes: full SQL=%d read+decode=%v, duplicate traffic directory SQL=1 read+decode=%v", statements, time.Since(start), trafficTime)
+	for _, dashboard := range []bool{true, false} {
+		for _, metrics := range []bool{true, false} {
+			start = time.Now()
+			agents, err := measured.ListAgentMonitor(ctx, dashboard, metrics)
+			if got := trace.queries.Swap(0); err != nil || len(agents) != 100 || got != 1 || trace.batches.Load() != 0 {
+				t.Fatalf("dashboard=%v metrics=%v agents=%d queries=%d: %v", dashboard, metrics, len(agents), got, err)
+			}
+			t.Logf("100 nodes: dashboard=%v metrics=%v SQL=1 read+decode=%v", dashboard, metrics, time.Since(start))
+			for _, a := range agents {
+				state := a.Runtime[core.EngineMihomo]
+				if (a.Status == "offline") != (a.ID == "agt_fleet_1") {
+					t.Fatalf("wrong presence for %s: %s", a.ID, a.Status)
+				}
+				if !state.Installed || state.ServiceStatus != "active" || state.Version != "" || (a.Metrics.NetworkRXBPS == 1500) != metrics || (a.Metrics.CPUCores == 4) != (metrics && !dashboard) {
+					t.Fatal("monitor projection lost runtime or telemetry scope")
+				}
+			}
+		}
 	}
 	err = measured.MaintainAccountData(ctx, time.Now(), false)
 	if got := trace.queries.Swap(0); err != nil || got != 1 {

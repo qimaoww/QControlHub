@@ -74,7 +74,7 @@ func TestRefreshPathsUseStableViewsAndScopedCoordinators(t *testing.T) {
 			"monitor.table(shown)",
 			"poll({ ...ctx, onRefreshError: failedRefresh }",
 			"if ([401,403,404].includes(error.status)",
-			"agents = []; history.observe([]); draw(true)",
+			"clearFleet();", "agents = [];\n    history.observe([]);\n    draw(true)",
 			"'data-ip-family':row.cls,'data-refresh-key':row.cls",
 		},
 		"analytics/node-monitor.js": {

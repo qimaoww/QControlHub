@@ -428,8 +428,32 @@ def panel_metrics(item):
     return result
 
 
+def fleet_reading(row):
+    result = resource(row)
+    if allowed(row.get("status"), {"online", "offline"}):
+        result["status"] = row["status"]
+    result.update(telemetry(row, booleans=("can_manage",), times=("last_seen",)))
+    if isinstance(row.get("metrics"), dict):
+        metrics = row["metrics"]
+        result["metrics"] = panel_metric_sample(metrics)
+        result["metrics"].update(telemetry(metrics, integers=("cpu_cores", "network_rx_bytes", "network_tx_bytes")))
+    if isinstance(row.get("runtime"), dict):
+        result["runtime"] = {}
+        for engine, runtime in row["runtime"].items():
+            if engine not in ENGINES or not isinstance(runtime, dict):
+                continue
+            state = telemetry(runtime, booleans=("installed",))
+            if allowed(runtime.get("service_status"), {"active", "inactive", "failed", "unknown", "running"}):
+                state["service_status"] = runtime["service_status"]
+            result["runtime"][engine] = state
+    return result
+
+
 def project(path, value, contract):
-    path = urllib.parse.urlsplit(path).path
+    url = urllib.parse.urlsplit(path)
+    if url.path == "/agents" and urllib.parse.parse_qs(url.query).get("view") in (["monitor"], ["dashboard"], ["detail"]):
+        return project_rows(value, fleet_reading)
+    path = url.path
     if path == "/openapi.json":
         if value != contract:
             raise Failure("contract_changed", recovery="download_management_skill")

@@ -627,7 +627,16 @@ window.fetch = async (input, options = {}) => {
       for (const agent of testAPI.agents)
         if (agent.status === "online") agent.metrics.bbr.collected_at = new Date().toISOString();
     }
-    return json(mode === "empty" ? [] : testAPI.agents);
+    if (mode === 'empty') return json([]);
+    if (url.searchParams.get('view') === 'detail') return json(testAPI.agents.filter(a => a.id === url.searchParams.get('agent_id')));
+    if (url.searchParams.get('view') === 'monitor') {
+      return json(testAPI.agents.map(({id, name, status, arch, last_seen, can_manage, region_code, labels, node_ips, metrics, runtime}) => ({
+        id, name, status, arch, last_seen, can_manage, region_code, labels, node_ips, metrics,
+        runtime: Object.fromEntries(Object.entries(runtime || {}).filter(([,state]) => state.installed)
+          .map(([key, state]) => [key, {installed:true, service_status:state.service_status}]))
+      })));
+    }
+    return json(testAPI.agents);
   }
   if (method === "GET" && path === "/core-log-sources") return json(testAPI.logSources || testAPI.agents.flatMap(agent => ["mihomo", "xray", "sing-box", "ss-rust"].map(engine => ({agent_id:agent.id,name:agent.name,instance_id:"main",engine,owner_id:"",username:"主实例",features:agent.features,status:agent.status === "offline" ? "offline" : (agent.features || []).includes("core-logs-v1") ? agent.runtime?.[engine]?.core_log_status || "pending" : "unsupported",grant_revision:"fixture"}))));
   if (method === "GET" && path === "/core-logs" && (mode.startsWith("logs") || mode.startsWith("motion"))) {

@@ -8,6 +8,8 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
+const sharedRuntimeFreshness = 90 * time.Second
+
 // Status polling reads revision metadata, never configuration bodies. An
 // absent recipient instance must never fall back to the host base service.
 func (s *Store) overlaySharedInstanceRuntime(ctx context.Context, agents []core.Agent) error {
@@ -85,7 +87,7 @@ func (s *Store) overlaySharedInstanceRuntime(ctx context.Context, agents []core.
 		if err := json.Unmarshal(operation, &instance.Operation); err != nil {
 			return err
 		}
-		if agent.Status != "online" || instance.ObservedAt == nil || now.Sub(*instance.ObservedAt) > 90*time.Second {
+		if agent.Status != "online" || instance.ObservedAt == nil || now.Sub(*instance.ObservedAt) > sharedRuntimeFreshness {
 			service = "unknown"
 		}
 		runtime := agent.Runtime[engine]

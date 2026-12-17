@@ -88,7 +88,7 @@ function createTelemetryStore(ctx, { getMonth = utcMonth, onSuccess, onSettled }
       states.set(key, "ready");
     } catch (error) {
       if (!ctx.current() || requests.get(key) !== controller || error.name === "AbortError") return;
-      if (error.status === 403) { readings.delete(key); signatures.delete(key); states.set(key, "denied"); }
+      if ([401,403].includes(error.status)) { readings.delete(key); signatures.delete(key); states.set(key, "denied"); }
       else states.set(key, "failed");
     } finally {
       if (ctx.current() && requests.get(key) === controller) {
@@ -120,12 +120,24 @@ function createTelemetryStore(ctx, { getMonth = utcMonth, onSuccess, onSettled }
     return Array.isArray(pairs) && pairs.some((p) => isProbeRunning(p)) ? 2000 : 5000;
   };
 
+  let lastOrderRead = 0;
+  function fleetSources(manual) {
+    if (!ctx.can('agents.read') || (!manual && states.get('agents') === 'denied')) return [];
+    const sources = [['agents', '/agents?view=dashboard']];
+    if (manual || Date.now() - lastOrderRead >= 30000) {
+      sources.push(['order', '/preferences/node-order']);
+      lastOrderRead = Date.now();
+    }
+    return sources;
+  }
+
   ctx.signal.addEventListener("abort", () => { requests.forEach(controller => controller.abort()); }, { once: true });
 
   return {
     readings,
     states,
     read,
+    fleetSources,
     forget(key) { readings.delete(key); signatures.delete(key); states.delete(key); },
     shouldPoll: (key, manual) => manual || states.get(key) !== "denied",
     probePollInterval,
@@ -157,6 +169,7 @@ export async function dashboardPage(ctx) {
       if (key === "agents") sampleRate(value);
     },
     onSettled: async (key) => {
+      if (key === 'agents' && states.get(key) === 'denied') rateTrace.length = 0;
       if (key === "metrics") paintMetrics();
       else if (key === "traffic" || key === "trafficPolicies" || key.startsWith("usage:")) {
         if (key === "traffic" && !readings.has("traffic")) displayedMonth = month;
@@ -359,12 +372,13 @@ export async function dashboardPage(ctx) {
     // Persisted traffic history moves slowly, so it is read on a slower beat
     // than the live node and host samples.
     const historyDue = manual || !historyLastFetch || now - historyLastFetch >= 30000;
-    const sources = [["overview", "/overview?exclude_topology_probes=true"]];
-    if (can("agents.read")) sources.push(["agents", "/agents"], ["order", "/preferences/node-order"]);
+    const fleet = store.fleetSources(manual);
+    const sources = [["overview", "/overview?exclude_topology_probes=true"], ...fleet];
     if (can("panel-metrics.read") && shouldPoll("metrics", manual)) sources.push(["metrics", "/panel-metrics"]);
     if (can("traffic.read")) {
       if (historyDue && shouldPoll("traffic", manual)) sources.push(["traffic", query("/traffic-usage", { month })]);
-      if (shouldPoll("trafficPolicies", manual)) sources.push(["trafficPolicies", "/traffic-policies?view=page"]);
+      // Only traffic-only accounts need the policy endpoint's own directory.
+      if (shouldPoll("trafficPolicies", manual)) sources.push(["trafficPolicies", fleet.length ? "/traffic-policies" : "/traffic-policies?view=page"]);
       const periodMonths = dashboardTrafficPeriodMonths();
       const selectedReady = readings.get("traffic")?.month === month;
       for (const key of [...states.keys()]) {
@@ -455,7 +469,7 @@ export async function topologyPage(ctx) {
 
   function refresh(manual = false) {
     const sources = [
-      ...(can("agents.read") ? [["agents", "/agents"], ["order", "/preferences/node-order"]] : []),
+      ...store.fleetSources(manual),
       ...(can("agents.read") && can("tasks.read") && shouldPoll("probes", manual) ? [["probes", "/dashboard/probes"]] : []),
     ];
     const finish = beginRead(ctx, '网络拓扑', topologySection.element, {background:!manual});

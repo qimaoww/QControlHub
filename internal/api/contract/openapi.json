@@ -605,6 +605,136 @@
         },
         "type": "object"
       },
+      "api_agentMonitorItem": {
+        "additionalProperties": false,
+        "properties": {
+          "can_manage": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "node_ips": {
+            "items": {
+              "$ref": "#/components/schemas/core_NodeIP"
+            },
+            "type": "array"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "runtime": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/core_RuntimeState"
+            },
+            "type": "object"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "api_agentMonitorMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "collected_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "cpu_available": {
+            "type": "boolean"
+          },
+          "cpu_cores": {
+            "type": "integer"
+          },
+          "cpu_percent": {
+            "type": "number"
+          },
+          "disk_available": {
+            "type": "boolean"
+          },
+          "disk_total_bytes": {
+            "type": "integer"
+          },
+          "disk_used_bytes": {
+            "type": "integer"
+          },
+          "memory_available": {
+            "type": "boolean"
+          },
+          "memory_total_bytes": {
+            "type": "integer"
+          },
+          "memory_used_bytes": {
+            "type": "integer"
+          },
+          "network_available": {
+            "type": "boolean"
+          },
+          "network_rate_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "network_rx_bps": {
+            "type": "integer"
+          },
+          "network_rx_bytes": {
+            "type": "integer"
+          },
+          "network_tx_bps": {
+            "type": "integer"
+          },
+          "network_tx_bytes": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "api_agentRates": {
+        "additionalProperties": false,
+        "properties": {
+          "collected_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "network_available": {
+            "type": "boolean"
+          },
+          "network_rate_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "network_rx_bps": {
+            "type": "integer"
+          },
+          "network_tx_bps": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "api_apiKeyAuthorization": {
         "additionalProperties": false,
         "properties": {
@@ -974,6 +1104,68 @@
         },
         "type": "object"
       },
+      "api_dashboardAgent": {
+        "additionalProperties": false,
+        "properties": {
+          "can_manage": {
+            "type": "boolean"
+          },
+          "geo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_AgentGeo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "metrics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/api_agentRates"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "node_ips": {
+            "items": {
+              "$ref": "#/components/schemas/core_NodeIP"
+            },
+            "type": "array"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "runtime": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/core_RuntimeState"
+            },
+            "type": "object"
+          },
+          "status": {
+            "type": "string"
+          },
+          "time_zone": {
+            "$ref": "#/components/schemas/core_AgentTimeZoneState"
+          }
+        },
+        "type": "object"
+      },
       "api_forwardChange": {
         "additionalProperties": false,
         "properties": {
@@ -1168,6 +1360,62 @@
           "operation_id",
           "plan_id"
         ],
+        "type": "object"
+      },
+      "api_monitorAgent": {
+        "additionalProperties": false,
+        "properties": {
+          "arch": {
+            "type": "string"
+          },
+          "can_manage": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "last_seen": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "metrics": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/api_agentMonitorMetrics"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "node_ips": {
+            "items": {
+              "$ref": "#/components/schemas/core_NodeIP"
+            },
+            "type": "array"
+          },
+          "region_code": {
+            "type": "string"
+          },
+          "runtime": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/core_RuntimeState"
+            },
+            "type": "object"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "api_nodeProxyReport": {
@@ -9824,15 +10072,29 @@
         "operationId": "listAgents_api_v1_agents",
         "parameters": [
           {
-            "description": "picker 仅含节点标识、名称、地区、状态、管理范围、功能和内核；tcp 为有 metrics.read 的可管理节点额外返回系统信息和已上报的 BBR 状态。省略时返回完整节点。",
+            "description": "picker 返回选择器字段；tcp 为有 metrics.read 的可管理节点额外返回系统信息和 BBR。dashboard 与 monitor 仅返回展示信息和已安装内核的授权实例状态；有 metrics.read 时附带解析地址、速率，前者含可用地理位置，后者含资源用量。detail 仅返回 agent_id 对应的完整节点（不可见时为空数组）。省略或为空返回完整列表。",
             "in": "query",
             "name": "view",
             "required": false,
             "schema": {
               "enum": [
                 "picker",
-                "tcp"
+                "tcp",
+                "dashboard",
+                "monitor",
+                "detail"
               ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "仅 view=detail 时生效且必填，单个非空节点 ID，最多 128 字节，不含 NUL 和首尾空白。",
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
               "type": "string"
             }
           }
@@ -9843,109 +10105,23 @@
               "application/json": {
                 "example": [
                   {
-                    "admin_hidden": false,
-                    "agent_up_to_date": false,
-                    "arch": "example",
-                    "can_hide": false,
-                    "can_manage": false,
-                    "capabilities": [
-                      "mihomo"
-                    ],
-                    "capability_transitions": {},
-                    "enrolled_at": "2026-11-10T12:00:00Z",
-                    "enrollment_command_available": false,
-                    "features": [
-                      "example"
-                    ],
-                    "geo": {},
-                    "id": "resource_example",
-                    "labels": {},
-                    "last_seen": "2026-11-10T12:00:00Z",
-                    "managed_proxies": {},
+                    "can_manage": true,
+                    "id": "agt_0000000000000001",
                     "metrics": {
-                      "bbr": null,
-                      "clock_sync": null,
                       "collected_at": "2026-11-10T12:00:00Z",
-                      "cpu_available": false,
-                      "cpu_cores": 1,
-                      "cpu_percent": 1,
-                      "disk_available": false,
-                      "disk_total_bytes": 1,
-                      "disk_used_bytes": 1,
-                      "memory_available": false,
-                      "memory_total_bytes": 1,
-                      "memory_used_bytes": 1,
-                      "network_available": false,
-                      "network_interfaces": [
-                        null
-                      ],
-                      "network_rate_available": null,
-                      "network_rx_bps": 1,
-                      "network_rx_bytes": 1,
-                      "network_sampled_at": "2026-11-10T12:00:00Z",
-                      "network_tx_bps": 1,
-                      "network_tx_bytes": 1,
-                      "observed_public_ip": "example",
-                      "public_ipv4": "example",
-                      "public_ipv4_changed_at": "2026-11-10T12:00:00Z",
-                      "public_ipv4_observed_at": "2026-11-10T12:00:00Z",
-                      "public_ipv4_source": "example",
-                      "public_ipv6": "example",
-                      "public_ipv6_changed_at": "2026-11-10T12:00:00Z",
-                      "public_ipv6_observed_at": "2026-11-10T12:00:00Z",
-                      "public_ipv6_source": "example"
+                      "network_available": true,
+                      "network_rx_bps": 1024,
+                      "network_tx_bps": 512
                     },
-                    "name": "example",
-                    "node_ips": [
-                      {
-                        "address": null,
-                        "interface": null,
-                        "source": null
+                    "name": "edge",
+                    "region_code": "JP",
+                    "runtime": {
+                      "mihomo": {
+                        "installed": true,
+                        "service_status": "active"
                       }
-                    ],
-                    "observed_public_ip_at": "2026-11-10T12:00:00Z",
-                    "observed_public_ip_changed_at": "2026-11-10T12:00:00Z",
-                    "os": "example",
-                    "region_code": "example",
-                    "runtime": {},
-                    "shared_allocation": {
-                      "agent_id": null,
-                      "agent_name": null,
-                      "created_at": null,
-                      "display_name": null,
-                      "enabled": null,
-                      "engines": null,
-                      "http_domains": null,
-                      "id": "resource_example",
-                      "invitation_revision": null,
-                      "limit_bytes": null,
-                      "owner_username": null,
-                      "ports": null,
-                      "proxy_ingress_error": null,
-                      "proxy_ingress_status": null,
-                      "proxy_ingresses": null,
-                      "status": null,
-                      "updated_at": null,
-                      "used_bytes": null,
-                      "user_id": null,
-                      "username": null
                     },
-                    "shared_engines": [
-                      "mihomo"
-                    ],
-                    "status": "example",
-                    "supported_capabilities": [
-                      "mihomo"
-                    ],
-                    "time_zone": {
-                      "applied_time_zone": "example",
-                      "error": "example",
-                      "mode": "example",
-                      "revision": 1,
-                      "status": "example",
-                      "time_zone": "example"
-                    },
-                    "version": "example"
+                    "status": "online"
                   }
                 ],
                 "schema": {
@@ -9956,6 +10132,12 @@
                       },
                       {
                         "$ref": "#/components/schemas/api_agentChoice"
+                      },
+                      {
+                        "$ref": "#/components/schemas/api_dashboardAgent"
+                      },
+                      {
+                        "$ref": "#/components/schemas/api_monitorAgent"
                       }
                     ]
                   },

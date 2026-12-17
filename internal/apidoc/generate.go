@@ -476,6 +476,9 @@ func summarize(name string) string {
 	return name
 }
 func querySchema(path, key string) object {
+	if path == "/api/v1/agents" && key == "agent_id" {
+		return object{"type": "string", "minLength": 1, "maxLength": 128}
+	}
 	if path == "/api/v1/network-diagnostics" {
 		switch key {
 		case "view":
@@ -523,7 +526,7 @@ func querySchema(path, key string) object {
 		case "/api/v1/tasks/{id}":
 			s["enum"] = []string{"status"}
 		case "/api/v1/agents":
-			s["enum"] = []string{"picker", "tcp"}
+			s["enum"] = []string{"picker", "tcp", "dashboard", "monitor", "detail"}
 		}
 		if strings.HasSuffix(path, "/workspace") {
 			s["enum"] = []string{"deployment"}
@@ -607,7 +610,10 @@ func queryDescription(path, key string) string {
 		return "status 省略 output，summary 仅在失败且没有 error 时保留 output。省略时返回完整任务。"
 	}
 	if key == "view" && path == "/api/v1/agents" {
-		return "picker 仅含节点标识、名称、地区、状态、管理范围、功能和内核；tcp 为有 metrics.read 的可管理节点额外返回系统信息和已上报的 BBR 状态。省略时返回完整节点。"
+		return "picker 返回选择器字段；tcp 为有 metrics.read 的可管理节点额外返回系统信息和 BBR。dashboard 与 monitor 仅返回展示信息和已安装内核的授权实例状态；有 metrics.read 时附带解析地址、速率，前者含可用地理位置，后者含资源用量。detail 仅返回 agent_id 对应的完整节点（不可见时为空数组）。省略或为空返回完整列表。"
+	}
+	if key == "agent_id" && path == "/api/v1/agents" {
+		return "仅 view=detail 时生效且必填，单个非空节点 ID，最多 128 字节，不含 NUL 和首尾空白。"
 	}
 	if key == "exclude_topology_probes" {
 		return "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。"

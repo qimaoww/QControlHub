@@ -39,6 +39,7 @@ export async function nodesPage(context) {
   const ordering = createNodeOrderSync((path, options = {}) => ctx.api(path, { ...options, body: options.body ? JSON.parse(options.body) : undefined }), accountStorage, ctx.current);
   let agents = [], preference = null, loaded = false;
   let loadSequence = 0, renderSignature;
+  let detailTarget, detailSequence = 0;
   let rowSignatures = new Map(), duplicateNames = new Set();
   const dialogUpdates = new Set();
   const actionBusy = new Set();
@@ -61,7 +62,7 @@ export async function nodesPage(context) {
       draw(true);
     }
   });
-  const monitor = nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,peers:()=>duplicateNames,
+  const monitor = nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings:readSettings,history,canManage,peers:()=>duplicateNames,
     expanded:()=>expandedID, toggle:toggleDetails,
     openHistory:a=>nodeMetrics(nodeDialogContext(ctx,a),a)});
   const visiblePlots = new Set();
@@ -209,11 +210,58 @@ export async function nodesPage(context) {
     return bar;
   }
 
+  function replaceAgent(current, next) {
+    for (const key of Object.keys(current)) if (!(key in next)) delete current[key];
+    return Object.assign(current, next);
+  }
+  async function readDetail(id) {
+    const rows = list(await ctx.api(`/agents?view=detail&agent_id=${encodeURIComponent(id)}`));
+    return rows.find(row => row.id === id);
+  }
+  function clearFleet() {
+    ++loadSequence;
+    ++detailSequence;
+    detailTarget = null;
+    agents = [];
+    history.observe([]);
+    draw(true);
+    dialogUpdates.forEach(update => update());
+  }
+  async function withDetails(read, apply) {
+    const sequence = ++detailSequence;
+    try {
+      const value = await read();
+      if (ctx.current() && sequence === detailSequence) await apply(value);
+    } catch (error) {
+      if (!ctx.current() || sequence !== detailSequence || error.name === 'AbortError') return;
+      if ([401,403].includes(error.status)) clearFleet();
+      failedRefresh(error);
+    }
+  }
+  function readSettings(agent) {
+    if (!agents.includes(agent)) return;
+    return withDetails(() => readDetail(agent.id), async detail => {
+      if (!agents.includes(agent)) return;
+      if (!detail || agent.can_manage !== detail.can_manage) {
+        agents = agents.filter(row => row !== agent);
+        history.observe(agents);
+        draw(true);
+        await load();
+        return;
+      }
+      // Invalidate any earlier monitor-only read before handing off the object.
+      ++loadSequence;
+      detailTarget = replaceAgent(agent, detail);
+      settings(detailTarget);
+    });
+  }
   async function load() {
     const sequence = ++loadSequence;
-    let received;
+    if (!dialogUpdates.size) detailTarget = null;
+    const selected = detailTarget;
+    let received, detailError;
     if (ctx.can('tasks.read')) void Promise.all(Object.entries(uninstallTasks).map(async ([key, id]) => {
-      try { return [key, id, await ctx.api(`/tasks/${pathID(id)}`)]; }
+      try { return [key, id, await ctx.api(`/tasks/${pathID(id)}?view=status`)]; }
       catch { return [key, id, null]; }
     })).then(states => {
       if (!ctx.current() || sequence !== loadSequence) return;
@@ -221,25 +269,46 @@ export async function nodesPage(context) {
       if (loaded) { draw(true); dialogUpdates.forEach(update => update()); }
     });
     try {
-      received = await ctx.api('/agents');
-      received = list(received);
+      const [snapshot, target] = await Promise.allSettled([ctx.api('/agents?view=monitor'), selected && readDetail(selected.id)]);
+      if (!ctx.current() || sequence !== loadSequence) return;
+      if (target.status === 'rejected' && [401,403,404].includes(target.reason.status)) throw target.reason;
+      if (snapshot.status === 'rejected') {
+        if (selected && target.status === 'fulfilled' && (!target.value || target.value.can_manage !== selected.can_manage)) {
+          agents = agents.filter(agent => agent !== selected);
+          history.observe(agents);
+          draw(true);
+          dialogUpdates.forEach(update => update());
+        }
+        throw snapshot.reason;
+      }
+      received = list(snapshot.value);
+      if (selected && dialogUpdates.size) {
+        // A failed detail read must not hide revocations in the fleet read.
+        const index = received.findIndex(row => row.id === selected.id);
+        if (index >= 0) {
+          const detail = target.status === 'rejected' ? selected : target.value;
+          if (!detail || received[index].can_manage !== detail.can_manage) received.splice(index, 1);
+          else received[index] = detail;
+          if (target.status === 'rejected') detailError = target.reason;
+        }
+      }
     }
     catch (error) {
       if ([401,403,404].includes(error.status) && ctx.current() && sequence === loadSequence) {
-        agents = []; history.observe([]); draw(true);
-        dialogUpdates.forEach(update => update());
+        clearFleet();
       }
       throw error;
     }
     if (!ctx.current() || sequence !== loadSequence) return;
     const existing = new Map(agents.map(agent => [agent.id, agent]));
     loaded = true;
-    agents = received.map(agent => { const current = existing.get(agent.id); if (!current) return agent; for (const name of Object.keys(current)) if (!(name in agent)) delete current[name]; return Object.assign(current, agent); });
+    agents = received.map(agent => existing.has(agent.id) ? replaceAgent(existing.get(agent.id), agent) : agent);
     history.observe(agents);
-    dismissRefreshError?.();
-    dismissRefreshError = undefined;
     draw(true);
     dialogUpdates.forEach(update => update());
+    if (detailError) throw detailError;
+    dismissRefreshError?.();
+    dismissRefreshError = undefined;
   }
   async function submit(agent, engine, action, extra = {}) {
     const task = await ctx.api('/tasks', { method: 'POST', body: { agent_id: agent.id, engine, action, ...extra } });
@@ -807,9 +876,8 @@ export async function nodesPage(context) {
     const custom = field('指定版本', 'custom_version', '', { placeholder: '软件发行版本' });
     const source = field('开发版来源', 'core_source', 'official', { options: [['official', 'MetaCubeX 官方'], ['mirror', 'vernesong 镜像（第三方）']], hint: '使用第三方镜像需先升级 Agent。' });
     const targetForSubmit = async values => {
-      const received = list(await ctx.api('/agents'));
+      const latest = await readDetail(agent.id);
       if (!current()) return;
-      const latest = received.find(item => item.id === agent.id);
       const reason = !latest || scope(latest) !== openedScope ? '节点授权或实例已变化，请重新打开安装窗口。' : coreInstallBlockReason(latest, engine, ctx.can);
       if (reason) throw new Error(reason);
       if (shared && values.release_channel !== 'stable') throw new Error('共享实例仅可准备稳定版内核。');
@@ -842,7 +910,10 @@ export async function nodesPage(context) {
   }
   function batch() {
     if (batchBox?.isConnected) { batchBox.focus(); return; }
-    batchBox = openNodeBatch(ctx, (value = agents) => orderNodesBySavedOrder(value, ordering.ids()));
+    // Batch eligibility needs the full capabilities and instance scopes.
+    return withDetails(() => ctx.api('/agents'), candidates => {
+      batchBox = openNodeBatch(ctx, (value = candidates) => orderNodesBySavedOrder(list(value), ordering.ids()));
+    });
   }
 
   const failedRefresh = error => {
@@ -865,7 +936,7 @@ export async function nodesPage(context) {
     if (deepID && !openedDeep) {
       openedDeep = true;
       const agent = agents.find(agent => agent.id === deepID);
-      if (agent) settings(agent);
+      if (agent) void readSettings(agent);
       else ctx.dialog('节点不可用', notice('节点不存在或当前账号没有访问权限。'));
     }
   }, {view:results});

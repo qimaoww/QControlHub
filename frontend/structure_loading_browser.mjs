@@ -132,7 +132,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await wait(page, `document.querySelector('.a-top h1')?.textContent==='主题' && !!document.querySelector('.a-main .a-preview')`);
   record(`${mode}: legacy aliases, settings fallback, backward and forward navigation complete with their real page structure`);
   await call('Page.navigate', {url:`${base}/?structure=independent#node-settings`}, page);
-  await wait(page, `window.__held?.some(read=>read.path.endsWith('/agents')) && !!document.querySelector('.a-main input[name=search]')`);
+  await wait(page, `window.__held?.some(read=>read.path.endsWith('/agents?view=monitor')) && !!document.querySelector('.a-main input[name=search]')`);
   await evaluate(page, `window.__releaseReads('/agents')`);
   await wait(page, `!!document.querySelector('.a-main [data-agent-id]')`);
   assert.ok(await evaluate(page, `!!document.querySelector('[aria-busy=true]')`), 'node data fills while independent preferences/settings still wait');
@@ -143,7 +143,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   assert.equal(await evaluate(page, `document.querySelectorAll('.a-main [data-agent-id]').length`), 0, 'late node results cannot populate another route');
   record(`${mode}: independent data beats held preferences/settings; navigation remains available and stale reads cannot repaint the next route`);
   await call('Page.navigate', {url:`${base}/?structure=initial-failure#node-settings`}, page);
-  await wait(page, `window.__held?.some(read=>read.path.endsWith('/agents')) && !!document.querySelector('.a-main [data-read-placeholder]')`);
+  await wait(page, `window.__held?.some(read=>read.path.endsWith('/agents?view=monitor')) && !!document.querySelector('.a-main [data-read-placeholder]')`);
   await evaluate(page, `window.__failRead={path:'/agents',status:503};window.__releaseReads()`);
   await wait(page, `!!document.querySelector('.a-toast.error')?.textContent && !document.querySelector('.a-main .a-notice')`);
   assert.ok(await evaluate(page, `!document.querySelector('.a-toast.error').innerText.includes('保留上次数据') && !document.querySelector('.a-main').innerText.includes('暂无节点')`), 'failed initial read cannot claim retained or empty business data');
@@ -296,7 +296,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await navigate('node-settings');
   await evaluate(page, source);
   await evaluate(page, `[...document.querySelectorAll('.a-top button')].find(button=>button.textContent==='刷新').click()`);
-  await wait(page, `window.__held.some(read => read.path.endsWith('/agents'))`);
+  await wait(page, `window.__held.some(read => read.path.endsWith('/agents?view=monitor'))`);
   await evaluate(page, `window.__failRead = {path:'/agents',status:503};window.__releaseReads()`);
   await wait(page, `!!document.querySelector('.a-toast.error')?.textContent && !document.querySelector('.a-main .a-notice')`);
   assert.ok(await evaluate(page, `!!document.querySelector('.a-main [data-agent-id]')`), 'failed refresh retains authorized rows');

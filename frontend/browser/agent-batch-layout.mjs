@@ -114,12 +114,12 @@ export async function testAgentBatchLayout(fixture) {
   testAPI.agents = [];
   await delay(2200);
   nativeBatchButton('批量操作').click();
-  const empty = document.querySelector('dialog[open] form');
+  const empty = await waitFor(() => document.querySelector('dialog[open] form'), '空批量操作未打开');
   assert.ok(empty.textContent.includes('暂无授权节点') && nativeBatchButton('全选', empty).disabled && empty.querySelector('[type=submit]').disabled, '空节点仍能执行');
   empty.closest('dialog').querySelector('[aria-label=关闭]').click();
   testAPI.agents = [{...onlineAgent('offline-only'), status:'offline'}];
   await delay(2200); nativeBatchButton('批量操作').click();
-  const unavailable = document.querySelector('dialog[open] form');
+  const unavailable = await waitFor(() => document.querySelector('dialog[open] form'), '离线批量操作未打开');
   const restrictions = unavailable.querySelector('.a-batch-restriction');
   assert.ok(!restrictions.hidden && unavailable.querySelector('.a-batch-targets').hidden, '相同限制应先汇总');
   restrictions.querySelector('button').click();

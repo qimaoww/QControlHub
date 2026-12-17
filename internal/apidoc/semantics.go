@@ -517,7 +517,10 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		response["200"] = object{"description": "所选配置工作区视图。", "content": object{"application/json": object{"schema": schema}}}
 	case "listAgents":
 		response["200"] = object{"description": "当前账号可访问的节点。", "content": object{"application/json": object{
-			"schema": object{"type": "array", "items": object{"anyOf": []any{g.named("api.agentListItem"), g.named("api.agentChoice")}}},
+			"schema": object{"type": "array", "items": object{"anyOf": []any{g.named("api.agentListItem"), g.named("api.agentChoice"), g.named("api.dashboardAgent"), g.named("api.monitorAgent")}}},
+			"example": []object{{"id": "agt_0000000000000001", "name": "edge", "region_code": "JP", "status": "online", "can_manage": true,
+				"runtime": object{"mihomo": object{"installed": true, "service_status": "active"}},
+				"metrics": object{"collected_at": "2026-11-10T12:00:00Z", "network_available": true, "network_rx_bps": 1024, "network_tx_bps": 512}}},
 		}}}
 	case "listCoreLogs":
 		received := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)

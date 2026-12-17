@@ -41,7 +41,9 @@ func TestNodeSettingsStartsWithOperationsAndCards(t *testing.T) {
 	for _, required := range []string{
 		`view = value.view === 'list' ? 'list' : 'cards';`,
 		`const batchToggle = ctx.can('tasks.execute')`, `batchBox?.isConnected`,
-		`openNodeBatch(ctx, (value = agents) => orderNodesBySavedOrder(value, ordering.ids()))`,
+		`ctx.api('/agents?view=monitor')`, `view=detail&agent_id=${encodeURIComponent(id)}`,
+		`withDetails(() => ctx.api('/agents'), candidates =>`,
+		`openNodeBatch(ctx, (value = candidates) => orderNodesBySavedOrder(list(value), ordering.ids()))`,
 		`openedScopes.get(agent.id)?.get(options.engine)`, `if (!ctx.can('tasks.execute'))`,
 		`if (scope(agent, options.engine) !==`, `row.selected = !selected`,
 		`已选 ${selected} / 可选 ${eligible} 个节点`, `expected_instance_id: original[2]`,
