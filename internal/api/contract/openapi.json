@@ -32857,7 +32857,7 @@
     },
     "/api/v1/tasks": {
       "get": {
-        "description": "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。",
+        "description": "按创建时间、ID 倒序排列。传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。",
         "operationId": "listTasks_api_v1_tasks",
         "parameters": [
           {
@@ -32946,93 +32946,13 @@
               "application/json": {
                 "example": [
                   {
-                    "action": "check-caddy",
-                    "agent_id": "example",
-                    "attempt": 1,
-                    "certificates": [
-                      {
-                        "certificate": "example",
-                        "id": "resource_example",
-                        "private_key": "example",
-                        "version": 1
-                      }
-                    ],
-                    "cnip_source": {
-                      "format": "example",
-                      "ipv4_url": "example",
-                      "ipv6_url": "example"
-                    },
-                    "config_content": "example",
-                    "config_id": "example",
-                    "config_version": 1,
-                    "core_source": "example",
-                    "core_version": "example",
+                    "action": "status",
+                    "agent_id": "agt_0000000000000001",
+                    "attempt": 0,
                     "created_at": "2026-11-10T12:00:00Z",
                     "engine": "mihomo",
-                    "error": "example",
-                    "existing_source_id": "example",
-                    "finished_at": "2026-11-10T12:00:00Z",
-                    "id": "resource_example",
-                    "import_source_digest": "example",
-                    "install_if_missing": false,
-                    "lease_id": "example",
-                    "mainland_access_policies": [
-                      {
-                        "agent_id": "example",
-                        "block_mainland_destination": false,
-                        "block_mainland_source": false,
-                        "cnip_prefixes": [
-                          null
-                        ],
-                        "config_version": 1,
-                        "engine": null,
-                        "kind": "example",
-                        "port": 1,
-                        "tag": "example"
-                      }
-                    ],
-                    "output": "example",
-                    "reused": false,
-                    "shared_instance": false,
-                    "shared_traffic_id": "example",
-                    "started_at": "2026-11-10T12:00:00Z",
-                    "status": "pending",
-                    "submission_id": "example",
-                    "tcp_settings": {},
-                    "tls_frontends": [
-                      {
-                        "acme_email": "example",
-                        "automatic_certificate": false,
-                        "backend_port": 1,
-                        "certificate": "example",
-                        "certificate_path": "example",
-                        "domain": "example",
-                        "host": "example",
-                        "local_only": false,
-                        "method": "example",
-                        "mode": "example",
-                        "path": "example",
-                        "private_key": "example",
-                        "private_key_path": "example",
-                        "public_port": 1,
-                        "reality_name": "example",
-                        "reality_names": [
-                          null
-                        ],
-                        "shared_ingress_generation": 1,
-                        "static_html": "example",
-                        "tag": "example",
-                        "transport": "example"
-                      }
-                    ],
-                    "tls_migration": {
-                      "id": "resource_example",
-                      "mode": "example",
-                      "port": 1,
-                      "routes": [
-                        null
-                      ]
-                    }
+                    "id": "tsk_0000000000000001",
+                    "status": "pending"
                   }
                 ],
                 "schema": {

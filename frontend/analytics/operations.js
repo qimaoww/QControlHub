@@ -7,7 +7,7 @@ import { createPoller } from "../modules/poller.js";
 import { bindPreferenceFields } from "./preferences.js";
 import { beginRead, readRegion, loadingTable, dialogContext, preparedDialog } from "./loading.js";
 import { quotaInvitations } from "./invitations.js";
-import { patch, poll } from "./live-dom.js";
+import { patch, poll, startPagePoller } from "./live-dom.js";
 import { captureReadTimes, formatDate } from "./appearance.js";
 import { bindSourceEditorTools } from "./source-editor.js";
 import { readableConfigSource } from '../modules/code-format.js';
@@ -16,7 +16,7 @@ import { dashboardTrafficPeriodMonths, isProbeRunning, mergePanelMetricsHistory,
 import { summaryStrip } from "./summary-strip.js";
 import { orderNodesBySavedOrder, readOrderedNodes } from "../modules/node-order.js";
 import { diagnosticError, redactDiagnostic } from "../modules/errors.js";
-import { coreSourceLabel, taskRetryState, taskTiming } from "../modules/task-model.js";
+import { coreSourceLabel, taskListCadence, taskRetryState, taskTiming } from "../modules/task-model.js";
 import { autoFilter, filterbar, node, button, actions, stack, section, table, badge, statusBadge, field, code, muted, link, query, pathID, list, notice, copyText } from "./ui.js";
 
 import { createLiveCells, quantityParts } from "./dashboard-console.js";
@@ -707,10 +707,20 @@ export async function tasksPage(ctx) {
   if (failedLink) filters.status = "failed";
   let settingsLoadedAt = ctx.state.data.settings ? Date.now() : -Infinity;
   let preferencesAdopted = Boolean(ctx.state.data.settings || ctx.state.data.taskFilters), queryTouched = false;
-  const pollDelay = () => {
-    const value = ctx.state.data.settings?.task_poll_interval_ms;
-    return panelSettingOptions.task_poll_interval_ms.includes(value) ? value : panelDefaults.task_poll_interval_ms;
-  };
+  const cadence = taskListCadence();
+  const pollDelay = () => cadence.delay(ctx.state.data.settings?.task_poll_interval_ms);
+  let pollingDenied = false;
+  function observed(tasks) {
+    pollingDenied = false;
+    cadence.observe(list(tasks));
+    taskPoller.start();
+  }
+  function denied(error) {
+    if (![401,403].includes(error.status)) return;
+    pollingDenied = true;
+    taskPoller.stop();
+    draw([]);
+  }
   let readSequence = 0, filtering = false;
   let agents = [], agentsLoadedAt = -Infinity, lastTasks = [], agentsPending, agentsVerified = false;
   const agentField = resourceField('节点', 'agent_id', filters.agent_id || '', { options: [['', '全部节点'], ...(filters.agent_id ? [[filters.agent_id, filters.agent_id]] : [])] });
@@ -744,10 +754,15 @@ export async function tasksPage(ctx) {
       field("条数", "limit", filters.limit ?? String(panelDefaults.task_page_size), { type: "number", min: 1, max: 500 })),
   ], async (values, _, request) => {
     const sequence = ++readSequence; filtering = true;
+    cadence.reset();
     try {
       const tasks = await request.api(taskListPath(values));
       if (!request.current() || sequence !== readSequence) return;
+      observed(tasks);
       ctx.state.data.taskFilters = values; draw(tasks);
+    } catch (error) {
+      if (request.current() && sequence === readSequence) denied(error);
+      throw error;
     } finally { if (sequence === readSequence) filtering = false; }
   }, () => ({ status: "", agent_id: "", action: "", limit: String(defaultPageSize()) }));
   filter.classList.add('a-task-filters', 'a-summary-toolbar');
@@ -849,7 +864,7 @@ export async function tasksPage(ctx) {
             await ctx.mutate(control, async () => {
               await ctx.api(`/tasks/${pathID(task.id)}`, { method: "DELETE" });
               ctx.announce("已提交取消请求");
-              draw(await ctx.api(taskListPath(currentFilters())));
+              if (ctx.current()) await refresh(ctx.signal);
             });
           }, { tone: "danger" })])),
       ];
@@ -865,13 +880,16 @@ export async function tasksPage(ctx) {
         if (agentsPending) return agentsPending;
         agentsPending = (async () => {
         try {
-          const latest = await readOrderedNodes(ctx.api);
+          const latest = await readOrderedNodes(ctx.api, '/agents?view=picker');
           if (!ctx.current()) return;
           agents = latest; agentsVerified = true; ctx.state.data.taskAgents = agents; syncAgents(); if (lastTasks.length) draw(lastTasks);
         } catch (error) {
           if (error.name === 'AbortError') throw error;
           if (!ctx.current()) return;
-          if (error.status === 403) { agents = []; agentsVerified = false; delete ctx.state.data.taskAgents; }
+          if ([401,403].includes(error.status)) {
+            agents = []; agentsVerified = false; delete ctx.state.data.taskAgents;
+            draw(lastTasks);
+          }
         }
         agentsLoadedAt = Date.now();
         })().finally(() => { agentsPending = null; });
@@ -882,6 +900,7 @@ export async function tasksPage(ctx) {
         try {
           const settings = await ctx.api('/settings');
           if (!ctx.current()) return;
+          taskPoller.start();
           if (!preferencesAdopted) {
             preferencesAdopted = true;
             if (!queryTouched && !ctx.state.data.taskFilters && panelSettingOptions.task_page_size.includes(settings.task_page_size)) {
@@ -897,9 +916,11 @@ export async function tasksPage(ctx) {
       void updateSettings().catch(() => {});
       const tasks = await ctx.api(taskListPath(currentFilters()), {signal});
       if (!ctx.current() || sequence !== readSequence) return;
+      observed(tasks);
       draw(tasks);
     } catch (error) {
       if (!ctx.current() || sequence !== readSequence) return;
+      denied(error);
       if (error.status === 403) {
         error.message = `任务访问权限已变化，请重新读取。\n${error.message}`;
       }
@@ -908,9 +929,10 @@ export async function tasksPage(ctx) {
   }
   taskTable.setLoading(true);
   const initialRead = readRegion(ctx, '任务', refresh, () => {}, {view:taskTable, clear:() => draw([])});
+  const taskPoller = startPagePoller({ ...ctx, current: () => ctx.current() && !pollingDenied },
+    () => initialRead.load({background:true}), pollDelay);
   void initialRead.load();
-  ctx.onRefresh(() => { captureTaskTimes([]); return initialRead.load(); });
-  poll(ctx, () => initialRead.load({background:true}), pollDelay);
+  ctx.onRefresh(() => { cadence.reset(); captureTaskTimes([]); return initialRead.load(); });
   return stack(filter, initialRead.element, section(null, results));
 }
 

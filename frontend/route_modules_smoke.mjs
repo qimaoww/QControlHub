@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { taskRetryState, taskTiming, coreSourceName, coreSourceLabel } from "./modules/task-model.js";
+import { taskListCadence, taskRetryState, taskTiming, coreSourceName, coreSourceLabel } from "./modules/task-model.js";
 
 // Native pages perform work when called. Importing their modules must remain
 // inert so route loading cannot start requests, read the DOM or mount a page.
@@ -56,6 +56,22 @@ const failedLegacy = taskRetryState({ ...taskFixture, status: "failed", error: "
 assert.match(failedLegacy.diagnostic.advice, /缺少配置历史关联/);
 assert.match(failedLegacy.diagnostic.rollback, /回滚失败：需检查节点最终服务与路由状态/);
 console.log("Native task retry state preserves omitted historical revisions and rollback diagnostics");
+
+for (const base of [600, 1000, 2000, 5000]) {
+  const cadence = taskListCadence();
+  for (const status of ['pending', 'running', 'queued', 'unknown']) {
+    for (let i = 0; i < 20; i++) {
+      cadence.observe(i % 2 ? [] : [{status:'succeeded'}, {status:'failed'}, {status:'canceled'}]);
+      assert.equal(cadence.delay(base), Math.min(10000, base * 2 ** i));
+    }
+    cadence.observe([{status:'failed'}, {status}]);
+    assert.equal(cadence.delay(base), base);
+  }
+  cadence.observe([]); cadence.observe([]);
+  cadence.reset();
+  assert.equal(cadence.delay(base), base);
+  assert.equal(cadence.delay(-1), 600);
+}
 
 const started = '2026-11-07T01:00:00Z', finished = '2026-11-07T01:01:05Z';
 assert.equal(taskTiming({status:'pending'}), '准备执行');

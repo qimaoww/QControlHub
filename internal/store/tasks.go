@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -59,7 +60,7 @@ func taskReadColumns(view string, ownerIndex int) string {
 	       COALESCE(` + taskForwardOperationSQL + `,''),` + fmt.Sprintf("owner_id=$%d", ownerIndex)
 }
 
-func (s *Store) QueryTasks(ctx context.Context, filter TaskFilter) ([]core.Task, error) {
+func taskListStatement(ctx context.Context, filter TaskFilter) (string, []any) {
 	limit := filter.Limit
 	if limit < 1 {
 		limit = core.DefaultPanelSettings().TaskPageSize
@@ -89,9 +90,48 @@ func (s *Store) QueryTasks(ctx context.Context, filter TaskFilter) ([]core.Task,
 		where += excludeTopologyProbeTasks
 	}
 	args = append(args, scopeForConfig(ctx).OwnerID, limit)
-	rows, err := s.pool.Query(ctx, `SELECT `+taskReadColumns(filter.View, len(args)-1)+`
+	return `SELECT ` + taskReadColumns(filter.View, len(args)-1) + `
 		FROM tasks
-		WHERE `+where+fmt.Sprintf(` ORDER BY created_at DESC LIMIT $%d`, len(args)), args...)
+		WHERE ` + where + fmt.Sprintf(` ORDER BY created_at DESC, id DESC LIMIT $%d`, len(args)), args
+}
+
+func (s *Store) QueryTasks(ctx context.Context, filter TaskFilter) ([]core.Task, error) {
+	var tasks []core.Task
+	err := s.withTaskListReader(ctx, func(reader requestExecutor) error {
+		var err error
+		tasks, err = readTaskList(ctx, reader, filter)
+		return err
+	})
+	return tasks, err
+}
+
+func (s *Store) withTaskListReader(ctx context.Context, read func(requestExecutor) error) (err error) {
+	if _, scoped := requestConfigScope(ctx); !scoped {
+		return read(s.pool)
+	}
+	// Compiling the access predicates can cost more than reading a whole page.
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Roll back even on success: releasing a nested savepoint would carry
+		// SET LOCAL into the rest of the caller's request transaction.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if rollbackErr := tx.Rollback(cleanup); err == nil {
+			err = rollbackErr
+		}
+	}()
+	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+		return err
+	}
+	return read(tx)
+}
+
+func readTaskList(ctx context.Context, reader requestExecutor, filter TaskFilter) ([]core.Task, error) {
+	statement, args := taskListStatement(ctx, filter)
+	rows, err := reader.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}
