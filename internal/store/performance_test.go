@@ -112,6 +112,15 @@ func TestFleetReadQueryBudgets(t *testing.T) {
 	if got := trace.queries.Swap(0); err != nil || got != 1 {
 		t.Fatalf("idle account maintenance queries=%d: %v", got, err)
 	}
+	if _, err := base.pool.Exec(ctx, `INSERT INTO user_panel_settings(owner_id,content,revision)
+		SELECT 'token_'||i,'{"audit_retention_days":30}',i FROM generate_series(1,100) i`); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := measured.accountRetentionPlan(ctx, time.Now())
+	if got := trace.queries.Swap(0); err != nil || got != 2 || len(plan.revisions) != 101 {
+		t.Fatalf("retention policy snapshot: revisions=%d SQL=%d err=%v", len(plan.revisions), got, err)
+	}
+	t.Log("retention: administrator and 100 saved account policies in 2 SQL statements")
 }
 
 func TestRemoteDatabaseQueryBudgets(t *testing.T) {
