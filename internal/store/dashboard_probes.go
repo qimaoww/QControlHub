@@ -1046,6 +1046,36 @@ func syncDashboardProbeSampleTx(ctx context.Context, tx pgx.Tx, d core.Diagnosti
 	return nil
 }
 
+// Take one due group from each account before considering its second group.
+// Resume after the previous batch even when more than 32 accounts stay due.
+// This is only a read: the pair lock and due-time recheck remain authoritative.
+const dueDashboardProbesSQL = `
+ SELECT id,owner_id FROM (
+    SELECT id,owner_id,row_number() OVER
+        (PARTITION BY owner_id ORDER BY next_run_at NULLS FIRST,id) AS position
+    FROM dashboard_probe_pairs
+    WHERE auto_enabled AND (next_run_at IS NULL OR next_run_at <= $1)
+ ) due ORDER BY position,owner_id <= $2,owner_id LIMIT 32`
+
+type dueProbe struct{ id, ownerID string }
+
+func (s *Store) dueDashboardProbes(ctx context.Context, now time.Time) ([]dueProbe, error) {
+	last, _ := s.probeLastOwner.Load().(string)
+	rows, err := s.pool.Query(ctx, dueDashboardProbesSQL, now, last)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dueProbe, error) {
+		var pair dueProbe
+		err := row.Scan(&pair.id, &pair.ownerID)
+		return pair, err
+	})
+	if err == nil && len(candidates) != 0 {
+		s.probeLastOwner.Store(candidates[len(candidates)-1].ownerID)
+	}
+	return candidates, err
+}
+
 // RunDueDashboardProbes expires timed-out probe sessions and launches due
 // automated A/B ping sessions without colliding with active node locks.
 func (s *Store) RunDueDashboardProbes(ctx context.Context, now time.Time) error {
@@ -1053,34 +1083,15 @@ func (s *Store) RunDueDashboardProbes(ctx context.Context, now time.Time) error 
 	if err := s.expireStaleDashboardProbeSessions(ctx, now); err != nil {
 		slog.Warn("expire stale dashboard probe sessions", "error", err)
 	}
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, owner_id
-		FROM dashboard_probe_pairs
-		WHERE auto_enabled AND (next_run_at IS NULL OR next_run_at <= $1)
-		ORDER BY next_run_at NULLS FIRST, id
-		LIMIT 32`, now)
+	candidates, err := s.dueDashboardProbes(ctx, now)
 	if err != nil {
-		return err
-	}
-	type candidate struct{ id, ownerID string }
-	var candidates []candidate
-	for rows.Next() {
-		var c candidate
-		if err := rows.Scan(&c.id, &c.ownerID); err != nil {
-			rows.Close()
-			return err
-		}
-		candidates = append(candidates, c)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	// Each group gets its own transaction. A busy host should not consume
 	// the whole tick while unrelated groups wait behind it. Never parallelize
 	// on a caller's pinned connection or transaction.
-	workers := min(4, len(candidates))
-	if ctx.Value(requestTransactionKey{}) != nil || ctx.Value(sessionConnectionKey{}) != nil {
+	workers := min(4, len(candidates), max(1, int(s.pool.Stat().MaxConns())/2))
+	if UsesSingleConnection(ctx) {
 		workers = 1
 	}
 	jobs := make(chan int, len(candidates))

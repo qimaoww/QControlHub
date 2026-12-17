@@ -430,3 +430,131 @@ func testDiagnosticCleanStop(t *testing.T, tool string) {
 		t.Fatalf("Agent cleanup receipt did not release stopped measurement: %+v, %v", current, err)
 	}
 }
+
+func TestDueDashboardProbeOwnerRotation(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	// Two full accounts and forty small accounts. Leave all groups due on
+	// the second selection, as if another process held the first tick's locks.
+	if _, err := db.pool.Exec(ctx, `INSERT INTO agents(id,owner_id,name,os,arch,capabilities,features,public_key,last_seen,enrolled_at)
+		SELECT 'agt_'||i||'-'||j,'token_'||lpad(i::text,2,'0'),'probe','linux','amd64','[]',jsonb_build_array($1::text),
+		decode(repeat(md5(i||'-'||j),2),'hex'),now(),now()
+		FROM generate_series(1,42) i CROSS JOIN LATERAL generate_series(1, CASE WHEN i<=2 THEN 24 ELSE 1 END) j`, core.AgentFeatureNetworkDiagnostics); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO network_diagnostic_capabilities(agent_id,capabilities) SELECT id,$1 FROM agents`, core.DiagnosticCapabilities{
+		Addresses: []string{"192.0.2.1"}, Tools: map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	probe := core.DashboardProbePairRequest{
+		GroupName: "probe", TargetMode: "ip",
+		Node1:      core.DiagnosticEndpoint{AgentID: "agt_1-1", Address: "192.0.2.1"},
+		Node2:      core.DiagnosticEndpoint{Address: "192.0.2.2"},
+		Parameters: core.DiagnosticParameters{Count: 3},
+	}
+	if err := probe.NormalizeAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO dashboard_probe_pairs
+		(id,owner_id,group_name,node1_agent_id,node1_address,node2_address,parameters,auto_enabled,next_run_at,target_mode)
+		SELECT substr(id,5),owner_id,id,id,'192.0.2.1','192.0.2.2',$1,true,
+		CASE WHEN id NOT IN ('agt_1-1','agt_2-1') THEN $2::timestamptz END,'ip' FROM agents`,
+		probe.Parameters, now); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := db.pool.Query(ctx, `EXPLAIN (ANALYZE,BUFFERS) `+dueDashboardProbesSQL, now, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for plan.Next() {
+		var line string
+		if err := plan.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		t.Log(line)
+	}
+	if err := plan.Err(); err != nil {
+		t.Fatal(err)
+	}
+	first := make(map[string]int)
+	for tick := range 2 {
+		batch, err := db.dueDashboardProbes(ctx, now.Add(time.Duration(tick)*5*time.Second))
+		if err != nil || len(batch) != 32 {
+			t.Fatalf("batch: %d, %v", len(batch), err)
+		}
+		seen := make(map[string]bool)
+		for _, pair := range batch {
+			if seen[pair.ownerID] || (pair.ownerID == "token_01" && pair.id != "1-1") {
+				t.Fatalf("unfair order: %+v", batch)
+			}
+			seen[pair.ownerID] = true
+			if _, ok := first[pair.ownerID]; !ok {
+				first[pair.ownerID] = tick
+			}
+		}
+	}
+	if len(first) != 42 {
+		t.Fatalf("served %d of 42 owners", len(first))
+	}
+	var maxTick int
+	for _, tick := range first {
+		maxTick = max(maxTick, tick)
+	}
+	t.Logf("88 continuously due groups, first selection for 42 owners: max %d ticks (%ds simulated), pool=%d", maxTick, maxTick*5, db.pool.Stat().MaxConns())
+	started := time.Now()
+	for tick := range 3 {
+		if err := db.RunDueDashboardProbes(ctx, now.Add(time.Duration(tick)*5*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var sessions, owners int
+		var wait float64
+		if err := db.pool.QueryRow(ctx, `SELECT count(*),count(DISTINCT owner_id),coalesce(extract(epoch FROM max(last_run_at)-$1::timestamptz),0)
+			FROM dashboard_probe_pairs WHERE last_session_id<>''`, now).Scan(&sessions, &owners, &wait); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("tick=%d groups started=%d owners=%d max wait=%.0fs simulated, elapsed=%s", tick, sessions, owners, wait, time.Since(started))
+		if sessions != min(88, (tick+1)*32) || owners != min(42, (tick+1)*32) || wait != float64(5*tick) {
+			t.Fatal("missed a due account or group")
+		}
+	}
+}
+
+func TestConcurrentDashboardProbeClaims(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{Features: append(agent.Features, core.AgentFeatureNetworkDiagnostics)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateDiagnosticCapabilities(ctx, agent.ID, &core.DiagnosticCapabilities{
+		Addresses: []string{"192.0.2.1"}, Tools: map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		_, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{
+			GroupName: fmt.Sprintf("group-%d", i), TargetMode: "ip", AutoEnabled: true,
+			Node1: core.DiagnosticEndpoint{AgentID: agent.ID, Address: "192.0.2.1"},
+			Node2: core.DiagnosticEndpoint{Address: fmt.Sprintf("192.0.2.%d", i+2)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE dashboard_probe_pairs SET next_run_at=NULL`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	done := make(chan error, 2)
+	for range 2 {
+		go func() { done <- db.RunDueDashboardProbes(ctx, now) }()
+	}
+	if err := errors.Join(<-done, <-done); err != nil {
+		t.Fatal(err)
+	}
+	var sessions, attached int
+	if err := db.pool.QueryRow(ctx, `SELECT count(*),count(p.id) FROM network_diagnostic_sessions ds
+		LEFT JOIN dashboard_probe_pairs p ON p.last_session_id=ds.id`).Scan(&sessions, &attached); err != nil || sessions != 1 || attached != 1 {
+		t.Fatalf("sessions=%d attached=%d: %v", sessions, attached, err)
+	}
+}
