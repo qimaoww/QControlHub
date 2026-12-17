@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -105,28 +104,11 @@ func (s *Store) QueryTasks(ctx context.Context, filter TaskFilter) ([]core.Task,
 	return tasks, err
 }
 
-func (s *Store) withTaskListReader(ctx context.Context, read func(requestExecutor) error) (err error) {
+func (s *Store) withTaskListReader(ctx context.Context, read func(requestExecutor) error) error {
 	if _, scoped := requestConfigScope(ctx); !scoped {
 		return read(s.pool)
 	}
-	// Compiling the access predicates can cost more than reading a whole page.
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return err
-	}
-	defer func() {
-		// Roll back even on success: releasing a nested savepoint would carry
-		// SET LOCAL into the rest of the caller's request transaction.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if rollbackErr := tx.Rollback(cleanup); err == nil {
-			err = rollbackErr
-		}
-	}()
-	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
-		return err
-	}
-	return read(tx)
+	return s.withReadOnlyNoJIT(ctx, "", read)
 }
 
 func readTaskList(ctx context.Context, reader requestExecutor, filter TaskFilter) ([]core.Task, error) {

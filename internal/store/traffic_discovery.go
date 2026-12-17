@@ -129,7 +129,11 @@ func configurationTrafficEndpoints(config core.Config, content string, version i
 }
 
 func (s *Store) AppliedTrafficEndpoints(ctx context.Context) ([]core.PortTrafficEndpoint, error) {
-	configurations, err := s.trafficConfigurations(ctx, s.pool, trafficConfigQuery{})
+	return s.appliedTrafficEndpoints(ctx, s.pool, "")
+}
+
+func (s *Store) appliedTrafficEndpoints(ctx context.Context, reader requestExecutor, agentID string) ([]core.PortTrafficEndpoint, error) {
+	configurations, err := s.trafficConfigurations(ctx, reader, trafficConfigQuery{agentID: agentID})
 	if err != nil {
 		return nil, err
 	}

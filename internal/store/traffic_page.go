@@ -78,6 +78,10 @@ func (s *Store) CurrentPortTrafficPolicies(ctx context.Context) ([]core.PortTraf
 	if err != nil {
 		return nil, err
 	}
+	return confirmedTrafficPolicies(policies, endpoints), nil
+}
+
+func confirmedTrafficPolicies(policies []core.PortTrafficPolicy, endpoints []core.PortTrafficEndpoint) []core.PortTrafficPolicy {
 	// Each (agent, port) has at most one policy. Keep the first matching
 	// endpoint for legacy unbound policies and preserve the SQL list order.
 	type portKey struct {
@@ -103,7 +107,7 @@ func (s *Store) CurrentPortTrafficPolicies(ctx context.Context) ([]core.PortTraf
 			result = append(result, p)
 		}
 	}
-	return result, nil
+	return result
 }
 
 func trafficPolicyMatchesEndpoint(p core.PortTrafficPolicy, ep core.PortTrafficEndpoint) bool {
