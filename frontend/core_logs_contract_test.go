@@ -82,7 +82,7 @@ func TestCoreLogPageSelectionUsesAccountPreferences(t *testing.T) {
 }
 
 func TestCoreLogsUseReadableAlignedDesktopGrid(t *testing.T) {
-	stylesheet := frontendSources(t, "analytics/theme-source.css")
+	stylesheet := frontendSources(t, "analytics/theme.css")
 	for _, required := range []string{
 		`.a-code, .a-editor textarea`, `font-size: var(--text-label)`, `line-height: 1.75`,
 		`.a-code { max-height: 55dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere`,
@@ -104,7 +104,7 @@ func TestCoreLogsUseReadableAlignedDesktopGrid(t *testing.T) {
 }
 
 func TestCoreLogsResizeWithinTheirWorkspace(t *testing.T) {
-	styles := frontendSources(t, "analytics/theme-source.css")
+	styles := frontendSources(t, "analytics/theme.css")
 	for _, required := range []string{
 		`.a-log-toolbar { display:grid`, `@container core-logs (max-width:900px)`,
 		`@container core-logs (max-width:660px)`, `.a-log-list.nm-list table tbody tr`,

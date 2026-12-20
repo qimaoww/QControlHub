@@ -12,7 +12,7 @@ import (
 )
 
 func TestDeleteAgentDeadlineReturnsGatewayTimeout(t *testing.T) {
-	db, _, _, _, _ := newConfigScopeAPIFixture(t)
+	db, _, _, _ := newConfigScopeAccounts(t)
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	request := httptest.NewRequest(http.MethodDelete, "/api/v1/agents/expired", nil).WithContext(ctx)

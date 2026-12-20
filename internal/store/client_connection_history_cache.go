@@ -122,7 +122,9 @@ func (s *Store) pruneClientConnectionCache(ctx context.Context, now time.Time) e
 			break
 		}
 	}
-	_, err := s.pool.Exec(ctx, `DELETE FROM client_connection_history_cache WHERE updated_at < $1`, now.Add(-connectionSyncTTL))
+	_, err := s.drainRetention(ctx, `DELETE FROM client_connection_history_cache WHERE key IN (
+		SELECT key FROM client_connection_history_cache WHERE updated_at < $1
+		ORDER BY updated_at,key LIMIT $2 FOR UPDATE SKIP LOCKED)`, now.Add(-connectionSyncTTL), retentionBatchSize)
 	return err
 }
 

@@ -42,7 +42,7 @@ export function trafficMonth(ctx) {
     const signal = AbortSignal.any([ctx.signal,current.signal]);
     const finish = beginRead(ctx, '月度流量', stats.element, {signal});
     try {
-      const value = await ctx.api(query('/traffic-usage', {month}), {signal});
+      const value = await ctx.api(query('/traffic-usage', {month, view:'summary'}), {signal});
       if (!ctx.current() || current.signal.aborted) return;
       if (value.month !== month) throw new Error('流量月份不匹配');
       loaded = value; retry.hidden = true; paint();

@@ -4,7 +4,7 @@ import { testSystemTCPSafety } from './system-tcp-safety.mjs';
 import { assertTCPDialogLayout, testSystemTCPLayout } from './system-tcp-layout.mjs';
 import { tcpButton, tcpClose, tcpConfirmation, tcpAccept, tcpCancel, tcpField, tcpSelected, tcpError, tcpSelectedKeys, tcpSettle } from './system-tcp-controls.mjs';
 
-export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
+export async function testSystemTCPRuntime({ mode, testAPI, initialAnchor }, preview = false) {
   const styles = document.createElement('link'); styles.rel = 'stylesheet'; styles.href = '/assets/analytics/theme.css';
   const styled = new Promise((resolve, reject) => { styles.onload = resolve; styles.onerror = reject; });
   document.head.append(styles); await styled;
@@ -13,6 +13,23 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
   const region = () => document.querySelector('[aria-label="TCP 调优"]');
   const card = (id = 'alpha') => region()?.querySelector(`[data-refresh-key="${id}"]`);
   await waitFor(() => card(), 'TCP 页面未加载');
+  const batchConfirmation = () => [...document.querySelectorAll('dialog[open]')].find(el => el.querySelector('h2').textContent === '确认批量下发');
+  if (preview && initialAnchor.includes('batch=choose')) {
+    document.querySelector('[data-tcp-batch]').click();
+    return;
+  }
+  if (preview && initialAnchor.includes('batch=failed')) {
+    document.querySelector('[data-tcp-batch]').click();
+    const sheet = document.querySelector('dialog.a-tcp-batch[open]');
+    tcpButton(sheet,'全选可用').click();
+    sheet.querySelector('form').requestSubmit();
+    const prompt = await waitFor(batchConfirmation,'缺少批量确认');
+    testAPI.agents[0].metrics.bbr.parameters['net.core.rmem_max'] = '16384';
+    tcpAccept(prompt);
+    await waitFor(() => sheet.querySelector('[data-tcp-retry]'), '未给出单项重试');
+    sheet.querySelector('[data-tcp-retry]').scrollIntoView({block:'center',inline:'nearest'});
+    return;
+  }
   if (preview) await new Promise(() => {});
   assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, 'TCP 页面横向溢出');
   assert.equal([...region().querySelectorAll('tbody tr')].map(row => row.dataset.refreshKey).join(','), 'alpha,delta,bravo,charlie', 'TCP 未按已保存顺序排列');
@@ -174,6 +191,8 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
     assert.ok(card('bravo') && !card(), '算法筛选失败');
     await waitFor(()=>testAPI.uiPreferences?.values?.tcp?.algorithm === 'cubic','筛选未记入账号偏好');
     filter.value = ''; filter.dispatchEvent(new Event('change',{bubbles:true}));
+  }
+  {
     const batch = document.querySelector('[data-tcp-batch]');
     batch.click();
     const sheet = document.querySelector('dialog.a-tcp-batch[open]');
@@ -183,13 +202,39 @@ export async function testSystemTCPRuntime({ mode, testAPI }, preview = false) {
     await refresh();
     assert.equal(sheet.querySelectorAll('input:checked').length,2,'批量选择在轮询后丢失');
     sheet.querySelector('form').requestSubmit();
-    const confirm = await waitFor(()=>[...document.querySelectorAll('dialog[open]')].find(el=>el.querySelector('h2').textContent==='确认批量下发'),'缺少批量确认');
+    const confirm = await waitFor(batchConfirmation,'缺少批量确认');
     const baseline = agent.metrics.bbr.parameters['net.core.rmem_max'], writes = testAPI.tcpMutations.length;
+    const orderReads = () => testAPI.calls.filter(call => call.path === '/preferences/node-order').length;
+    const fleetReads = () => testAPI.calls.filter(call => call.path === '/agents').length;
+    const beforeBatch = orderReads(), beforeFleet = fleetReads();
     agent.metrics.bbr.parameters['net.core.rmem_max'] = '16384';
     tcpAccept(confirm);
-    await waitFor(()=>sheet.textContent.includes('待核实') && sheet.textContent.includes('查看回执'),'批量未逐台报告结果');
+    await waitFor(()=>sheet.textContent.includes('提交失败') && sheet.textContent.includes('查看回执'),'批量未逐台报告结果');
     assert.equal(testAPI.tcpMutations.length,writes+1);
     assert.equal(testAPI.tcpMutations.at(-1).agent_id,'bravo','基线冲突阻止了后续节点');
+    assert.ok(orderReads() - beforeBatch < 2, '批量提交为每个节点重新读取排序偏好');
+    const receipt = sheet.querySelector('[data-tcp-retry]').closest('.a-table-scroll');
+    assert.ok(receipt.scrollWidth <= receipt.clientWidth + 1, '下发结果需横向滚动才能核对节点');
+    if (mode === 'bbr-mobile') {
+      const originalWidth = receipt.style.width;
+      receipt.style.width = '284px'; // 320px viewport minus the sheet and table insets.
+      try {
+        const names = receipt.querySelectorAll('tbody .a-probe-name strong');
+        assert.equal(names.length, 2);
+        for (const name of names) {
+          assert.ok(name.clientWidth > 0 && name.scrollWidth <= name.clientWidth + 1, '窄屏回执无法辨认节点名称');
+        }
+        assert.ok(receipt.scrollWidth <= receipt.clientWidth + 1, '窄屏回执横向溢出');
+      } finally { receipt.style.width = originalWidth; }
+    }
+    assert.ok(fleetReads() - beforeFleet <= 2, '批量预检按节点刷新全量列表');
+    assert.ok(testAPI.tcpMutations.at(-1).expected_tcp_parameters['net.core.rmem_max']);
+    await tcpSettle();
+    sheet.querySelector('[data-tcp-retry=alpha]').click();
+    tcpAccept(await waitFor(batchConfirmation,'重试缺少确认'));
+    await waitFor(() => testAPI.tcpMutations.length === writes+2,'失败项未重试');
+    assert.equal(testAPI.tcpMutations.at(-1).agent_id,'alpha');
+    assert.equal(testAPI.tcpMutations.at(-1).expected_tcp_parameters['net.core.rmem_max'],'16384');
     await tcpSettle();
     tcpClose(sheet);
     agent.metrics.bbr.parameters['net.core.rmem_max'] = baseline;

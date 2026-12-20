@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -98,38 +99,89 @@ func (s *Server) listCoreLogs(w http.ResponseWriter, request *http.Request) {
 		}
 		query.Limit = parsed
 	}
-	entries, err := s.store.ListCoreLogs(request.Context(), query)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("Vary", "Cookie, Authorization")
+	// Delegated keys receive a separately redacted representation without
+	// validators. Do not compute or publish a proof for that representation.
+	if _, key := requestAPIKey(request); key {
+		entries, err := s.store.ListCoreLogs(request.Context(), query)
+		if err != nil {
+			writeCoreLogReadError(w, request, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, entries)
+		return
+	}
+	// Keep the existing byte-for-byte HTTP validator. The stored proof is
+	// only a hint: re-evaluate the authorized SQL window on every candidate.
+	scope := request.URL.RawQuery + "\x00" + request.Header.Get("Authorization") + request.Header.Get("Cookie") + "\x00"
+	condition := request.Header.Get("If-None-Match")
+	scopeKey := sha256.Sum256([]byte(scope))
+	if prior, ok := s.coreLogValidators.lookup(condition, scopeKey); ok {
+		unchanged, err := s.store.CoreLogWindowUnchanged(request.Context(), query, prior.window)
+		if err != nil && request.Context().Err() != nil {
+			writeCoreLogReadError(w, request, err)
+			return
+		}
+		if err == nil && unchanged {
+			w.Header().Set("ETag", prior.tag)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	entries, window, err := s.store.ListCoreLogsWithWindow(request.Context(), query)
 	if err != nil {
 		writeCoreLogReadError(w, request, err)
 		return
 	}
-	// Hash the actual representation after permission filtering and sanitizing.
-	// A newest-ID watermark misses retention/deletion and corrections to existing
-	// rows. Reading xmin would also defeat the store's covering index. Reusing
-	// this encoding keeps the original bounded, index-only query and suppresses
-	// compression, transfer and browser parsing when the window is unchanged.
 	payload, err := json.Marshal(entries)
 	if err != nil {
 		writeInternalError(w, err)
 		return
 	}
 	payload = append(payload, '\n')
-	// Hash the same bytes incrementally. Concatenating the scope and payload
-	// copied the complete response once more for every conditional poll.
 	digest := sha256.New()
-	_, _ = digest.Write([]byte(request.URL.RawQuery + "\x00" + request.Header.Get("Authorization") + request.Header.Get("Cookie") + "\x00"))
+	_, _ = digest.Write([]byte(scope))
 	_, _ = digest.Write(payload)
 	etag := `W/"` + hex.EncodeToString(digest.Sum(nil)) + `"`
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "private, no-cache")
-	w.Header().Set("Vary", "Cookie, Authorization")
-	if coreLogETagMatches(request.Header.Get("If-None-Match"), etag) {
+	s.coreLogValidators.remember(coreLogValidator{scope: scopeKey, tag: etag, window: window})
+	if coreLogETagMatches(condition, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(payload)
+}
+
+// Fixed slots store hashes and transaction bounds, never credentials or logs.
+// A slot collision just takes the regular JSON path (including after restart).
+type coreLogValidators struct {
+	sync.Mutex
+	slots [256]coreLogValidator
+}
+
+type coreLogValidator struct {
+	scope  [sha256.Size]byte
+	tag    string
+	window store.CoreLogWindow
+}
+
+func (v *coreLogValidators) lookup(condition string, scope [sha256.Size]byte) (coreLogValidator, bool) {
+	if condition == "" {
+		return coreLogValidator{}, false
+	}
+	v.Lock()
+	entry := v.slots[scope[0]]
+	v.Unlock()
+	return entry, entry.tag != "" && entry.scope == scope && coreLogETagMatches(condition, entry.tag)
+}
+
+func (v *coreLogValidators) remember(entry coreLogValidator) {
+	v.Lock()
+	v.slots[entry.scope[0]] = entry
+	v.Unlock()
 }
 
 func coreLogETagMatches(condition, etag string) bool {

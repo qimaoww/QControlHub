@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -30,43 +29,38 @@ func (s *Store) DashboardProbeHistory(ctx context.Context, id, period string, ho
 		return empty, fmt.Errorf("%w: hop 超出当前链路跳数", ErrInvalid)
 	}
 	now := time.Now().UTC()
+	// Modern chain totals already carry an outcome. Only historical totals
+	// without one need the full hop array. A per-hop read selects by identity,
+	// not array position: old reports may be sparse or out of order.
+	chain := len(pair.Nodes) > 2
 	rows, err := tx.Query(ctx, `
-		SELECT sampled_at, forward, reverse, hops FROM dashboard_probe_samples
+		SELECT sampled_at,
+			CASE WHEN $5::integer IS NULL OR NOT $6 THEN forward END,
+			CASE WHEN $5 IS NULL OR NOT $6 THEN reverse END,
+			CASE
+				WHEN $5 IS NOT NULL AND $6 THEN (
+					SELECT jsonb_build_array(segment) FROM jsonb_array_elements(NULLIF(hops,'null'::jsonb)) segment
+					WHERE COALESCE(segment->>'hop_index','0') = $5::text LIMIT 1)
+				WHEN $5 IS NOT NULL THEN hops
+				WHEN $6 AND ((forward IS NOT NULL AND forward <> 'null' AND COALESCE(forward->>'outcome','') = '')
+					OR (reverse IS NOT NULL AND reverse <> 'null' AND COALESCE(reverse->>'outcome','') = '')) THEN hops
+			END
+		FROM dashboard_probe_samples
 		WHERE pair_id=$1 AND sampled_at >= $2 AND sampled_at <= $3
-		ORDER BY sampled_at DESC, id DESC LIMIT $4`, pair.ID, now.Add(-window), now, dashboardProbeMaxRetainedSamples)
+		ORDER BY sampled_at DESC, id DESC LIMIT $4`, pair.ID, now.Add(-window), now, dashboardProbeMaxRetainedSamples, hop, chain)
 	if err != nil {
 		return empty, err
 	}
 	defer rows.Close()
 
-	var samples []core.DashboardProbeSample
+	history := core.NewDashboardProbeHistory(pair, period, hop, now)
 	for rows.Next() {
 		var sample core.DashboardProbeSample
-		var forward, reverse, hops []byte
-		if err := rows.Scan(&sample.SampledAt, &forward, &reverse, &hops); err != nil {
+		if err := rows.Scan(&sample.SampledAt, &sample.Forward, &sample.Reverse, &sample.Hops); err != nil {
 			return empty, err
 		}
-		if hop == nil || len(pair.Nodes) == 2 {
-			if len(forward) > 0 && string(forward) != "null" {
-				if err := json.Unmarshal(forward, &sample.Forward); err != nil {
-					return empty, err
-				}
-			}
-			if len(reverse) > 0 && string(reverse) != "null" {
-				if err := json.Unmarshal(reverse, &sample.Reverse); err != nil {
-					return empty, err
-				}
-			}
-		}
-		legacyChain := len(pair.Nodes) > 2 && ((sample.Forward != nil && sample.Forward.Outcome == "") ||
-			(sample.Reverse != nil && sample.Reverse.Outcome == ""))
-		if (hop != nil || legacyChain) && len(hops) > 0 && string(hops) != "null" {
-			if err := json.Unmarshal(hops, &sample.Hops); err != nil {
-				return empty, err
-			}
-		}
 		sample.NormalizeOutcomes()
-		samples = append(samples, sample)
+		history.Add(sample)
 	}
 	if err := rows.Err(); err != nil {
 		return empty, err
@@ -74,5 +68,5 @@ func (s *Store) DashboardProbeHistory(ctx context.Context, id, period string, ho
 	if err := tx.Commit(ctx); err != nil {
 		return empty, err
 	}
-	return core.AggregateDashboardProbeHistory(pair, period, hop, now, samples), nil
+	return history.Result(), nil
 }

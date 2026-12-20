@@ -67,6 +67,9 @@ func (s *Store) SaveClientConnectionLocations(ctx context.Context, items []Clien
 }
 
 func (s *Store) PruneClientConnectionLocations(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM client_connection_locations location WHERE NOT EXISTS(SELECT 1 FROM client_connections c WHERE c.client_ip=location.client_ip)`)
+	_, err := s.drainRetention(ctx, `DELETE FROM client_connection_locations WHERE client_ip IN (
+		SELECT location.client_ip FROM client_connection_locations location
+		WHERE NOT EXISTS(SELECT 1 FROM client_connections c WHERE c.client_ip=location.client_ip)
+		ORDER BY location.client_ip LIMIT $1)`, retentionBatchSize)
 	return err
 }

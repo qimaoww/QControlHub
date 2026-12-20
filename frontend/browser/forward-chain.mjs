@@ -31,15 +31,21 @@ function chainFixture() {
   const api = '/port-forward-chains';
   let receipt;
   const mock = {
-    writes:[], retries:[],
+    writes:[], retries:[], reads:0,
     plan(path) {
       const row = nodes.find(([id]) => path.startsWith(`/agents/${id}/`));
       return {protocol:'port-forward',tag:row[4],port:row[5],listen:'0.0.0.0',network:'tcp'};
     },
     request(path, body) {
-      if (path === '/port-forward-instances') return instances;
-      if (path === '/port-forward-targets') return targets;
+      if (path === '/port-forward-instances?view=editor') return {instances,targets};
       if (path === `${api}/preview`) {
+        if (mock.conflict) {
+          mock.conflict = false;
+          mock.stale = structuredClone(body);
+          lookup('sg').version++;
+          if (mock.offline) lookup('la').agent_status = 'offline';
+          throw Object.assign(new Error('配置已更新'),{status:409});
+        }
         const changes = body.nodes.map((node, index) => {
           const next = body.nodes[index+1];
           return {node, agent_name:lookup(node.agent_id).agent_name, target_address:next ? lookup(next.agent_id).address : body.target_address,
@@ -70,6 +76,15 @@ function chainFixture() {
         return receipt;
       }
       assert(path === `${api}/${receipt.operation_id}`,'receipt lookup changed identity');
+      mock.reads++;
+      if (mock.rateLimited) {
+        mock.rateLimited = false;
+        throw Object.assign(new Error('请求过于频繁'), {status:429,headers:{'Retry-After':'180'}});
+      }
+      if (mock.interruptRead) {
+        mock.interruptRead = false;
+        throw Object.assign(new Error('进度读取中断'), {status:503});
+      }
       if (mock.fail) {
         receipt.steps[0].status = 'canceled';
         receipt.steps[1].status = 'failed';
@@ -115,6 +130,24 @@ export async function testForwardChain(scene) {
     await wait(point(1));
     assert(find(primary).disabled,'empty chain can deploy');
     if (!scene) {
+      if (!compact) {
+        const path = find('.a-forward-path'), entry = find(point(0)), end = find(point(1));
+        const port = find('[name=port]'), tag = find('[name=tag]');
+        const change = (field, value) => {
+          field.value = value;
+          field.dispatchEvent(new Event('input', {bubbles:true}));
+        };
+        port.focus();
+        change(port, '21002');
+        assert(find('.a-forward-path') === path && find(point(0)) === entry && find(point(1)) === end && document.activeElement === port,
+          'changing a port rebuilt the path or lost focus');
+        assert(entry.textContent.includes('21002') && entry.getAttribute('aria-label').includes('21002'), 'port not reflected in the current point');
+        change(port, '21001');
+        change(tag, '');
+        assert(!entry.querySelector('.a-forward-note'), 'empty tag retained the previous label');
+        change(tag, 'hk-entry');
+        assert(entry.querySelector('.a-forward-note')?.textContent === 'hk-entry', 'tag not restored');
+      }
       click(point(1));
       click('[data-choice=manual]');
       find('[name=target_address]').value = 'manual.example.test';
@@ -123,6 +156,12 @@ export async function testForwardChain(scene) {
       assert(find(point(1)).textContent.includes('8080') && !find('[name=forward_agent]'),'manual target presented as a managed listener');
       click(point(1));
       click('[data-choice=relay]');
+      const search = find('[type=search]');
+      search.value = 'no-such-relay';
+      search.dispatchEvent(new Event('input'));
+      assert(!find('.a-forward-option'), 'unmatched relay was still visible');
+      search.value = 'jp-relay';
+      search.dispatchEvent(new Event('input'));
       click('[data-agent="jp"]');
       assert(find(point(1)).textContent.includes('引用') && find(point(2)).textContent.includes('8443'),'referenced relay lost its downstream listener');
       click(primary);
@@ -170,19 +209,67 @@ export async function testForwardChain(scene) {
       if (!find('[data-agent="jp"]')) click('[data-choice=node]');
       click('[data-agent="jp"]');
       assert(!mock.writes.length,'draft edits changed a workspace');
+      mock.conflict = true;
+      click(primary);
+      await waitFor(() => mock.stale && !test.root.hasAttribute('aria-busy') && !find(primary)?.disabled, '冲突后未返回草稿');
+      assert(!mock.writes.length && find(point(3)).textContent.includes('443'),'冲突后自动保存或丢失目标');
       mock.lost = true;
     }
     click(primary);
     await wait('.a-forward-change');
     assert(mock.preview.nodes.length === 3 && mock.preview.nodes[1].instance_id === 'shared' && mock.preview.target_port === 443 &&
       mock.preview.target.port === 30443 && !mock.writes.length,'preview confused a reference with a write');
+    if (mock.stale) {
+      mock.stale.nodes[1].expected_version++;
+      assert(JSON.stringify(mock.preview) === JSON.stringify(mock.stale),'冲突后未更新版本或丢失节点输入');
+    }
     if (scene === 'preview') return;
+    if (!scene || scene === 'replacement') {
+      click('.a-dialog-footer button:first-child');
+      mock.offline = mock.conflict = true;
+      click(primary);
+      await waitFor(() => !mock.conflict && !test.root.hasAttribute('aria-busy') && find(point(2)), '离线冲突未返回草稿');
+      assert(find(primary).disabled, '离线中转仍可预览');
+      if (compact) click(point(2));
+      const select = find('[name=forward_agent]');
+      select.value = 'de';
+      select.dispatchEvent(new Event('change',{bubbles:true}));
+      if (compact) click(primary);
+      assert(find(point(2))?.textContent.includes('法兰克福') && !find(primary).disabled, '重选可用中转后仍不能预览');
+      if (scene === 'replacement') return;
+      click(primary);
+      await wait('.a-forward-change');
+      const replacement = mock.preview.nodes[2];
+      assert(replacement.agent_id === 'de' && replacement.tag === mock.stale.nodes[2].tag &&
+        replacement.port === mock.stale.nodes[2].port && !mock.writes.length, '替换中转丢失输入或提前提交');
+    }
     click(primary);
     await waitFor(() => test.topDialog()?.dataset.forwardView === 'waiting' && !test.root.hasAttribute('aria-busy'),'chain was not accepted');
     if (scene === 'waiting') return;
+    if (!scene || scene === 'delay') {
+      mock.rateLimited = true;
+      const check = '.a-dialog-footer button:last-child';
+      click(check);
+      await waitFor(() => !mock.rateLimited && !find(check).disabled, '未读取限速响应');
+      const reads = mock.reads;
+      for (const toast of document.querySelectorAll('.a-toast.warn')) toast.querySelector('button')?.click();
+      await waitFor(() => !document.querySelector('.a-toast.warn'), '等待提示未关闭');
+      click(check);
+      await waitFor(() => [...document.querySelectorAll('.a-toast.warn')].some(item => item.textContent.includes('秒后再试')), '手动查看进度未告知退避时间');
+      assert(mock.reads === reads, '退避期内提前读取回执');
+      if (scene === 'delay') return;
+      const now = Date.now;
+      try {
+        Date.now = () => now()+181000;
+        click(check);
+        await waitFor(() => mock.reads === reads+1 && !find(check).disabled, '退避期结束后未恢复手动查询');
+      } finally { Date.now = now; }
+    }
     mock.fail = true;
+    mock.interruptRead = !scene;
     click('.a-dialog-footer button:last-child');
     await waitFor(() => test.topDialog()?.dataset.forwardView === 'failed','failed step not reported');
+    assert(!mock.interruptRead, 'transient read failure was not exercised');
     if (scene === 'failed') return;
     click(primary);
     await waitFor(() => test.topDialog()?.dataset.forwardView === 'finish','retry did not resolve');

@@ -59,7 +59,7 @@ export function sharedInstancePage(ctx, id) {
     return guard(action, agent.status === 'online', runtime.installed, runtime.service_status, agent, engine);
   }
   async function loadAgent(signal) {
-    const agents = list(await ctx.api('/agents', { signal }));
+    const agents = list(await ctx.api(`/agents?view=detail&agent_id=${encodeURIComponent(id)}`, { signal }));
     const agent = agents.find((a) => a.id === id && a.can_manage === false && a.shared_allocation?.enabled);
     if (!agent) throw Object.assign(new Error('当前账号无法查看此共享实例。'), { status: 403 });
     return agent;

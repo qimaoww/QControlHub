@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
@@ -16,7 +17,9 @@ func managementLogin(t *testing.T, handler http.Handler, username, secret string
 	t.Helper()
 	body, _ := json.Marshal(map[string]string{"username": username, "token": secret})
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(string(body))))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(response, request)
 	if response.Code != status {
 		t.Fatalf("fresh login for %s: %d %s, want %d", username, response.Code, response.Body.String(), status)
 	}
@@ -43,7 +46,9 @@ func TestEnvironmentAdminManagesOnlyDatabaseAdministrator(t *testing.T) {
 				config = Config{AdminTokenDigest: sha256.Sum256([]byte(token))}
 			}
 			t.Run(name, func(t *testing.T) {
-				db, _, _, alice, _ := newConfigScopeAPIFixture(t)
+				parallelConfigScope(t)
+				db, _, fixtureAdmin, accounts := newConfigScopeAccounts(t)
+				alice := loginConfigScopeUser(fixtureAdmin, "alice", accounts.aliceID)
 				handler := New(db, config).Handler()
 				admin, identity := managementLogin(t, handler, "admin", token, http.StatusOK)
 				if identity["user_id"] != "" || identity["auth_type"] != "environment_token" {
@@ -109,7 +114,8 @@ func TestDatabaseAdminIdentityAndUnavailableTokenProtection(t *testing.T) {
 	const password = "database administrator password fixture"
 	for _, config := range []Config{{}, {AdminToken: token, ReadonlyTokens: []string{token}}} {
 		t.Run("unavailable-token", func(t *testing.T) {
-			db, ctx, _, _, _ := newConfigScopeAPIFixture(t)
+			parallelConfigScope(t)
+			db, ctx, _, _ := newConfigScopeAccounts(t)
 			hash, err := panelauth.HashPassword(password)
 			if err != nil {
 				t.Fatal(err)

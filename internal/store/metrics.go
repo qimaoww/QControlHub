@@ -68,7 +68,13 @@ func encodeHeartbeatMetrics(input *core.HostMetrics, receivedAt time.Time) ([]by
 		if err != nil || len(encoded) > 32<<10 || len(status.Parameters) > 32 || len(status.ConfiguredParameters) > 16 || len(status.Qdiscs) > 256 || len(status.AvailableAlgorithms) > 64 {
 			return nil, errors.New("agent reported oversized system TCP status")
 		}
-		if status.CollectedAt.After(receivedAt.Add(30 * time.Second)) {
+		// Both timestamps come from the same Agent clock. When it is skewed,
+		// preserve the age of a cached TCP reading relative to the host sample.
+		// A compact push without BBR still keeps the original stored timestamp.
+		if !input.CollectedAt.IsZero() && !status.CollectedAt.IsZero() && receivedAt.Sub(input.CollectedAt).Abs() > 30*time.Second {
+			age := max(input.CollectedAt.Sub(status.CollectedAt), 0)
+			status.CollectedAt = receivedAt.Add(-age).UTC()
+		} else if status.CollectedAt.After(receivedAt.Add(30 * time.Second)) {
 			status.CollectedAt = receivedAt.UTC()
 		}
 		metrics.BBR = &status

@@ -388,6 +388,10 @@ export async function testConfigInboundsRuntime(preview = false) {
   await testWireGuardConfigRuntime(); await testPresetFieldLayoutRuntime(); await testNodeConfigHistory();
   await testInboundProtocolChanges();
   await testInboundMethodCredentialSync();
+}
+
+// Run recovery and native workspace checks with a fresh document and fixture.
+export async function testInboundRecoveryRuntime() {
   for (const engine of ['xray','sing-box','mihomo','ss-rust']) for (const shared of [false,true]) {
     const test=await fixture(engine,{shared});test.click('modify');await ready();
     const form=editor();form.elements.port.value='23459';test.portConflict='port';test.recoveryEngine=engine;test.confirm=true;test.submit('deploy');

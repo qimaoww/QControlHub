@@ -162,7 +162,7 @@ export function summarizeDashboardTrafficPeriods(rows, now = new Date()) {
     if (identity && seen.has(identity)) continue;
     if (identity) seen.add(identity);
     const entry = daily.get(day) || { day, received: 0, sent: 0, total: 0, rows: 0 };
-    entry.received += received; entry.sent += sent; entry.total += received + sent; entry.rows++;
+    entry.received += received; entry.sent += sent; entry.total += received + sent; entry.rows += row.policy_count || 1;
     daily.set(day, entry);
   }
   const period = (start, days) => {
@@ -223,7 +223,7 @@ export function buildDashboardTrafficGrid(rows, axis, now = new Date()) {
     if (identity && seen.has(identity)) continue;
     if (identity) seen.add(identity);
     const entry = days[position];
-    entry.received += received; entry.sent += sent; entry.total += received + sent; entry.rows++;
+    entry.received += received; entry.sent += sent; entry.total += received + sent; entry.rows += row.policy_count || 1;
     entry.peakReceiveBPS = Math.max(entry.peakReceiveBPS, Number(row.peak_receive_bps) || 0);
     entry.peakSendBPS = Math.max(entry.peakSendBPS, Number(row.peak_send_bps) || 0);
   }
@@ -413,9 +413,16 @@ export function rankDashboardTrafficView({
     }
     for (const row of rows || []) {
       if (!row?.agent_id || !inRankingRange(row.day, range, month, today)) continue;
-      if (scope === "current" && !currentPolicies.has(row.policy_id)) continue;
-      const rx = finiteNonNegative(Number(row.received_bytes)) ? Number(row.received_bytes) : 0;
-      const tx = finiteNonNegative(Number(row.sent_bytes)) ? Number(row.sent_bytes) : 0;
+      // Older servers return policy rows; dashboard summaries carry the
+      // confirmed current-account split from the same authorized snapshot.
+      const current = scope === "current" && row.current_policy_count != null;
+      if (scope === "current" && !policyMap.has(row.agent_id)) continue;
+      if (current && !row.current_policy_count) continue;
+      if (!current && scope === "current" && !currentPolicies.has(row.policy_id)) continue;
+      const received = Number(current ? row.current_received_bytes : row.received_bytes);
+      const sent = Number(current ? row.current_sent_bytes : row.sent_bytes);
+      const rx = finiteNonNegative(received) ? received : 0;
+      const tx = finiteNonNegative(sent) ? sent : 0;
       const prev = totals.get(row.agent_id) || { received: 0, sent: 0, used: 0 };
       prev.received += rx;
       prev.sent += tx;

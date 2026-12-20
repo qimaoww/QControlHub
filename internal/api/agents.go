@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -21,12 +22,163 @@ type agentListItem struct {
 	AgentUpToDate *bool  `json:"agent_up_to_date,omitempty"`
 }
 
-func (s *Server) listAgents(w http.ResponseWriter, request *http.Request) {
-	list := s.store.ListAgents
-	if s.sessionAllows(request, core.PermissionEnrollmentManage) {
-		list = s.store.ListAgentsWithEnrollmentCommands
+type agentChoiceMetrics struct {
+	BBR *core.SystemBBRStatus `json:"bbr"`
+}
+
+type agentChoice struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	RegionCode   string              `json:"region_code"`
+	Status       string              `json:"status"`
+	OS           string              `json:"os,omitempty"`
+	Arch         string              `json:"arch,omitempty"`
+	CanManage    bool                `json:"can_manage"`
+	Capabilities []core.Engine       `json:"capabilities"`
+	Features     []string            `json:"features,omitempty"`
+	Metrics      *agentChoiceMetrics `json:"metrics,omitempty"`
+}
+
+func (s *Server) listAgentChoices(w http.ResponseWriter, request *http.Request, withTCP bool) {
+	withTCP = withTCP && s.sessionAllows(request, core.PermissionMetricsRead)
+	agents, err := s.store.ListAgentChoices(request.Context(), withTCP)
+	if err != nil {
+		writeInternalError(w, err)
+		return
 	}
-	agents, err := list(request.Context())
+	s.resolveAgentRegions(request, agents)
+	items := make([]agentChoice, len(agents))
+	for i, a := range agents {
+		items[i] = agentChoice{ID: a.ID, Name: a.Name, Status: a.Status, RegionCode: a.RegionCode, CanManage: a.CanManage, Capabilities: a.Capabilities, Features: a.Features}
+		if withTCP && a.CanManage {
+			items[i].OS, items[i].Arch = a.OS, a.Arch
+			if a.Metrics.BBR != nil {
+				items[i].Metrics = &agentChoiceMetrics{BBR: a.Metrics.BBR}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
+type agentRates struct {
+	CollectedAt          time.Time `json:"collected_at"`
+	NetworkAvailable     bool      `json:"network_available"`
+	NetworkRateAvailable *bool     `json:"network_rate_available,omitempty"`
+	NetworkRXBPS         uint64    `json:"network_rx_bps"`
+	NetworkTXBPS         uint64    `json:"network_tx_bps"`
+}
+
+type agentMonitorMetrics struct {
+	agentRates
+	CPUCores         int32   `json:"cpu_cores,omitempty"`
+	CPUAvailable     bool    `json:"cpu_available"`
+	CPUPercent       float64 `json:"cpu_percent"`
+	MemoryAvailable  bool    `json:"memory_available"`
+	MemoryUsedBytes  uint64  `json:"memory_used_bytes"`
+	MemoryTotalBytes uint64  `json:"memory_total_bytes"`
+	DiskAvailable    bool    `json:"disk_available"`
+	DiskUsedBytes    uint64  `json:"disk_used_bytes"`
+	DiskTotalBytes   uint64  `json:"disk_total_bytes"`
+	NetworkRXBytes   uint64  `json:"network_rx_bytes"`
+	NetworkTXBytes   uint64  `json:"network_tx_bytes"`
+}
+
+type agentMonitorItem struct {
+	ID         string                            `json:"id"`
+	Name       string                            `json:"name"`
+	CanManage  bool                              `json:"can_manage"`
+	RegionCode string                            `json:"region_code"`
+	Status     string                            `json:"status"`
+	Labels     map[string]string                 `json:"labels,omitempty"`
+	NodeIPs    []core.NodeIP                     `json:"node_ips,omitzero"`
+	Runtime    map[core.Engine]core.RuntimeState `json:"runtime,omitempty"`
+}
+
+type dashboardAgent struct {
+	agentMonitorItem
+	Geo      *core.AgentGeo          `json:"geo,omitempty"`
+	TimeZone core.AgentTimeZoneState `json:"time_zone,omitzero"`
+	Metrics  *agentRates             `json:"metrics,omitempty"`
+}
+
+type monitorAgent struct {
+	agentMonitorItem
+	Arch     string               `json:"arch"`
+	LastSeen time.Time            `json:"last_seen"`
+	Metrics  *agentMonitorMetrics `json:"metrics,omitempty"`
+}
+
+func monitorItems(agents []core.Agent, dashboard, withMetrics bool) []any {
+	items := make([]any, len(agents))
+	for i, a := range agents {
+		item := agentMonitorItem{ID: a.ID, Name: a.Name, CanManage: a.CanManage, RegionCode: a.RegionCode,
+			Status: a.Status, Runtime: a.Runtime, Labels: a.Labels}
+		m := a.Metrics
+		rates := agentRates{m.CollectedAt, m.NetworkAvailable, m.NetworkRateAvailable, m.NetworkRXBPS, m.NetworkTXBPS}
+		if withMetrics {
+			item.NodeIPs = a.NodeIPs
+		}
+		if dashboard {
+			row := dashboardAgent{agentMonitorItem: item, TimeZone: a.TimeZone}
+			if withMetrics {
+				row.Geo, row.Metrics = a.Geo, &rates
+			}
+			items[i] = row
+		} else {
+			row := monitorAgent{agentMonitorItem: item, Arch: a.Arch, LastSeen: a.LastSeen}
+			if withMetrics {
+				row.Metrics = &agentMonitorMetrics{rates, m.CPUCores, m.CPUAvailable, m.CPUPercent,
+					m.MemoryAvailable, m.MemoryUsedBytes, m.MemoryTotalBytes, m.DiskAvailable, m.DiskUsedBytes,
+					m.DiskTotalBytes, m.NetworkRXBytes, m.NetworkTXBytes}
+			}
+			items[i] = row
+		}
+	}
+	return items
+}
+
+func (s *Server) listAgents(w http.ResponseWriter, request *http.Request) {
+	query := request.URL.Query()
+	var agents []core.Agent
+	var err error
+	enrollment := s.sessionAllows(request, core.PermissionEnrollmentManage)
+	switch view := query.Get("view"); view {
+	case "picker", "tcp":
+		s.listAgentChoices(w, request, view == "tcp")
+		return
+	case "dashboard", "monitor":
+		dashboard := view == "dashboard"
+		metrics := s.sessionAllows(request, core.PermissionMetricsRead)
+		agents, err := s.store.ListAgentMonitor(request.Context(), dashboard, metrics)
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+		s.resolveAgentRegions(request, agents)
+		writeJSON(w, http.StatusOK, monitorItems(agents, dashboard, metrics))
+		return
+	case "detail":
+		id := query.Get("agent_id")
+		if len(query["agent_id"]) != 1 || id == "" || len(id) > 128 || !utf8.ValidString(id) || strings.ContainsRune(id, 0) || strings.TrimSpace(id) != id {
+			writeError(w, http.StatusBadRequest, "节点 ID 无效")
+			return
+		}
+		agents, err = s.store.ListAgentsByID(request.Context(), []string{id})
+		if err == nil && enrollment && len(agents) == 1 {
+			var available map[string]bool
+			available, err = s.store.ListEnrollmentCommandAvailability(request.Context(), []string{id})
+			agents[0].EnrollmentCommandAvailable = available[id]
+		}
+	case "":
+		list := s.store.ListAgents
+		if enrollment {
+			list = s.store.ListAgentsWithEnrollmentCommands
+		}
+		agents, err = list(request.Context())
+	default:
+		writeError(w, http.StatusBadRequest, "不支持的节点视图")
+		return
+	}
 	if err != nil {
 		writeInternalError(w, err)
 		return

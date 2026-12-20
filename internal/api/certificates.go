@@ -8,10 +8,12 @@ import (
 
 	"github.com/qimaoww/qcontrolhub/internal/certificates"
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 func (s *Server) certificateRoutes(mux *http.ServeMux) {
 	routes := map[string]http.HandlerFunc{
+		"GET /api/v1/certificate-operations/{id}":                s.getCertificateOperation,
 		"GET /api/v1/certificates":                               s.listCertificates,
 		"POST /api/v1/certificates":                              s.createCertificate,
 		"GET /api/v1/certificates/{id}/public-chain":             s.certificatePublicChain,
@@ -82,37 +84,48 @@ func (s *Server) getCertificate(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{"certificate": item, "bindings": bindings, "orders": orders, "grants": grants, "versions": versions})
 }
+func (s *Server) getCertificateOperation(w http.ResponseWriter, r *http.Request) {
+	receipt, err := s.store.CertificateOperation(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, receipt)
+}
+
 func (s *Server) createCertificate(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		core.Certificate
 		certificates.Pair
-		Days int `json:"days"`
+		Days        int    `json:"days"`
+		OperationID string `json:"operation_id,omitempty"`
 	}
 	if err := decodeJSON(w, r, &input, 400<<10); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
-	var item core.Certificate
-	var err error
+	// Never forward client-supplied ownership, certificate status or metadata.
+	request := store.CertificateSubmission{Certificate: core.Certificate{Name: input.Name, Source: input.Source}}
 	switch input.Source {
 	case "acme":
-		item, err = s.store.CreateACMECertificate(r.Context(), core.Certificate{Name: strings.TrimSpace(input.Name), Domains: input.Domains, Method: input.Method, KeyType: input.KeyType, AccountID: input.AccountID, DNSAccountID: input.DNSAccountID, AgentID: input.AgentID, AutoRenew: input.AutoRenew})
-	case "import":
-		item, err = s.store.SaveCertificatePair(r.Context(), "", input.Name, "import", input.Pair)
+		request.Certificate = core.Certificate{Name: strings.TrimSpace(input.Name), Source: input.Source, Domains: input.Domains, Method: input.Method, KeyType: input.KeyType, AccountID: input.AccountID, DNSAccountID: input.DNSAccountID, AgentID: input.AgentID, AutoRenew: input.AutoRenew}
 	case "self-signed":
-		var pair certificates.Pair
-		pair, err = certificates.SelfSigned(input.Domains, input.KeyType, input.Days)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		item, err = s.store.SaveCertificatePair(r.Context(), "", input.Name, "self-signed", pair)
-	default:
-		writeError(w, 400, "请选择 ACME、导入或自签来源")
-		return
+		request.Certificate.Domains = input.Domains
+		request.Certificate.KeyType = input.KeyType
+		request.Days = input.Days
+	case "import":
+		request.Pair = input.Pair
 	}
+	item, receipt, err := s.store.SubmitCertificate(r.Context(), input.OperationID, request)
 	if err != nil {
 		writeStoreError(w, err)
+		return
+	}
+	if receipt.OperationID != "" {
+		w.Header().Set("Location", "/api/v1/certificate-operations/"+receipt.OperationID)
+	}
+	if receipt.Reused {
+		writeJSON(w, http.StatusOK, item)
 		return
 	}
 	s.recordAudit(r, "certificate.created", item.ID, item.Source)
@@ -141,12 +154,35 @@ func (s *Server) deleteCertificate(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 func (s *Server) renewCertificate(w http.ResponseWriter, r *http.Request) {
-	if err := s.store.RenewCertificate(r.Context(), r.PathValue("id")); err != nil {
+	var input struct {
+		OperationID string `json:"operation_id,omitempty"`
+	}
+	if r.ContentLength != 0 {
+		if err := decodeJSON(w, r, &input, 1024); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+	}
+	id := r.PathValue("id")
+	_, receipt, err := s.store.SubmitCertificate(r.Context(), input.OperationID, store.CertificateSubmission{RenewID: id})
+	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	s.recordAudit(r, "certificate.renewal_queued", r.PathValue("id"), "")
-	writeJSON(w, 202, map[string]string{"status": "queued"})
+	if !receipt.Reused {
+		s.recordAudit(r, "certificate.renewal_queued", id, "")
+	}
+	if receipt.OperationID == "" {
+		w.Header().Set("Location", "/api/v1/certificates/"+id)
+		writeJSON(w, 202, map[string]string{"status": "queued"})
+		return
+	}
+	w.Header().Set("Location", "/api/v1/certificate-operations/"+receipt.OperationID)
+	if receipt.Reused {
+		writeJSON(w, http.StatusOK, receipt)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, receipt)
 }
 func (s *Server) certificateAutoRenew(w http.ResponseWriter, r *http.Request) {
 	var input struct {

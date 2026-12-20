@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -83,6 +84,23 @@ func TestForwardChainDeployAndResume(t *testing.T) {
 	bob.call("POST", preview, draft, 404, nil)
 	readOnly, _ := testCreateBusinessKey(t, alice, []core.Permission{core.PermissionAgentConfigRead})
 	readOnly.call("POST", preview, draft, 403, nil)
+	for _, client := range []configScopeAPIClient{alice, readOnly} {
+		var instances []forwardInstance
+		var targets []forwardOption
+		client.call("GET", "/port-forward-instances", nil, 200, &instances)
+		client.call("GET", "/port-forward-targets", nil, 200, &targets)
+		var editor forwardEditor
+		client.call("GET", "/port-forward-instances?view=editor", nil, 200, &editor)
+		if !reflect.DeepEqual(editor.Instances, instances) || !reflect.DeepEqual(editor.Targets, targets) {
+			t.Fatal("editor does not match authorized standalone pickers")
+		}
+		client.call("GET", "/port-forward-instances?view=editor&view=editor", nil, 400, nil)
+	}
+	var hidden forwardEditor
+	bob.call("GET", "/port-forward-instances?view=editor", nil, 200, &hidden)
+	if hidden.Targets == nil || len(hidden.Targets) != 0 {
+		t.Fatal("another user's listener exposed")
+	}
 	submission := forwardSubmission{OperationID: "fwd_0123456789abcdef", PlanID: proposal.PlanID, Draft: draft}
 	var chain store.ForwardChain
 	alice.call("POST", root, submission, 202, &chain)
@@ -101,6 +119,10 @@ func TestForwardChainDeployAndResume(t *testing.T) {
 	submission.Draft.Network = "udp"
 	alice.call("POST", root, submission, 409, nil)
 	for _, step := range chain.Steps[:2] {
+		alice.call("POST", "/configs/"+step.ConfigID+"/tasks", map[string]any{
+			"batch_id": "0123456789abcdef0123456789abcdef", "agent_id": step.AgentID, "action": "deploy",
+			"expected_config_version": step.ConfigVersion, "expected_instance_id": step.InstanceID,
+		}, 409, nil)
 		if task, err := db.ClaimTask(ctx, step.AgentID); err != nil || task != nil {
 			t.Fatalf("premature dispatch: %v %v", task, err)
 		}
@@ -117,9 +139,35 @@ func TestForwardChainDeployAndResume(t *testing.T) {
 	if chain.Steps[0].Status != core.TaskCanceled || chain.Steps[1].Status != core.TaskFailed || chain.Steps[2].Status != core.TaskSucceeded {
 		t.Fatalf("failure not propagated: %+v", chain)
 	}
+	blockedIDs := []string{chain.Steps[0].TaskID, failed.ID}
+	checkRecovery := func() {
+		t.Helper()
+		for _, id := range blockedIDs {
+			var task core.Task
+			alice.call("GET", "/tasks/"+id+"?view=status", nil, 200, &task)
+			if !task.ForwardChain || task.ForwardOperationID != submission.OperationID || task.Output != "" {
+				t.Fatalf("missing operation for %s", id)
+			}
+			alice.call("POST", "/tasks/"+id+"/retry", nil, 409, nil)
+			alice.call("GET", "/tasks/"+id+"/retry-editor", nil, 409, nil)
+			alice.call("POST", "/tasks/"+id+"/edit-retry", map[string]any{"expected_version": 1, "content": "{}"}, 409, nil)
+		}
+	}
+	checkRecovery()
+	var selected []core.Task
+	alice.call("GET", "/tasks?view=status&task_ids="+blockedIDs[0]+","+blockedIDs[1], nil, 200, &selected)
+	if len(selected) != 2 || selected[0].ForwardOperationID != submission.OperationID || selected[1].ForwardOperationID != submission.OperationID {
+		t.Fatalf("wrong selected tasks: %+v", selected)
+	}
+	selected = nil
+	admin.call("GET", "/tasks?view=summary&task_ids="+blockedIDs[0], nil, 200, &selected)
+	if len(selected) != 1 || selected[0].ForwardOperationID != "" {
+		t.Fatal("operation disclosed to a different owner")
+	}
 	retry := map[string]string{"failed_task_id": failed.ID}
 	alice.call("POST", status+"/retry", retry, 202, &chain)
 	alice.call("POST", status+"/retry", retry, 409, nil)
+	checkRecovery() // superseded failures must not bypass the new gates either
 	if chain.Steps[2].TaskID != original || chain.Steps[1].TaskID == failed.ID {
 		t.Fatal("retry did not preserve downstream success")
 	}

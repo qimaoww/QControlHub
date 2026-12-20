@@ -56,11 +56,21 @@ export function trafficRateForDisplay(
   return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
 }
 
+// Legacy policies have no revision; they still require the same owner and engine.
+function deploymentKey({ agent_id, engine, port, owner_id, config_id, config_version }, exact) {
+  return JSON.stringify(exact ? { agent_id, engine, port, owner_id, config_id, config_version }
+    : { agent_id, engine, port, owner_id });
+}
+
 export function mergeTrafficPorts(policies = [], endpoints = []) {
-  const confirmed = policies.filter(policy => policy.deployment_confirmed === true && endpoints.some(endpoint =>
-    endpoint.agent_id === policy.agent_id && endpoint.engine === policy.engine && endpoint.port === policy.port &&
-    (!policy.config_id || policy.config_id === endpoint.config_id && policy.config_version === endpoint.config_version) &&
-    policy.owner_id === endpoint.owner_id));
+  const deployments = new Set();
+  const legacy = policies.some(policy => policy.deployment_confirmed === true && !policy.config_id);
+  for (const endpoint of endpoints) {
+    if (endpoint.config_id) deployments.add(deploymentKey(endpoint, true));
+    if (legacy) deployments.add(deploymentKey(endpoint, false));
+  }
+  const confirmed = policies.filter(policy => policy.deployment_confirmed === true &&
+    deployments.has(deploymentKey(policy, Boolean(policy.config_id))));
   const monitored = new Set(confirmed.map(trafficPortIdentity));
   const visiblePolicies = confirmed.filter((policy) => policy.monitoring_enabled !== false);
   const discovered = new Map();

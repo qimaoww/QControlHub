@@ -89,14 +89,13 @@ func (writer *compressedResponseWriter) Write(payload []byte) (int, error) {
 	if len(payload) == 0 {
 		return 0, nil
 	}
+	// Once started, Content-Encoding is our own header. All following
+	// chunks must go through the same stream, including the JSON suffix.
+	if writer.compressing {
+		return writer.gzip.Write(payload)
+	}
 	if !mustCompressResponse(writer.status, writer.Header()) {
 		return writer.ResponseWriter.Write(payload)
-	}
-	if writer.compressing {
-		if _, err := writer.gzip.Write(payload); err != nil {
-			return 0, err
-		}
-		return len(payload), nil
 	}
 	// The buffer only ever accumulates sub-threshold writes, so it is bounded
 	// by compressMinBytes and never grows with the response size.

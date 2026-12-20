@@ -1,3 +1,4 @@
+import { receiptSignal, uncertainWrite } from './batch-receipts.js';
 import { summaryStrip } from './summary-strip.js';
 import { actionMenu } from './action-menu.js';
 import { bindPreferenceFields } from './preferences.js';
@@ -14,6 +15,30 @@ import { patch, poll } from './live-dom.js';
 import { nodeName, nodeDialogContext } from './node-region.js';
 import { node, button, actions, stack, section, table, badge, statusBadge, field, muted, list, notice } from './ui.js';
 import { date, taskDetail } from './operations.js';
+
+export function readTCPBaseline(ctx) {
+  const signal = receiptSignal(ctx);
+  return Promise.all([
+    ctx.api('/agents?view=tcp', {signal}), ctx.can('tasks.read') ? ctx.api('/system-tcp/tasks', {signal}) : [],
+  ]);
+}
+
+export async function postTCPTask(ctx, id, action, settings, baseline, batchID) {
+  const body = {agent_id:id, action, engine:''};
+  if (settings) body.tcp_settings = settings;
+  if (baseline) {
+    body.expected_tcp_parameters = baseline;
+    body.batch_id = batchID;
+  }
+  try {
+    const task = await ctx.api('/tasks', {method:'POST', body, signal:baseline ? receiptSignal(ctx,true) : ctx.signal});
+    if (baseline && (!task?.id || (task.agent_id && task.agent_id !== id) || (task.action && task.action !== action))) return null;
+    return task;
+  } catch (error) {
+    error.uncertain = uncertainWrite(error);
+    throw error;
+  }
+}
 
 export async function tcpPage(ctx) {
   let agents = [], rules = [], tasks = [], order = null, agentsReady = false, rulesReady = false, tasksReady = !ctx.can('tasks.read');
@@ -82,11 +107,10 @@ export async function tcpPage(ctx) {
       await viewRefresh;
       if (!ctx.current() || sequence !== serial) return;
       try {
-        const [fresh, taskItems, savedOrder] = await Promise.all([
-          ctx.api('/agents'), ctx.can('tasks.read') ? ctx.api('/system-tcp/tasks') : [], ctx.api('/preferences/node-order'),
-        ]);
+        // Display order belongs to refreshView, not the per-node write preflight.
+        const [fresh, taskItems] = await readTCPBaseline(ctx);
         if (!ctx.current() || sequence !== serial) return;
-        agents = fresh; agentsReady = tasksReady = true; order = savedOrder; normalizeSelection();
+        agents = fresh; agentsReady = tasksReady = true; normalizeSelection();
         setTasks(taskItems);
         draw(); syncDialogs();
         return true;
@@ -101,13 +125,14 @@ export async function tcpPage(ctx) {
     try { return await pending; }
     finally { if (actionRefresh === pending) actionRefresh = null; }
   }
-  async function submit(id, action, settings, confirmedBaseline) {
+  async function submit(id, action, settings, confirmedBaseline, batchID) {
     const initial = currentAgent(id);
     if (!editable(initial)) throw new Error('节点状态或权限已变化，请刷新后重试。');
     const changes = settings || { 'net.ipv4.tcp_congestion_control': action === 'enable-bbr' ? 'bbr' : 'cubic', 'net.core.default_qdisc': 'fq' };
     validateTCPAvailability(changes, initial.metrics?.bbr?.parameters);
     const baseline = Object.fromEntries(Object.keys(changes).map(key => [key, normalizeTCPValue((confirmedBaseline || initial.metrics.bbr.parameters)[key])]));
-    submitting.add(id); draw(); syncDialogs();
+    submitting.add(id);
+    if (!confirmedBaseline) { draw(); syncDialogs(); }
     try {
       if (!confirmedBaseline) {
         const diff = table(['Sysctl 参数', '当前值', '目标值'], Object.entries(changes).map(([key, value]) => [key, baseline[key], value]), {label:'参数变更', paginate:0});
@@ -116,20 +141,21 @@ export async function tcpPage(ctx) {
         if (!await confirmFor(id, summary, '确认下发', {title:'确认应用 TCP 参数', surface:'a-tcp-confirm'})) return;
       }
       if (!ctx.current()) return;
-      const refreshed = await reload();
+      const refreshed = confirmedBaseline || await reload();
       if (!ctx.current()) return;
       if (!refreshed) throw new Error('节点状态正在更新，请核对后重试。');
       const agent = currentAgent(id);
       if (!owned(agent) || !ctx.can('tasks.execute') || !systemBBRState(agent).controllable || ['pending', 'running'].includes(latest.get(id)?.status)) throw new Error('节点或任务状态已变化，请刷新核对后重新操作。');
       validateTCPAvailability(changes, agent.metrics?.bbr?.parameters);
       if (Object.keys(changes).some(key => normalizeTCPValue(agent.metrics.bbr.parameters[key]) !== baseline[key])) throw new Error('参数已变化，请核对当前值后重新确认。');
-      const task = await ctx.api('/tasks', { method: 'POST', body: { agent_id: id, action, engine: '', ...(settings ? { tcp_settings: settings } : {}) } });
+      const task = await postTCPTask(ctx, id, action, settings, confirmedBaseline && baseline, batchID);
       if (!ctx.current()) return;
+      if (!task) return;
       latest.set(id, ctx.can('tasks.read') ? task : { ...task, status: 'submitted' });
       if (settings && !confirmedBaseline) drafts.delete(id);
-      ctx.announce('TCP 调优任务已提交，等待 Agent 执行。');
+      if (!confirmedBaseline) ctx.announce('TCP 调优任务已提交，等待 Agent 执行。');
       return task;
-    } finally { submitting.delete(id); if (ctx.current()) { draw(); syncDialogs(); } }
+    } finally { submitting.delete(id); if (ctx.current() && !confirmedBaseline) { draw(); syncDialogs(); } }
   }
   async function action(id, name) {
     const task = await submit(id, name);
@@ -295,9 +321,9 @@ export async function tcpPage(ctx) {
     return node('tr',{className:'a-expanded-detail','data-refresh-key':'quick-'+agent.id},node('td',{colspan:6},node('div',{className:'a-tcp-quick'},cards,snapshot)));
   }
   const batch = ctx.can('tasks.execute') && ctx.can('agents.manage') && button('批量下发', () => tcpBatch(ctx, {
-    agents:availableNodes, rules:() => rules, editable, observe,
+    agents:availableNodes, rules:() => rules, editable, observe, reload, redraw:draw,
     reason:agent => !owned(agent) || !ctx.can('tasks.execute') ? '权限不足' : !tasksReady ? '等待任务状态' : busy(agent.id) ? '任务执行中' : '',
-    submit:(id,settings,baseline) => submit(id,'configure-tcp',settings,baseline),
+    submit:(id,settings,baseline,batchID) => submit(id,'configure-tcp',settings,baseline,batchID),
     detail:(task,agent) => taskDetail(ctx,task.id,{targetAgent:agent}),
   }), {disabled:true,tone:'primary','data-tcp-batch':''});
   const filter = resourceField('节点', 'agent_id', '', {options:[['','全部节点']]});
@@ -392,7 +418,7 @@ export async function tcpPage(ctx) {
     });
     resultTable.updateRows(rows);
   }
-  const agentRead = readRegion(ctx, '节点状态', signal => ctx.api('/agents', {signal}), value => {
+  const agentRead = readRegion(ctx, '节点状态', signal => ctx.api('/agents?view=tcp', {signal}), value => {
     agents = value; agentsReady = true; normalizeSelection(); draw(); syncDialogs();
   }, {view:resultTable, clear() { agents = []; agentsReady = true; drafts.clear(); draw(); syncDialogs(); }});
   const rulesRead = readRegion(ctx, 'TCP 参数选项', signal => ctx.api('/system-tcp/parameters', { signal }), value => { rules = value; rulesReady = true; draw(); }, {clear() { rulesReady = false; draw(); }});

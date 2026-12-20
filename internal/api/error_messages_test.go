@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 func hasChinese(value string) bool {
@@ -53,6 +56,7 @@ func TestChineseErrorMessages(t *testing.T) {
 		"独立出口校验失败：no configured outbounds":                                                                                                  "独立出口校验失败：未配置出站，请添加有效的原始出站。",
 		"cannot verify submitted accounting configuration: no original outbounds; only generated accounting copies remain":                  "无法验证提交的统计配置：配置仅有统计生成出口，请补充原始出站。",
 		"original outbound count exceeds 64":                                                                                                "原始出站超过 64 个，无法建立独立出口归属。",
+		"use the configuration execution endpoint for batched configurations":                                                               "批量校验或部署配置时，请使用配置执行接口 POST /api/v1/configs/{id}/tasks。",
 		"conflict: port 443 is already reserved for another user":                                                                           "端口 443 的使用状态需要重新核实，请刷新节点状态后重试。",
 		"conflict: port 443 is reserved for another user":                                                                                   "端口 443 的使用状态需要重新核实，请刷新节点状态后重试。",
 		"conflict: port 443 belongs to another user's deployed configuration":                                                               "端口 443 正由其他用户的部署使用，请选择其他端口。",
@@ -68,6 +72,23 @@ func TestChineseErrorMessages(t *testing.T) {
 	} {
 		if got := chineseErrorMessage(400, original); got != want {
 			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestChineseErrorMessagesSubmissionConflicts(t *testing.T) {
+	for cause, want := range map[string]string{
+		"batch target input changed":          "同一节点不能使用同一批次标识提交不同的参数，请先核对原任务结果。",
+		"certificate operation input changed": "不能使用同一证书操作标识提交不同的参数，请先核对原操作结果。",
+	} {
+		response := httptest.NewRecorder()
+		writeStoreError(response, fmt.Errorf("%w: %s", store.ErrConflict, cause))
+		var body map[string]string
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if response.Code != http.StatusConflict || body["code"] != "conflict" || body["error"] != want || body["detail"] != "conflict: "+cause {
+			t.Errorf("%s: unexpected error response: %d %v", cause, response.Code, body)
 		}
 	}
 }

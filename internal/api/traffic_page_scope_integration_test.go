@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -90,5 +91,50 @@ func TestTrafficPageMetadataUsesTrafficPermissionAndResourceScope(t *testing.T) 
 	alice.call("GET", "/traffic-policies", nil, http.StatusOK, &legacy)
 	if len(legacy) != 1 || legacy[0].AgentID != own.ID {
 		t.Fatalf("legacy traffic response: %+v", legacy)
+	}
+	at := time.Now().UTC().Truncate(time.Second)
+	start, end, err := core.TrafficPeriodAt(legacy[0].CycleAnchor, legacy[0].Cycle, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := core.PortTrafficUsage{PolicyID: legacy[0].ID, ResetGeneration: legacy[0].ResetGeneration, PeriodStart: start, PeriodEnd: end,
+		ReceivedBytes: 100, SentBytes: 70, UsedBytes: 170, EnforcementAvailable: true}
+	if err := db.UpdatePortTrafficUsage(ctx, own.ID, []core.PortTrafficUsage{usage}, at); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := testCreateBusinessKey(t, admin, []core.Permission{core.PermissionTrafficRead})
+	denied, _ := testCreateBusinessKey(t, admin, []core.Permission{core.PermissionAgentsRead})
+	var catalog struct {
+		Endpoints []string `json:"endpoints"`
+	}
+	key.call("GET", "/api-key", nil, 200, &catalog)
+	if !slices.Contains(catalog.Endpoints, "GET /api/v1/traffic-usage") {
+		t.Fatal("traffic.read key missing usage endpoint")
+	}
+	for _, query := range []string{"view=other", "view=summary&view=dashboard", "agent_id=ag%00t&view=summary", "view=summary&agent_id=%FF", "month=&month=2025-01", "agent_id=&agent_id=a", "policy_id=&policy_id="} {
+		for _, client := range []configScopeAPIClient{alice, key} {
+			client.call("GET", "/traffic-usage?"+query, nil, 400, nil)
+		}
+	}
+	for _, view := range []string{"summary", "dashboard"} {
+		path := "/traffic-usage?view=" + view + "&month=" + at.Format("2006-01") + "&agent_id=" + own.ID + "&policy_id=" + legacy[0].ID
+		for _, client := range []configScopeAPIClient{alice, key} {
+			var result struct {
+				Days []struct {
+					Agent string `json:"agent_id"`
+					Count int    `json:"policy_count"`
+				}
+			}
+			raw := client.call("GET", path, nil, 200, &result)
+			if len(result.Days) != 1 || result.Days[0].Agent != own.ID || result.Days[0].Count != 1 || bytes.Contains(raw, []byte(legacy[0].ID)) || bytes.Contains(raw, []byte("contributions")) {
+				t.Fatalf("unexpected usage response: %s", raw)
+			}
+		}
+		var hidden struct{ Days []any }
+		bob.call("GET", path, nil, 200, &hidden)
+		if hidden.Days == nil || len(hidden.Days) != 0 {
+			t.Fatalf("foreign usage response: %+v", hidden)
+		}
+		denied.call("GET", path, nil, 403, nil)
 	}
 }

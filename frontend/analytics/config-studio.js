@@ -9,7 +9,6 @@ import { recoverConfigInstance } from "./config-status-recovery.js";
 import { labels, numeric, booleans, multiline } from "./inbound-fields.js";
 import { bindAnalyticsCertificateSelector } from "./certificate-selector.js";
 import { bindInboundTransport } from "./inbound-tls.js";
-import { editForwardChain } from './forward-chain.js';
 import { bindForwardTarget } from './forward-target.js';
 import { readServerPlanInput, generatedFieldActions, isXHTTPGroup, isCompatibleMethodCredential } from "../modules/inbound-options-model.js";
 import { actionMenu } from './action-menu.js';
@@ -609,16 +608,15 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         }
         if (epoch !== request || !ctx.current() || !box.isConnected) return;
         initialInput = null;
-        area.disabled = false;
-        if (native) native.disabled = false;
-        protocol = selected;
         // Snapshots and first-time installations use the single-workspace
         // writer: a chain must be based on the saved, installed instance.
         if (operation === 'add' && selected.port_forward && !chosen.snapshot_task_id && agent.runtime?.[engine]?.installed) {
+          const { editForwardChain } = await import('./forward-chain.js');
+          if (epoch !== request || !ctx.current() || !box.open) return;
           trackedForms.delete(form);
           form.dataset.configReady = 'true';
           editForwardChain(ctx, box, {
-            agent, engine, plan:generated, protocol, docs, version:chosen.config?.version || 0,
+            agent, engine, plan:generated, protocol:selected, docs, version:chosen.config?.version || 0,
             beforeSubmit() {
               requireSelection(chosen);
               const reason = configDeployBlockReason(agent, engine, ctx.can);
@@ -629,6 +627,10 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
           });
           return;
         }
+        // Keep the previous form and protocol paired if the chain module fails to load.
+        area.disabled = false;
+        if (native) native.disabled = false;
+        protocol = selected;
         render(generated);
         protocolHint.hidden = operation !== 'modify' || selected.key === input.protocol;
         form.dataset.configReady = "true"; syncCredentialControls();

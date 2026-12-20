@@ -39,17 +39,12 @@ type ForwardChain struct {
 }
 
 func (s *Store) ForwardChain(ctx context.Context, id string) (ForwardChain, error) {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return ForwardChain{}, err
-	}
-	defer tx.Rollback(ctx)
-	return readForwardChain(ctx, tx, id)
+	return readForwardChain(ctx, s.pool, id)
 }
 
 // Never return a partial chain if an account lost one grant, a shared
 // instance was replaced, or the task retention policy removed a receipt.
-func readForwardChain(ctx context.Context, tx pgx.Tx, id string) (ForwardChain, error) {
+func readForwardChain(ctx context.Context, tx requestExecutor, id string) (ForwardChain, error) {
 	args := []any{id, scopeForConfig(ctx).OwnerID}
 	where := agentEngineAccessClause(ctx, "t.agent_id", "t.engine", &args)
 	rows, err := tx.Query(ctx, `SELECT t.agent_id,t.engine,t.shared_traffic_id,t.config_id,t.config_version,t.id,t.status,
@@ -153,6 +148,9 @@ func (s *Store) SaveForwardChain(ctx context.Context, id, hash string, writes []
 		return ForwardChain{}, err
 	}
 	ctx = context.WithValue(ctx, validatedForwardKey{}, sources)
+	taskIDs := make([]string, len(writes))
+	tags := make([]string, len(writes))
+	ports := make([]int, len(writes))
 	for i := len(writes) - 1; i >= 0; i-- {
 		item, saved := writes[i], savedConfigs[i]
 		task, err := s.createTaskTx(ctx, tx, core.TaskRequest{
@@ -162,10 +160,15 @@ func (s *Store) SaveForwardChain(ctx context.Context, id, hash string, writes []
 		if err != nil {
 			return ForwardChain{}, err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO port_forward_steps(operation_id,position,step_count,task_id,tag,port,request_hash,blocked)
-		 VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, id, i, len(writes), task.ID, item.Input.Tag, item.Input.Port, hash, i < len(writes)-1); err != nil {
-			return ForwardChain{}, mapError(err)
-		}
+		taskIDs[i], tags[i], ports[i] = task.ID, item.Input.Tag, item.Input.Port
+	}
+	// Tasks and dependency gates become visible together at commit. Only
+	// the tail starts unblocked; positions in stored chains are zero-based.
+	if _, err = tx.Exec(ctx, `INSERT INTO port_forward_steps(operation_id,position,step_count,task_id,tag,port,request_hash,blocked)
+		SELECT $1,ord-1,$2::int,task_id,tag,port,$3,ord<$2::int
+		FROM unnest($4::text[],$5::text[],$6::int[]) WITH ORDINALITY AS steps(task_id,tag,port,ord)`,
+		id, len(writes), hash, taskIDs, tags, ports); err != nil {
+		return ForwardChain{}, mapError(err)
 	}
 	chain, err := readForwardChain(ctx, tx, id)
 	if err != nil {
@@ -219,6 +222,8 @@ func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string) 
 		return ForwardChain{}, err
 	}
 	ctx = context.WithValue(ctx, validatedForwardKey{}, sources)
+	previousIDs := make([]string, last+1)
+	replacementIDs := make([]string, last+1)
 	for i := last; i >= 0; i-- {
 		step := chain.Steps[i]
 		if step.Status == core.TaskSucceeded {
@@ -234,9 +239,16 @@ func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string) 
 		if task.Reused {
 			return ForwardChain{}, ErrConflict
 		}
-		if _, err = tx.Exec(ctx, `UPDATE port_forward_steps SET task_id=$2,blocked=$3 WHERE task_id=$1`, step.TaskID, task.ID, i < last); err != nil {
-			return ForwardChain{}, err
-		}
+		previousIDs[i], replacementIDs[i] = step.TaskID, task.ID
+	}
+	updated, err := tx.Exec(ctx, `UPDATE port_forward_steps s SET task_id=r.new_id,blocked=s.position<$2
+		FROM unnest($3::text[],$4::text[]) r(old_id,new_id)
+		WHERE s.operation_id=$1 AND s.task_id=r.old_id`, id, last, previousIDs, replacementIDs)
+	if err != nil {
+		return ForwardChain{}, err
+	}
+	if updated.RowsAffected() != int64(last+1) {
+		return ForwardChain{}, ErrConflict
 	}
 	chain, err = readForwardChain(ctx, tx, id)
 	if err != nil {
@@ -249,13 +261,20 @@ func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string) 
 	return chain, nil
 }
 
-const forwardAppliedSQL = `EXISTS (SELECT 1 FROM agent_engine_ownership o WHERE NOT t.shared_instance
-	  AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=t.owner_id AND o.config_id=t.config_id
+// The ownership record follows the configuration owner, which can differ
+// from the administrator submitting a standalone deployment. Callers pass
+// only a fixed SQL column reference, never a request value.
+func appliedConfigSQL(owner string) string {
+	return `EXISTS (SELECT 1 FROM agent_engine_ownership o WHERE NOT t.shared_instance
+	  AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=` + owner + ` AND o.config_id=t.config_id
 	  AND o.config_version=t.config_version AND NOT o.uncertain AND NOT o.config_uncertain)
 	 OR EXISTS (SELECT 1 FROM agent_shared_instance_ownership o JOIN agent_shares g ON g.id=o.share_id
 	  WHERE t.shared_instance AND g.enabled AND g.status='accepted' AND t.engine=ANY(g.engines)
-	  AND o.share_id=t.shared_traffic_id AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=t.owner_id
+	  AND o.share_id=t.shared_traffic_id AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=` + owner + `
 	  AND o.config_id=t.config_id AND o.config_version=t.config_version AND NOT o.uncertain AND NOT o.config_uncertain)`
+}
+
+var forwardAppliedSQL = appliedConfigSQL("t.owner_id")
 
 // Check the whole applied suffix in a single snapshot, including a newer
 // task on the same revision which may still be pending or have failed.

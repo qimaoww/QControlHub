@@ -60,7 +60,7 @@ export function nodeRegionFlag(ctx, agent) {
 }
 
 export function nodeName(ctx, agent, peers = []) {
-  const duplicate = list(peers).some(item => item?.id !== agent?.id && item?.name === agent?.name);
+  const duplicate = peers instanceof Set ? peers.has(agent?.name) : list(peers).some(item => item?.id !== agent?.id && item?.name === agent?.name);
   const label = duplicate
     ? node('span', { className: 'a-probe-label' },
       node('strong', { title: agent?.name || agent?.id || '节点' }, agent?.name || agent?.id || '节点'),
@@ -238,4 +238,13 @@ export function nodeDialogContext(ctx, agent) {
     dialog:(title,body,options)=>ctx.dialog(title,body,{...options,...subject()}),
     confirm:(message,label,options)=>ctx.confirm(message,label,{...subject(),...options}),
   };
+}
+
+export function duplicateNodeNames(agents) {
+  const names = new Set(), duplicates = new Set();
+  for (const {name} of agents) {
+    if (names.has(name)) duplicates.add(name);
+    names.add(name);
+  }
+  return duplicates;
 }

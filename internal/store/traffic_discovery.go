@@ -129,7 +129,11 @@ func configurationTrafficEndpoints(config core.Config, content string, version i
 }
 
 func (s *Store) AppliedTrafficEndpoints(ctx context.Context) ([]core.PortTrafficEndpoint, error) {
-	configurations, err := s.trafficConfigurations(ctx, s.pool, trafficConfigQuery{})
+	return s.appliedTrafficEndpoints(ctx, s.pool, "")
+}
+
+func (s *Store) appliedTrafficEndpoints(ctx context.Context, reader requestExecutor, agentID string) ([]core.PortTrafficEndpoint, error) {
+	configurations, err := s.trafficConfigurations(ctx, reader, trafficConfigQuery{agentID: agentID})
 	if err != nil {
 		return nil, err
 	}
@@ -556,10 +560,13 @@ func (s *Store) RepairAppliedTrafficPolicies(ctx context.Context, agentID string
 		return nil, err
 	}
 	changedAgents := map[string]bool{}
-	active := map[string][]core.PortTrafficEndpoint{}
-	for _, c := range configs {
+	active := map[string][]*core.PortTrafficEndpoint{}
+	applied := make([][]core.PortTrafficEndpoint, len(configs))
+	for i, c := range configs {
 		if c.AppliedVersion > 0 && c.AppliedContent != "" {
-			for _, ep := range c.endpoints(c.AppliedContent, c.AppliedVersion) {
+			applied[i] = c.endpoints(c.AppliedContent, c.AppliedVersion)
+			for j := range applied[i] {
+				ep := &applied[i][j]
 				key := trafficPortKey(ep.AgentID, ep.Port)
 				active[key] = append(active[key], ep)
 			}
@@ -576,7 +583,7 @@ func (s *Store) RepairAppliedTrafficPolicies(ctx context.Context, agentID string
 		port              int
 		engine            core.Engine
 	}
-	var stale []stalePolicy
+	var staleIDs []string
 	for residue.Next() {
 		var p stalePolicy
 		if err := residue.Scan(&p.id, &p.agent, &p.port, &p.engine, &p.config); err != nil {
@@ -590,25 +597,25 @@ func (s *Store) RepairAppliedTrafficPolicies(ctx context.Context, agentID string
 			confirmed = confirmed || p.engine == ep.Engine && ep.ShareID == "" && (p.config == "" || p.config == ep.ConfigID)
 		}
 		if !confirmed {
-			stale = append(stale, p)
+			staleIDs = append(staleIDs, p.id)
+			changedAgents[p.agent] = true
 		}
 	}
 	residue.Close()
 	if err := residue.Err(); err != nil {
 		return nil, err
 	}
-	for _, p := range stale {
-		if _, err := tx.Exec(ctx, `UPDATE port_traffic_policies SET monitoring_enabled=false,receive_bps=0,send_bps=0,blocked=false,reset_generation=reset_generation+1,updated_at=now() WHERE id=$1`, p.id); err != nil {
+	if len(staleIDs) > 0 {
+		if _, err := tx.Exec(ctx, `UPDATE port_traffic_policies SET monitoring_enabled=false,receive_bps=0,send_bps=0,blocked=false,reset_generation=reset_generation+1,updated_at=now() WHERE id=ANY($1::text[])`, staleIDs); err != nil {
 			return nil, err
 		}
-		changedAgents[p.agent] = true
 	}
-	for _, c := range configs {
+	for i, c := range configs {
 		if c.Uncertain || c.AppliedVersion == 0 || c.AppliedContent == "" {
 			continue
 		}
-		endpoints := c.endpoints(c.AppliedContent, c.AppliedVersion)
-		ports := []int{}
+		endpoints := applied[i]
+		ports := make([]int, 0, len(endpoints))
 		for _, ep := range endpoints {
 			ports = append(ports, ep.Port)
 		}

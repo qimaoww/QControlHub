@@ -154,8 +154,38 @@ try {
   assert.equal((await api(a,alice,'GET','/certificate-accounts')).length,3);
   assert.deepEqual(await api(b,bob,'GET','/certificate-accounts'),[]);
   await click(a,'dialog[open]:last-of-type [aria-label=关闭]');await click(a,'[data-panel-tab=list]');await click(a,'[data-certificate-create=self-signed]');await wait(a,"!!document.querySelector('[name=days]')");
+  // Lose the real accepted write response, then fail the list reload separately.
+  await evaluate(a,`(() => {
+    const original = window.fetch.bind(window);
+    window.certificateWrites = 0;
+    window.certificateLookups = 0;
+    window.fetch = async (input, options = {}) => {
+      if (String(input).endsWith('/api/v1/certificates')) {
+        if (options.method === 'POST') {
+          window.certificateWrites++;
+          const id = JSON.parse(options.body).operation_id;
+          const saved = await original(input,options);
+          if (saved.status !== 201 || !/^[a-f0-9]{32}$/.test(id)) return saved;
+          const location = saved.headers.get('Location');
+          if (location !== '/api/v1/certificate-operations/' + id) return saved;
+          window.certificateLookup = location;
+          throw new TypeError('lost response');
+        }
+        if (window.certificateWrites && (!options.method || options.method === 'GET')) {
+          window.fetch = original;
+          return new Response(JSON.stringify({error:'list unavailable'}),{status:503,headers:{'Content-Type':'application/json'}});
+        }
+      }
+      if (window.certificateLookup && String(input).endsWith(window.certificateLookup)) window.certificateLookups++;
+      return original(input,options);
+    };
+  })()`);
   await set(a,'[name=name]','边缘入口证书');await set(a,'[name=domains]','edge.example.test');await evaluate(a,"document.querySelector('[data-certificate-form]').requestSubmit()");
   await wait(a,"!!document.querySelector('[data-certificate-id] [data-panel-tab=grants]')");
+  await wait(a,"!!document.querySelector('.a-toast.warn[data-message=证书已保存，列表刷新失败]')");
+  assert.equal(await evaluate(a,"window.certificateWrites"),1,'列表失败重复创建证书');
+  assert.equal(await evaluate(a,"window.certificateLookups"),1,'丢响应后没有按原操作查询');
+  await screenshot(a,'saved-list-failure');
   const cert=(await api(a,alice,'GET','/certificates')).items[0];assert.equal(cert.version,1);assert.equal(cert.owner_id,alice.user_id);
   await api(b,bob,'GET',`/certificates/${cert.id}`,undefined,404);
   // Clearly isolated presentation fixtures. Authorized reads still hit the real
@@ -304,7 +334,7 @@ try {
   const recipientDetail = `[data-certificate-detail="${cert.id}"]`;
   await wait(c, `!!document.querySelector(${JSON.stringify(recipientDetail)})`);
   await click(c, recipientDetail);
-  await wait(c,`!!document.querySelector('dialog.a-dialog[data-certificate-id="${cert.id}"]')`);
+  await wait(c,`!!document.querySelector('dialog.a-dialog[open][data-certificate-id="${cert.id}"] [data-cert-records="orders"]')`);
   await api(a,alice,'DELETE',`/certificates/${cert.id}/grants`,{username:'bob'},204);
   await wait(c,`!document.querySelector('dialog.a-dialog[open]:last-of-type') && !document.querySelector('[data-certificate-detail="${cert.id}"]')`);
   await api(c,recipient,'GET',`/certificates/${cert.id}`,undefined,404);

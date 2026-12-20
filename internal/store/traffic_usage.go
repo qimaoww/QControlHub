@@ -358,23 +358,40 @@ func (s *Store) UpdatePortTrafficUsage(ctx context.Context, agentID string, usag
 			return err
 		}
 	}
-	// The allocation lock serializes all its engines and listener reports.
-	for key, sample := range processSamples {
-		_, err := tx.Exec(ctx, `WITH old AS MATERIALIZED (
-   SELECT used_bytes FROM shared_process_usage WHERE share_id=$1 AND engine=$2 AND epoch=$3
-  ), saved AS (
-   INSERT INTO shared_process_usage(share_id,engine,epoch,used_bytes,sampled_at) VALUES($1,$2,$3,$4,$5)
-   ON CONFLICT(share_id,engine,epoch) DO UPDATE SET used_bytes=EXCLUDED.used_bytes,sampled_at=EXCLUDED.sampled_at
-   WHERE shared_process_usage.used_bytes < EXCLUDED.used_bytes RETURNING used_bytes
-  ) UPDATE agent_shares SET used_bytes=LEAST(9223372036854775807::numeric,
-    agent_shares.used_bytes::numeric+saved.used_bytes-COALESCE((SELECT used_bytes FROM old),0)),updated_at=now()
-    FROM saved WHERE id=$1`, key.share, key.engine, key.epoch, sample.Bytes, reportedAt)
-		if err != nil {
+	if len(processSamples) > 0 {
+		var shares, engines, epochs []string
+		var totals []int64
+		for key, sample := range processSamples {
+			shares = append(shares, key.share)
+			engines = append(engines, string(key.engine))
+			epochs = append(epochs, key.epoch)
+			totals = append(totals, int64(sample.Bytes))
+		}
+		if _, err := tx.Exec(ctx, applySharedProcessUsageSQL, shares, engines, epochs, totals, reportedAt); err != nil {
 			return err
 		}
 	}
 	return tx.Commit(ctx)
 }
+
+// Allocation locks above serialize all engines. The join sees the statement's
+// pre-upsert snapshot, whereas saved contains only new or advancing counters.
+// Sum their deltas before touching a share so multiple epochs charge it once.
+const applySharedProcessUsageSQL = `
+	WITH saved AS (
+		INSERT INTO shared_process_usage(share_id,engine,epoch,used_bytes,sampled_at)
+		SELECT share_id,engine,epoch,used_bytes,$5
+		FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[]) AS sample(share_id,engine,epoch,used_bytes)
+		ON CONFLICT(share_id,engine,epoch) DO UPDATE SET used_bytes=EXCLUDED.used_bytes,sampled_at=EXCLUDED.sampled_at
+		WHERE shared_process_usage.used_bytes < EXCLUDED.used_bytes
+		RETURNING share_id,engine,epoch,used_bytes
+	), charges AS (
+		SELECT saved.share_id,sum(saved.used_bytes-COALESCE(prior.used_bytes,0)) AS delta
+		FROM saved LEFT JOIN shared_process_usage prior USING(share_id,engine,epoch)
+		GROUP BY saved.share_id
+	)
+	UPDATE agent_shares SET used_bytes=LEAST(9223372036854775807::numeric,agent_shares.used_bytes+charges.delta),updated_at=now()
+	FROM charges WHERE agent_shares.id=charges.share_id`
 
 type trafficUsageWrite struct {
 	Accounting           *core.TrafficAccounting `json:"accounting"`

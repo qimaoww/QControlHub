@@ -119,9 +119,9 @@ export function orderedNodeList(nodes = [], storage) {
 
 // Pages with a node picker read the account order alongside authorized nodes.
 // Sorting never expands the returned node scope or grants resource permissions.
-export async function readOrderedNodes(api) {
+export async function readOrderedNodes(api, path = '/agents') {
   const [nodes, preference] = await Promise.all([
-    api('/agents'), api('/preferences/node-order').catch(error => {
+    api(path), api('/preferences/node-order').catch(error => {
       if (error.name === 'AbortError') throw error;
       return null;
     }),

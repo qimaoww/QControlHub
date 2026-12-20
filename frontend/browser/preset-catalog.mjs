@@ -8,7 +8,12 @@ export async function testPresetCatalogRuntime(catalog) {
   const cases=[...catalog,...catalog.filter(entry=>entry.engine==='xray'&&entry.plan.transport==='xhttp'||entry.protocol.key==='socks').map(entry=>({...entry,shared:true}))];
   for(const actual of cases) {
     const certificate={id:'crt_fixture',name:'面板证书',domains:['tls.example.test'],source:'import',owned:true,version:1,not_after:'2099-01-01T00:00:00Z'};
-    const test=await createPresetEditor(actual.engine,{protocol:actual.protocol.key,shared:actual.shared,certificates:[certificate]});
+    // Installed cores open the chain editor (covered by testForwardChain).
+    // First install still creates a single forward through the preset form.
+    const test = await createPresetEditor(actual.engine, {
+      protocol: actual.protocol.key, shared: actual.shared, certificates: [certificate],
+      missing: actual.protocol.port_forward,
+    });
     const {form,control,edit,open,save}=test;
     covered.add(actual.engine);
     try {
@@ -90,6 +95,7 @@ export async function testPresetCatalogRuntime(catalog) {
       if(actual.plan.transport!=='xhttp')assert(saved.client_address==='edge.example.test'&&saved.client_port===34443&&control('client_address').value==='edge.example.test'&&control('client_port').value==='34443','client dial options lost on save/reopen');
       assert(saved.protocol===actual.protocol.key,'catalog submitted a different protocol');
       if(actual.protocol.port_forward) {
+        assert(test.submissions()[0].install_if_missing, 'first forward did not request core installation');
         assert(saved.network === 'tcp' && control('network').value === 'tcp', 'TCP did not round-trip');
         for (const network of ['udp','tcp,udp']) {
           edit('network', network);

@@ -74,7 +74,7 @@ async function testNativeAddressRefresh(testAPI) {
   };
   let settings;
   const observations = async () => {
-    openNodeSettings('alpha');
+    await openNodeSettings('alpha');
     settings=await waitFor(()=>document.querySelector('dialog.ns-dialog[open] .ns-observations')?.closest('dialog'),'实时观测未加载');
     const text=settings.querySelector('.ns-observations').textContent;
     settings.querySelector('[aria-label=关闭]').click();await waitFor(()=>!settings.isConnected,'节点设置未关闭');settings=null;return text;

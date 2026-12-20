@@ -10,7 +10,7 @@ import { nodeAddress } from './node-address.js';
 import { openNodeBatch } from "./node-batch.js";
 import { bindNodeOrdering } from "./node-ordering.js";
 import { patch, poll } from "./live-dom.js";
-import { nodeRegion, nodeRegionFields, nodeRegionFlag, nodeName, nodeDialogContext } from './node-region.js';
+import { duplicateNodeNames, nodeRegion, nodeRegionFields, nodeRegionFlag, nodeName, nodeDialogContext } from './node-region.js';
 import { nodeMetrics } from './node-metrics.js';
 import { telemetryStore, binaryBytes as bytes } from './node-telemetry.js';
 import { nodeMonitor } from './node-monitor.js';
@@ -39,6 +39,8 @@ export async function nodesPage(context) {
   const ordering = createNodeOrderSync((path, options = {}) => ctx.api(path, { ...options, body: options.body ? JSON.parse(options.body) : undefined }), accountStorage, ctx.current);
   let agents = [], preference = null, loaded = false;
   let loadSequence = 0, renderSignature;
+  let detailTarget, detailSequence = 0;
+  let rowSignatures = new Map(), duplicateNames = new Set();
   const dialogUpdates = new Set();
   const actionBusy = new Set();
   const uninstallTasks = ctx.state.data.coreUninstallTasks ||= {};
@@ -56,11 +58,11 @@ export async function nodesPage(context) {
       monitor.sync(results, agents);
       hydrateVisible();
     } else {
-      renderSignature = undefined;
+      rowSignatures.delete(expandedID);
       draw(true);
     }
   });
-  const monitor = nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,history,canManage,peers:()=>agents,
+  const monitor = nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings:readSettings,history,canManage,peers:()=>duplicateNames,
     expanded:()=>expandedID, toggle:toggleDetails,
     openHistory:a=>nodeMetrics(nodeDialogContext(ctx,a),a)});
   const visiblePlots = new Set();
@@ -108,7 +110,10 @@ export async function nodesPage(context) {
   bindPreferenceFields(ctx, 'nodes', [search], { restore: () => draw(true) });
   const dragging = bindNodeOrdering(ctx, results, {
     enabled: () => true,
-    order: () => shownAgents().map(agent => agent.id), save: ids => ordering.save(ids), redraw: () => draw(true),
+    order: () => shownAgents().map(agent => agent.id), save: ids => ordering.save(ids),
+    // Preview reorders the live DOM before a save. On cancellation the model
+    // is unchanged, but the displayed order must still be reconciled.
+    redraw: () => { renderSignature = undefined; draw(true); },
   });
   let view = 'cards', controlsLayout;
   const paging = recordPages(() => draw(true));
@@ -149,7 +154,8 @@ export async function nodesPage(context) {
   const shownAgents = () => {
     const query = search.querySelector('input').value.trim().toLowerCase();
     const ordered = orderNodesBySavedOrder(agents, ordering.ids());
-    return ordered.filter(agent => (filter==='all' || agent.status===filter) && [agent.name, agent.id, ...addressRows(agent).map(row => row.value)].some(value => String(value || '').toLowerCase().includes(query)));
+    return ordered.filter(agent => (filter==='all' || agent.status===filter) && (!query ||
+      [agent.name, agent.id, ...addressRows(agent).map(row => row.value)].some(value => String(value || '').toLowerCase().includes(query))));
   };
   function dragControl(agent) { return dragHandle(agent.id, agent.name); }
   function regionFlag(agent) {
@@ -204,11 +210,58 @@ export async function nodesPage(context) {
     return bar;
   }
 
+  function replaceAgent(current, next) {
+    for (const key of Object.keys(current)) if (!(key in next)) delete current[key];
+    return Object.assign(current, next);
+  }
+  async function readDetail(id) {
+    const rows = list(await ctx.api(`/agents?view=detail&agent_id=${encodeURIComponent(id)}`));
+    return rows.find(row => row.id === id);
+  }
+  function clearFleet() {
+    ++loadSequence;
+    ++detailSequence;
+    detailTarget = null;
+    agents = [];
+    history.observe([]);
+    draw(true);
+    dialogUpdates.forEach(update => update());
+  }
+  async function withDetails(read, apply) {
+    const sequence = ++detailSequence;
+    try {
+      const value = await read();
+      if (ctx.current() && sequence === detailSequence) await apply(value);
+    } catch (error) {
+      if (!ctx.current() || sequence !== detailSequence || error.name === 'AbortError') return;
+      if ([401,403].includes(error.status)) clearFleet();
+      failedRefresh(error);
+    }
+  }
+  function readSettings(agent) {
+    if (!agents.includes(agent)) return;
+    return withDetails(() => readDetail(agent.id), async detail => {
+      if (!agents.includes(agent)) return;
+      if (!detail || agent.can_manage !== detail.can_manage) {
+        agents = agents.filter(row => row !== agent);
+        history.observe(agents);
+        draw(true);
+        await load();
+        return;
+      }
+      // Invalidate any earlier monitor-only read before handing off the object.
+      ++loadSequence;
+      detailTarget = replaceAgent(agent, detail);
+      settings(detailTarget);
+    });
+  }
   async function load() {
     const sequence = ++loadSequence;
-    let received;
+    if (!dialogUpdates.size) detailTarget = null;
+    const selected = detailTarget;
+    let received, detailError;
     if (ctx.can('tasks.read')) void Promise.all(Object.entries(uninstallTasks).map(async ([key, id]) => {
-      try { return [key, id, await ctx.api(`/tasks/${pathID(id)}`)]; }
+      try { return [key, id, await ctx.api(`/tasks/${pathID(id)}?view=status`)]; }
       catch { return [key, id, null]; }
     })).then(states => {
       if (!ctx.current() || sequence !== loadSequence) return;
@@ -216,25 +269,46 @@ export async function nodesPage(context) {
       if (loaded) { draw(true); dialogUpdates.forEach(update => update()); }
     });
     try {
-      received = await ctx.api('/agents');
-      received = list(received);
+      const [snapshot, target] = await Promise.allSettled([ctx.api('/agents?view=monitor'), selected && readDetail(selected.id)]);
+      if (!ctx.current() || sequence !== loadSequence) return;
+      if (target.status === 'rejected' && [401,403,404].includes(target.reason.status)) throw target.reason;
+      if (snapshot.status === 'rejected') {
+        if (selected && target.status === 'fulfilled' && (!target.value || target.value.can_manage !== selected.can_manage)) {
+          agents = agents.filter(agent => agent !== selected);
+          history.observe(agents);
+          draw(true);
+          dialogUpdates.forEach(update => update());
+        }
+        throw snapshot.reason;
+      }
+      received = list(snapshot.value);
+      if (selected && dialogUpdates.size) {
+        // A failed detail read must not hide revocations in the fleet read.
+        const index = received.findIndex(row => row.id === selected.id);
+        if (index >= 0) {
+          const detail = target.status === 'rejected' ? selected : target.value;
+          if (!detail || received[index].can_manage !== detail.can_manage) received.splice(index, 1);
+          else received[index] = detail;
+          if (target.status === 'rejected') detailError = target.reason;
+        }
+      }
     }
     catch (error) {
       if ([401,403,404].includes(error.status) && ctx.current() && sequence === loadSequence) {
-        agents = []; history.observe([]); draw(true);
-        dialogUpdates.forEach(update => update());
+        clearFleet();
       }
       throw error;
     }
     if (!ctx.current() || sequence !== loadSequence) return;
     const existing = new Map(agents.map(agent => [agent.id, agent]));
     loaded = true;
-    agents = received.map(agent => { const current = existing.get(agent.id); if (!current) return agent; for (const name of Object.keys(current)) if (!(name in agent)) delete current[name]; return Object.assign(current, agent); });
+    agents = received.map(agent => existing.has(agent.id) ? replaceAgent(existing.get(agent.id), agent) : agent);
     history.observe(agents);
-    dismissRefreshError?.();
-    dismissRefreshError = undefined;
     draw(true);
     dialogUpdates.forEach(update => update());
+    if (detailError) throw detailError;
+    dismissRefreshError?.();
+    dismissRefreshError = undefined;
   }
   async function submit(agent, engine, action, extra = {}) {
     const task = await ctx.api('/tasks', { method: 'POST', body: { agent_id: agent.id, engine, action, ...extra } });
@@ -282,23 +356,50 @@ export async function nodesPage(context) {
       cardToggle.setAttribute('aria-pressed', String(view === 'cards'));
       listToggle.setAttribute('aria-pressed', String(view === 'list'));
     }
-    // Only retain the current projection, within this page/account lifetime.
-    // Include permissions and formatted time (including relative
-    // age), so unchanged payloads never suppress a visible state transition.
-    const signature = JSON.stringify([view, controlsLayout, wideList.matches, Boolean(agents.length), shown,
-      ctx.can('agents.read'), ctx.can('agent-config.read'), ctx.can('metrics.read'), shown.map(agent => [canManage(agent), date(agent.last_seen)])]);
-    // Legacy responses without a resolved region still need their lookup's
-    // normal retry/update path. Current API lists always include region_code.
-    const regionsResolved = shown.every(agent => Object.hasOwn(agent, 'region_code') || geoRegionDetails(agent.labels?.region_code) || !ctx.can('agents.read'));
-    if (regionsResolved && renderSignature === signature) { hydrateVisible(); return; }
-    if(!shown.length){results.replaceChildren(node('p',{className:'a-empty'},agents.length?'没有符合条件的节点':'暂无节点，添加 QAgent 后显示资源状态'));renderSignature = signature;return;}
-    const fresh=view==='cards'
-      ? node('div',{className:'nm-grid'},shown.map(monitor.card))
-      : monitor.table(shown);
-    if(results.firstElementChild?.className===fresh.className)patch(results.firstElementChild,fresh);
-    else results.replaceChildren(fresh);
-    syncPlots();
+    // Reconcile the list structure only on a page, order, permission or layout
+    // change. Otherwise build controls only for changed rows in the viewport.
+    const cards = view === 'cards';
+    const signature = JSON.stringify([view, controlsLayout, wideList.matches, Boolean(agents.length), expandedID,
+      hideAddresses, ctx.can('agents.read'), ctx.can('agent-config.read'), ctx.can('metrics.read'), shown.map(a => a.id)]);
+    duplicateNames = duplicateNodeNames(agents);
+    // A flag may fall back to its region code after the row was cached.
+    // Invalidate only those rows; regionFlag owns the retry cooldown.
+    for (const flag of results.querySelectorAll('.nm-id .a-probe-flag[data-region-code]:not(:has(img))')) {
+      const row = flag.closest('article[data-agent-id],tr.nm-row');
+      if (row) rowSignatures.delete(row.dataset.agentId || row.dataset.refreshKey);
+    }
+    const next = new Map();
+    const changed = [];
+    for (const agent of shown) {
+      const key = JSON.stringify([monitor.signature(agent,cards),addressRows(agent),manualConnectionAddressNote(agent.labels)]);
+      const needsRegion = ctx.can('agents.read') && !Object.hasOwn(agent,'region_code') && !geoRegionDetails(agent.labels?.region_code);
+      if (needsRegion || rowSignatures.get(agent.id) !== key) changed.push(agent);
+      next.set(agent.id,key);
+    }
+    if (renderSignature !== signature) {
+      if (!shown.length) {
+        results.replaceChildren(node('p',{className:'a-empty'},agents.length?'没有符合条件的节点':'暂无节点，添加 QAgent 后显示资源状态'));
+      } else {
+        const fresh = cards ? node('div',{className:'nm-grid'},shown.map(monitor.card)) : monitor.table(shown);
+        if (results.firstElementChild?.className === fresh.className) patch(results.firstElementChild,fresh);
+        else results.replaceChildren(fresh);
+      }
+    } else if (changed.length) {
+      const rows = results.querySelectorAll(cards ? '.nm-grid > article' : 'tbody > tr.nm-row');
+      const byID = new Map([...rows].map(row => [cards ? row.dataset.agentId : row.dataset.refreshKey,row]));
+      for (const agent of changed) {
+        const row = byID.get(agent.id);
+        if (cards) patch(row,monitor.card(agent));
+        else {
+          const [head,detail] = monitor.listRows(agent);
+          patch(row,head);
+          if (detail) patch(row.nextElementSibling,detail);
+        }
+      }
+    } else { hydrateVisible(); return; }
+    rowSignatures = next;
     renderSignature = signature;
+    syncPlots();
   }
 
   function commandContent(created) {
@@ -775,9 +876,8 @@ export async function nodesPage(context) {
     const custom = field('指定版本', 'custom_version', '', { placeholder: '软件发行版本' });
     const source = field('开发版来源', 'core_source', 'official', { options: [['official', 'MetaCubeX 官方'], ['mirror', 'vernesong 镜像（第三方）']], hint: '使用第三方镜像需先升级 Agent。' });
     const targetForSubmit = async values => {
-      const received = list(await ctx.api('/agents'));
+      const latest = await readDetail(agent.id);
       if (!current()) return;
-      const latest = received.find(item => item.id === agent.id);
       const reason = !latest || scope(latest) !== openedScope ? '节点授权或实例已变化，请重新打开安装窗口。' : coreInstallBlockReason(latest, engine, ctx.can);
       if (reason) throw new Error(reason);
       if (shared && values.release_channel !== 'stable') throw new Error('共享实例仅可准备稳定版内核。');
@@ -810,7 +910,10 @@ export async function nodesPage(context) {
   }
   function batch() {
     if (batchBox?.isConnected) { batchBox.focus(); return; }
-    batchBox = openNodeBatch(ctx, (value = agents) => orderNodesBySavedOrder(value, ordering.ids()));
+    // Batch eligibility needs the full capabilities and instance scopes.
+    return withDetails(() => ctx.api('/agents'), candidates => {
+      batchBox = openNodeBatch(ctx, (value = candidates) => orderNodesBySavedOrder(list(value), ordering.ids()));
+    });
   }
 
   const failedRefresh = error => {
@@ -833,7 +936,7 @@ export async function nodesPage(context) {
     if (deepID && !openedDeep) {
       openedDeep = true;
       const agent = agents.find(agent => agent.id === deepID);
-      if (agent) settings(agent);
+      if (agent) void readSettings(agent);
       else ctx.dialog('节点不可用', notice('节点不存在或当前账号没有访问权限。'));
     }
   }, {view:results});

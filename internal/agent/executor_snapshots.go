@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -28,54 +29,80 @@ func (e *Executor) ReadCurrentConfig(ctx context.Context, engine core.Engine) (s
 	return e.readCurrentConfig(ctx, engine, spec)
 }
 
-func readConfigurationFile(path string) (string, error) {
+// A timestamp and size alone do not identify a revision: atomic replacements
+// and writes followed by restoring mtime must both invalidate observations.
+func sameFileRevision(before, after os.FileInfo) bool {
+	if before == nil || after == nil || !os.SameFile(before, after) || before.Mode() != after.Mode() ||
+		before.Size() != after.Size() || !before.ModTime().Equal(after.ModTime()) {
+		return false
+	}
+	a, okA := before.Sys().(*syscall.Stat_t)
+	b, okB := after.Sys().(*syscall.Stat_t)
+	return okA && okB && a.Ctim == b.Ctim
+}
+
+func openConfigurationFile(path string) (*os.File, os.FileInfo, error) {
 	if !filepath.IsAbs(path) {
-		return "", errors.New("configuration path is not absolute")
+		return nil, nil, errors.New("configuration path is not absolute")
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return "", errors.New("configuration must be a regular, non-symlink file")
+		return nil, nil, errors.New("configuration must be a regular, non-symlink file")
 	}
 	if info.Mode().Perm()&0o022 != 0 {
-		return "", errors.New("configuration is writable by group or others")
+		return nil, nil, errors.New("configuration is writable by group or others")
 	}
 	if err := validateOwner(info, "configuration file"); err != nil {
-		return "", err
+		return nil, nil, err
 	}
 	directory := filepath.Dir(path)
 	if err := validateProtectedDirectoryChain(directory); err != nil {
-		return "", fmt.Errorf("configuration parent chain is unsafe: %w", err)
+		return nil, nil, fmt.Errorf("configuration parent chain is unsafe: %w", err)
 	}
 	directoryInfo, err := os.Lstat(directory)
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
 	if directoryInfo.Mode()&os.ModeSymlink != 0 || !directoryInfo.IsDir() || directoryInfo.Mode().Perm()&0o022 != 0 {
-		return "", errors.New("configuration directory is symlinked or writable by group/others")
+		return nil, nil, errors.New("configuration directory is symlinked or writable by group/others")
 	}
 	if err := validateOwner(directoryInfo, "configuration directory"); err != nil {
-		return "", err
+		return nil, nil, err
 	}
 	root, err := os.OpenRoot(directory)
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
 	defer root.Close()
 	file, err := root.Open(filepath.Base(path))
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
-	defer file.Close()
 	openedInfo, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	if !os.SameFile(info, openedInfo) || !openedInfo.Mode().IsRegular() {
+		file.Close()
+		return nil, nil, errors.New("configuration changed while it was being opened")
+	}
+	return file, openedInfo, nil
+}
+
+func readConfigurationFile(path string) (string, error) {
+	file, _, err := openConfigurationFile(path)
 	if err != nil {
 		return "", err
 	}
-	if !os.SameFile(info, openedInfo) || !openedInfo.Mode().IsRegular() {
-		return "", errors.New("configuration changed while it was being opened")
-	}
+	defer file.Close()
+	return readConfigurationContent(file)
+}
+
+func readConfigurationContent(file *os.File) (string, error) {
 	content, err := io.ReadAll(io.LimitReader(file, core.MaxConfigBytes+1))
 	if err != nil {
 		return "", err

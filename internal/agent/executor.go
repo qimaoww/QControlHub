@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -55,7 +56,9 @@ type Executor struct {
 	migrationMu                sync.Mutex
 	accountingConfigMu         sync.Mutex
 	sharedStateMu              sync.Mutex
-	sharedAccountingLocks      sync.Map
+	sharedLocksMu              sync.Mutex
+	sharedRevision             atomic.Uint64
+	sharedAccountingLocks      map[sharedAccountingKey]*sharedAccountingGuard
 	accountingConfigs          map[string]nativeAccountingConfigEntry
 	serviceStarts              map[string]cachedServiceStart // Protected by processEpochMu.
 	processEpochMu             sync.Mutex
@@ -88,10 +91,9 @@ type cachedRuntimeTarget struct {
 }
 
 type cachedBinaryVersion struct {
-	version     string
-	size        int64
-	modTimeNano int64
-	mode        os.FileMode
+	version   string
+	file      os.FileInfo
+	checkedAt time.Time
 }
 
 // InvalidateRuntimeCaches clears cached service validation, binary versions,
@@ -225,8 +227,7 @@ func (e *Executor) Execute(parent context.Context, task core.Task) (output strin
 	}
 
 	if task.SharedInstance && task.Action.ChangesInstance() && task.Engine.Valid() && core.ValidAgentShareID(task.SharedTrafficID) {
-		lock := e.sharedAccountingLock(task.Engine, task.SharedTrafficID)
-		lock.Lock()
+		lock := e.lockSharedAccounting(task.Engine, task.SharedTrafficID)
 		defer lock.Unlock()
 	}
 	return e.execute(parent, task)
@@ -830,10 +831,71 @@ func mainlandDestinationPolicyEnabled(policies []core.MainlandAccessPolicy) bool
 	return false
 }
 
-// Each allocation has its own lock: sampling never observes a half-written
-// deployment digest, and another user's core continues sampling independently.
-func (e *Executor) sharedAccountingLock(engine core.Engine, shareID string) *sync.RWMutex {
-	key := string(engine) + "/" + shareID
-	lock, _ := e.sharedAccountingLocks.LoadOrStore(key, &sync.RWMutex{})
-	return lock.(*sync.RWMutex)
+// Count waiters as well as holders so an allocation cannot acquire a second
+// mutex while a deployment is blocked on the first one. No historical share
+// IDs remain in the registry once the last reader or writer leaves.
+type sharedAccountingKey struct {
+	engine  core.Engine
+	shareID string
+}
+
+type sharedAccountingGuard struct {
+	mu    sync.RWMutex
+	owner *Executor
+	key   sharedAccountingKey
+	refs  int
+}
+
+func (e *Executor) retainSharedAccounting(engine core.Engine, shareID string) *sharedAccountingGuard {
+	key := sharedAccountingKey{engine, shareID}
+	e.sharedLocksMu.Lock()
+	defer e.sharedLocksMu.Unlock()
+	if e.sharedAccountingLocks == nil {
+		e.sharedAccountingLocks = make(map[sharedAccountingKey]*sharedAccountingGuard)
+	}
+	lock := e.sharedAccountingLocks[key]
+	if lock == nil {
+		lock = &sharedAccountingGuard{owner: e, key: key}
+		e.sharedAccountingLocks[key] = lock
+	}
+	lock.refs++
+	return lock
+}
+
+func (lock *sharedAccountingGuard) release() {
+	e := lock.owner
+	e.sharedLocksMu.Lock()
+	lock.refs--
+	if lock.refs == 0 {
+		delete(e.sharedAccountingLocks, lock.key)
+	}
+	e.sharedLocksMu.Unlock()
+}
+
+func (e *Executor) lockSharedAccounting(engine core.Engine, shareID string) *sharedAccountingGuard {
+	lock := e.retainSharedAccounting(engine, shareID)
+	lock.mu.Lock()
+	return lock
+}
+
+func (e *Executor) tryReadSharedAccounting(engine core.Engine, shareID string) *sharedAccountingGuard {
+	lock := e.retainSharedAccounting(engine, shareID)
+	if !lock.mu.TryRLock() {
+		lock.release()
+		return nil
+	}
+	return lock
+}
+
+func (lock *sharedAccountingGuard) Unlock() {
+	// Invalidate systemd observations taken before or during this operation
+	// before letting a heartbeat acquire a read guard for the same instance.
+	lock.owner.sharedRevision.Add(1)
+	lock.mu.Unlock()
+	lock.release()
+}
+
+func (lock *sharedAccountingGuard) RUnlock() {
+	lock.mu.RUnlock()
+	lock.release()
 }

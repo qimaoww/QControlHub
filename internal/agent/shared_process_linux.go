@@ -64,8 +64,8 @@ func (e *Executor) sharedProcessAccounting(ctx context.Context, engine core.Engi
 	result.Plan.Source = "process"
 	// Deployments may spend minutes on certificates. The slice and its counters
 	// remain authoritative throughout, including while the service is replaced.
-	lock := e.sharedAccountingLock(engine, share)
-	if !lock.TryRLock() {
+	lock := e.tryReadSharedAccounting(engine, share)
+	if lock == nil {
 		return result, nil
 	}
 	defer lock.RUnlock()
@@ -229,8 +229,8 @@ func renderProcessRules(script *strings.Builder, records map[string]*trafficReco
 }
 
 func (e *Executor) sharedProcessPorts(ctx context.Context, engine core.Engine, share string) (nativeAccountingSnapshot, error) {
-	lock := e.sharedAccountingLock(engine, share)
-	if !lock.TryRLock() {
+	lock := e.tryReadSharedAccounting(engine, share)
+	if lock == nil {
 		return nativeAccountingSnapshot{}, errSharedAccountingTransition
 	}
 	defer lock.RUnlock()

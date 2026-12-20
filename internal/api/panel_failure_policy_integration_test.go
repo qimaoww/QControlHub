@@ -145,7 +145,7 @@ func TestPanelReadFailurePolicy(t *testing.T) {
 }
 
 func TestConcurrentReadErrorsDoNotBackfillTasks(t *testing.T) {
-	_, _, admin, _, _ := newConfigScopeAPIFixture(t)
+	_, _, admin, _ := newConfigScopeAccounts(t)
 	var before, after []core.Task
 	admin.call("GET", "/tasks?action=panel-failure&limit=500", nil, 200, &before)
 	var group sync.WaitGroup

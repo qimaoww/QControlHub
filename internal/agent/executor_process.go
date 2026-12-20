@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
@@ -22,7 +23,7 @@ func (e *Executor) runtimeBinaryVersion(ctx context.Context, engine core.Engine,
 		e.runtimeCacheMu.Lock()
 		cached, ok := e.binaryVersions[key]
 		e.runtimeCacheMu.Unlock()
-		if ok && cached.size == info.Size() && cached.modTimeNano == info.ModTime().UnixNano() && cached.mode == info.Mode() {
+		if ok && time.Since(cached.checkedAt) < managedTargetValidCacheTTL && sameFileRevision(cached.file, info) {
 			return cached.version
 		}
 	}
@@ -33,10 +34,9 @@ func (e *Executor) runtimeBinaryVersion(ctx context.Context, engine core.Engine,
 			e.binaryVersions = make(map[string]cachedBinaryVersion, 4)
 		}
 		e.binaryVersions[key] = cachedBinaryVersion{
-			version:     version,
-			size:        info.Size(),
-			modTimeNano: info.ModTime().UnixNano(),
-			mode:        info.Mode(),
+			version:   version,
+			file:      info,
+			checkedAt: time.Now(),
 		}
 		e.runtimeCacheMu.Unlock()
 	}

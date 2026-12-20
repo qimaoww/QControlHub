@@ -75,7 +75,7 @@ func TestWorkspaceClientExportUsesCurrentWorkspaceAndOwner(t *testing.T) {
 }
 
 func TestWorkspaceClientExportNativeFormatsAndEngineIdentity(t *testing.T) {
-	db, ctx, admin, _, _ := newConfigScopeAPIFixture(t)
+	db, ctx, admin, _ := newConfigScopeAccounts(t)
 	enrollment, err := db.CreateEnrollmentToken(ctx, core.EnrollmentTokenRequest{Name: "client-exports"})
 	if err != nil {
 		t.Fatal(err)
@@ -205,7 +205,7 @@ func TestWorkspaceClientExportPreservesNativeAndVariants(t *testing.T) {
 }
 
 func TestWorkspaceClientExportSnapshotKeepsItsOwnCredentials(t *testing.T) {
-	db, ctx, admin, _, _ := newConfigScopeAPIFixture(t)
+	db, ctx, admin, _ := newConfigScopeAccounts(t)
 	agent := enrollConfigScopeAPIAgent(t, ctx, db)
 	base := "/agents/" + agent.ID + "/configs/mihomo"
 	var saved core.Config

@@ -5,7 +5,6 @@ package agent
 import (
 	"encoding/json"
 	"log/slog"
-	"slices"
 	"strconv"
 	"time"
 
@@ -46,15 +45,86 @@ type coreLogQueueSource struct {
 	instance string
 }
 
-func (collector *CoreLogCollector) uncountEntry(entry *core.CoreLogEntry) {
-	if collector.queuedPerSource == nil {
-		return
+// Entries are ordered both globally and within their source. Eviction always
+// removes the oldest entry of a source, even when the global limit wins.
+// This keeps hot instances from scanning and shifting the entire backlog.
+type coreLogSlot struct {
+	entry                    core.CoreLogEntry
+	prev, next, nextInSource *coreLogSlot
+}
+
+type coreLogFIFO struct {
+	first, last *coreLogSlot
+	size        int
+}
+
+type coreLogQueue struct {
+	coreLogFIFO
+	sources map[coreLogQueueSource]*coreLogFIFO
+}
+
+func (q *coreLogQueue) remove(slot *coreLogSlot) {
+	if slot.prev == nil {
+		q.first = slot.next
+	} else {
+		slot.prev.next = slot.next
 	}
+	if slot.next == nil {
+		q.last = slot.prev
+	} else {
+		slot.next.prev = slot.prev
+	}
+	q.size--
+	key := coreLogQueueSource{slot.entry.Engine, slot.entry.InstanceID}
+	if source := q.sources[key]; source != nil {
+		source.first = slot.nextInSource
+		source.size--
+		if source.size == 0 {
+			delete(q.sources, key)
+		}
+	}
+}
+
+func (q *coreLogQueue) push(entry core.CoreLogEntry, capacity, sourceLimit int) (dropped bool) {
 	key := coreLogQueueSource{entry.Engine, entry.InstanceID}
-	collector.queuedPerSource[key]--
-	if collector.queuedPerSource[key] == 0 {
-		delete(collector.queuedPerSource, key)
+	source := q.sources[key]
+	var slot *coreLogSlot
+	if source != nil && source.size >= sourceLimit {
+		slot = source.first
+	} else if q.size >= capacity {
+		slot = q.first
 	}
+	if slot != nil {
+		q.remove(slot)
+		dropped = true
+	} else {
+		slot = new(coreLogSlot)
+	}
+	*slot = coreLogSlot{entry: entry, prev: q.last}
+	if q.last == nil {
+		q.first = slot
+	} else {
+		q.last.next = slot
+	}
+	q.last = slot
+	q.size++
+	if sourceLimit > 0 {
+		if q.sources == nil {
+			q.sources = make(map[coreLogQueueSource]*coreLogFIFO)
+		}
+		if source == nil {
+			source = new(coreLogFIFO)
+		}
+		if source.size == 0 {
+			q.sources[key] = source
+			source.first = slot
+		} else {
+			source.last.nextInSource = slot
+		}
+		source.last = slot
+		source.size++
+	}
+	return dropped
 }
 
 func (collector *CoreLogCollector) appendLocked(entry core.CoreLogEntry) {
@@ -66,44 +136,17 @@ func (collector *CoreLogCollector) appendLocked(entry core.CoreLogEntry) {
 		collector.parent.append(entry)
 		return
 	}
-	// Only search for an eviction candidate once this source reaches its
-	// budget. Move pointers, not entire log records, and reuse the victim.
-	key := coreLogQueueSource{entry.Engine, entry.InstanceID}
-	victim := -1
-	if collector.executor != nil {
-		if collector.queuedPerSource == nil {
-			collector.queuedPerSource = make(map[coreLogQueueSource]int)
-		}
-		limit := max(1, coreLogQueueLimit/max(32, collector.fileBudgetInstances+3))
-		if collector.queuedPerSource[key] >= limit {
-			for i, queued := range collector.queued {
-				if queued.Engine == entry.Engine && queued.InstanceID == entry.InstanceID {
-					victim = i
-					break
-				}
-			}
-		}
-	}
-	if victim < 0 && len(collector.queued)+pendingCoreLogCount(collector.pending) >= coreLogQueueLimit {
-		if len(collector.queued) == 0 {
-			collector.dropped++
-			return
-		}
-		victim = 0
-	}
-	var slot *core.CoreLogEntry
-	if victim >= 0 {
-		slot = collector.queued[victim]
-		collector.uncountEntry(slot)
-		collector.queued = slices.Delete(collector.queued, victim, victim+1)
+	capacity := coreLogQueueLimit - pendingCoreLogCount(collector.pending)
+	if capacity <= 0 {
 		collector.dropped++
-	} else {
-		slot = new(core.CoreLogEntry)
+		return
 	}
-	*slot = entry
-	collector.queued = append(collector.queued, slot)
-	if collector.queuedPerSource != nil {
-		collector.queuedPerSource[key]++
+	limit := 0
+	if collector.executor != nil {
+		limit = max(1, coreLogQueueLimit/max(32, collector.fileBudgetInstances+3))
+	}
+	if collector.queued.push(entry, capacity, limit) {
+		collector.dropped++
 	}
 	collector.signalReady()
 }
@@ -128,31 +171,37 @@ func (collector *CoreLogCollector) signalReady() {
 }
 
 func (collector *CoreLogCollector) NextBatch() *core.CoreLogBatch {
+	return cloneCoreLogBatch(collector.pendingBatch())
+}
+
+// The wire writer only reads this snapshot. Neither overflow nor an ACK may
+// recycle its backing array: a previous connection may still be encoding it.
+func (collector *CoreLogCollector) pendingBatch() *core.CoreLogBatch {
 	collector.mu.Lock()
 	defer collector.mu.Unlock()
 	if collector.pending != nil {
-		return cloneCoreLogBatch(collector.pending)
+		return collector.pending
 	}
 	if collector.dropped > 0 {
 		slog.Warn("managed core log lines dropped from full in-memory queue", "count", collector.dropped)
 		collector.dropped = 0
 	}
-	if len(collector.queued) == 0 {
+	if collector.queued.size == 0 {
 		return nil
 	}
 	batchID, err := core.NewID("log")
 	if err != nil {
 		return nil
 	}
-	count := min(len(collector.queued), core.MaxCoreLogBatchEntries)
+	count := min(collector.queued.size, core.MaxCoreLogBatchEntries)
 	entries := make([]core.CoreLogEntry, count)
-	for i, queued := range collector.queued[:count] {
-		entries[i] = *queued
-		collector.uncountEntry(queued)
+	for i := range entries {
+		oldest := collector.queued.first
+		entries[i] = oldest.entry
+		collector.queued.remove(oldest)
 	}
-	collector.queued = slices.Delete(collector.queued, 0, count)
 	collector.pending = &core.CoreLogBatch{ID: batchID, Entries: entries}
-	return cloneCoreLogBatch(collector.pending)
+	return collector.pending
 }
 
 func (collector *CoreLogCollector) Acknowledge(batchID string) bool {
@@ -162,7 +211,7 @@ func (collector *CoreLogCollector) Acknowledge(batchID string) bool {
 		return false
 	}
 	collector.pending = nil
-	if len(collector.queued) > 0 {
+	if collector.queued.size > 0 {
 		collector.signalReady()
 	}
 	return true

@@ -3,7 +3,9 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -171,6 +173,49 @@ type PortTrafficUsage struct {
 	Blocked               bool      `json:"blocked"`
 	EnforcementAvailable  bool      `json:"enforcement_available"`
 	EnforcementError      string    `json:"enforcement_error,omitempty"`
+}
+
+func equalAccounting(a, b *TrafficAccounting) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.Source == b.Source &&
+		a.Inbound == b.Inbound &&
+		a.Mark == b.Mark &&
+		a.ProcessEpoch == b.ProcessEpoch &&
+		a.ClientReceived == b.ClientReceived &&
+		a.ClientSent == b.ClientSent &&
+		a.TargetReceived == b.TargetReceived &&
+		a.TargetSent == b.TargetSent &&
+		slices.Equal(a.Outbounds, b.Outbounds) &&
+		maps.Equal(a.Counters, b.Counters)
+}
+
+// SameReading compares every traffic field except collection time. Both ends
+// of an incremental session must agree, including on shared process counters.
+func (a *PortTrafficUsage) SameReading(b *PortTrafficUsage) bool {
+	return a.PolicyID == b.PolicyID &&
+		(a.ProcessUsage == b.ProcessUsage || a.ProcessUsage != nil && b.ProcessUsage != nil && *a.ProcessUsage == *b.ProcessUsage) &&
+		a.ShareID == b.ShareID &&
+		a.ShareUsedBytes == b.ShareUsedBytes &&
+		a.ResetGeneration == b.ResetGeneration &&
+		a.ReceivedBytes == b.ReceivedBytes &&
+		a.SentBytes == b.SentBytes &&
+		a.UsedBytes == b.UsedBytes &&
+		a.LifetimeReceivedBytes == b.LifetimeReceivedBytes &&
+		a.LifetimeSentBytes == b.LifetimeSentBytes &&
+		a.ReceiveBPS == b.ReceiveBPS &&
+		a.SendBPS == b.SendBPS &&
+		a.Blocked == b.Blocked &&
+		a.EnforcementAvailable == b.EnforcementAvailable &&
+		a.EnforcementError == b.EnforcementError &&
+		a.CounterEpoch == b.CounterEpoch &&
+		a.PeriodStart.Equal(b.PeriodStart) &&
+		a.PeriodEnd.Equal(b.PeriodEnd) &&
+		equalAccounting(a.Accounting, b.Accounting)
 }
 
 // TrafficAccounting records the actual attribution and cumulative components

@@ -222,4 +222,32 @@ func TestForwardTargetsAcrossWorkspaces(t *testing.T) {
 			t.Fatal("picker exposed an inactive listener")
 		}
 	}
+	// Revocation must remove both halves of the combined picker and make
+	// the old scoped identity unusable, even with an unchanged revision.
+	var before forwardEditor
+	bob.call("GET", "/port-forward-instances?view=editor", nil, 200, &before)
+	if len(before.Targets) != 1 || before.Targets[0].Target.InstanceID != shared.Task.SharedTrafficID {
+		t.Fatal("missing shared editor target")
+	}
+	access, err := db.UserAgentAccess(ctx, bob.userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SetUserAgentAccess(ctx, bob.userID, core.AgentAccessRequest{Isolated: true, Revision: access.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	var afterRevoke forwardEditor
+	bob.call("GET", "/port-forward-instances?view=editor", nil, 200, &afterRevoke)
+	if len(afterRevoke.Targets) != 0 || len(afterRevoke.Instances) != 0 {
+		t.Fatal("revoked instance remained in editor")
+	}
+	stale := before.Targets[0]
+	_, _, err = db.PreviewForwardTargets(store.WithConfigScope(ctx, bob.userID, false), []store.ForwardWrite{{
+		Config: core.Config{AgentID: "entry", Engine: core.EngineMihomo},
+		Input:  serverconfig.Input{Protocol: serverconfig.ProtocolPortForward, Tag: "entry", Port: 21000, Network: "tcp", ForwardTarget: &stale.Target, TargetAddress: stale.Address, TargetPort: stale.Port},
+	}})
+	if !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("revoked explicit reference: %v", err)
+	}
+
 }

@@ -77,6 +77,13 @@ func (s *Store) ensureCoreLogPartitionsFrom(ctx context.Context, firstDay time.T
 // retention cutoff. This replaces the row-by-row DELETE that had to walk every
 // index of the retained window.
 func (s *Store) PruneCoreLogPartitions(ctx context.Context, olderThan time.Time) (int, error) {
+	return s.pruneCoreLogPartitions(ctx, olderThan, func(name string) error {
+		_, err := s.pool.Exec(ctx, "DROP TABLE IF EXISTS "+pgx.Identifier{name}.Sanitize())
+		return err
+	})
+}
+
+func (s *Store) pruneCoreLogPartitions(ctx context.Context, olderThan time.Time, drop func(string) error) (int, error) {
 	if err := s.EnsureCoreLogPartitions(ctx, time.Now().UTC()); err != nil {
 		return 0, err
 	}
@@ -95,7 +102,7 @@ func (s *Store) PruneCoreLogPartitions(ctx context.Context, olderThan time.Time)
 		if upper.After(cutoff) {
 			continue
 		}
-		if _, err := s.pool.Exec(ctx, "DROP TABLE "+pgx.Identifier{partition}.Sanitize()); err != nil {
+		if err := drop(partition); err != nil {
 			return dropped, fmt.Errorf("drop core log partition %s: %w", partition, err)
 		}
 		dropped++

@@ -1,3 +1,4 @@
+import { readBatch, submitWithReceipt } from './batch-receipts.js';
 import { bindPreferenceFields } from './preferences.js';
 import { resourceField } from './resource-picker.js';
 import { actionMenu } from './action-menu.js';
@@ -248,14 +249,31 @@ export async function archivePage(ctx) {
         const confirmation=configDeployConfirmation(refreshed,config.engine,values.action);
         if (!await ctx.confirm(confirmation.message,confirmation.title,{subject:nodeName(ctx,refreshed), subjectName:refreshed.name,facts:[["配置",config.name],["内核",config.engine]]}) || !ctx.current()) return;
       }
-      const task = await ctx.api(`/configs/${pathID(config.id)}/tasks`, { method: "POST", body: {
-        ...values, expected_config_version: config.version,
-        expected_instance_id:refreshed.shared_allocation?.id || "",
+      const instance = refreshed.shared_allocation?.id || '';
+      const body = {
+        ...values, expected_config_version: config.version, expected_instance_id: instance,
         ...(!refreshed.runtime?.[config.engine]?.installed ? {install_if_missing:true} : {}),
-      } });
+      };
+      const task = await submitWithReceipt(ctx, `config.${config.id}.${target.id}.${instance}.${values.action}`,
+        async (batchID, signal) => {
+          const result = await ctx.api(`/configs/${pathID(config.id)}/tasks`, {
+            method:'POST', signal, body:{...body, batch_id:batchID},
+          });
+          if (result?.agent_id === target.id && result.config_id === config.id && result.config_version === config.version &&
+              (result.shared_traffic_id || '') === instance && result.engine === config.engine && result.action === values.action) return result;
+        },
+        async id => {
+          if (!ctx.can('tasks.read')) return;
+          const [item] = await readBatch(ctx, id, target.id);
+          if (item?.task_id && item.config_id === config.id && item.config_version === config.version &&
+              item.instance_id === instance && item.engine === config.engine && item.action === values.action) {
+            return {id:item.task_id, unavailable:item.status === 'unknown'};
+          }
+        });
+      if (!ctx.current() || !box.open) return;
       box.close();
       ctx.announce("任务已提交");
-      if (ctx.can("tasks.read")) await taskDetail(ctx, task.id);
+      if (ctx.can("tasks.read") && !task.unavailable) await taskDetail(ctx, task.id);
     });
     const intent = form.elements.action;
     intent.closest('.a-field').hidden = true;

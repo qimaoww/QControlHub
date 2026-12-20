@@ -41,7 +41,9 @@ func TestNodeSettingsStartsWithOperationsAndCards(t *testing.T) {
 	for _, required := range []string{
 		`view = value.view === 'list' ? 'list' : 'cards';`,
 		`const batchToggle = ctx.can('tasks.execute')`, `batchBox?.isConnected`,
-		`openNodeBatch(ctx, (value = agents) => orderNodesBySavedOrder(value, ordering.ids()))`,
+		`ctx.api('/agents?view=monitor')`, `view=detail&agent_id=${encodeURIComponent(id)}`,
+		`withDetails(() => ctx.api('/agents'), candidates =>`,
+		`openNodeBatch(ctx, (value = candidates) => orderNodesBySavedOrder(list(value), ordering.ids()))`,
 		`openedScopes.get(agent.id)?.get(options.engine)`, `if (!ctx.can('tasks.execute'))`,
 		`if (scope(agent, options.engine) !==`, `row.selected = !selected`,
 		`已选 ${selected} / 可选 ${eligible} 个节点`, `expected_instance_id: original[2]`,
@@ -81,12 +83,16 @@ func TestAgentBatchAndEnrollmentSafetyContracts(t *testing.T) {
 		"analytics/node-batch.js": {
 			`const options = readOptions(values)`,
 			`if (!await ctx.confirm(`,
-			`const fresh = list(await ctx.api('/agents'))`,
-			`for (const id of targets)`,
-			`const reason = eligibility(agents.find(agent => agent.id === id), options)`,
-			`disabled: busy || Boolean(result && eligibility`,
-			`if (busy || !row.result?.error) return`,
+			`const fresh = list(await ctx.api('/agents', {signal:receiptSignal(ctx)}))`,
+			`await dispatch(box,targets,`,
+			`const reason = eligibility(byID.get(id), options)`,
+			`disabled: busy || Boolean(result?.error && eligibility`,
+			`if (busy || !row.result?.error || row.result.uncertain) return`,
 			`已提交 ${submitted}，提交失败 ${failed}`,
+		},
+		"analytics/batch-progress.js": {
+			`for (const target of targets)`, `if (failure || !active()) break;`, `() => active() && !stopping`, `await send(target);`,
+			`await Promise.race(running.values())`, `await Promise.all(running.values())`,
 		},
 		"analytics/nodes.js": {
 			`if (!ctx.current() || !box.isConnected) return`,

@@ -36,7 +36,7 @@ func TestSSRustConsoleLogLevels(t *testing.T) {
 			}
 			collector := NewCoreLogCollector()
 			collector.appendFileEntry(coreLogFileSource{engine: core.EngineShadowsocksRust}, []byte(test.message))
-			if len(collector.queued) != 1 || collector.queued[0].Level != test.level {
+			if collector.queued.size != 1 || collector.queued.first.entry.Level != test.level {
 				t.Fatalf("OpenRC entry: %+v", collector.queued)
 			}
 		})

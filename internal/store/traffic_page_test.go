@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -237,6 +238,18 @@ func TestTrafficPageOwnershipAndVisibility(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	month := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := db.pool.Exec(ctx, `UPDATE port_traffic_policies SET share_generation=2,reset_generation=2 WHERE share_id IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO port_traffic_daily_usage
+		(policy_id,reset_generation,usage_date,agent_id,name,engine,port,protocol,received_bytes,first_reported_at,last_reported_at)
+		SELECT id,g,$1,agent_id,name,engine,port,protocol,g,now(),now() FROM port_traffic_policies CROSS JOIN generate_series(1,2) g`, month); err != nil {
+		t.Fatal(err)
+	}
+	if idle, err := db.BuildTrafficRollup(ctx); err != nil || idle {
+		t.Fatalf("build shared rollup: %v idle=%t", err, idle)
+	}
 	for _, item := range []struct {
 		ctx   context.Context
 		owner string
@@ -262,8 +275,36 @@ func TestTrafficPageOwnershipAndVisibility(t *testing.T) {
 		if item.owner == "" {
 			want = 0
 		}
+		raw, err := db.ListPortTrafficDailyUsage(item.ctx, agent.ID, "", month)
+		if err != nil || len(raw) != item.all {
+			t.Fatalf("detail: %v %v", raw, err)
+		}
+		summary, err := db.TrafficSummary(item.ctx, agent.ID, "", month, true)
+		if err != nil || len(summary) != 1 {
+			t.Fatalf("summary: %s %v", summary, err)
+		}
+		var bucket struct {
+			Received int `json:"received_bytes"`
+			Current  int `json:"current_received_bytes"`
+			Count    int `json:"current_policy_count"`
+		}
+		wantBytes := 3
+		if item.all == 1 {
+			wantBytes = 2
+		}
+		if err := json.Unmarshal(summary[0], &bucket); err != nil || bucket.Count != want || bucket.Received != wantBytes*item.all || bucket.Current != wantBytes*want {
+			t.Fatalf("shared/owner attribution: %s %v", summary, err)
+		}
 		if mine != want {
 			t.Fatalf("mine %d want %d", mine, want)
+		}
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE agent_shares SET enabled=false WHERE user_id=$1`, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, dashboard := range []bool{false, true} {
+		if rows, err := db.TrafficSummary(alice, agent.ID, "", month, dashboard); err != nil || rows == nil || len(rows) != 0 {
+			t.Fatalf("revoked share dashboard=%t: %#v %v", dashboard, rows, err)
 		}
 	}
 	// A token administrator's empty identity remains distinct from database users.

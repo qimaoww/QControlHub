@@ -3,8 +3,10 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,15 +17,24 @@ import (
 )
 
 func (s *Server) listMeasurementRecords(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	input := store.MeasurementQuery{Date: query.Get("date"), Tool: query.Get("tool"), Node: query.Get("node"), Status: query.Get("status"), Timezone: query.Get("timezone"), Page: 1, Limit: 10}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || !slices.Contains([]string{"", "true", "false"}, query.Get("hide_ip")) ||
+		!validQueryText(query, "date", "tool", "node", "status", "timezone", "anchor", "before", "after", "page", "limit", "hide_ip") {
+		writeError(w, 400, "测量记录筛选或分页参数无效")
+		return
+	}
+	input := store.MeasurementQuery{
+		Date: query.Get("date"), Tool: query.Get("tool"), Node: query.Get("node"), Status: query.Get("status"),
+		Timezone: query.Get("timezone"), Anchor: query.Get("anchor"), Before: query.Get("before"), After: query.Get("after"),
+		Page: 1, Limit: 10,
+	}
 	if v := query.Get("page"); v != "" {
 		input.Page, _ = strconv.Atoi(v)
 	}
 	if v := query.Get("limit"); v != "" {
 		input.Limit, _ = strconv.Atoi(v)
 	}
-	if input.Page < 1 || input.Page > 1000000 || input.Limit < 1 || input.Limit > 100 || len(input.Node) > 100 ||
+	if input.Page < 1 || input.Page > 1000000 || input.Limit < 1 || input.Limit > 100 || len(input.Node) > 100 || len(input.Anchor) > 100 ||
 		!slices.Contains([]string{"", "ping", "traceroute", "mtr", "iperf3", "iperf3-tcp", "iperf3-udp"}, input.Tool) ||
 		!slices.Contains([]string{"", "succeeded", "failed", "canceled", "unreached"}, input.Status) {
 		writeError(w, 400, "测量记录筛选或分页参数无效")
@@ -57,27 +68,35 @@ func (s *Server) measurementRegions(r *http.Request, records []core.MeasurementR
 	if len(ids) == 0 {
 		return
 	}
-	agents, err := s.store.ListAgents(r.Context())
+	agents, err := s.store.ListAgentsByID(r.Context(), slices.Collect(maps.Keys(ids)))
 	if err != nil {
 		return
 	}
-	agents = slices.DeleteFunc(agents, func(agent core.Agent) bool { return !ids[agent.ID] })
 	s.resolveAgentRegions(r, agents)
+	regions := make(map[string]string, len(agents))
+	for _, agent := range agents {
+		regions[agent.ID] = agent.RegionCode
+	}
 	for i := range records {
 		record := &records[i]
-		for _, agent := range agents {
-			if agent.RegionCode == "" || record.Regions[agent.ID] != "" || agent.ID != record.Node1.AgentID && agent.ID != record.Node2.AgentID {
+		for _, id := range []string{record.Node1.AgentID, record.Node2.AgentID} {
+			if regions[id] == "" || record.Regions[id] != "" {
 				continue
 			}
 			if record.Regions == nil {
 				record.Regions = make(map[string]string)
 			}
-			record.Regions[agent.ID] = agent.RegionCode
+			record.Regions[id] = regions[id]
 		}
 	}
 }
 
 func (s *Server) getMeasurementRecord(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || !slices.Contains([]string{"", "true", "false"}, query.Get("hide_ip")) || !validQueryText(query, "hide_ip") || !validDiagnosticID(r.PathValue("id")) {
+		writeError(w, 400, "测量记录 ID 无效")
+		return
+	}
 	session, err := s.store.GetDiagnostic(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeStoreError(w, err)
@@ -87,7 +106,7 @@ func (s *Server) getMeasurementRecord(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, store.ErrNotFound)
 		return
 	}
-	if r.URL.Query().Get("hide_ip") == "true" {
+	if query.Get("hide_ip") == "true" {
 		writeMaskedMeasurement(w, session)
 		return
 	}

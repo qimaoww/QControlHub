@@ -163,7 +163,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var workers sync.WaitGroup
-	for _, worker := range []func(context.Context, *store.Store){janitor, runDashboardProbes, recordAgentMetricSamples, certificateMaintenance, cleanDeletedAgents, backfillClientConnectionLogs, maintainClientConnectionRollups} {
+	for _, worker := range []func(context.Context, *store.Store){janitor, pruneAccountHistory, runDashboardProbes, recordAgentMetricSamples, certificateMaintenance, cleanDeletedAgents, backfillClientConnectionLogs, maintainClientConnectionRollups, maintainTrafficRollups} {
 		workers.Go(func() { worker(ctx, dataStore) })
 	}
 	workers.Go(func() { apiServer.MonitorAgentPresence(ctx) })

@@ -184,28 +184,20 @@ func (s *Store) StoreCoreLogs(ctx context.Context, agentID string, batch core.Co
 // day at a time by PruneCoreLogPartitions, and a partitioned table cannot carry
 // ON DELETE CASCADE, so this only retires markers whose rows are already gone.
 //
-// The planner turns the anti-join into a hash right anti join: one indexed scan
-// of the expired markers against one scan of the retained log rows, with no
-// per-marker probe. Measured on a live instance at 89 ms once the pages are
-// cached. The first pass after a PostgreSQL restart read 7551 blocks and took
-// 7.1 s, which is a cold-cache cost rather than a property of the statement, so
-// the shape below is left as the planner prefers it and only pinned by a test
-// that forbids a nested-loop probe from creeping back in.
+// Bound each committed delete while retaining a set-based anti-join against
+// the partitioned log table. The plan test guards against per-marker probes.
 func (s *Store) PruneCoreLogBatches(ctx context.Context, olderThan time.Time) (int64, error) {
-	command, err := s.pool.Exec(ctx, coreLogBatchPruneSQL, olderThan.UTC())
-	if err != nil {
-		return 0, fmt.Errorf("prune core log batches: %w", err)
-	}
-	return command.RowsAffected(), nil
+	return s.drainRetention(ctx, coreLogBatchPruneSQL, olderThan.UTC())
 }
 
 // coreLogBatchPruneSQL is split out so the plan can be inspected against the
 // production statement itself rather than a copy, which keeps the two from
 // drifting apart.
-const coreLogBatchPruneSQL = `
-		DELETE FROM core_log_batches batch
-		WHERE batch.received_at < $1
-		  AND NOT EXISTS (SELECT 1 FROM core_logs log WHERE log.batch_id = batch.id)`
+var coreLogBatchPruneSQL = fmt.Sprintf(`
+		DELETE FROM core_log_batches WHERE id = ANY(ARRAY(
+			SELECT batch.id FROM core_log_batches batch WHERE batch.received_at < $1
+			AND NOT EXISTS (SELECT 1 FROM core_logs log WHERE log.batch_id = batch.id)
+			ORDER BY batch.received_at,batch.id LIMIT %d))`, retentionBatchSize)
 
 // coreLogWindowStatement renders the window query and its arguments.
 //
@@ -219,7 +211,7 @@ func coreLogWindowStatement(query CoreLogQuery, engines []string) (string, []any
 
 func scopedCoreLogWindowStatement(ctx context.Context, query CoreLogQuery, engines []string) (string, []any) {
 	if _, scoped := requestConfigScope(ctx); scoped {
-		return authorizedCoreLogWindowStatement(ctx, query, engines)
+		return authorizedCoreLogWindowStatement(ctx, query, engines, coreLogEntries)
 	}
 	// Bound each engine's indexed scan before merging the results. A busy
 	// engine must not consume the other engines' slots, and we should not rank
@@ -272,6 +264,10 @@ const coreLogWindowSQL = `
 		ORDER BY logs.id DESC`
 
 func (s *Store) ListCoreLogs(ctx context.Context, query CoreLogQuery) ([]core.CoreLogEntry, error) {
+	return s.listCoreLogs(ctx, query, nil)
+}
+
+func (s *Store) listCoreLogs(ctx context.Context, query CoreLogQuery, proof *coreLogWindowBuilder) ([]core.CoreLogEntry, error) {
 	if _, scoped := requestConfigScope(ctx); scoped && (query.AgentID != "" || query.InstanceID != "" || query.UserID != "") {
 		args := []any{}
 		resources := coreLogResourcesSQL(ctx, &args)
@@ -290,17 +286,65 @@ func (s *Store) ListCoreLogs(ctx context.Context, query CoreLogQuery) ([]core.Co
 			return nil, ErrNotFound
 		}
 	}
+	query, engines, err := normalizeCoreLogQuery(query)
+	if err != nil {
+		return nil, err
+	}
+	capacity := query.Limit * len(engines)
+	if proof != nil {
+		statement, args := authorizedCoreLogWindowStatement(ctx, query, engines, coreLogEntriesWithVersions)
+		statement = `SELECT logs.*, ` + coreLogWindowSnapshot + ` FROM (` + statement + `) logs ORDER BY logs.id DESC`
+		entries, err := s.readCoreLogWindow(ctx, statement, args, capacity, proof)
+		if err == nil || ctx.Err() != nil {
+			return entries, err
+		}
+		// If tuple metadata is unavailable, run the ordinary authorized read.
+		// Never bind a partial digest to its result.
+		proof.digest = nil
+	}
+	statement, args := scopedCoreLogWindowStatement(ctx, query, engines)
+	return s.readCoreLogWindow(ctx, statement, args, capacity, nil)
+}
+
+func (s *Store) readCoreLogWindow(ctx context.Context, statement string, args []any, capacity int, proof *coreLogWindowBuilder) ([]core.CoreLogEntry, error) {
+	rows, err := s.pool.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]core.CoreLogEntry, 0, capacity)
+	// Scan overwrites every field; appending copies the value (no raw slices).
+	var entry core.CoreLogEntry
+	targets := []any{&entry.ID, &entry.AgentID, &entry.Engine, &entry.Level, &entry.Message,
+		&entry.LoggedAt, &entry.ReceivedAt, &entry.InstanceID, &entry.Service, &entry.OwnerID}
+	if proof != nil {
+		targets = append(targets, &proof.writer, &proof.version, &proof.window.started, &proof.window.upper)
+	}
+	for rows.Next() {
+		if err := rows.Scan(targets...); err != nil {
+			return nil, err
+		}
+		if proof != nil {
+			proof.add(entry.ID)
+		}
+		entry.Message = sanitizeCoreLogMessage(entry.Message)
+		result = append(result, entry)
+	}
+	return result, rows.Err()
+}
+
+func normalizeCoreLogQuery(query CoreLogQuery) (CoreLogQuery, []string, error) {
 	if query.Limit == 0 {
 		query.Limit = 1000
 	}
 	if query.Limit < 1 || query.Limit > 2000 || query.Before < 0 {
-		return nil, fmt.Errorf("%w: invalid core log query", ErrInvalid)
+		return query, nil, fmt.Errorf("%w: invalid core log query", ErrInvalid)
 	}
 	query.AgentID = strings.TrimSpace(query.AgentID)
 	query.Level = normalizeCoreLogLevel(query.Level)
 	query.Search = strings.TrimSpace(query.Search)
 	if len(query.Search) > 120 || (query.Engine != "" && !query.Engine.Valid()) {
-		return nil, fmt.Errorf("%w: invalid core log query", ErrInvalid)
+		return query, nil, fmt.Errorf("%w: invalid core log query", ErrInvalid)
 	}
 	engines := make([]string, 0, len(core.AllEngines()))
 	for _, engine := range core.AllEngines() {
@@ -309,22 +353,7 @@ func (s *Store) ListCoreLogs(ctx context.Context, query CoreLogQuery) ([]core.Co
 	if query.Engine != "" {
 		engines = []string{string(query.Engine)}
 	}
-	statement, args := scopedCoreLogWindowStatement(ctx, query, engines)
-	rows, err := s.pool.Query(ctx, statement, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	result := make([]core.CoreLogEntry, 0, query.Limit*len(engines))
-	for rows.Next() {
-		var entry core.CoreLogEntry
-		if err := rows.Scan(&entry.ID, &entry.AgentID, &entry.Engine, &entry.Level, &entry.Message, &entry.LoggedAt, &entry.ReceivedAt, &entry.InstanceID, &entry.Service, &entry.OwnerID); err != nil {
-			return nil, err
-		}
-		entry.Message = sanitizeCoreLogMessage(entry.Message)
-		result = append(result, entry)
-	}
-	return result, rows.Err()
+	return query, engines, nil
 }
 
 func validCoreLogBatchID(value string) bool {

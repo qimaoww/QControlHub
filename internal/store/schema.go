@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 116
+const currentSchemaVersion = 119
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -223,6 +223,11 @@ CREATE TABLE IF NOT EXISTS config_forward_inventory (
  content text NOT NULL,
  FOREIGN KEY (config_id,config_version) REFERENCES config_revisions(config_id,version) ON DELETE CASCADE
 );
+
+-- A negative port match is only conclusive for the same revision. Old
+-- writers update content and config_version but not the socket projection.
+ALTER TABLE config_forward_inventory ADD COLUMN IF NOT EXISTS socket_version integer;
+ALTER TABLE config_forward_inventory ADD COLUMN IF NOT EXISTS socket_ports integer[];
 
 CREATE TABLE IF NOT EXISTS config_management_states (
  config_id text NOT NULL,
@@ -854,6 +859,34 @@ CREATE INDEX IF NOT EXISTS port_traffic_daily_agent_date_idx ON port_traffic_dai
 CREATE INDEX IF NOT EXISTS port_traffic_daily_policy_date_idx ON port_traffic_daily_usage(policy_id,usage_date);
 CREATE INDEX IF NOT EXISTS port_traffic_daily_date_idx ON port_traffic_daily_usage(usage_date,agent_id);
 
+-- A row is both the work item and the coverage marker. Never cache grants or
+-- current attribution: the dashboard intersects the saved contributions with
+-- the currently confirmed policies. A missing or pending row reads through.
+CREATE TABLE IF NOT EXISTS port_traffic_rollup_days (
+ usage_date date NOT NULL, agent_id text NOT NULL, totals jsonb, contributions jsonb,
+ PRIMARY KEY(usage_date,agent_id), CHECK ((totals IS NULL)=(contributions IS NULL))
+);
+CREATE INDEX IF NOT EXISTS port_traffic_rollup_pending ON port_traffic_rollup_days(usage_date,agent_id) WHERE totals IS NULL;
+-- Transition tables coalesce a batch of ports into a single invalidation per
+-- node/day. ON CONFLICT also synchronizes with a builder holding the row lock.
+CREATE OR REPLACE FUNCTION dirty_traffic_rollup_days() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ INSERT INTO port_traffic_rollup_days AS d(usage_date,agent_id)
+ SELECT DISTINCT usage_date,agent_id FROM changed ORDER BY 1,2
+ ON CONFLICT(usage_date,agent_id) DO UPDATE SET totals=NULL,contributions=NULL WHERE d.totals IS NOT NULL;
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER traffic_rollup_insert AFTER INSERT ON port_traffic_daily_usage
+ REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION dirty_traffic_rollup_days();
+CREATE OR REPLACE TRIGGER traffic_rollup_delete AFTER DELETE ON port_traffic_daily_usage
+ REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION dirty_traffic_rollup_days();
+CREATE OR REPLACE TRIGGER traffic_rollup_old AFTER UPDATE ON port_traffic_daily_usage
+ REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION dirty_traffic_rollup_days();
+CREATE OR REPLACE TRIGGER traffic_rollup_new AFTER UPDATE ON port_traffic_daily_usage
+ REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION dirty_traffic_rollup_days();
+INSERT INTO port_traffic_rollup_days(usage_date,agent_id)
+ SELECT DISTINCT usage_date,agent_id FROM port_traffic_daily_usage ON CONFLICT DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS substore_sync_settings (
 	id smallint PRIMARY KEY CHECK (id = 1),
 	endpoint_ciphertext text NOT NULL,
@@ -1363,6 +1396,24 @@ CREATE TABLE IF NOT EXISTS config_binding_receipts (
 CREATE INDEX IF NOT EXISTS config_binding_receipts_task_idx ON config_binding_receipts(task_id);
 CREATE INDEX IF NOT EXISTS config_binding_receipts_owner_idx ON config_binding_receipts(owner_id);
 
+
+-- A retained identity must not become executable again when task history
+-- expires or an issued certificate is removed. Do not copy logs or secrets.
+CREATE TABLE IF NOT EXISTS task_batch_receipts (
+ owner_id text NOT NULL, api_key_id text NOT NULL, batch_id text NOT NULL,
+ agent_id text NOT NULL, instance_id text NOT NULL, action text NOT NULL, engine text NOT NULL,
+ config_id text NOT NULL, config_version integer NOT NULL, payload_hash bytea NOT NULL,
+ task_id text NOT NULL DEFAULT '', task_created_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(owner_id,api_key_id,batch_id,agent_id)
+);
+CREATE INDEX IF NOT EXISTS task_batch_receipts_latest_node_idx
+ ON task_batch_receipts(owner_id,api_key_id,created_at DESC,batch_id DESC)
+ WHERE action IN ('upgrade-agent','install','start','stop','restart');
+CREATE TABLE IF NOT EXISTS certificate_operation_receipts (
+ owner_id text NOT NULL, api_key_id text NOT NULL, operation_id text NOT NULL,
+ payload_hash bytea NOT NULL, certificate_id text NOT NULL DEFAULT '', order_id text NOT NULL DEFAULT '',
+ PRIMARY KEY(owner_id,api_key_id,operation_id)
+);
 
 -- A chain owns ordinary immutable deploy tasks. Only the last hop starts
 -- unblocked. Advance in the receipt transaction, including cancellation and

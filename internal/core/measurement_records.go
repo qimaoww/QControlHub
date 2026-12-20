@@ -8,8 +8,9 @@ type MeasurementCleanup struct {
 }
 
 type MeasurementDay struct {
-	Date  string `json:"date"`
-	Count int    `json:"count"`
+	Membership string `json:"membership,omitempty"`
+	Date       string `json:"date"`
+	Count      int    `json:"count"`
 }
 
 type MeasurementRecord struct {
@@ -31,10 +32,12 @@ type MeasurementRecord struct {
 }
 
 type MeasurementPage struct {
-	Dates    []MeasurementDay    `json:"dates"`
-	Records  []MeasurementRecord `json:"records"`
-	Total    int                 `json:"total"`
-	Page     int                 `json:"page"`
-	Limit    int                 `json:"limit"`
-	Timezone string              `json:"timezone"`
+	StartCursor string              `json:"start_cursor,omitempty"`
+	EndCursor   string              `json:"end_cursor,omitempty"`
+	Dates       []MeasurementDay    `json:"dates"`
+	Records     []MeasurementRecord `json:"records"`
+	Total       int                 `json:"total"`
+	Page        int                 `json:"page"`
+	Limit       int                 `json:"limit"`
+	Timezone    string              `json:"timezone"`
 }

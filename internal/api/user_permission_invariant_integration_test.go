@@ -13,7 +13,7 @@ import (
 // The console does not offer the capability, which is exactly why this needs a
 // regression test: the invariant is only observable on the server side.
 func TestUserRoleCannotHoldAdminEquivalentPermission(t *testing.T) {
-	_, _, admin, _, _ := newConfigScopeAPIFixture(t)
+	_, _, admin, _ := newConfigScopeAccounts(t)
 
 	// Creating a user account with the capability is rejected.
 	admin.call("POST", "/users", core.UserRequest{
@@ -65,7 +65,7 @@ func TestUserRoleCannotHoldAdminEquivalentPermission(t *testing.T) {
 }
 
 func TestAdministratorPermissionsRoundTrip(t *testing.T) {
-	_, _, admin, alice, _ := newConfigScopeAPIFixture(t)
+	_, _, admin, accounts := newConfigScopeAccounts(t)
 	var created core.User
 	admin.call("POST", "/users", core.UserRequest{
 		Username: "another-admin", Password: "administrator password fixture",
@@ -82,15 +82,15 @@ func TestAdministratorPermissionsRoundTrip(t *testing.T) {
 
 	role := core.RoleAdmin
 	all := core.AllPermissions()
-	admin.call("PUT", "/users/"+alice.userID, core.UserUpdate{
+	admin.call("PUT", "/users/"+accounts.aliceID, core.UserUpdate{
 		Role: &role, Permissions: &all,
 	}, http.StatusOK, nil)
 	role = core.RoleUser
-	admin.call("PUT", "/users/"+alice.userID, core.UserUpdate{
+	admin.call("PUT", "/users/"+accounts.aliceID, core.UserUpdate{
 		Role: &role, Permissions: &all,
 	}, http.StatusBadRequest, nil)
 	var demoted core.User
-	admin.call("PUT", "/users/"+alice.userID, core.UserUpdate{Role: &role}, http.StatusOK, &demoted)
+	admin.call("PUT", "/users/"+accounts.aliceID, core.UserUpdate{Role: &role}, http.StatusOK, &demoted)
 	if len(demoted.Permissions) != 0 {
 		t.Fatalf("demoted administrator retained permissions: %v", demoted.Permissions)
 	}

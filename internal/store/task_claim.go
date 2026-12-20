@@ -291,10 +291,13 @@ func (s *Store) openTaskExecutionTx(ctx context.Context, tx pgx.Tx, task *core.T
 	}
 	if !task.Action.AgentLevel() {
 		var runtime map[core.Engine]core.RuntimeState
-		if err := tx.QueryRow(ctx, `SELECT runtime FROM agents WHERE id=$1`, task.AgentID).Scan(&runtime); err != nil {
+		var chainStep bool
+		if err := tx.QueryRow(ctx, `SELECT runtime, CASE WHEN $2 THEN EXISTS(
+			SELECT 1 FROM port_forward_steps WHERE task_id=$3) ELSE false END FROM agents WHERE id=$1`,
+			task.AgentID, claiming && task.Action == core.ActionDeploy, task.ID).Scan(&runtime, &chainStep); err != nil {
 			return err
 		}
-		if claiming && task.Action == core.ActionDeploy {
+		if chainStep {
 			if err := checkForwardDispatch(ctx, tx, task.ID, runtime[task.Engine].Installed); err != nil {
 				return err
 			}

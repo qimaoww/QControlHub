@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/trafficwire"
 )
 
 const wireOutboxLogQueueLimit = 4
@@ -147,16 +148,17 @@ func (o *wireOutbox) stats() (heartbeatsCoalesced, metricsCoalesced uint64) {
 // timestamps sent within a session so unchanged sections can be omitted on
 // high-frequency WireMetrics pushes without losing control-plane state.
 type compactTelemetryState struct {
-	mu              sync.Mutex
-	hasBaseline     bool
-	resyncPending   bool
-	interfacesKnown bool
-	interfaces      []core.HostNetworkInterface
-	bbrKnown        bool
-	bbr             *core.SystemBBRStatus
-	clockKnown      bool
-	clockSync       *core.ClockSyncStatus
-	traffic         []core.PortTrafficUsage
+	mu            sync.Mutex
+	resyncPending bool
+	interfaces    []core.HostNetworkInterface
+	bbr           *core.SystemBBRStatus
+	clockSync     *core.ClockSyncStatus
+	traffic       []core.PortTrafficUsage
+	// A sparse delta may differ from the full local collection. Only refer
+	// to rows that the peer actually received, never a coalesced sample.
+	lastSent      []core.PortTrafficUsage
+	watermarks    bool
+	heartbeatSent bool
 }
 
 func newCompactTelemetryState() *compactTelemetryState {
@@ -189,30 +191,37 @@ func equalNetworkInterfaces(a, b []core.HostNetworkInterface) bool {
 	return true
 }
 
-func cloneSystemBBRStatus(src *core.SystemBBRStatus) *core.SystemBBRStatus {
-	if src == nil {
-		return nil
-	}
-	out := *src
-	out.AvailableAlgorithms = slices.Clone(src.AvailableAlgorithms)
-	out.Parameters = maps.Clone(src.Parameters)
-	out.Qdiscs = slices.Clone(src.Qdiscs)
-	out.ConfiguredParameters = maps.Clone(src.ConfiguredParameters)
-	return &out
-}
-
 func (s *compactTelemetryState) Invalidate() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hasBaseline = false
 	s.resyncPending = true
-	s.interfacesKnown = false
 	s.interfaces = nil
-	s.bbrKnown = false
 	s.bbr = nil
-	s.clockKnown = false
 	s.clockSync = nil
 	s.traffic = nil
+	s.lastSent = nil
+}
+
+// Call with the session lock held and a private copy of the host sample.
+// BBR and clock collectors publish immutable snapshots. Network interfaces
+// come from the host sampler, so keep an independent copy when they change.
+func (s *compactTelemetryState) compactSlowFields(m *core.HostMetrics) {
+	// A non-nil empty list explicitly clears a previously reported address.
+	if s.interfaces != nil && equalNetworkInterfaces(m.NetworkInterfaces, s.interfaces) {
+		m.NetworkInterfaces = nil
+	} else if m.NetworkInterfaces != nil {
+		s.interfaces = cloneNetworkInterfaces(m.NetworkInterfaces)
+	}
+	if equalBBRStatus(m.BBR, s.bbr) {
+		m.BBR = nil
+	} else if m.BBR != nil {
+		s.bbr = m.BBR
+	}
+	if equalClockSync(m.ClockSync, s.clockSync) {
+		m.ClockSync = nil
+	} else if m.ClockSync != nil {
+		s.clockSync = m.ClockSync
+	}
 }
 
 func (s *compactTelemetryState) RecordHeartbeat(msg core.WireMessage) {
@@ -221,23 +230,15 @@ func (s *compactTelemetryState) RecordHeartbeat(msg core.WireMessage) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hasBaseline = true
 	s.resyncPending = false
 	if m := msg.Heartbeat.Metrics; m != nil {
-		if m.NetworkInterfaces != nil {
-			s.interfaces = cloneNetworkInterfaces(m.NetworkInterfaces)
-			s.interfacesKnown = true
-		}
-		if m.BBR != nil {
-			s.bbr = cloneSystemBBRStatus(m.BBR)
-			s.bbrKnown = true
-		}
-		if m.ClockSync != nil {
-			s.clockSync = cloneClockSync(m.ClockSync)
-			s.clockKnown = true
-		}
+		// Update the baseline without stripping fields from the full heartbeat.
+		sample := *m
+		s.compactSlowFields(&sample)
 	}
+	s.heartbeatSent = true
 	s.traffic = msg.Heartbeat.TrafficUsage
+	s.lastSent = s.traffic
 }
 
 func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMessage {
@@ -246,81 +247,29 @@ func (s *compactTelemetryState) CompactMetrics(msg core.WireMessage) core.WireMe
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.hasBaseline {
-		s.hasBaseline = true
-		if msg.Metrics.NetworkInterfaces != nil {
-			s.interfaces = cloneNetworkInterfaces(msg.Metrics.NetworkInterfaces)
-			s.interfacesKnown = true
-		}
-		if msg.Metrics.BBR != nil {
-			s.bbr = cloneSystemBBRStatus(msg.Metrics.BBR)
-			s.bbrKnown = true
-		}
-		if msg.Metrics.ClockSync != nil {
-			s.clockSync = cloneClockSync(msg.Metrics.ClockSync)
-			s.clockKnown = true
-		}
-		s.traffic = msg.TrafficUsage
-		if s.resyncPending {
-			msg.TelemetryFullSync = true
-			s.resyncPending = false
-		}
-		return msg
+	if s.resyncPending {
+		msg.TelemetryFullSync = true
+		s.resyncPending = false
 	}
-	mCopy := *msg.Metrics
-	if s.interfacesKnown && equalNetworkInterfaces(mCopy.NetworkInterfaces, s.interfaces) {
-		mCopy.NetworkInterfaces = nil
-	} else if mCopy.NetworkInterfaces != nil {
-		s.interfaces = cloneNetworkInterfaces(mCopy.NetworkInterfaces)
-		s.interfacesKnown = true
-	}
-
-	if s.bbrKnown && mCopy.BBR != nil && equalBBRStatus(mCopy.BBR, s.bbr) {
-		mCopy.BBR = nil
-	} else if mCopy.BBR != nil {
-		s.bbr = cloneSystemBBRStatus(mCopy.BBR)
-		s.bbrKnown = true
-	}
-
-	if s.clockKnown && mCopy.ClockSync != nil && equalClockSync(mCopy.ClockSync, s.clockSync) {
-		mCopy.ClockSync = nil
-	} else if mCopy.ClockSync != nil {
-		s.clockSync = cloneClockSync(mCopy.ClockSync)
-		s.clockKnown = true
-	}
-	msg.Metrics = &mCopy
+	sample := *msg.Metrics
+	s.compactSlowFields(&sample)
+	msg.Metrics = &sample
 
 	previous := s.traffic
 	s.traffic = msg.TrafficUsage
-	msg.TrafficUsage = changedTrafficUsage(previous, s.traffic)
+	delta := trafficwire.ChangedUsage(previous, s.traffic)
+	msg.TrafficUsage = delta
+	if len(delta) > 0 {
+		// Older servers may advertise support in the provisional hello.
+		if s.watermarks && s.heartbeatSent && !msg.TelemetryFullSync {
+			msg.TrafficUsage, msg.TrafficSampledAt = trafficwire.CompactSamples(s.lastSent, delta)
+		}
+		s.lastSent = delta
+	} else if len(s.traffic) == 0 {
+		// An empty local set cannot anchor a later, newly installed set.
+		s.lastSent = nil
+	}
 	return msg
-}
-
-// Both frames borrow sorted, immutable snapshots from TrafficManager. The
-// common cases (same sample, or all ports sampled again) need no new slice.
-func changedTrafficUsage(previous, current []core.PortTrafficUsage) []core.PortTrafficUsage {
-	if len(previous) == 0 || len(current) == 0 {
-		return current
-	}
-	if len(previous) == len(current) && &previous[0] == &current[0] {
-		return nil
-	}
-	var changed []core.PortTrafficUsage
-	for i := range current {
-		for len(previous) > 0 && previous[0].PolicyID < current[i].PolicyID {
-			previous = previous[1:]
-		}
-		if len(previous) > 0 && sameTrafficUsageSnapshot(&previous[0], &current[i]) {
-			continue
-		}
-		if len(changed) == i {
-			// Limit capacity so a later append after a gap cannot overwrite current.
-			changed = current[: i+1 : i+1]
-		} else {
-			changed = append(changed, current[i])
-		}
-	}
-	return changed
 }
 
 func equalBBRStatus(a, b *core.SystemBBRStatus) bool {
@@ -363,45 +312,4 @@ func equalClockSync(a, b *core.ClockSyncStatus) bool {
 		return false
 	}
 	return true
-}
-
-func equalAccounting(a, b *core.TrafficAccounting) bool {
-	if a == b {
-		return true
-	}
-	if a == nil || b == nil {
-		return false
-	}
-	return a.Source == b.Source &&
-		a.Inbound == b.Inbound &&
-		a.Mark == b.Mark &&
-		a.ProcessEpoch == b.ProcessEpoch &&
-		a.ClientReceived == b.ClientReceived &&
-		a.ClientSent == b.ClientSent &&
-		a.TargetReceived == b.TargetReceived &&
-		a.TargetSent == b.TargetSent &&
-		slices.Equal(a.Outbounds, b.Outbounds) &&
-		maps.Equal(a.Counters, b.Counters)
-}
-
-func sameTrafficUsageSnapshot(a, b *core.PortTrafficUsage) bool {
-	return a.PolicyID == b.PolicyID && a.CollectedAt.Equal(b.CollectedAt) &&
-		(a.ProcessUsage == b.ProcessUsage || a.ProcessUsage != nil && b.ProcessUsage != nil && *a.ProcessUsage == *b.ProcessUsage) &&
-		a.ShareID == b.ShareID &&
-		a.ShareUsedBytes == b.ShareUsedBytes &&
-		a.ResetGeneration == b.ResetGeneration &&
-		a.ReceivedBytes == b.ReceivedBytes &&
-		a.SentBytes == b.SentBytes &&
-		a.UsedBytes == b.UsedBytes &&
-		a.LifetimeReceivedBytes == b.LifetimeReceivedBytes &&
-		a.LifetimeSentBytes == b.LifetimeSentBytes &&
-		a.ReceiveBPS == b.ReceiveBPS &&
-		a.SendBPS == b.SendBPS &&
-		a.Blocked == b.Blocked &&
-		a.EnforcementAvailable == b.EnforcementAvailable &&
-		a.EnforcementError == b.EnforcementError &&
-		a.CounterEpoch == b.CounterEpoch &&
-		a.PeriodStart.Equal(b.PeriodStart) &&
-		a.PeriodEnd.Equal(b.PeriodEnd) &&
-		equalAccounting(a.Accounting, b.Accounting)
 }

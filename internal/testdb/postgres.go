@@ -1,4 +1,4 @@
-// Package testdb provides isolated PostgreSQL schemas for integration tests.
+// Package testdb provides isolated PostgreSQL schemas and databases for integration tests.
 package testdb
 
 import (

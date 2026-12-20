@@ -390,6 +390,20 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   assert.equal(document.querySelector('.a-traffic-page .a-filter-fields .a-field select')?.name,'agent','traffic node filter must be first');
   [...document.querySelectorAll('.a-main button')].find(button => button.textContent === '列表').click();
   inspectQuotas();
+  const inspectNarrowValues = () => {
+    if (!matchMedia('(max-width: 96rem)').matches) return;
+    const list = document.querySelector('.a-traffic-results .a-traffic-list');
+    assert.ok(list.scrollWidth <= list.clientWidth + 1, 'traffic list requires horizontal scrolling');
+    const values = document.querySelectorAll(`
+      .a-traffic-page .a-summary-strip, .a-traffic-page .nm-stat strong,
+      .a-traffic-list [data-column="累计流量"] strong, .a-traffic-quota-caption .a-muted
+    `);
+    for (const value of values) {
+      if (!value.textContent) continue;
+      assert.ok(value.clientWidth > 0 && value.scrollWidth <= value.clientWidth + 1, `clipped traffic value: ${value.textContent}`);
+    }
+  };
+  inspectNarrowValues();
   const rows=()=>document.querySelectorAll('.a-traffic-list tbody tr');
   assert.equal(rows().length,30,'dense traffic must page rather than create every row');
   assert.ok(document.querySelector('.a-main').textContent.includes('第 1 / 3 页'),'dense count missing');
@@ -447,11 +461,31 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   await waitFor(() => first.querySelector('[role=meter]')?.getAttribute('aria-valuetext').includes('亿%'), 'large quota usage did not refresh');
   assert.equal(first.querySelector('[role=meter]').getAttribute('aria-valuenow'), '100', 'over-quota fill exceeded its track');
   assert.ok(first.scrollWidth <= first.clientWidth && document.documentElement.scrollWidth <= innerWidth, 'large usage overflowed the record');
+  inspectNarrowValues();
   testAPI.trafficPolicies[0].used_bytes = undefined;
   await waitFor(() => !first.querySelector('[role=meter]') && first.textContent.includes('用量待同步'), 'unknown usage fabricated a percentage');
   assert.equal(first.querySelector('[data-column="累计流量"] strong').textContent, '—', 'unknown usage became zero');
   Object.assign(testAPI.trafficPolicies[0], original);
   await waitFor(() => first.querySelector('[role=meter]')?.getAttribute('aria-valuenow') === '88.8', 'quota fixture did not restore');
+  const policy = testAPI.trafficPolicies[1], shared = testAPI.trafficPolicies[6].shared_quota;
+  const sample = policy.last_collected_at;
+  const receive = () => item(1).querySelector('[data-column="累计接收"] [title]').title;
+  const refresh = async () => {
+    const button = [...document.querySelectorAll('button')].find(control => control.textContent === '刷新' && control.checkVisibility());
+    button.click();
+    await waitFor(() => !button.disabled, 'traffic refresh did not settle');
+  };
+  policy.last_collected_at = new Date(Date.now() - 60_000).toISOString();
+  shared.revoked = true;
+  await refresh();
+  assert.match(receive(), /0\sB\/s$/, 'a stale sample still displays a live rate');
+  assert.ok(item(6).textContent.includes('已撤销授权'), 'revocation without a counter change was missed');
+  policy.last_collected_at = new Date().toISOString();
+  delete shared.revoked;
+  await refresh();
+  assert.ok(receive().includes('KB/s'), 'a fresh sample with identical counters did not restore the rate');
+  assert.ok(!item(6).textContent.includes('已撤销授权'), 'shared quota status did not recover');
+  policy.last_collected_at = sample;
   await testTrafficPageSizes(testAPI);
   if(new URLSearchParams(location.search).has('preview')) { document.documentElement.dataset.trafficPreview = 'ready'; await new Promise(()=>{}); }
 }

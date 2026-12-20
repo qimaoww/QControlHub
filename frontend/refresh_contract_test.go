@@ -74,7 +74,7 @@ func TestRefreshPathsUseStableViewsAndScopedCoordinators(t *testing.T) {
 			"monitor.table(shown)",
 			"poll({ ...ctx, onRefreshError: failedRefresh }",
 			"if ([401,403,404].includes(error.status)",
-			"agents = []; history.observe([]); draw(true)",
+			"clearFleet();", "agents = [];\n    history.observe([]);\n    draw(true)",
 			"'data-ip-family':row.cls,'data-refresh-key':row.cls",
 		},
 		"analytics/node-monitor.js": {
@@ -106,9 +106,12 @@ func TestRefreshPathsUseStableViewsAndScopedCoordinators(t *testing.T) {
 			"AbortSignal.any([ctx.signal, controller.signal])",
 			"readings.delete(key); signatures.delete(key); states.set(key, \"denied\")",
 			"view:taskTable, clear:() => draw([])", "signatures.get(key) !== signature",
-			"query(\"/traffic-usage\", { month })",
+			`read("traffic", query("/traffic-usage", { month, view: "dashboard" }), true)`,
+			`sources.push(["traffic", query("/traffic-usage", { month, view: "dashboard" })])`,
+			`sources.push([key, query("/traffic-usage", { month: item, view: "dashboard" })])`,
 			"can(\"panel-metrics.read\")", "\"/panel-metrics\"",
-			"orderNodesBySavedOrder(", "poll(ctx, () => initialRead.load({background:true}), pollDelay)",
+			"orderNodesBySavedOrder(", "startPagePoller({ ...ctx, current: () => ctx.current() && !pollingDenied }",
+			"() => initialRead.load({background:true}), pollDelay)", "'/agents?view=dashboard'",
 		},
 		"analytics/loading.js": {
 			"if (signal.aborted || background)", "at(150,", "at(800,",

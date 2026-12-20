@@ -1,0 +1,43 @@
+.a-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.a-actions:has(> .a-check) { column-gap: 20px; }
+.a-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; max-width: 100%; min-height: 36px; padding: 7px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--paper); color: var(--ink); font-weight: 500; font-size: var(--text-label); line-height: 20px; text-decoration: none; text-align: center; white-space: nowrap; }
+.a-button:hover:not(:disabled) { background: var(--tint); }
+.a-button.primary { background: var(--ink); border-color: var(--ink); color: white; }
+.a-button.primary:hover:not(:disabled) { background: #37373b; }
+.a-button.danger { color: #a41a2b; }
+.a-button.a-icon-button { width: 36px; min-width: 36px; padding: 7px; }
+.a-badge { display: inline-flex; align-items: center; align-self: center; justify-self: start; max-width: 100%; padding: 2px 8px; border: 1px solid var(--border); border-radius: 20px; background: var(--tint); font-size: var(--text-caption); font-weight: 400; line-height: 18px; white-space: nowrap; }
+.a-badge.ok { color: var(--soft-ink); background: transparent; border-color: transparent; }
+.a-notice.ok { color: #155731; background: #eef9f0; border-color: #c9e8d2; }
+.a-trace-hop { color: #8a5a00; font-weight: 600; }
+.a-trace-ip { color: #a82570; font-weight: 600; }
+.a-trace-asn { color: #08783c; font-weight: 600; }
+.a-trace-geo { color: #245da8; }
+.a-trace-latency { color: #087c7c; font-variant-numeric: tabular-nums; }
+.a-trace-timeout { color: var(--soft-ink); }
+.a-badge.warn { color: var(--soft-ink); background: transparent; border-color: transparent; }
+.a-badge.bad { color: var(--soft-ink); background: transparent; border-color: transparent; }
+.a-notice.error { color: #a41a2b; background: #fff2f3; border-color: #f2cdd2; }
+.a-notice { border: 1px solid var(--border); background: var(--tint); border-radius: 6px; padding: 10px 12px; font-size: var(--text-label); font-weight: 400; line-height: 1.65; white-space: pre-wrap; }
+.a-notice:empty { display: none; }
+.a-table-scroll { min-width: 0; max-width: 100%; overflow: auto; scrollbar-width: thin; }
+.a-table-scroll:focus-visible { outline-offset: -2px; }
+.a-table-scroll table { width: 100%; min-width: 576px; border-collapse: collapse; font-size: var(--text-body); line-height: 1.55; text-align: start; font-variant-numeric: tabular-nums; }
+.a-table-scroll th, .a-table-scroll td { padding: 10px 16px; border-top: 1px solid var(--border); text-align: start; vertical-align: middle; }
+.a-table-scroll :is(th, td):first-child { padding-inline-start: var(--card-gutter); }
+.a-table-scroll :is(th, td):last-child { padding-inline-end: var(--card-gutter); }
+.a-table-scroll td { max-width: 480px; }
+.a-table-scroll th { background: var(--canvas); white-space: nowrap; font-size: var(--text-label); font-weight: 500; color: var(--soft-ink); }
+body.analytics th[data-column="操作"] { text-align: right; }
+.a-table-scroll tr:last-child td { border-bottom: 1px solid var(--border); }
+.a-table-scroll tbody tr:hover { background: var(--canvas); }
+.a-table-scroll td > .a-stack { gap: 4px; }
+.a-ellipsis { display:block; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.a-record-line { display:flex; align-items:center; gap:6px; min-width:0; max-width:100%; white-space:nowrap; }
+.a-record-line > :is(strong,.a-muted, time) { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.a-table-scroll td[data-column="操作"] > .a-actions { justify-content: flex-end; flex-wrap: nowrap; }
+.a-table-scroll td[data-column="操作"] > .a-actions > .a-button:not(.a-row-more) { min-width: 88px; white-space: nowrap; }
+.a-table-scroll td[data-column="操作"] > .a-actions > .a-row-more { flex: none; width: 36px; min-width: 36px; }
+.a-table-scroll td[data-column="操作"] .a-button.primary { border-color: var(--border); background: var(--paper); color: var(--ink); }
+.a-pagination { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px var(--card-gutter); }
+.a-empty { text-align: start; color: var(--soft-ink); padding: 16px var(--card-gutter); font-size: var(--text-body); line-height: 1.6; }

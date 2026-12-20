@@ -18,19 +18,11 @@ func (s *Server) latestSystemTCPTasks(w http.ResponseWriter, request *http.Reque
 
 // The generic task create/retry routes must not bypass node-management
 // authorization for system-wide network changes.
-func (s *Server) authorizeSystemBBR(w http.ResponseWriter, request *http.Request, agentID string) bool {
+func (s *Server) authorizeSystemBBR(w http.ResponseWriter, request *http.Request) bool {
 	if !s.sessionAllows(request, core.PermissionAgentsManage) {
 		writeError(w, http.StatusForbidden, "system BBR requires agents.manage and tasks.execute")
 		return false
 	}
-	agent, err := s.store.GetAgent(request.Context(), agentID)
-	if err != nil {
-		writeStoreError(w, err)
-		return false
-	}
-	if agent.Status != "online" {
-		writeError(w, http.StatusConflict, "Agent is offline; reconnect before changing system BBR")
-		return false
-	}
+	// The store checks agent administration and online state under the task lock.
 	return true
 }

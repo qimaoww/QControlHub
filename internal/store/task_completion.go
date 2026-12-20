@@ -34,13 +34,15 @@ func (s *Store) CompleteTask(ctx context.Context, agentID, taskID string, result
 	}
 	var action core.Action
 	var engine core.Engine
-	var transition, installIfMissing, shared bool
+	var transition, installIfMissing, shared, hasUpstream bool
 	var shareID, configID, runtimeSnapshot string
 	var configVersion int
 	if err := tx.QueryRow(ctx, `
-		SELECT action,engine,capability_transition,install_if_missing,shared_instance,shared_traffic_id,COALESCE(config_id,''),COALESCE(config_version,0),COALESCE(config_content,'') FROM tasks
+		SELECT action,engine,capability_transition,install_if_missing,shared_instance,shared_traffic_id,COALESCE(config_id,''),COALESCE(config_version,0),COALESCE(config_content,''),
+			CASE WHEN action='deploy' THEN EXISTS(SELECT 1 FROM port_forward_steps WHERE task_id=$1 AND position>0) ELSE false END
+		FROM tasks
 		WHERE id=$1 AND agent_id=$2 AND lease_id=$3 AND status='running'
-		FOR UPDATE`, taskID, agentID, result.LeaseID).Scan(&action, &engine, &transition, &installIfMissing, &shared, &shareID, &configID, &configVersion, &runtimeSnapshot); err != nil {
+		FOR UPDATE`, taskID, agentID, result.LeaseID).Scan(&action, &engine, &transition, &installIfMissing, &shared, &shareID, &configID, &configVersion, &runtimeSnapshot, &hasUpstream); err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -307,7 +309,7 @@ func (s *Store) CompleteTask(ctx context.Context, agentID, taskID string, result
 		// Adopt that same identity atomically so subsequent heartbeats remain
 		// eligible. Older operation observations must retain their own identity.
 		statusRefresh := action == core.ActionStatus && result.InstanceStatus.TaskID == taskID
-		if err := recordSharedInstanceObservationTx(ctx, tx, agentID, *result.InstanceStatus, versioned, time.Now().UTC(), result.TrafficSettled, nil, statusRefresh); err != nil {
+		if err := recordSharedInstanceObservationsTx(ctx, tx, agentID, []core.SharedInstanceStatus{*result.InstanceStatus}, versioned, time.Now().UTC(), result.TrafficSettled, nil, statusRefresh); err != nil {
 			return err
 		}
 	} else if shared && status == core.TaskFailed && action.ChangesInstance() {
@@ -364,7 +366,7 @@ func (s *Store) CompleteTask(ctx context.Context, agentID, taskID string, result
 		}
 	}
 	var upstream string
-	if action == core.ActionDeploy && status == core.TaskSucceeded {
+	if hasUpstream && status == core.TaskSucceeded {
 		err := tx.QueryRow(ctx, `SELECT t.agent_id FROM port_forward_steps done
 		 JOIN port_forward_steps next ON next.operation_id=done.operation_id AND next.position=done.position-1
 		 JOIN tasks t ON t.id=next.task_id WHERE done.task_id=$1 AND t.status='pending' AND NOT next.blocked`, taskID).Scan(&upstream)

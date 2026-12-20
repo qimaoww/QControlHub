@@ -41,7 +41,7 @@ try {
       await testLiveTaskRuntime(true);
     }
     const { testEditedRetryDialog } = await import("./browser/task-retry.mjs");
-    await testEditedRetryDialog(new URLSearchParams(location.search).has("preview"));
+    await testEditedRetryDialog(new URLSearchParams(location.search).has("preview"), scenario.initialAnchor);
     if (!new URLSearchParams(location.search).has('preview')) {
       const { testLiveTaskRuntime } = await import('./browser/task-live.mjs');
       await testLiveTaskRuntime();
@@ -94,6 +94,9 @@ try {
   } else if (mode === "config-inbounds" || mode === "config-inbounds-mobile") {
     const { testConfigInboundsRuntime } = await import("./config_inbounds_browser_runtime.mjs");
     await testConfigInboundsRuntime(new URLSearchParams(location.search).has("preview"));
+  } else if (mode === "config-inbounds-recovery" || mode === "config-inbounds-recovery-mobile") {
+    const { testInboundRecoveryRuntime } = await import("./browser/config-inbounds.mjs");
+    await testInboundRecoveryRuntime();
   } else if (mode.startsWith("core-version-inbounds")) {
     const { testConfigInboundVersions } = await import("./browser/config-inbounds.mjs");
     await testConfigInboundVersions(new URLSearchParams(location.hash.split("?")[1]).get("version-preview"));
@@ -108,9 +111,14 @@ try {
   } else if (mode === 'admin') {
     await testAdminRuntime(scenario);
   } else if (mode.startsWith("batch-layout")) {
-    const { testAgentBatchActions } = await import('./browser/agent-batch-actions.mjs');
-    await testAgentBatchActions(scenario);
-    await testAgentBatchLayout(scenario);
+    const { testAgentBatchActions, testStopBatch } = await import('./browser/agent-batch-actions.mjs');
+    const batch = new URLSearchParams(scenario.initialAnchor.split('?')[1]).get('batch');
+    if (batch && new URLSearchParams(location.search).has('preview')) {
+      await testStopBatch(scenario,batch);
+    } else {
+      await testAgentBatchActions(scenario);
+      await testAgentBatchLayout(scenario);
+    }
   } else if (mode === "empty") {
     await testEmptyRuntime(scenario);
   } else if (mode.startsWith("shared-node")) {
@@ -173,6 +181,15 @@ try {
     await testEditedRetryDialog(true);
   } else {
     throw new Error(`Unknown browser smoke mode: ${mode}`);
+  }
+  if (new URLSearchParams(location.search).has('preview')) {
+    // Geometry checks must run after the sheet's actual entrance animation,
+    // not at the first frame where the target control is already clickable.
+    await new Promise(requestAnimationFrame);
+    for (const sheet of document.querySelectorAll('dialog[open]')) {
+      await Promise.allSettled(sheet.getAnimations().map(animation => animation.finished));
+      if (sheet.open) sheet.dataset.previewReady = '';
+    }
   }
   document.documentElement.dataset.browserSmoke = "passed";
   if (!new URLSearchParams(location.search).has("preview"))

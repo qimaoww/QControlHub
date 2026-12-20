@@ -1,6 +1,7 @@
 package apidoc
 
 import (
+	"math"
 	"strings"
 	"time"
 
@@ -79,6 +80,19 @@ func (g *generator) annotateModel(name string, schema object) {
 	}
 	states := []string{"succeeded", "failed", "rolled_back", "recovery_incomplete"}
 	switch name {
+	case "core.Task":
+		fields["engine"] = object{"anyOf": []any{g.named("core.Engine"), object{"const": ""}}, "description": "主机级操作返回空字符串。"}
+	case "core.Certificate":
+		fields["version"].(object)["minimum"] = 0
+	case "store.TaskBatchItem":
+		schema["required"] = []string{"batch_id", "agent_id", "instance_id", "action", "status"}
+		fields["batch_id"] = object{"type": "string", "pattern": "^[0-9a-f]{32}$"}
+		fields["status"] = object{"type": "string", "enum": []string{"pending", "running", "succeeded", "failed", "canceled", "skipped", "unknown"}}
+		fields["applied"] = object{"type": "boolean", "description": "仅成功部署返回，表示当前实例仍有相同归属、配置和版本的已确认部署。校验不是部署；不证明业务可达。"}
+	case "store.CertificateOperation":
+		schema["required"] = []string{"operation_id", "certificate_id", "status"}
+		fields["operation_id"] = object{"type": "string", "pattern": "^[0-9a-f]{32}$"}
+		fields["status"] = object{"type": "string", "enum": []string{"queued", "running", "retrying", "waiting_dns", "validating", "canceling", "succeeded", "failed", "canceled", "issued", "unknown"}}
 	case "serverconfig.ForwardTarget":
 		schema["required"] = []string{"agent_id", "config_id", "engine", "tag", "protocol", "port"}
 		fields["instance_id"].(object)["description"] = "主实例为空或省略，共享实例须与目标的实际分配 ID 一致。"
@@ -232,6 +246,13 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			copySchema["properties"] = properties
 		}
 		var required []string
+		const exampleID = "0123456789abcdef0123456789abcdef"
+		switch handler {
+		case "createTask", "createConfigExecutionTask":
+			copySchema["properties"].(object)["batch_id"] = object{"type": []string{"string", "null"}, "pattern": "^([0-9a-f]{32}|)$", "description": "可选，查询或重放已受理回执需 tasks.read；省略、空串、null 保留原行为。预存 32 位小写十六进制随机值，独立节点共用；同账号、原 Key、同批每节点一项，已受理或跳过的相同输入复用，变更返回 409。断线先 GET /task-batches/{id}，缺失不是失败，禁止盲重发。"}
+		case "createCertificate", "renewCertificate":
+			copySchema["properties"].(object)["operation_id"] = object{"type": []string{"string", "null"}, "pattern": "^([0-9a-f]{32}|)$", "description": "预存随机操作 ID；空串、null、缺省保留原行为。创建和续期共用同账号、原 Key 的标识空间；同输入复用，冲突 409。"}
+		}
 		switch handler {
 		case "previewForwardChain", "submitForwardChain":
 			draft := object{"nodes": []object{
@@ -295,9 +316,15 @@ func (g *generator) annotate(op object, handler, method, path string) {
 				"anyOf":       []any{g.named("core.Engine"), object{"const": ""}},
 				"description": "内核任务必填；主机级任务（如 upgrade-agent）省略或传空字符串。",
 			}
-			media["example"] = object{"agent_id": "agt_0000000000000001", "action": "upgrade-agent", "skip_if_current": true}
+			copySchema["properties"].(object)["expected_instance_id"] = object{"type": []string{"string", "null"}, "description": "批量内核操作必填：主实例空字符串，共享实例实际 shr_ ID。旧请求省略或 null 沿用授权实例。"}
+			media["example"] = object{"agent_id": "agt_0000000000000001", "action": "upgrade-agent", "skip_if_current": true, "batch_id": exampleID}
 		case "createConfigExecutionTask":
 			required = []string{"agent_id", "action", "expected_config_version", "expected_instance_id"}
+			fields := copySchema["properties"].(object)
+			fields["action"] = object{"type": "string", "enum": []string{"validate", "deploy"}}
+			fields["expected_instance_id"] = object{"type": "string", "description": "必填，主实例为空字符串，共享实例为实际 shr_ ID。省略和 null 均拒绝。"}
+			fields["expected_config_version"] = object{"type": "integer", "minimum": 1, "maximum": math.MaxInt32, "description": "使用读取的配置版本；新提交须与当前保存版本一致。"}
+			media["example"] = object{"agent_id": "agt_0000000000000001", "action": "validate", "expected_config_version": 1, "expected_instance_id": "", "batch_id": exampleID}
 		case "restoreConfigRevision":
 			required = []string{"expected_version"}
 		case "editRetryTask":
@@ -311,6 +338,13 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			required = []string{"username", "password", "role"}
 		case "createCertificate":
 			required = []string{"name", "source"}
+			fields := copySchema["properties"].(object)
+			fields["source"] = object{"type": "string", "enum": []string{"acme", "self-signed", "import"}, "description": "自签与 ACME 需 domains、key_type；ACME 需 account_id、method，dns-api 需 dns_account_id，http-01 需 agent_id。导入需 certificate 和 private_key。"}
+			fields["days"] = object{"type": "integer", "description": "仅自签时必填，1 至 825 天。"}
+			media["example"] = object{"name": "example", "source": "self-signed", "domains": []string{"edge.example.test"}, "days": 90, "key_type": "ecdsa256", "operation_id": exampleID}
+		case "renewCertificate":
+			body["required"] = false
+			media["example"] = object{"operation_id": exampleID}
 		case "testNotification":
 			required = []string{"channel_id", "revision", "event"}
 		case "previewNotification":
@@ -391,7 +425,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "按唯一入站定位公网端口。只读返回可见成员的当前及目标模式、保存与部署版本、阻碍和待执行阶段核验项。无保存、签发、安装或服务变更。"
 	case "listForwardInstances":
 		op["summary"] = "列出可用于端口转发的实例及保存版本"
-		op["description"] = "仅返回当前账号可见且内核支持转发的主实例及共享实例。ports 为已保存的监听端口，不代表运行时占用情况；离线或未确认内核已安装的实例不可新增；unavailable 非空时不可写入。"
+		op["description"] = "仅返回当前账号可见且内核支持转发的主实例及共享实例。ports 为已保存的监听端口，不代表运行时占用情况；离线或未确认内核已安装的实例不可新增；unavailable 非空时不可写入。省略 view 或为空时返回实例数组；view=editor 同时返回同一授权快照下的 instances 和 targets 数组；重复或未知视图返回 400。"
 	case "previewForwardChain":
 		op["summary"] = "只读预览整条转发链"
 		op["description"] = "按入口至最后一台新中转的顺序提交 nodes，不可重复节点。返回逐台新增转发、只读引用与 plan_id；不写入配置、不创建任务。运行时占用须由部署确认。"
@@ -415,7 +449,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "保存节点级地址来源，或更新独立端口的显示参数。指定网卡/公网探测不回退到其他来源。通过 GET /agents 查询对应节点的 labels 和 node_ips；读取 node_ips 需要指标读取权限。"
 	case "listMeasurementRecords":
 		op["summary"] = "按日期查询测量记录"
-		op["description"] = "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。node 匹配任一参与节点 ID。多跳返回 nodes，各段时延不作为端到端数值；未到达时不返回目标时延。hide_ip=true 脱敏。"
+		op["description"] = "仅当前账号仍有权访问的终态工具测量，不含拓扑探测。日期按面板时区，跟随浏览器时传 IANA timezone，默认 UTC。dates 在日期筛选前计数。可传 anchor 指定记录 ID，返回符合当前授权与筛选条件的该记录所在页及实际 page；省略、空值或找不到时按请求的 page 分页。非空页含 start_cursor、end_cursor。before=end_cursor 向旧、after=start_cursor 向新，使用同样筛选；按精确时间、ID 严格排除边界，边界删除后仍有效。游标模式 page 仅回显，不应用偏移。before、after、anchor 三者最多一个非空。每次重新授权，dates 的 membership 标记当日记录集合变化。参数限单值，非法游标、重复、NUL 或无效 UTF-8 返回 400。node 匹配任一参与节点 ID。多跳返回 nodes，各段时延不作为端到端数值；未到达时不返回目标时延。hide_ip=true 脱敏。"
 	case "getMeasurementRecord":
 		op["summary"] = "按记录 ID 读取完整测量结果"
 		op["description"] = "仅当前账号且仍持有各端点及实例授权。hide_ip=true 脱敏，复用参数先读取未脱敏记录。"
@@ -423,9 +457,19 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["summary"] = "立即清理当前账号已到期的 IP 质量和工具测量记录"
 		op["description"] = "按已保存的独立保留天数执行。先 GET /settings 读取 revision；冲突返回 409，成功返回分别删除的条数，不清理任务。"
 	case "listDiagnostics":
-		op["description"] = "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。"
+		op["description"] = "返回有权访问的所有未结束诊断及近 7 天内最新 30 条终态记录，按创建时间、ID 倒序排列。exclude_topology_probes=true 在截取前排除拓扑监测。view=activity 仅返回未结束诊断，results 为空对象。view=summary 保留所有活跃报告；终态记录带 summary_only=true，results 仅含选择记录所需的状态与指标，通过 GET /network-diagnostics/{id} 按需读取完整报告。常规和 summary 视图可用 known_terminal_ids 传入本账号已读取结果的终态 ID，命中时 results 返回空对象，其余记录不变。省略或传空值读取完整结果。撤权或移除的记录不再返回，不得继续展示。重复参数、非法文本或未知视图返回 400。"
+	case "getTaskBatch":
+		op["summary"] = "查询批次任务回执"
+		op["description"] = "按 32 位小写十六进制批次 ID 或 latest-node（最近受理的节点操作批次）读取授权逐项回执；agent_id 可选，空或缺省返回全部，按节点 ID 升序。仅原账号及原 Key 可查，配置项另需 configs.read。仅有已受理和已跳过的记录；空数组不证明没有提交，unknown 保留原任务 ID。current_version 是当前保存版本；仅 applied=true 确认相同部署版本。"
+	case "createConfigExecutionTask":
+		op["description"] = "按配置档案当前版本和真实实例逐节点校验或部署（请求上限 64 KiB）。Key 部署另需 agent-config.write。多个独立节点可带同一 batch_id 分别提交，单项失败不撤销其他目标；依赖链必须使用转发链入口。409 后重读配置及原批次。成功受理不表示已部署。"
+	case "createCertificate", "renewCertificate":
+		op["description"] = "创建（上限 400 KiB）或续期（可省略正文，最多 1 KiB）。operation_id 可预存；同 ID 同有效输入不重复签发，重放读取需 certificates.read。断线按原 ID GET /certificate-operations/{id}；404 包括未确认、已删除或不可见，不代表可重新签发。受理不是签发完成。"
+	case "getCertificateOperation":
+		op["summary"] = "查询签发或续期回执"
+		op["description"] = "按预存的 32 位小写十六进制操作 ID 读取原账号、原 Key 的签发或续期回执。ACME 始终关联原 order_id，succeeded/failed/canceled 终止，unknown 未核实；自签与导入为 issued。证书撤销共享不会授予查询申请的权限。"
 	case "listTasks":
-		op["description"] = "传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。"
+		op["description"] = "按创建时间、ID 倒序排列。传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。"
 	case "diagnosticNodes":
 		op["description"] = "node_ips 与节点页一致，用于拓扑和工具测量；capabilities.addresses 是 Agent 本地可绑定地址。"
 	case "createDiagnostic":
@@ -449,6 +493,40 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}}}
 	}
 	switch handler {
+	case "listForwardInstances":
+		response["200"] = object{"description": "实例数组或编辑器数据。", "content": object{"application/json": object{
+			"schema":  object{"anyOf": []object{{"type": "array", "items": g.named("api.forwardInstance")}, g.named("api.forwardEditor")}},
+			"example": object{"instances": []any{}, "targets": []any{}},
+		}}}
+	case "listPortTrafficUsage":
+		op["description"] = "month 为 UTC 年月 YYYY-MM，省略或空值取当前 UTC 月。可按 agent_id 和 policy_id 筛选。各参数只能提供一次；未知视图、无效转义、非法 UTF-8 或 NUL 返回 400。省略 view 或空值完整返回每策略每日明细；view=summary 按 UTC 日期和节点合计，view=dashboard 同时给出当前账号已确认策略的 current_* 子集。无记录日期不补零；undated_* 不计入单日，月总量只另加 month_undated_*。"
+		fields := object{
+			"agent_id": object{"type": "string"}, "day": object{"type": "string", "format": "date"},
+			"peak_sampled": object{"type": "boolean"}, "undated_since": object{"type": "string", "format": "date"},
+		}
+		counters := []string{
+			"policy_count", "received_bytes", "sent_bytes", "used_bytes", "peak_receive_bps", "peak_send_bps", "sample_count",
+			"undated_received_bytes", "undated_sent_bytes", "month_undated_received_bytes", "month_undated_sent_bytes",
+		}
+		for _, key := range append(counters, "current_policy_count", "current_received_bytes", "current_sent_bytes") {
+			fields[key] = object{"type": "integer", "minimum": 0}
+		}
+		required := append([]string{"agent_id", "day", "peak_sampled"}, counters...)
+		summary := object{"type": "object", "properties": fields, "required": required}
+		reported := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+		day := core.PortTrafficDailyUsage{
+			PolicyID: "trf_0000000000000001", AgentID: "agt_0000000000000001", Name: "edge",
+			Engine: core.EngineMihomo, Port: 443, Protocol: core.TrafficProtocolTCP, Day: reported.Format(time.DateOnly),
+			ReceivedBytes: 1024, SentBytes: 512, UsedBytes: 1536, SampleCount: 1, FirstReportedAt: reported, LastReportedAt: reported,
+		}
+		response["200"] = object{"description": "完整的授权月份。明细按日期、节点、端口和策略排序；汇总按日期和节点排序。", "content": object{"application/json": object{
+			"schema": object{"type": "object", "required": []string{"month", "timezone", "days"}, "properties": object{
+				"month":    object{"type": "string", "pattern": `^[0-9]{4}-(0[1-9]|1[0-2])$`},
+				"timezone": object{"type": "string", "enum": []string{"UTC"}},
+				"days":     object{"type": "array", "items": object{"anyOf": []object{g.named("core.PortTrafficDailyUsage"), summary}}},
+			}},
+			"example": object{"month": reported.Format("2006-01"), "timezone": "UTC", "days": []core.PortTrafficDailyUsage{day}},
+		}}}
 	case "getSettings", "putSettings":
 		response["200"].(object)["content"].(object)["application/json"].(object)["example"] = core.DefaultPanelSettings()
 	case "listMeasurementRecords":
@@ -500,8 +578,16 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		response["200"] = object{"description": "所选配置工作区视图。", "content": object{"application/json": object{"schema": schema}}}
 	case "listAgents":
 		response["200"] = object{"description": "当前账号可访问的节点。", "content": object{"application/json": object{
-			"schema": object{"type": "array", "items": g.named("api.agentListItem")},
+			"schema": object{"type": "array", "items": object{"anyOf": []any{g.named("api.agentListItem"), g.named("api.agentChoice"), g.named("api.dashboardAgent"), g.named("api.monitorAgent")}}},
+			"example": []object{{"id": "agt_0000000000000001", "name": "edge", "region_code": "JP", "status": "online", "can_manage": true,
+				"runtime": object{"mihomo": object{"installed": true, "service_status": "active"}},
+				"metrics": object{"collected_at": "2026-11-10T12:00:00Z", "network_available": true, "network_rx_bps": 1024, "network_tx_bps": 512}}},
 		}}}
+	case "listCoreLogs":
+		received := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+		response["200"].(object)["content"].(object)["application/json"].(object)["example"] = []core.CoreLogEntry{{
+			ID: 42, AgentID: "agt_0000000000000001", InstanceID: "main", Engine: core.EngineMihomo, Level: "info", Message: "service started", LoggedAt: received, ReceivedAt: received,
+		}}
 	case "getAPIKeyAuthorization":
 		response["200"] = object{
 			"description": "当前 Key 的有效授权与可调用路由模板。具体资源仍需单独授权。",
@@ -536,12 +622,47 @@ func (g *generator) annotate(op object, handler, method, path string) {
 	case "deleteConfig", "deleteTemplate", "cancelTask", "deleteAgent", "revokeAPIKey", "deleteDashboardProbePair":
 		response["204"] = object{"description": "操作成功，无响应体"}
 		delete(response, "200")
+	case "getTaskBatch":
+		response["200"] = object{"description": "当前授权范围内的批次目标", "content": object{"application/json": object{
+			"schema":  object{"type": "array", "items": g.named("store.TaskBatchItem")},
+			"example": []object{{"batch_id": "0123456789abcdef0123456789abcdef", "agent_id": "agt_0000000000000001", "instance_id": "", "action": "validate", "engine": "mihomo", "config_id": "cfg_0000000000000001", "config_version": 1, "current_version": 1, "task_id": "tsk_0000000000000001", "status": "pending"}},
+		}}}
+	case "createCertificate", "getCertificateOperation", "renewCertificate":
+		location := object{"Location": object{"required": handler == "renewCertificate", "description": "提供 operation_id 时返回原操作的同源查询路径；旧续期请求返回证书详情路径。", "schema": object{"type": "string", "format": "uri-reference"}}}
+		receipt := g.named("store.CertificateOperation")
+		example := object{"operation_id": "0123456789abcdef0123456789abcdef", "certificate_id": "crt_0000000000000001", "order_id": "cor_0000000000000001", "status": "queued"}
+		response["200"] = object{"description": "原操作的回执", "content": object{"application/json": object{"schema": receipt, "example": example}}}
+		if handler == "createCertificate" {
+			content := object{"application/json": object{"schema": g.named("core.Certificate"), "example": object{"id": "crt_0000000000000001", "name": "example", "source": "self-signed", "status": "issued", "version": 1, "domains": []string{"edge.example.test"}, "key_type": "ecdsa256", "owned": true}}}
+			response["200"] = object{"description": "返回已受理的证书，不重新签发", "headers": location, "content": content}
+			response["201"] = object{"description": "已保存，ACME 仍需核对订单", "headers": location, "content": content}
+		} else if handler == "renewCertificate" {
+			response["200"].(object)["headers"] = location
+			legacy := object{"type": "object", "properties": object{"status": object{"const": "queued"}}, "required": []string{"status"}, "additionalProperties": false}
+			response["202"] = object{"description": "续期已入队，不代表签发成功", "headers": location, "content": object{"application/json": object{"schema": object{"oneOf": []object{receipt, legacy}}, "example": example}}}
+		}
 	case "createTask", "createConfigExecutionTask":
-		response["201"] = object{"description": "已受理新任务；按 id 查询直到终态", "content": object{"application/json": object{"schema": g.named("core.Task")}}}
-		response["200"] = object{"description": "复用已有任务；核对任务状态与实际结果", "content": object{"application/json": object{"schema": g.named("core.Task")}}}
+		for _, code := range []string{"200", "201"} {
+			example := object{"id": "tsk_0000000000000001", "agent_id": "agt_0000000000000001", "engine": "", "action": "upgrade-agent", "status": "pending", "attempt": 0, "created_at": "2026-11-10T12:00:00Z"}
+			if handler == "createConfigExecutionTask" {
+				example["engine"], example["action"] = "mihomo", "validate"
+				example["config_id"], example["config_version"] = "cfg_0000000000000001", 1
+			}
+			description := "已受理新任务；按 id 查询直到终态"
+			if code == "200" {
+				example["reused"] = true
+				description = "复用已有任务；核对任务状态与实际结果"
+			}
+			response[code] = object{"description": description, "content": object{"application/json": object{"schema": g.named("core.Task"), "example": example}}}
+		}
 		if handler == "createTask" {
 			response["204"] = object{"description": "skip_if_current 为 true，且 Agent 已是最新版；不创建任务或失败记录。"}
 		}
+	case "listTasks":
+		response["200"] = object{"description": "授权范围内的任务，按 view 选择输出。", "content": object{"application/json": object{
+			"schema":  object{"type": "array", "items": g.named("core.Task")},
+			"example": []object{{"id": "tsk_0000000000000001", "agent_id": "agt_0000000000000001", "engine": "mihomo", "action": "status", "status": "pending", "attempt": 0, "created_at": "2026-11-10T12:00:00Z"}},
+		}}}
 	case "getTask":
 		response["200"] = object{"description": "真实任务状态及结果；view=status 省略完整内容", "content": object{"application/json": object{"schema": g.named("core.Task")}}}
 	case "downloadManagementSkill", "getRegionFlag", "getIPQualityArchive", "certificatePublicChain":

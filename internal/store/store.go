@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +19,8 @@ import (
 )
 
 type Store struct {
+	probeLastOwner atomic.Value // string; scheduling hint, never a claim
+
 	connectionSyncMu   sync.Mutex
 	connectionSyncWork sync.Mutex
 	connectionSync     map[string]*connectionSnapshot

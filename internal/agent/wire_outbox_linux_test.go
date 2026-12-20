@@ -28,8 +28,18 @@ func TestMetricsPushPublishesUnavailableCPUDuringWarmup(t *testing.T) {
 	}
 }
 
+type resyncHostSampler struct{ hostMetricsSampler }
+
+func (sampler resyncHostSampler) Collect(ctx context.Context) (core.HostMetrics, error) {
+	metrics, err := sampler.hostMetricsSampler.Collect(ctx)
+	// Network-isolated test runners have no default route to sample.
+	metrics.NetworkInterfaces = []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{"192.0.2.1"}}}
+	return metrics, err
+}
+
 func TestRunWebSocketCompactTelemetryWriterResync(t *testing.T) {
 	client := reconnectTestClient(t)
+	client.metrics = resyncHostSampler{client.metrics}
 	client.bbr = NewSystemBBRManager(client.executor.serviceManager())
 	_, _ = client.metrics.Collect(context.Background())
 	client.config.HeartbeatEvery = time.Hour
@@ -85,8 +95,9 @@ func TestRunWebSocketCompactTelemetryWriterResync(t *testing.T) {
 					continue
 				}
 				if sentResync && msg.TelemetryFullSync {
-					if msg.Metrics.NetworkInterfaces == nil || msg.Metrics.BBR == nil {
-						reportErr("TelemetryFullSync frame omitted snapshot fields: %+v", msg.Metrics)
+					interfaces := msg.Metrics.NetworkInterfaces
+					if len(interfaces) != 1 || interfaces[0].Name != "eth0" || !slices.Equal(interfaces[0].Addresses, []string{"192.0.2.1"}) || msg.Metrics.BBR == nil {
+						reportErr("TelemetryFullSync frame did not restore snapshot fields: %+v", msg.Metrics)
 						return
 					}
 					close(resyncVerified)

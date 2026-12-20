@@ -2,8 +2,13 @@ package api
 
 import (
 	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 func (s *Server) diagnosticRoutes(mux *http.ServeMux) {
@@ -26,15 +31,43 @@ func (s *Server) diagnosticNodes(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, nodes)
 }
 func (s *Server) listDiagnostics(w http.ResponseWriter, r *http.Request) {
-	tool := r.URL.Query().Get("tool")
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || !slices.Contains([]string{"", "true", "false"}, query.Get("exclude_topology_probes")) || !validQueryText(query, "tool", "exclude_topology_probes", "view", "known_terminal_ids") {
+		writeError(w, http.StatusBadRequest, "诊断查询参数无效")
+		return
+	}
+	tool := query.Get("tool")
 	switch tool {
 	case "", "ping", "traceroute", "mtr", "iperf3":
 	default:
 		writeError(w, http.StatusBadRequest, "不支持的诊断工具")
 		return
 	}
-	excludeTopologyProbes := r.URL.Query().Get("exclude_topology_probes") == "true"
-	items, e := s.store.ListDiagnosticsForTool(r.Context(), tool, excludeTopologyProbes)
+	filter := store.DiagnosticFilter{Tool: tool, ExcludeTopologyProbes: query.Get("exclude_topology_probes") == "true"}
+	switch query.Get("view") {
+	case "summary":
+		filter.Summary = true
+	case "activity":
+		filter.ActivityOnly = true
+	case "":
+	default:
+		writeError(w, http.StatusBadRequest, "不支持的诊断视图")
+		return
+	}
+	if raw := query.Get("known_terminal_ids"); raw != "" {
+		filter.KnownTerminalIDs = strings.Split(raw, ",")
+		if len(filter.KnownTerminalIDs) > 30 {
+			writeError(w, http.StatusBadRequest, "最多指定 30 条已完成的测量记录")
+			return
+		}
+		for _, id := range filter.KnownTerminalIDs {
+			if !validDiagnosticID(id) {
+				writeError(w, http.StatusBadRequest, "测量记录 ID 无效")
+				return
+			}
+		}
+	}
+	items, e := s.store.QueryDiagnostics(r.Context(), filter)
 	if e != nil {
 		writeStoreError(w, e)
 		return
@@ -55,7 +88,15 @@ func (s *Server) createDiagnostic(w http.ResponseWriter, r *http.Request) {
 	s.recordAudit(r, "network-diagnostic.created", d.ID, d.Request.Parameters.Tool)
 	writeJSON(w, http.StatusCreated, d)
 }
+func validDiagnosticID(id string) bool {
+	return id != "" && len(id) <= 100 && utf8.ValidString(id) && !strings.ContainsRune(id, 0) && strings.TrimSpace(id) == id
+}
+
 func (s *Server) getDiagnostic(w http.ResponseWriter, r *http.Request) {
+	if !validDiagnosticID(r.PathValue("id")) {
+		writeError(w, 400, "测量记录 ID 无效")
+		return
+	}
 	d, e := s.store.GetDiagnostic(r.Context(), r.PathValue("id"))
 	if e != nil {
 		writeStoreError(w, e)

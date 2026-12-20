@@ -1,3 +1,25 @@
+import { panelDefaults, panelSettingOptions } from './runtime-defaults.js';
+
+// Only a completed list read counts as idle. The first idle result still
+// schedules one fast check for follow-up work in the same batch.
+export function taskListCadence() {
+  const intervals = panelSettingOptions.task_poll_interval_ms;
+  const ceiling = 2 * Math.max(...intervals);
+  const maxFactor = Math.ceil(ceiling / Math.min(...intervals));
+  let factor = 0;
+  return {
+    observe(tasks) {
+      const active = tasks.some(task => !['succeeded','failed','canceled'].includes(task.status));
+      factor = active ? 0 : Math.min(maxFactor, Math.max(1, factor * 2));
+    },
+    reset() { factor = 0; },
+    delay(value) {
+      const base = intervals.includes(value) ? value : panelDefaults.task_poll_interval_ms;
+      return Math.min(ceiling, base * Math.max(1, factor));
+    },
+  };
+}
+
 export function coreSourceName(source) {
   if (source === "mirror") return "vernesong/mihomo 镜像（第三方）";
   if (source === "official") return "MetaCubeX/mihomo 官方";
@@ -36,8 +58,8 @@ export function taskRetryState(task) {
   }
   return {
     missingConfigVersion,
-    canRetry: finished && !missingConfigVersion && task.action !== "panel-failure",
-    canEditRetry: finished && Boolean(task.config_id) && ["validate", "deploy"].includes(task.action),
+    canRetry: finished && !task.forward_chain && !missingConfigVersion && task.action !== "panel-failure",
+    canEditRetry: finished && !task.forward_chain && Boolean(task.config_id) && ["validate", "deploy"].includes(task.action),
     diagnostic,
   };
 }
@@ -53,6 +75,8 @@ export function taskRenderSignature(items, agents) {
         item.action,
         item.status,
         item.attempt,
+        item.forward_chain,
+        item.forward_operation_id,
         item.config_id,
         item.config_version,
         item.core_version,
