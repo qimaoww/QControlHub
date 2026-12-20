@@ -11,6 +11,9 @@ import (
 
 func (s *Store) CancelTask(ctx context.Context, id string) error {
 	if strings.HasPrefix(id, "ndg_") {
+		if _, err := s.GetTaskState(ctx, id); err != nil {
+			return err
+		}
 		return s.StopDiagnostic(ctx, id)
 	}
 	tx, err := s.pool.Begin(ctx)

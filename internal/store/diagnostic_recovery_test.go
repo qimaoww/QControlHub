@@ -185,9 +185,30 @@ func TestTopologyProbesDoNotCrowdOutForegroundHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := db.pool.Exec(ctx, `UPDATE tasks SET status='running' WHERE id='ndg_history_31'`); err != nil {
+		t.Fatal(err)
+	}
+	migrateLegacyProbeTasks(t, db)
 	legacy, err := db.GetDiagnostic(ctx, "ndg_history_31")
 	if err != nil || legacy.TopologyProbe == nil || !*legacy.TopologyProbe {
 		t.Fatalf("legacy probe with no surviving group should still be identifiable: %+v, %v", legacy, err)
+	}
+	// A run crossing the upgrade can finish without emitting a task receipt.
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if err := syncDiagnosticOutcome(ctx, tx, legacy); err != nil {
+		t.Fatal(err)
+	}
+	var retired bool
+	if err := tx.QueryRow(ctx, `SELECT status='succeeded' AND finished_at IS NOT NULL
+		AND NOT EXISTS(SELECT 1 FROM task_diagnostics WHERE task_id=$1) FROM tasks WHERE id=$1`, legacy.ID).Scan(&retired); err != nil || !retired {
+		t.Fatalf("probe crossing the upgrade was not retired: %v, %v", retired, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	filtered, err := db.ListDiagnosticsForTool(ctx, "ping", true)
 	if err != nil || len(filtered) != 1 || filtered[0].ID != "ndg_history_00" {
@@ -197,13 +218,19 @@ func TestTopologyProbesDoNotCrowdOutForegroundHistory(t *testing.T) {
 	if err != nil || len(all) != 30 || all[0].ID != "ndg_history_32" {
 		t.Fatalf("unfiltered diagnostics: %d entries, %v", len(all), err)
 	}
-	tasks, err := db.ListForegroundTasks(ctx, "", core.TaskSucceeded, core.ActionNetworkDiagnostic, 1)
+	tasks, err := db.ListTasksFiltered(ctx, "", core.TaskSucceeded, core.ActionNetworkDiagnostic, 1)
 	if err != nil || len(tasks) != 1 || tasks[0].ID != "ndg_history_00" {
-		t.Fatalf("filtered tasks = %+v, %v", tasks, err)
+		t.Fatalf("manual diagnostic was displaced: %+v, %v", tasks, err)
 	}
-	allTasks, err := db.ListTasksFiltered(ctx, "", core.TaskSucceeded, core.ActionNetworkDiagnostic, 1)
-	if err != nil || len(allTasks) != 1 || allTasks[0].ID != "ndg_history_32" {
-		t.Fatalf("unfiltered tasks = %+v, %v", allTasks, err)
+	if _, err := db.GetTask(ctx, "ndg_history_31"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("legacy probe was available as a task: %v", err)
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE tasks SET status='failed' WHERE id LIKE 'ndg_history_%'`); err != nil {
+		t.Fatal(err)
+	}
+	overview, err := db.Overview(ctx)
+	if err != nil || overview.TasksFailed != 1 {
+		t.Fatalf("overview must count only the manual failure: %+v, %v", overview, err)
 	}
 }
 
@@ -325,6 +352,19 @@ func TestDetachedTopologyProbeReleasesNodesAfterDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertNoTask := func(id string) {
+		t.Helper()
+		var stored bool
+		err := db.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tasks WHERE id=$1)
+			OR EXISTS (SELECT 1 FROM task_diagnostics WHERE task_id=$1)`, id).Scan(&stored)
+		if err != nil || stored {
+			t.Fatalf("topology session created task records: %v, %v", stored, err)
+		}
+	}
+	assertNoTask(old.LastSessionID)
+	if err = db.CancelTask(ctx, old.LastSessionID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("task cancellation reached a probe: %v", err)
+	}
 	commands, err := db.AgentDiagnosticCommands(ctx, endpoints[0].AgentID)
 	if err != nil || len(commands) != 1 {
 		t.Fatalf("old probe dispatch = %+v, %v", commands, err)
@@ -345,6 +385,9 @@ func TestDetachedTopologyProbeReleasesNodesAfterDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err = db.CreateDiagnostic(ctx, stale.Request); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a manual diagnostic reused a topology session: %v", err)
+	}
 	// Exercise recovery for a pre-upgrade session with no retained group.
 	if _, err = db.pool.Exec(ctx, `UPDATE network_diagnostic_sessions SET document=document-'topology_probe' WHERE id=$1`, stale.ID); err != nil {
 		t.Fatal(err)
@@ -356,6 +399,7 @@ func TestDetachedTopologyProbeReleasesNodesAfterDeadline(t *testing.T) {
 	if err != nil || stale.State != "failed" || stale.Results[commands[0].ID].Cleaned {
 		t.Fatalf("expired probe did not finish honestly: %+v, %v", stale, err)
 	}
+	assertNoTask(stale.ID)
 	if current, err := db.RunDashboardProbePair(ctx, group.ID); err != nil || !current.Availability.Running {
 		t.Fatalf("replacement group could not probe after expiry: %+v, %v", current, err)
 	}

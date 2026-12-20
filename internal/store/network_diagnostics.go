@@ -22,9 +22,14 @@ const legacyTopologyProbeRequestPattern = "^" + topologyProbeRequestPrefix + "_[
 // originating monitoring group or its samples were deleted.
 var legacyTopologyProbeRequestID = regexp.MustCompile(legacyTopologyProbeRequestPattern)
 
-const diagnosticIsTopologyProbe = `COALESCE((ds.document->>'topology_probe')::boolean, ds.request_id ~ '` + legacyTopologyProbeRequestPattern + `')`
-const excludeTopologyProbeTasks = ` AND (action <> 'network-diagnostic' OR NOT EXISTS (
-	SELECT 1 FROM network_diagnostic_sessions ds WHERE ds.id=tasks.id AND ` + diagnosticIsTopologyProbe + `))`
+const diagnosticIsTopologyProbe = `COALESCE((document->>'topology_probe')::boolean, request_id ~ '` + legacyTopologyProbeRequestPattern + `')`
+
+func isTopologyProbe(d core.DiagnosticSession) bool {
+	if d.TopologyProbe != nil {
+		return *d.TopologyProbe
+	}
+	return legacyTopologyProbeRequestID.MatchString(d.Request.RequestID)
+}
 
 func (s *Store) UpdateDiagnosticCapabilities(ctx context.Context, id string, c *core.DiagnosticCapabilities) error {
 	if c == nil {
@@ -400,13 +405,14 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 			return fail(err)
 		}
 	}
+	topologyProbe := dashboardPairID != ""
 	var existing []byte
 	if err = tx.QueryRow(ctx, `SELECT document FROM network_diagnostic_sessions WHERE owner_id=$1 AND request_id=$2`, scopeForConfig(ctx).OwnerID, in.RequestID).Scan(&existing); err == nil {
 		var old core.DiagnosticSession
 		if err = json.Unmarshal(existing, &old); err != nil {
 			return fail(err)
 		}
-		if old.ID == "" || !sameDiagnosticRequest(old.Request, in) {
+		if old.ID == "" || isTopologyProbe(old) != topologyProbe || !sameDiagnosticRequest(old.Request, in) {
 			return fail(fmt.Errorf("%w: 请求标识已用于其他参数", ErrConflict))
 		}
 		return old, nil
@@ -522,7 +528,6 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	}
 	now = now.UTC()
 	deadline = deadline.UTC()
-	topologyProbe := dashboardPairID != ""
 	session := core.DiagnosticSession{Regions: regions, TopologyProbe: &topologyProbe, ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline, BindAddresses: snapshot.bindings}
 	if in.Parameters.Tool == "iperf3" && in.Parameters.Protocol == "tcp" && in.Parameters.Bandwidth == 0 {
 		for _, ep := range endpoints {
@@ -579,11 +584,13 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 			return fail(fmt.Errorf("%w: 节点已有未完成诊断或待确认的资源清理", ErrConflict))
 		}
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO tasks(id,agent_id,owner_id,api_key_id,action,engine,status,attempt,created_at,started_at,output) VALUES($1,NULL,$2,$3,'network-diagnostic','','running',1,$4,$4,$5)`, id, session.OwnerID, keyID, now, "网络诊断 · "+in.Parameters.Tool); err != nil {
-		return fail(err)
+	if !topologyProbe {
+		if _, err = tx.Exec(ctx, `INSERT INTO tasks(id,agent_id,owner_id,api_key_id,action,engine,status,attempt,created_at,started_at,output) VALUES($1,NULL,$2,$3,'network-diagnostic','','running',1,$4,$4,$5)`, id, session.OwnerID, keyID, now, "网络诊断 · "+in.Parameters.Tool); err != nil {
+			return fail(err)
+		}
 	}
 	raw, _ := json.Marshal(session)
-	if _, err = tx.Exec(ctx, `INSERT INTO network_diagnostic_sessions(id,owner_id,owner_admin,api_key_id,request_id,node1,node2,node_ids,document,state,deadline,created_at,dependent_task_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN $1 ELSE NULL END)`, id, session.OwnerID, scopeForConfig(ctx).Admin, keyID, in.RequestID, in.Node1.AgentID, in.Node2.AgentID, ids, raw, session.State, deadline, now, topologyProbe); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO network_diagnostic_sessions(id,owner_id,owner_admin,api_key_id,request_id,node1,node2,node_ids,document,state,deadline,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, id, session.OwnerID, scopeForConfig(ctx).Admin, keyID, in.RequestID, in.Node1.AgentID, in.Node2.AgentID, ids, raw, session.State, deadline, now); err != nil {
 		return fail(err)
 	}
 	if err = recordAPIKeyWork(ctx, tx, "network-diagnostic", id); err != nil {
@@ -626,7 +633,7 @@ func (s *Store) GetDiagnostic(ctx context.Context, id string) (core.DiagnosticSe
 
 func diagnosticView(d core.DiagnosticSession, now time.Time) core.DiagnosticSession {
 	if d.TopologyProbe == nil {
-		topologyProbe := legacyTopologyProbeRequestID.MatchString(d.Request.RequestID)
+		topologyProbe := isTopologyProbe(d)
 		d.TopologyProbe = &topologyProbe
 	}
 	if now.After(d.Deadline) && slices.Contains([]string{"preparing", "running", "stopping"}, d.State) {
@@ -975,7 +982,7 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 		}
 		diagnosticComplete(&d)
 		b, _ := json.Marshal(d)
-		if err = syncDiagnosticTask(ctx, tx, d); err != nil {
+		if err = syncDiagnosticOutcome(ctx, tx, d); err != nil {
 			return nil, err
 		}
 		if _, err = tx.Exec(ctx, `UPDATE network_diagnostic_sessions SET document=$2,state=$3 WHERE id=$1 AND document IS DISTINCT FROM $2`, d.ID, b, d.State); err != nil {
@@ -1082,7 +1089,7 @@ func (s *Store) completeDiagnosticCommand(ctx context.Context, agentID string, r
 	r.At = time.Now().UTC()
 	d.Results[r.ID] = r
 	diagnosticComplete(&d)
-	if err = syncDiagnosticTask(ctx, tx, d); err != nil {
+	if err = syncDiagnosticOutcome(ctx, tx, d); err != nil {
 		return err
 	}
 	b, _ = json.Marshal(d)
@@ -1120,7 +1127,7 @@ func (s *Store) retireAgentDiagnostics(ctx context.Context, tx pgx.Tx, agentID s
 		}
 		d.State = "cleanup_pending"
 		diagnosticComplete(&d)
-		if err := syncDiagnosticTask(ctx, tx, d); err != nil {
+		if err := syncDiagnosticOutcome(ctx, tx, d); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE network_diagnostic_sessions SET document=$2,state=$3 WHERE id=$1`, d.ID, d, d.State); err != nil {
@@ -1130,12 +1137,20 @@ func (s *Store) retireAgentDiagnostics(ctx context.Context, tx pgx.Tx, agentID s
 	return nil
 }
 
-func syncDiagnosticTask(ctx context.Context, tx pgx.Tx, d core.DiagnosticSession) error {
+func syncDiagnosticOutcome(ctx context.Context, tx pgx.Tx, d core.DiagnosticSession) error {
 	if !slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State) {
 		return nil
 	}
-	// Keep regular task polling compact; full probe output is owned and read
-	// through the diagnostic session endpoint, including historical tasks.
+	if isTopologyProbe(d) {
+		// Only a run already in progress at upgrade has a task to retire.
+		// Its terminal time still governs the original retention link.
+		if _, err := tx.Exec(ctx, `UPDATE tasks SET status=$2,finished_at=now()
+			WHERE id=$1 AND legacy_topology_probe AND status='running'`, d.ID, d.State); err != nil {
+			return err
+		}
+		return syncDashboardProbeSampleTx(ctx, tx, d)
+	}
+	// Keep manual task polling compact. Full results belong to the session.
 	summary := map[string]core.DiagnosticResult{}
 	for id, result := range d.Results {
 		result.Output = nil
@@ -1163,11 +1178,14 @@ func syncDiagnosticTask(ctx context.Context, tx pgx.Tx, d core.DiagnosticSession
 	if _, err = tx.Exec(ctx, `INSERT INTO task_diagnostics(task_id,attempt,output,error,source) VALUES($1,1,$2,$3,'network-diagnostic') ON CONFLICT DO NOTHING`, d.ID, string(b), detail); err != nil {
 		return err
 	}
-	return syncDashboardProbeSampleTx(ctx, tx, d)
+	return nil
 }
 
 func diagnosticTaskAccessClause(ctx context.Context, args *[]any) string {
-	return `EXISTS(SELECT 1 FROM network_diagnostic_sessions ds WHERE ds.id=tasks.id AND ` + diagnosticSessionAccessClause(ctx, args) + `)`
+	// A session ID is unique. A scalar lookup keeps PostgreSQL from hashing
+	// the entire diagnostic archive to authorize one manual task.
+	return `(SELECT ` + diagnosticSessionAccessClause(ctx, args) + ` FROM network_diagnostic_sessions ds
+		WHERE ds.id=tasks.id AND (` + diagnosticIsTopologyProbe + `) IS NOT TRUE) IS TRUE`
 }
 
 func diagnosticSessionAccessClause(ctx context.Context, args *[]any) string {

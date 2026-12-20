@@ -337,6 +337,21 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("queue orphaned diagnostic cleanup: %w", err)
 		}
 	}
+	if appliedVersion < 120 {
+		// A dependent task can also be the last authorization receipt of a
+		// manual report. Only the original source marker (or its legacy
+		// request ID fallback) identifies a topology run. Never relink new,
+		// taskless sessions when schemaSQL is replayed on future upgrades.
+		if _, err := tx.Exec(ctx, `
+			UPDATE tasks t SET legacy_topology_probe=true
+			FROM network_diagnostic_sessions ds
+			WHERE t.id=ds.id AND t.action='network-diagnostic' AND NOT t.legacy_topology_probe
+			  AND `+diagnosticIsTopologyProbe+`;
+			UPDATE network_diagnostic_sessions ds SET dependent_task_id=t.id FROM tasks t
+			WHERE ds.id=t.id AND t.legacy_topology_probe AND ds.dependent_task_id IS NULL`); err != nil {
+			return fmt.Errorf("separate legacy topology probes from tasks: %w", err)
+		}
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO qcontrolhub_schema_migrations (version) VALUES ($1)`, currentSchemaVersion); err != nil {
 		return fmt.Errorf("record schema migration version: %w", err)
 	}

@@ -39,8 +39,7 @@ func (s *Server) listTasks(w http.ResponseWriter, request *http.Request) {
 	}
 	filter := store.TaskFilter{
 		AgentID: query.Get("agent_id"), Status: status, Action: action, Limit: limit,
-		ExcludeTopologyProbes: query.Get("exclude_topology_probes") == "true",
-		View:                  query.Get("view"),
+		View: query.Get("view"),
 	}
 	if filter.View != "" && filter.View != "summary" && filter.View != "status" {
 		writeError(w, http.StatusBadRequest, "不支持的任务视图")
