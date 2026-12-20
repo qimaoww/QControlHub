@@ -18,6 +18,9 @@ export const accountStorage = {
   getItem(key) {
     return globalThis.localStorage?.getItem(`${key}:account:${encodeURIComponent(account)}`) ?? null;
   },
+  removeItem(key) {
+    globalThis.localStorage?.removeItem(`${key}:account:${encodeURIComponent(account)}`);
+  },
   setItem(key, value) {
     globalThis.localStorage?.setItem(`${key}:account:${encodeURIComponent(account)}`, value);
   },

@@ -9,12 +9,14 @@ import { node, button, actions, stack, table, field, muted, notice, list } from 
 import { actionName, taskDetail } from './operations.js';
 
 import { batchProgress } from './batch-progress.js';
+import { requestID } from './request-id.js';
+import { readBatch, receiptAddress, receiptSignal, refreshTaskGroups, uncertainWrite } from './batch-receipts.js';
 
 const alreadyCurrent = '已是最新版';
 
 export function openNodeBatch(ctx, getAgents) {
   const scope = (agent, engine) => JSON.stringify([agent.can_manage !== false,
-    agent.shared_allocation?.owner_id || '', agent.runtime?.[engine]?.instance?.id || '']);
+    agent.shared_allocation?.owner_id || '', agent.runtime?.[engine]?.instance?.id || agent.shared_allocation?.id || '']);
   const openedScopes = new Map();
   const guard = createServiceActionGuard(ctx.can);
   const engine = field('内核', 'engine', 'mihomo', { options: ['mihomo', 'xray', 'sing-box', 'ss-rust'] });
@@ -35,6 +37,11 @@ export function openNodeBatch(ctx, getAgents) {
   const terminal = task => ['succeeded', 'failed', 'canceled'].includes(task?.status);
   // This model includes unmounted pages. No state is shared with the parent page.
   const rows = new Map();
+  const address = receiptAddress(ctx, 'node-batch');
+  const interrupted = receiptAddress(ctx, 'node-batch.pending');
+  let batchID = address.read() || 'latest-node';
+  let recovering = true, receiptDenied = false, nextCheck = 0;
+  let recoverUntil = Date.now() + 30000;
   const element = control => control.querySelector('input,select');
   const readOptions = values => {
     const options = batchTaskOptions({ get: name => values[name] });
@@ -134,7 +141,12 @@ export function openNodeBatch(ctx, getAgents) {
       if (!rows.has(agent.id)) {
         openedScopes.set(agent.id, new Map([undefined, 'mihomo', 'xray', 'sing-box', 'ss-rust'].map(engine => [engine, scope(agent, engine)])));
         rows.set(agent.id, { id: agent.id, name: agent.name, selected: false, reason: '', result: null });
-      } else rows.get(agent.id).name = agent.name;
+      } else {
+        const row = rows.get(agent.id);
+        row.name = agent.name;
+        const engine = row.result?.options?.engine;
+        if (row.result && scope(agent, engine) !== openedScopes.get(agent.id).get(engine)) row.result = null;
+      }
     }
     // Clear revoked data, including previous receipts. A removed target never
     // becomes selected again if its ID reappears in a later response.
@@ -146,16 +158,21 @@ export function openNodeBatch(ctx, getAgents) {
   async function refresh() {
     const sequence = ++refreshSequence;
     try {
-      const fresh = list(await ctx.api('/agents'));
+      const fresh = list(await ctx.api('/agents', {signal:receiptSignal(ctx)}));
       if (!active() || sequence !== refreshSequence) return false;
       agents = getAgents(fresh); stale = false; syncCandidates(); return true;
     } catch (error) {
       if (active() && sequence === refreshSequence) {
-        if (error.status === 403) { agents = []; syncCandidates(); }
+        if ([401,403].includes(error.status)) { agents = []; syncCandidates(); }
         if (!stale && !busy) ctx.announce('状态刷新失败，暂时无法核实节点状态。', 'warn');
         stale = true;
       }
       throw error;
+    }
+  }
+  function finishSubmission() {
+    if (active() && interrupted.read() === batchID && ![...rows.values()].some(row => row.result?.uncertain)) {
+      interrupted.write('');
     }
   }
   async function submitOne(id, options) {
@@ -167,15 +184,16 @@ export function openNodeBatch(ctx, getAgents) {
     else if (reason) row.result.error = reason;
     if (!reason) {
       try {
-        const task = await ctx.api('/tasks', { method: 'POST', body: { agent_id: id, ...options } });
+        const task = await ctx.api('/tasks', { method: 'POST', body: { agent_id: id, ...options }, signal:receiptSignal(ctx,true) });
         if (!active()) return;
         if (task === null && options.skip_if_current) row.result.skipped = true;
+        else if (!task?.id || (task.agent_id && task.agent_id !== id) || (task.action && task.action !== options.action) ||
+                 (task.engine && task.engine !== options.engine) || (task.shared_traffic_id || '') !== options.expected_instance_id) row.result.uncertain = true;
         else row.result.task = task;
       } catch (error) {
-        if (error.name === 'AbortError') throw error;
         if (!active()) return;
         row.result.error = error.message;
-        row.result.uncertain = !error.status || error.status === 408 || error.status >= 500;
+        row.result.uncertain = uncertainWrite(error);
       }
     }
   }
@@ -205,12 +223,22 @@ export function openNodeBatch(ctx, getAgents) {
         title:'确认批量操作', glyph:'list', surface:'a-node-sheet a-confirm-sheet',
       }) || !active()) return;
       if (!await refresh()) return;
+      recovering = false;
+      batchID = requestID();
+      address.write(batchID); interrupted.write(batchID);
       for (const row of rows.values()) row.result = null;
       dismiss.hidden = true;
       const completed = await dispatch(box,targets,async id => {
         const original = JSON.parse(openedScopes.get(id).get(options.engine));
-        await submitOne(id, { ...options, expected_instance_id: original[2] });
+        await submitOne(id, { ...options, expected_instance_id: original[2], batch_id: batchID });
       }, active);
+      if (!active()) return;
+      recoverUntil = Date.now() + 30000;
+      if (ctx.can('tasks.read') && [...rows.values()].some(row => row.result?.uncertain)) {
+        await reconcile(active).catch(error => { if (active()) receiptError(error); });
+      }
+      if (!active()) return;
+      finishSubmission();
       for (const id of targets.slice(completed)) rows.get(id).result = {unsent:true};
       if (completed < targets.length) {
         for (const row of rows.values()) row.selected = Boolean(row.result?.unsent);
@@ -220,12 +248,51 @@ export function openNodeBatch(ctx, getAgents) {
     } finally { busy = false; dismiss.hidden = false; if (active()) { controls(); count(showingResults); } }
   });
   const dispatch = batchProgress(form,'批量操作');
+  async function reconcile(valid) {
+    const id = batchID;
+    const items = await readBatch(ctx, id);
+    if (!valid() || id !== batchID || !ctx.can('tasks.read')) return;
+    for (const item of items) {
+      const row = rows.get(item.agent_id);
+      const agent = byID.get(item.agent_id);
+      if (!agent || !row || (row.result ? !row.result.uncertain : !recovering)) continue;
+      if (!['upgrade-agent','install','start','stop','restart'].includes(item.action)) continue;
+      if (item.instance_id !== (agent.runtime?.[item.engine]?.instance?.id || agent.shared_allocation?.id || '') ||
+          scope(agent,item.engine) !== openedScopes.get(row.id).get(item.engine)) continue;
+      const options = row.result?.options || {action:item.action, engine:item.engine, expected_instance_id:item.instance_id};
+      if (item.action !== options.action || item.engine !== options.engine || item.instance_id !== options.expected_instance_id) continue;
+      if (item.status === 'skipped') row.result = {options, skipped:true};
+      else if (item.task_id) row.result = {options, task:{id:item.task_id, status:item.status}, unavailable:item.status === 'unknown'};
+    }
+    if (id === 'latest-node' && items.length) batchID = items[0].batch_id;
+    // A page reload may race the last in-flight commits. Only fill missing
+    // rows, never overwrite a newer task observation or a local retry.
+    recovering = recovering && interrupted.read() === batchID && Date.now() < recoverUntil;
+    if (!recovering) finishSubmission();
+  }
+  function receiptError(error) {
+    if (error.retryAt) nextCheck = error.retryAt;
+    if (![401,403].includes(error.status)) return;
+    receiptDenied = true;
+    for (const row of rows.values()) {
+      if (row.result?.task) updateReceipt(row);
+      else if (row.result?.skipped) row.result = null;
+    }
+  }
   function updateReceipt(row, task) {
     // Missing or unauthorized details do not undo an accepted submission.
     // Retain only the ID for reconciliation, never the old result or error.
     const result = row.result;
-    result.unavailable = task?.agent_id !== row.id;
-    result.task = result.unavailable ? {id:result.task.id} : task;
+    result.unavailable = task?.agent_id !== row.id || task?.id !== result.task.id ||
+      (task.shared_traffic_id || '') !== result.options.expected_instance_id ||
+      (task.action && task.action !== result.options.action) || (task.engine || '') !== (result.options.engine || '');
+    if (result.unavailable) {
+      result.missingUntil ??= Date.now() + 30000;
+      result.task = {id:result.task.id};
+    } else {
+      delete result.missingUntil;
+      result.task = task;
+    }
   }
   function renderRow(row) {
     return Object.assign(() => {
@@ -245,7 +312,14 @@ export function openNodeBatch(ctx, getAgents) {
           if (busy || !row.result?.error || row.result.uncertain) return;
           const options = { ...row.result.options };
           busy = true; controls();
-          try { if (await refresh()) await submitOne(row.id, options); }
+          try {
+            if (await refresh()) {
+              if (address.read() === batchID) interrupted.write(batchID);
+              await submitOne(row.id, options);
+              finishSubmission();
+              recoverUntil = Date.now() + 30000;
+            }
+          }
           finally { busy = false; if (active()) { controls(); count(showingResults); } }
         }), { hidden: !result?.error || result.uncertain, disabled: busy || Boolean(result?.error && eligibility(byID.get(row.id), result.options)) }),
         button('任务详情', event => void ctx.mutate(event.currentTarget, () => taskDetail(ctx, row.result.task.id)), { hidden: !result?.task || result.unavailable || !ctx.can('tasks.read') }),
@@ -281,32 +355,38 @@ export function openNodeBatch(ctx, getAgents) {
   box = ctx.dialog('批量操作', form, {surface:'a-node-sheet a-batch-sheet',glyph:'list'});
   showPhase(false);
   syncCandidates();
-  poll({ ...ctx, current: active, onRefreshError: () => { if (!stale) ctx.announce('任务状态刷新失败，保留已有结果。', 'warn'); } }, async () => {
-    if (busy) return;
+  async function refreshReceipts() {
+    if (busy || receiptDenied || !ctx.can('tasks.read') || Date.now() < nextCheck) return;
     const sequence = refreshSequence;
-    if (!await refresh() || busy) return;
-    if (!ctx.can('tasks.read')) return;
-    const pending = [...rows.values()].filter(row => row.result?.task && !terminal(row.result.task));
-    const valid = () => active() && !busy && sequence + 1 === refreshSequence;
-    for (let start = 0; start < pending.length; start += 100) {
-      const group = pending.slice(start,start+100);
-      const ids = group.map(row => row.result.task.id).join(',');
-      try {
-        const tasks = await ctx.api(`/tasks?view=status&task_ids=${encodeURIComponent(ids)}`);
-        if (!valid()) return;
-        const received = new Map(tasks.map(task => [task.id,task]));
-        for (const row of group) {
-          updateReceipt(row, received.get(row.result.task.id));
-        }
-      } catch (error) {
-        if (valid() && [401,403].includes(error.status)) {
-          for (const row of rows.values()) if (row.result?.task) updateReceipt(row);
-          controls(); count();
-        }
-        throw error;
-      }
+    const valid = () => active() && !busy && sequence === refreshSequence;
+    const candidates = [...rows.values()];
+    const pending = candidates.filter(({result}) => result?.task && !terminal(result.task) &&
+      (!result.unavailable || Date.now() < result.missingUntil));
+    if (recovering && Date.now() >= recoverUntil) {
+      recovering = false;
+      finishSubmission();
     }
-    if (pending.length) { controls(); count(); }
+    const checkBatch = recovering || (Date.now() < recoverUntil && candidates.some(row => row.result?.uncertain));
+    if (!checkBatch && !pending.length) return;
+    try {
+      if (checkBatch) {
+        try { await reconcile(valid); }
+        catch (error) {
+          if (!valid()) return;
+          if ([401,403].includes(error.status) || error.retryAt > Date.now() || !pending.length) throw error;
+        }
+      }
+      if (pending.length) await refreshTaskGroups(ctx, pending, valid, updateReceipt);
+    } catch (error) {
+      if (valid()) receiptError(error);
+      throw error;
+    } finally {
+      if (valid()) { controls(); count(); }
+    }
+  }
+  void refreshReceipts().catch(() => {});
+  poll({ ...ctx, current: active, onRefreshError: () => { if (!stale) ctx.announce('任务状态刷新失败，保留已有结果。', 'warn'); } }, async () => {
+    if (!busy && await refresh()) await refreshReceipts();
   });
   return box;
 }

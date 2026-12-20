@@ -83,7 +83,7 @@ func TestAgentBatchAndEnrollmentSafetyContracts(t *testing.T) {
 		"analytics/node-batch.js": {
 			`const options = readOptions(values)`,
 			`if (!await ctx.confirm(`,
-			`const fresh = list(await ctx.api('/agents'))`,
+			`const fresh = list(await ctx.api('/agents', {signal:receiptSignal(ctx)}))`,
 			`await dispatch(box,targets,`,
 			`const reason = eligibility(byID.get(id), options)`,
 			`disabled: busy || Boolean(result?.error && eligibility`,
@@ -91,7 +91,8 @@ func TestAgentBatchAndEnrollmentSafetyContracts(t *testing.T) {
 			`已提交 ${submitted}，提交失败 ${failed}`,
 		},
 		"analytics/batch-progress.js": {
-			`for (const target of targets)`, `if (!active() || stopping) break;`, `await send(target);`,
+			`for (const target of targets)`, `if (failure || !active()) break;`, `() => active() && !stopping`, `await send(target);`,
+			`await Promise.race(running.values())`, `await Promise.all(running.values())`,
 		},
 		"analytics/nodes.js": {
 			`if (!ctx.current() || !box.isConnected) return`,

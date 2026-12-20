@@ -24,7 +24,9 @@ export async function testBatchCoreUpdates({ testAPI, form }) {
   for (const channel of ['stable', 'development']) {
     change('release_channel', channel); await confirm(channel === 'stable' ? '最新稳定版' : '最新开发版');
     await waitFor(() => testAPI.pendingTasks.length === next + 1, '版本任务未提交');
-    const expected = { agent_id: 'alpha', action: 'install', engine: 'mihomo', core_version: channel, ...(channel === 'development' ? { core_source: 'official' } : {}), expected_instance_id: '' };
+    const batch_id = testAPI.pendingTasks[next].payload.batch_id;
+    assert.match(batch_id, /^[a-f0-9]{32}$/);
+    const expected = { agent_id: 'alpha', action: 'install', engine: 'mihomo', core_version: channel, ...(channel === 'development' ? { core_source: 'official' } : {}), expected_instance_id: '', batch_id };
     assert.equal(JSON.stringify(testAPI.pendingTasks[next].payload), JSON.stringify(expected), '版本任务参数错误');
     assert.ok(form.elements.release_channel.matches(':disabled'), '版本选项未锁定');
     testAPI.pendingTasks[next++].ok({ id: `core-${channel}` }); await idle();
@@ -48,6 +50,9 @@ export async function testBatchCoreUpdates({ testAPI, form }) {
   assert.equal(JSON.stringify(testAPI.pendingTasks[next].payload), JSON.stringify(original), '重试未保留原动作及版本');
   testAPI.pendingTasks[next++].ok({ id: 'core-retry' }); await idle();
   await confirm('重启'); await waitFor(() => testAPI.pendingTasks.length === next + 1, '服务操作未提交');
-  assert.equal(JSON.stringify(testAPI.pendingTasks[next].payload), JSON.stringify({ agent_id: 'alpha', action: 'restart', engine: 'mihomo', expected_instance_id: '' }), '普通服务操作携带版本参数');
+  const batch_id = testAPI.pendingTasks[next].payload.batch_id;
+  assert.match(batch_id, /^[a-f0-9]{32}$/);
+  assert.ok(batch_id !== original.batch_id);
+  assert.equal(JSON.stringify(testAPI.pendingTasks[next].payload), JSON.stringify({ agent_id: 'alpha', action: 'restart', engine: 'mihomo', expected_instance_id: '', batch_id }), '普通服务操作携带版本参数');
   testAPI.pendingTasks[next].ok({ id: 'restart-after-core' }); await idle();
 }

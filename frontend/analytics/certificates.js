@@ -1,3 +1,4 @@
+import { receiptSignal, submitWithReceipt } from './batch-receipts.js';
 import { resourceField } from './resource-picker.js';
 import { segmentedField } from './preset-picker.js';
 import { actionMenu } from './action-menu.js';
@@ -96,6 +97,20 @@ export async function certificatesPage(ctx) {
       field("私钥 PEM", "private_key", "", { multiline: 8, required: true, spellcheck: false, autocomplete: "off" }),
     ];
   }
+  async function issue(path, payload, renewal = '') {
+    function confirmed(receipt, id) {
+      if (receipt?.operation_id !== id || !receipt.certificate_id) return;
+      if (renewal && receipt.certificate_id !== renewal) return;
+      if ((renewal || payload.source === 'acme') && !receipt.order_id) return;
+      return {id:receipt.certificate_id};
+    }
+    return submitWithReceipt(ctx, `certificate.${renewal || 'create'}`,
+      async (operation_id, signal) => {
+        const result = await ctx.api(path, {method:'POST', signal, body:{...payload, operation_id}});
+        return renewal ? confirmed(result, operation_id) : result;
+      },
+      async id => confirmed(await ctx.api(`/certificate-operations/${id}`, {signal:receiptSignal(ctx)}), id));
+  }
   async function create(source) {
     const kind = field('签发方式', '', source === 'acme' ? 'dns' : source, {options:[
       ['dns', 'ACME · DNS-01'], ['http', 'ACME · HTTP-01'], ['import', '上传 PEM'], ['self-signed', '自签'],
@@ -123,7 +138,7 @@ export async function certificatesPage(ctx) {
             agent_id:type === 'http' ? values.agent_id : '', auto_renew:validation !== 'dns-manual' && element.elements.auto_renew.checked} : {days:Number(values.days)}),
         }),
       };
-      const certificate = await ctx.api('/certificates', { method:'POST', body:payload });
+      const certificate = await issue('/certificates', payload);
       if (!ctx.current()) return;
       const openDetail = box.open;
       box.close();
@@ -206,7 +221,7 @@ export async function certificatesPage(ctx) {
         box.querySelector('h2').textContent = cert.name || '证书详情';
         drawDetail();
       } catch (error) {
-        if (ctx.current() && box.open && [403, 404].includes(error.status)) {
+        if (ctx.current() && box.open && sequence === modalRead && [401, 403, 404].includes(error.status)) {
           box.close(); resource = { items: [] }; draw();
           void reload().catch(failure => { if (ctx.current() && failure.name !== 'AbortError') ctx.announce(failure.message, 'error'); });
         }
@@ -225,7 +240,10 @@ export async function certificatesPage(ctx) {
           const disabled = controls.map(control => control.disabled);
           controls.forEach(control => { control.disabled = true; });
           try {
-            await ctx.api(`/certificates/${pathID(id)}${suffix}`, { method, body });
+            const path = `/certificates/${pathID(id)}${suffix}`;
+            if (suffix === '/renew') await issue(path, {}, id);
+            else await ctx.api(path, { method, body });
+            if (!ctx.current() || !box.open) return;
             if (method === "DELETE" && !suffix) {
               box.close();
               await afterWrite('证书已删除', {列表:reload});

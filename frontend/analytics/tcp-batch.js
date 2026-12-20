@@ -1,3 +1,5 @@
+import { requestID } from './request-id.js';
+import { readBatch } from './batch-receipts.js';
 import { segmentedField } from './preset-picker.js';
 import { batchProgress } from './batch-progress.js';
 import { duplicateNodeNames, nodeName } from './node-region.js';
@@ -18,8 +20,37 @@ export function tcpBatch(ctx, {agents, rules, editable, reason, observe, reload,
     choices.querySelectorAll('input:not(:disabled)').forEach(input => { input.checked = true; });
     selectionCount();
   });
-  let pending = false;
+  let pending = false, checking = false, nextCheck = 0;
+  const unresolved = new Map();
   const active = () => ctx.current() && box.open;
+  async function reconcile() {
+    if (checking || !active() || !ctx.can('tasks.read') || Date.now() < nextCheck) return;
+    checking = true;
+    let changed = false;
+    try {
+      for (const [id, deadline] of unresolved) {
+        if (!active() || !ctx.can('tasks.read')) break;
+        if (Date.now() >= deadline) { unresolved.delete(id); continue; }
+        const items = await readBatch(ctx, id);
+        if (!active() || !ctx.can('tasks.read')) return;
+        for (const item of items) {
+          const outcome = outcomes.get(item.agent_id);
+          if (outcome?.batchID !== id || !item.task_id || item.status === 'unknown' || item.action !== 'configure-tcp' || item.instance_id !== '') continue;
+          if (outcome.task && outcome.task.id !== item.task_id) continue;
+          changed ||= Boolean(outcome.uncertain);
+          outcomes.set(item.agent_id, {batchID:id,task:{id:item.task_id, agent_id:item.agent_id, status:item.status}});
+        }
+        if (![...outcomes.values()].some(item => item.batchID === id &&
+            (item.uncertain || ['pending','running'].includes(item.task?.status)))) unresolved.delete(id);
+      }
+    } catch (error) {
+      if ([401,403].includes(error.status)) unresolved.clear();
+      if (error.retryAt) nextCheck = error.retryAt;
+    } finally {
+      checking = false;
+      if (active() && changed && !pending) draw();
+    }
+  }
   const run = async ids => {
     const targets = agents().filter(agent => ids.has(agent.id) && editable(agent)).map(agent => {
       const settings = project(agent);
@@ -32,14 +63,20 @@ export function tcpBatch(ctx, {agents, rules, editable, reason, observe, reload,
     pending = true;
     try {
       if (!await reload() || !active()) return;
+      const batchID = requestID();
       const completed = await dispatch(box, targets, async ({agent, settings, baseline}) => {
         try {
-          const task = await submit(agent.id,settings,baseline);
-          if (task && active()) outcomes.set(agent.id,{task});
+          const task = await submit(agent.id,settings,baseline,batchID);
+          if (active()) outcomes.set(agent.id, task ? {task, batchID} : {uncertain:true, batchID});
         } catch (error) {
-          if (active()) outcomes.set(agent.id,{error:error.message, uncertain:error.uncertain, preset:picker.value});
+          if (active()) outcomes.set(agent.id,{error:error.message, uncertain:error.uncertain, preset:picker.value, batchID});
         }
-      }, active);
+      }, active, target => target.agent.id);
+      if (!active()) return;
+      if (completed < targets.length || targets.some(({agent}) => outcomes.get(agent.id)?.uncertain)) {
+        unresolved.set(batchID, Date.now() + 30000);
+        await reconcile();
+      }
       if (!active()) return;
       const receipts = targets.slice(0,completed).map(({agent}) => outcomes.get(agent.id));
       const submitted = receipts.filter(item => item?.task).length;
@@ -90,7 +127,7 @@ export function tcpBatch(ctx, {agents, rules, editable, reason, observe, reload,
         await run(new Set([agent.id]));
       }), {disabled:pending || !editable(agent), 'data-tcp-retry':agent.id});
       const status = uncertain ? statusBadge('待核实','warn') : error ? statusBadge('提交失败','bad') : statusBadge('已提交','ok');
-      return [nodeName(ctx,agent),status,error ? stack(muted(error),retry) :
+      return [nodeName(ctx,agent),status,error || uncertain ? stack(error && muted(error),retry) :
         (ctx.can('tasks.read') ? button('查看回执',()=>detail(task,agent)) : '无任务查看权限')];
     });
     patch(results,stack(receipts.length > 0 && table(['节点','状态','回执 / 原因'],receipts,{label:'批量 TCP 下发结果',paginate:0})));
@@ -111,5 +148,10 @@ export function tcpBatch(ctx, {agents, rules, editable, reason, observe, reload,
   form.querySelector('button[type=submit]').addEventListener('mutationend',draw);
   picker.addEventListener('change',showPreset);
   const box = ctx.dialog('批量 TCP 调优',form,{wide:true,surface:'a-batch-sheet a-tcp-batch'});
-  showPreset(); observe(draw);
+  showPreset();
+  observe(() => {
+    if (!draw()) return false;
+    if (!pending) void reconcile();
+    return true;
+  });
 }

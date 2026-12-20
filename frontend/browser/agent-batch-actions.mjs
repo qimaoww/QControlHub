@@ -35,6 +35,7 @@ export async function openNativeBatch(fixture) {
 export async function testStopBatch(fixture, scene) {
   const {testAPI,populatedAgents} = fixture;
   testAPI.agents = structuredClone(populatedAgents);
+  if (scene !== 'missing') for (const name of ['third', 'fourth', 'unsent']) testAPI.agents.push(fixture.onlineAgent(name));
   testAPI.taskMode = 'deferred';
   const form = await openNativeBatch({mode:'batch-layout'});
   const box = form.closest('dialog');
@@ -42,9 +43,11 @@ export async function testStopBatch(fixture, scene) {
   form.requestSubmit();
   const accept = await waitFor(() => nativeBatchButton('执行批量操作'), '缺少批量确认');
   accept.click();
-  await waitFor(() => testAPI.pendingTasks.length === before+1, '未收到首个提交');
+  const inFlight = scene === 'missing' ? 2 : 4;
+  await waitFor(() => testAPI.pendingTasks.length === before+inFlight, '并发任务数量错误');
+  assert.equal(new Set(testAPI.pendingTasks.slice(before).map(task => task.payload.batch_id)).size, 1);
   const stop = form.querySelector('[data-batch-stop]');
-  assert.ok(!stop.hidden && !stop.matches(':disabled'), '无法在请求进行中停止后续下发');
+  if (scene !== 'missing') assert.ok(!stop.hidden && !stop.matches(':disabled'), '无法在请求进行中停止后续下发');
   if (scene === 'stop') return;
   if (scene === 'missing') {
     testAPI.pendingTasks[before].ok({id:'task-alpha'});
@@ -57,15 +60,20 @@ export async function testStopBatch(fixture, scene) {
     return;
   }
   stop.click();
+  for (const task of testAPI.pendingTasks.slice(before+1)) task.ok({id:'task-'+task.payload.agent_id});
   if (scene) testAPI.pendingTasks[before].ok({id:'task-alpha'});
   else testAPI.pendingTasks[before].fail('未收到提交结果');
   await waitFor(() => box.dataset.batchPhase === 'result', '停止后未显示结果');
-  assert.equal(testAPI.pendingTasks.length, before+1, '停止后继续下发');
+  assert.equal(testAPI.pendingTasks.length, before+inFlight, '停止后继续下发');
   assert.match(form.textContent,/未提交 1/);
   if (scene) return;
   assert.match(form.textContent,/待核实 1/);
   assert.ok(nativeBatchButton('重试此项',form.elements['batch:alpha'].closest('tr')).hidden,'响应不明确时允许重复提交');
   box.close();
+  const reopened = await openNativeBatch(fixture);
+  await waitFor(() => reopened.textContent.includes('已提交 3'), '重开后未按原批次核实在途任务');
+  assert.equal(testAPI.pendingTasks.length, before+inFlight, '恢复批次重复创建了任务');
+  reopened.closest('dialog').close();
 }
 export async function testAgentBatchActions(fixture) {
   await testStopBatch(fixture);
@@ -125,12 +133,12 @@ export async function testAgentBatchActions(fixture) {
   let confirmation = await confirm(); form.requestSubmit();
   assert.equal(document.querySelectorAll('dialog[open]').length, 2, '重复提交打开额外确认');
   let next = writes(); nativeBatchButton('执行批量操作', confirmation).click();
-  await waitFor(() => writes() === next + 1, '首个串行任务未提交');
+  await waitFor(() => writes() === next + 2, '独立节点没有并发提交');
   assert.equal(testAPI.pendingTasks[next].payload.agent_id, 'alpha');
   assert.ok(submit.disabled && form.elements.action.matches(':disabled') && form.elements.engine.matches(':disabled') && choose('alpha').matches(':disabled'), '提交没有锁定表单');
   assert.ok(choose('alpha').checked && choose('bravo').checked, '提交清除选择');
   testAPI.pendingTasks[next++].ok({ id: 'task-alpha' });
-  await waitFor(() => writes() === next + 1, '第二个任务没有串行提交');
+  await waitFor(() => writes() === next + 1, '第二个并发任务缺失');
   assert.equal(testAPI.pendingTasks[next].payload.agent_id, 'bravo');
   testAPI.pendingTasks[next++].fail('bravo temporary failure',409); await idle();
   assert.ok(form.textContent.includes('已提交 1，提交失败 1') && box.dataset.batchPhase === 'result' && toast('已提交 1，提交失败 1')?.closest('dialog[open]') && !form.querySelector('.a-notice'), '部分失败汇总错误');
@@ -149,8 +157,9 @@ export async function testAgentBatchActions(fixture) {
   await waitFor(() => row('bravo').textContent.includes('执行成功'), '恢复读取后未更新回执');
   assert.equal(writes(),next,'恢复查询意外重新提交');
   confirmation = await confirm(); nativeBatchButton('执行批量操作', confirmation).click();
+  await waitFor(() => writes() === next + 2, '全部失败未并行提交');
   for (const id of ['alpha', 'bravo']) {
-    await waitFor(() => writes() === next + 1, '全部失败未依次提交');
+    assert.equal(testAPI.pendingTasks[next].payload.agent_id, id);
     testAPI.pendingTasks[next++].fail(`${id} temporary failure`,409);
   }
   await idle();
@@ -250,7 +259,7 @@ async function testBatchAgentVersions(fixture) {
     '核对时未移除已更新的节点');
   afterReview.agent_up_to_date = true;
   nativeBatchButton('执行批量操作', confirmation).click();
-  await waitFor(() => testAPI.pendingTasks.length === before + 1, '未提交可更新节点');
+  await waitFor(() => testAPI.pendingTasks.length === before + 2, '未提交两个可更新节点');
   const alpha = testAPI.pendingTasks[before];
   assert.ok(alpha.payload.agent_id === 'alpha' && alpha.payload.skip_if_current === true, '批量请求未启用服务端版本复核');
   alpha.ok({ id: 'task-alpha-current-test' });

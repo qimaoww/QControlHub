@@ -10,9 +10,11 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 
 export async function testArchiveEnginesRuntime(preview = false) {
   const templatePreview = preview && location.hash === '#archive-config';
-  const records = { writes: [], templates: [], applies: [], restores: [], tasks: [] }, configs = [], templates = [], revisions = new Map();
+  const records = { writes: [], templates: [], applies: [], restores: [], tasks: [], batchReads: [] }, configs = [], templates = [], revisions = new Map();
   let writable = true, executable = false, saveGate, readGate;
   let agents=[], agentReadGate;
+  const executionPath = /^\/configs\/([^/]+)\/tasks$/;
+  let loseNextTaskResponse = false;
   const nativeFetch = globalThis.fetch;
   let session;
   const api = async (path, options) => {
@@ -23,14 +25,42 @@ export async function testArchiveEnginesRuntime(preview = false) {
       if (path === "/configs") { const snapshot = configs.map(item => ({ ...item })); if (readGate) await readGate.promise; return snapshot; }
       if (path === "/templates") return templates;
       if (path === "/agents") { if (agentReadGate) await agentReadGate.promise; return agents; }
+      if (path.startsWith("/task-batches/")) {
+        records.batchReads.push(path);
+        const entry = records.tasks.find(({request, task}) => path === `/task-batches/${request.batch_id}?agent_id=${task.agent_id}`);
+        if (!entry) return [];
+        const {request, task} = entry;
+        return [{
+          batch_id: request.batch_id, agent_id: task.agent_id, instance_id: task.shared_traffic_id || "",
+          action: task.action, engine: task.engine, config_id: task.config_id, config_version: task.config_version,
+          current_version: configs.find(config => config.id === task.config_id).version, task_id: task.id, status: task.status,
+        }];
+      }
+      if (path.startsWith("/tasks/")) return records.tasks.find(({task}) => path === `/tasks/${task.id}`).task;
       if (path === "/preferences/node-order") return {ids:[],revision:1};
       if (path === "/preferences/ui") return {values:{}, revision:1};
       const match = path.match(/^\/configs\/([^/]+)\/revisions(?:\/(\d+))?/);
       if (match) { const history = revisions.get(match[1]) || []; return match[2] ? history.find(item => item.version === Number(match[2])) : history; }
     }
-    if (/^\/configs\/[^/]+\/tasks$/.test(path) && method === "POST") {
-      payload.config_id=path.split("/")[2];payload.engine=configs.find(config=>config.id===payload.config_id).engine;
-      records.tasks.push(payload);return {id:`archive-task-${records.tasks.length}`,status:"pending",...payload};
+    if (path === "/tasks/failures" && method === "POST") return {id: "archive-failure"};
+    const execution = path.match(executionPath);
+    if (execution && method === "POST") {
+      const config = configs.find(item => item.id === execution[1]);
+      const agent = agents.find(item => item.id === payload.agent_id);
+      const share = agent.shared_allocation?.id;
+      // Expected values are request guards. Return the saved revision and the authorized instance instead.
+      const task = {
+        id: `archive-task-${records.tasks.length + 1}`, agent_id: agent.id, action: payload.action,
+        engine: config.engine, config_id: config.id, config_version: config.version, install_if_missing: payload.install_if_missing,
+        ...(share ? {shared_instance: true, shared_traffic_id: share} : {}),
+        status: "pending", attempt: 0, created_at: new Date().toISOString(),
+      };
+      records.tasks.push({request: payload, task});
+      if (loseNextTaskResponse) {
+        loseNextTaskResponse = false;
+        throw new TypeError("archive response lost after acceptance");
+      }
+      return task;
     }
     if (path === "/templates" && method === "POST") {
       records.templates.push(payload); templates.push({ ...payload, id: `tpl-${templates.length + 1}`, updated_at: new Date().toISOString() }); return templates.at(-1);
@@ -58,7 +88,9 @@ export async function testArchiveEnginesRuntime(preview = false) {
   };
   globalThis.fetch = async (url, options = {}) => {
     if (!String(url).startsWith("/api/v1")) return nativeFetch(url, options);
-    return new Response(JSON.stringify(await api(String(url).slice(7), options)), { headers: { "Content-Type": "application/json" } });
+    const path = String(url).slice(7);
+    const status = options.method === "POST" && executionPath.test(path) ? 201 : 200;
+    return new Response(JSON.stringify(await api(path, options)), { status, headers: { "Content-Type": "application/json" } });
   };
   const styles = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/assets/analytics/theme.css" });
   const loaded = new Promise((resolve, reject) => { styles.onload = resolve; styles.onerror = reject; }); document.head.append(styles); await loaded;
@@ -75,10 +107,18 @@ export async function testArchiveEnginesRuntime(preview = false) {
   const openDialog = title => [...document.querySelectorAll("dialog[open]")].find(box => box.querySelector("h2")?.textContent === title);
   const formOf = box => box.querySelector("form");
   const retainedClose = box => { button("保留草稿并关闭", box).click(); assert.ok(!box.open, "retained draft did not close"); };
-  const mount = async (account = "alice") => {
+  const mount = async (account = "alice", readTasks = false) => {
     window.dispatchEvent(new Event("pagehide"));
     document.querySelectorAll("dialog").forEach(box => box.close());
-    session = { user_id: account, username: account, role: "user", csrf_token: "archive-fixture", permissions: ["configs.read", "templates.read", "agents.read", ...(executable ? ["tasks.execute"] : []), ...(writable ? ["configs.write", "configs.restore", "configs.delete", "templates.write", "templates.delete", "agent-config.write"] : [])] };
+    session = {
+      user_id: account, username: account, role: "user", csrf_token: "archive-fixture",
+      permissions: [
+        "configs.read", "templates.read", "agents.read",
+        ...(executable ? ["tasks.execute"] : []),
+        ...(readTasks ? ["tasks.read"] : []),
+        ...(writable ? ["configs.write", "configs.restore", "configs.delete", "templates.write", "templates.delete", "agent-config.write"] : []),
+      ],
+    };
     document.body.replaceChildren(Object.assign(document.createElement("div"), { id: "archive-test" })); history.replaceState(null, "", "#archive-config");
     startAnalytics({ app: document.querySelector("#archive-test"), session });
     await waitFor(() => document.querySelector('[aria-label="配置档案"]'), "actual analytics archive did not load"); await settled();
@@ -287,7 +327,7 @@ export async function testArchiveEnginesRuntime(preview = false) {
         ...(shared?{shared_allocation:{id:"share-archive",enabled:true,status:"accepted"}}:{}),
         capabilities:engines,features:["independent-egress-v1","preset-auto-install-v2","shared-traffic-v1","shared-engines-v1","shared-core-instances-v1","shared-core-prepare-v1"],runtime:{}}];
       await mount();
-      for(const engine of engines) for(const action of ["validate","deploy"]) {
+      const submit = async (engine, action) => {
         const config=configs.find(item=>item.name===`Archive ${engine}`);
         button("校验与部署",rowFor(config.name)).click();
         const delivery=openDialog(`${config.name} · 校验与部署`),deliveryForm=formOf(delivery);
@@ -305,11 +345,37 @@ export async function testArchiveEnginesRuntime(preview = false) {
         if(action==="validate")assert.ok(confirmation.textContent.includes("不部署或启动"),"validation confirmation promises deployment");
         button(title,confirmation).click();await waitFor(()=>!delivery.open,"archive task did not settle");await settled();
         assert.equal(records.tasks.length,before+1);assert.equal(records.writes.length,beforeSaves,"archive deployment duplicated a saved configuration");
-        const task=records.tasks.at(-1);
-        assert.equal(task.config_id,config.id);assert.equal(task.expected_config_version,config.version);assert.equal(task.action,action);
-        assert.equal(task.install_if_missing,true);assert.equal(task.expected_instance_id,shared?"share-archive":"");
+        const {request, task} = records.tasks.at(-1);
+        assert.match(request.batch_id, /^[0-9a-f]{32}$/);
+        assert.equal(request.agent_id, "archive-node");
+        assert.equal(request.expected_config_version, config.version);
+        assert.equal(request.action, action);
+        assert.equal(request.install_if_missing, true);
+        assert.equal(request.expected_instance_id, shared ? "share-archive" : "");
+        assert.equal(task.config_id, config.id);
+        assert.equal(task.config_version, config.version);
+        assert.equal(task.engine, engine);
+        assert.equal(task.shared_traffic_id, shared ? "share-archive" : undefined);
+        assert.equal(task.shared_instance, shared ? true : undefined);
+      };
+      for (const engine of engines) {
+        for (const action of ["validate", "deploy"]) await submit(engine, action);
+      }
+      assert.equal(records.batchReads.length, 0, "a valid task response required a receipt lookup");
+      if (shared) {
+        await mount("alice", true);
+        loseNextTaskResponse = true;
+        await submit("mihomo", "deploy");
+        const {request, task} = records.tasks.at(-1);
+        assert.equal(records.batchReads.length, 1, "lost response must query the original batch exactly once");
+        assert.equal(records.batchReads[0], `/task-batches/${request.batch_id}?agent_id=${request.agent_id}`);
+        const detail = await waitFor(() => openDialog("任务详情"), "recovered task detail did not open");
+        await waitFor(() => detail.textContent.includes(task.id), "receipt did not resolve the accepted task");
+        assert.ok(detail.textContent.includes(task.shared_traffic_id), "recovered task lost its shared instance");
+        detail.close();
       }
     }
+    assert.equal(new Set(records.tasks.map(({request}) => request.batch_id)).size, records.tasks.length, "independent submissions reused a batch ID");
     executable=false;agents=[];
     writable = false; await mount();
     for (const engine of engines) {

@@ -83,6 +83,7 @@ const testAPI = {
   calls: [],
   submittedTasks: [],
   taskStates: new Map(),
+  batchReceipts: new Map(),
   pendingTasks: [],
   enrollmentFailure: false,
   enrollmentDeleteFailure: false,
@@ -791,13 +792,25 @@ window.fetch = async (input, options = {}) => {
       testAPI.pendingTasks.push({
         payload,
         ok: (value) => {
-          testAPI.taskStates.set(value.id, { id: value.id, agent_id: payload.agent_id, status: "pending" });
+          testAPI.taskStates.set(value.id, {id:value.id, agent_id:payload.agent_id, action:payload.action,
+            engine:payload.engine, shared_traffic_id:payload.expected_instance_id, status:'pending'});
+          if (payload.batch_id) {
+            const batch = testAPI.batchReceipts.get(payload.batch_id) || [];
+            batch.push({batch_id:payload.batch_id, agent_id:payload.agent_id, action:payload.action,
+              engine:payload.engine, instance_id:payload.expected_instance_id, task_id:value.id});
+            testAPI.batchReceipts.set(payload.batch_id, batch);
+          }
           resolve(json(value));
         },
         fail: (message, status = 503) => resolve(json({ error: message }, status)),
         skip: () => resolve(json(null, 204)),
       });
     });
+  }
+  if (method === 'GET' && path.startsWith('/task-batches/')) {
+    const id = path.split('/').at(-1);
+    const batch = id === 'latest-node' ? [...testAPI.batchReceipts.values()].at(-1) : testAPI.batchReceipts.get(id);
+    return json((batch || []).map(item => ({...item, status:testAPI.taskStates.get(item.task_id)?.status || 'unknown'})));
   }
   if (method === 'GET' && path === '/tasks' && url.searchParams.get('view') === 'status') {
     const ids = url.searchParams.get('task_ids').split(',');
