@@ -2697,7 +2697,7 @@
           },
           "version": {
             "description": "并发校验标识；编辑时回传最新读取值；不在界面展示内部编号。",
-            "minimum": 1,
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -6731,7 +6731,15 @@
             "type": "string"
           },
           "engine": {
-            "$ref": "#/components/schemas/core_Engine"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_Engine"
+              },
+              {
+                "const": ""
+              }
+            ],
+            "description": "主机级操作返回空字符串。"
           },
           "error": {
             "type": "string"
@@ -8423,6 +8431,46 @@
         },
         "type": "object"
       },
+      "store_CertificateOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "certificate_id": {
+            "type": "string"
+          },
+          "operation_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string"
+          },
+          "reused": {
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "retrying",
+              "waiting_dns",
+              "validating",
+              "canceling",
+              "succeeded",
+              "failed",
+              "canceled",
+              "issued",
+              "unknown"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "certificate_id",
+          "status"
+        ],
+        "type": "object"
+      },
       "store_ConfigImportRequest": {
         "additionalProperties": false,
         "properties": {
@@ -9025,6 +9073,63 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "store_TaskBatchItem": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/core_Action"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "applied": {
+            "description": "仅成功部署返回，表示当前实例仍有相同归属、配置和版本的已确认部署。校验不是部署；不证明业务可达。",
+            "type": "boolean"
+          },
+          "batch_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "config_id": {
+            "type": "string"
+          },
+          "config_version": {
+            "type": "integer"
+          },
+          "current_version": {
+            "type": "integer"
+          },
+          "engine": {
+            "$ref": "#/components/schemas/core_Engine"
+          },
+          "instance_id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "succeeded",
+              "failed",
+              "canceled",
+              "skipped",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "batch_id",
+          "agent_id",
+          "instance_id",
+          "action",
+          "status"
+        ],
         "type": "object"
       },
       "store_ThemePreference": {
@@ -18872,6 +18977,90 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       }
     },
+    "/api/v1/certificate-operations/{id}": {
+      "get": {
+        "description": "按预存的 32 位小写十六进制操作 ID 读取原账号、原 Key 的签发或续期回执。ACME 始终关联原 order_id，succeeded/failed/canceled 终止，unknown 未核实；自签与导入为 issued。证书撤销共享不会授予查询申请的权限。",
+        "operationId": "getCertificateOperation_api_v1_certificate-operations_{id}",
+        "parameters": [
+          {
+            "description": "实际资源标识，按 URL 编码；不能以名称代替 ID。",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "certificate_id": "crt_0000000000000001",
+                  "operation_id": "0123456789abcdef0123456789abcdef",
+                  "order_id": "cor_0000000000000001",
+                  "status": "queued"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/store_CertificateOperation"
+                }
+              }
+            },
+            "description": "原操作的回执"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "查询签发或续期回执",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "certificates.read"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": []
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
     "/api/v1/certificates": {
       "get": {
         "operationId": "listCertificates_api_v1_certificates",
@@ -18991,50 +19180,20 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "post": {
+        "description": "创建（上限 400 KiB）或续期（可省略正文，最多 1 KiB）。operation_id 可预存；同 ID 同有效输入不重复签发，重放读取需 certificates.read。断线按原 ID GET /certificate-operations/{id}；404 包括未确认、已删除或不可见，不代表可重新签发。受理不是签发完成。",
         "operationId": "createCertificate_api_v1_certificates",
         "requestBody": {
           "content": {
             "application/json": {
               "example": {
-                "account_id": "example",
-                "agent_id": "example",
-                "agent_name": "example",
-                "auto_renew": false,
-                "binding_count": 1,
-                "binding_statuses": {},
-                "ca": "example",
-                "certificate": "example",
-                "created_at": "2026-11-10T12:00:00Z",
-                "days": 1,
-                "dns_account_id": "example",
+                "days": 90,
                 "domains": [
-                  "example"
+                  "edge.example.test"
                 ],
-                "environment": "example",
-                "error": "example",
-                "fingerprint": "example",
-                "id": "resource_example",
-                "key_type": "example",
-                "last_synced": "2026-11-10T12:00:00Z",
-                "method": "example",
+                "key_type": "ecdsa256",
                 "name": "example",
-                "next_attempt": "2026-11-10T12:00:00Z",
-                "not_after": "2026-11-10T12:00:00Z",
-                "not_before": "2026-11-10T12:00:00Z",
-                "owned": false,
-                "owner_id": "example",
-                "pending_count": 1,
-                "private_key": "example",
-                "renewal_manager": "example",
-                "saved_at": "2026-11-10T12:00:00Z",
-                "source": "example",
-                "source_agent": "example",
-                "source_config": "example",
-                "source_id": "example",
-                "status": "example",
-                "sync_error": "example",
-                "sync_status": "example",
-                "version": 1
+                "operation_id": "0123456789abcdef0123456789abcdef",
+                "source": "self-signed"
               },
               "schema": {
                 "additionalProperties": false,
@@ -19071,6 +19230,7 @@
                     "type": "string"
                   },
                   "days": {
+                    "description": "仅自签时必填，1 至 825 天。",
                     "type": "integer"
                   },
                   "dns_account_id": {
@@ -19140,6 +19300,14 @@
                       }
                     ]
                   },
+                  "operation_id": {
+                    "description": "预存随机操作 ID；空串、null、缺省保留原行为。创建和续期共用同账号、原 Key 的标识空间；同输入复用，冲突 409。",
+                    "pattern": "^([0-9a-f]{32}|)$",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "owned": {
                     "type": "boolean"
                   },
@@ -19168,6 +19336,12 @@
                     ]
                   },
                   "source": {
+                    "description": "自签与 ACME 需 domains、key_type；ACME 需 account_id、method，dns-api 需 dns_account_id，http-01 需 agent_id。导入需 certificate 和 private_key。",
+                    "enum": [
+                      "acme",
+                      "self-signed",
+                      "import"
+                    ],
                     "type": "string"
                   },
                   "source_agent": {
@@ -19190,7 +19364,7 @@
                   },
                   "version": {
                     "description": "并发校验标识；编辑时回传最新读取值；不在界面展示内部编号。",
-                    "minimum": 1,
+                    "minimum": 0,
                     "type": "integer"
                   }
                 },
@@ -19205,45 +19379,19 @@
           "required": true
         },
         "responses": {
-          "201": {
+          "200": {
             "content": {
               "application/json": {
                 "example": {
-                  "account_id": "example",
-                  "agent_id": "example",
-                  "agent_name": "example",
-                  "auto_renew": false,
-                  "binding_count": 1,
-                  "binding_statuses": {},
-                  "ca": "example",
-                  "created_at": "2026-11-10T12:00:00Z",
-                  "dns_account_id": "example",
                   "domains": [
-                    "example"
+                    "edge.example.test"
                   ],
-                  "environment": "example",
-                  "error": "example",
-                  "fingerprint": "example",
-                  "id": "resource_example",
-                  "key_type": "example",
-                  "last_synced": "2026-11-10T12:00:00Z",
-                  "method": "example",
+                  "id": "crt_0000000000000001",
+                  "key_type": "ecdsa256",
                   "name": "example",
-                  "next_attempt": "2026-11-10T12:00:00Z",
-                  "not_after": "2026-11-10T12:00:00Z",
-                  "not_before": "2026-11-10T12:00:00Z",
-                  "owned": false,
-                  "owner_id": "example",
-                  "pending_count": 1,
-                  "renewal_manager": "example",
-                  "saved_at": "2026-11-10T12:00:00Z",
-                  "source": "example",
-                  "source_agent": "example",
-                  "source_config": "example",
-                  "source_id": "example",
-                  "status": "example",
-                  "sync_error": "example",
-                  "sync_status": "example",
+                  "owned": true,
+                  "source": "self-signed",
+                  "status": "issued",
                   "version": 1
                 },
                 "schema": {
@@ -19251,7 +19399,49 @@
                 }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "返回已受理的证书，不重新签发",
+            "headers": {
+              "Location": {
+                "description": "提供 operation_id 时返回原操作的同源查询路径；旧续期请求返回证书详情路径。",
+                "required": false,
+                "schema": {
+                  "format": "uri-reference",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "domains": [
+                    "edge.example.test"
+                  ],
+                  "id": "crt_0000000000000001",
+                  "key_type": "ecdsa256",
+                  "name": "example",
+                  "owned": true,
+                  "source": "self-signed",
+                  "status": "issued",
+                  "version": 1
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/core_Certificate"
+                }
+              }
+            },
+            "description": "已保存，ACME 仍需核对订单",
+            "headers": {
+              "Location": {
+                "description": "提供 operation_id 时返回原操作的同源查询路径；旧续期请求返回证书详情路径。",
+                "required": false,
+                "schema": {
+                  "format": "uri-reference",
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -20144,6 +20334,7 @@
     },
     "/api/v1/certificates/{id}/renew": {
       "post": {
+        "description": "创建（上限 400 KiB）或续期（可省略正文，最多 1 KiB）。operation_id 可预存；同 ID 同有效输入不重复签发，重放读取需 certificates.read。断线按原 ID GET /certificate-operations/{id}；404 包括未确认、已删除或不可见，不代表可重新签发。受理不是签发完成。",
         "operationId": "renewCertificate_api_v1_certificates_{id}_renew",
         "parameters": [
           {
@@ -20157,24 +20348,98 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "operation_id": "0123456789abcdef0123456789abcdef"
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "operation_id": {
+                    "description": "预存随机操作 ID；空串、null、缺省保留原行为。创建和续期共用同账号、原 Key 的标识空间；同输入复用，冲突 409。",
+                    "pattern": "^([0-9a-f]{32}|)$",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "certificate_id": "crt_0000000000000001",
+                  "operation_id": "0123456789abcdef0123456789abcdef",
+                  "order_id": "cor_0000000000000001",
+                  "status": "queued"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/store_CertificateOperation"
+                }
+              }
+            },
+            "description": "原操作的回执",
+            "headers": {
+              "Location": {
+                "description": "提供 operation_id 时返回原操作的同源查询路径；旧续期请求返回证书详情路径。",
+                "required": true,
+                "schema": {
+                  "format": "uri-reference",
+                  "type": "string"
+                }
+              }
+            }
+          },
           "202": {
             "content": {
               "application/json": {
                 "example": {
-                  "status": "example"
+                  "certificate_id": "crt_0000000000000001",
+                  "operation_id": "0123456789abcdef0123456789abcdef",
+                  "order_id": "cor_0000000000000001",
+                  "status": "queued"
                 },
                 "schema": {
-                  "properties": {
-                    "status": {
-                      "type": "string"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/store_CertificateOperation"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "status": {
+                          "const": "queued"
+                        }
+                      },
+                      "required": [
+                        "status"
+                      ],
+                      "type": "object"
                     }
-                  },
-                  "type": "object"
+                  ]
                 }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "续期已入队，不代表签发成功",
+            "headers": {
+              "Location": {
+                "description": "提供 operation_id 时返回原操作的同源查询路径；旧续期请求返回证书详情路径。",
+                "required": true,
+                "schema": {
+                  "format": "uri-reference",
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -21942,6 +22207,7 @@
     },
     "/api/v1/configs/{id}/tasks": {
       "post": {
+        "description": "按配置档案当前版本和真实实例逐节点校验或部署（请求上限 64 KiB）。Key 部署另需 agent-config.write。多个独立节点可带同一 batch_id 分别提交，单项失败不撤销其他目标；依赖链必须使用转发链入口。409 后重读配置及原批次。成功受理不表示已部署。",
         "operationId": "createConfigExecutionTask_api_v1_configs_{id}_tasks",
         "parameters": [
           {
@@ -21959,35 +22225,42 @@
           "content": {
             "application/json": {
               "example": {
-                "action": "check-caddy",
-                "agent_id": "example",
+                "action": "validate",
+                "agent_id": "agt_0000000000000001",
+                "batch_id": "0123456789abcdef0123456789abcdef",
                 "expected_config_version": 1,
-                "expected_instance_id": "example",
-                "install_if_missing": false
+                "expected_instance_id": ""
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
                   "action": {
-                    "$ref": "#/components/schemas/core_Action"
+                    "enum": [
+                      "validate",
+                      "deploy"
+                    ],
+                    "type": "string"
                   },
                   "agent_id": {
                     "type": "string"
                   },
+                  "batch_id": {
+                    "description": "可选，查询或重放已受理回执需 tasks.read；省略、空串、null 保留原行为。预存 32 位小写十六进制随机值，独立节点共用；同账号、原 Key、同批每节点一项，已受理或跳过的相同输入复用，变更返回 409。断线先 GET /task-batches/{id}，缺失不是失败，禁止盲重发。",
+                    "pattern": "^([0-9a-f]{32}|)$",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
                   "expected_config_version": {
+                    "description": "使用读取的配置版本；新提交须与当前保存版本一致。",
+                    "maximum": 2147483647,
                     "minimum": 1,
                     "type": "integer"
                   },
                   "expected_instance_id": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "description": "必须提供实际目标实例；配置任务主实例用空字符串，共享实例用实际 shr_… ID；不自动选择。"
+                    "description": "必填，主实例为空字符串，共享实例为实际 shr_ ID。省略和 null 均拒绝。",
+                    "type": "string"
                   },
                   "install_if_missing": {
                     "default": false,
@@ -22012,93 +22285,16 @@
             "content": {
               "application/json": {
                 "example": {
-                  "action": "check-caddy",
-                  "agent_id": "example",
-                  "attempt": 1,
-                  "certificates": [
-                    {
-                      "certificate": "example",
-                      "id": "resource_example",
-                      "private_key": "example",
-                      "version": 1
-                    }
-                  ],
-                  "cnip_source": {
-                    "format": "example",
-                    "ipv4_url": "example",
-                    "ipv6_url": "example"
-                  },
-                  "config_content": "example",
-                  "config_id": "example",
+                  "action": "validate",
+                  "agent_id": "agt_0000000000000001",
+                  "attempt": 0,
+                  "config_id": "cfg_0000000000000001",
                   "config_version": 1,
-                  "core_source": "example",
-                  "core_version": "example",
                   "created_at": "2026-11-10T12:00:00Z",
                   "engine": "mihomo",
-                  "error": "example",
-                  "existing_source_id": "example",
-                  "finished_at": "2026-11-10T12:00:00Z",
-                  "id": "resource_example",
-                  "import_source_digest": "example",
-                  "install_if_missing": false,
-                  "lease_id": "example",
-                  "mainland_access_policies": [
-                    {
-                      "agent_id": "example",
-                      "block_mainland_destination": false,
-                      "block_mainland_source": false,
-                      "cnip_prefixes": [
-                        "example"
-                      ],
-                      "config_version": 1,
-                      "engine": "mihomo",
-                      "kind": "example",
-                      "port": 1,
-                      "tag": "example"
-                    }
-                  ],
-                  "output": "example",
-                  "reused": false,
-                  "shared_instance": false,
-                  "shared_traffic_id": "example",
-                  "started_at": "2026-11-10T12:00:00Z",
-                  "status": "pending",
-                  "submission_id": "example",
-                  "tcp_settings": {},
-                  "tls_frontends": [
-                    {
-                      "acme_email": "example",
-                      "automatic_certificate": false,
-                      "backend_port": 1,
-                      "certificate": "example",
-                      "certificate_path": "example",
-                      "domain": "example",
-                      "host": "example",
-                      "local_only": false,
-                      "method": "example",
-                      "mode": "example",
-                      "path": "example",
-                      "private_key": "example",
-                      "private_key_path": "example",
-                      "public_port": 1,
-                      "reality_name": "example",
-                      "reality_names": [
-                        "example"
-                      ],
-                      "shared_ingress_generation": 1,
-                      "static_html": "example",
-                      "tag": "example",
-                      "transport": "example"
-                    }
-                  ],
-                  "tls_migration": {
-                    "id": "resource_example",
-                    "mode": "example",
-                    "port": 1,
-                    "routes": [
-                      null
-                    ]
-                  }
+                  "id": "tsk_0000000000000001",
+                  "reused": true,
+                  "status": "pending"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_Task"
@@ -22111,93 +22307,15 @@
             "content": {
               "application/json": {
                 "example": {
-                  "action": "check-caddy",
-                  "agent_id": "example",
-                  "attempt": 1,
-                  "certificates": [
-                    {
-                      "certificate": "example",
-                      "id": "resource_example",
-                      "private_key": "example",
-                      "version": 1
-                    }
-                  ],
-                  "cnip_source": {
-                    "format": "example",
-                    "ipv4_url": "example",
-                    "ipv6_url": "example"
-                  },
-                  "config_content": "example",
-                  "config_id": "example",
+                  "action": "validate",
+                  "agent_id": "agt_0000000000000001",
+                  "attempt": 0,
+                  "config_id": "cfg_0000000000000001",
                   "config_version": 1,
-                  "core_source": "example",
-                  "core_version": "example",
                   "created_at": "2026-11-10T12:00:00Z",
                   "engine": "mihomo",
-                  "error": "example",
-                  "existing_source_id": "example",
-                  "finished_at": "2026-11-10T12:00:00Z",
-                  "id": "resource_example",
-                  "import_source_digest": "example",
-                  "install_if_missing": false,
-                  "lease_id": "example",
-                  "mainland_access_policies": [
-                    {
-                      "agent_id": "example",
-                      "block_mainland_destination": false,
-                      "block_mainland_source": false,
-                      "cnip_prefixes": [
-                        "example"
-                      ],
-                      "config_version": 1,
-                      "engine": "mihomo",
-                      "kind": "example",
-                      "port": 1,
-                      "tag": "example"
-                    }
-                  ],
-                  "output": "example",
-                  "reused": false,
-                  "shared_instance": false,
-                  "shared_traffic_id": "example",
-                  "started_at": "2026-11-10T12:00:00Z",
-                  "status": "pending",
-                  "submission_id": "example",
-                  "tcp_settings": {},
-                  "tls_frontends": [
-                    {
-                      "acme_email": "example",
-                      "automatic_certificate": false,
-                      "backend_port": 1,
-                      "certificate": "example",
-                      "certificate_path": "example",
-                      "domain": "example",
-                      "host": "example",
-                      "local_only": false,
-                      "method": "example",
-                      "mode": "example",
-                      "path": "example",
-                      "private_key": "example",
-                      "private_key_path": "example",
-                      "public_port": 1,
-                      "reality_name": "example",
-                      "reality_names": [
-                        "example"
-                      ],
-                      "shared_ingress_generation": 1,
-                      "static_html": "example",
-                      "tag": "example",
-                      "transport": "example"
-                    }
-                  ],
-                  "tls_migration": {
-                    "id": "resource_example",
-                    "mode": "example",
-                    "port": 1,
-                    "routes": [
-                      null
-                    ]
-                  }
+                  "id": "tsk_0000000000000001",
+                  "status": "pending"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_Task"
@@ -33103,6 +33221,112 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       }
     },
+    "/api/v1/task-batches/{id}": {
+      "get": {
+        "description": "按 32 位小写十六进制批次 ID 或 latest-node（最近受理的节点操作批次）读取授权逐项回执；agent_id 可选，空或缺省返回全部，按节点 ID 升序。仅原账号及原 Key 可查，配置项另需 configs.read。仅有已受理和已跳过的记录；空数组不证明没有提交，unknown 保留原任务 ID。current_version 是当前保存版本；仅 applied=true 确认相同部署版本。",
+        "operationId": "getTaskBatch_api_v1_task-batches_{id}",
+        "parameters": [
+          {
+            "description": "实际资源标识，按 URL 编码；不能以名称代替 ID。",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "pattern": "^([0-9a-f]{32}|latest-node)$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": [
+                  {
+                    "action": "validate",
+                    "agent_id": "agt_0000000000000001",
+                    "batch_id": "0123456789abcdef0123456789abcdef",
+                    "config_id": "cfg_0000000000000001",
+                    "config_version": 1,
+                    "current_version": 1,
+                    "engine": "mihomo",
+                    "instance_id": "",
+                    "status": "pending",
+                    "task_id": "tsk_0000000000000001"
+                  }
+                ],
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/store_TaskBatchItem"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "当前授权范围内的批次目标"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "查询批次任务回执",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "tasks.read"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "tasks.read"
+          ]
+        },
+        "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
     "/api/v1/tasks": {
       "get": {
         "description": "按创建时间、ID 倒序排列。传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。",
@@ -33266,7 +33490,7 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "post": {
-        "description": "创建任务；受理不代表完成。按返回 id 查询 GET /api/v1/tasks/{id}，pending/running 等待，succeeded/failed/canceled 终止；结果不确定先查询，禁止盲目重复提交。configure-tcp 可附 expected_tcp_parameters（需 metrics.read），逐键提交与 tcp_settings 完全同键的已读非空值，每值最多 100 字节。省略或 null 不比较；不一致、过期或不可用返回 409，重新核对后确认。动作额外需要权限：host lifecycle / Agent 动作需要 agents.manage；read-config/read-managed-config 需要 agent-config.read；deploy/import-existing 需要 agent-config.write。",
+        "description": "创建任务；受理不代表完成。batch_id 仅支持 configure-tcp、upgrade-agent、install、start、stop、restart；内核操作必须指定 expected_instance_id。批量配置请用 /configs/{id}/tasks。按返回 id 查询 GET /api/v1/tasks/{id}，pending/running 等待，succeeded/failed/canceled 终止；结果不确定先查询，禁止盲目重复提交。configure-tcp 可附 expected_tcp_parameters（需 metrics.read），逐键提交与 tcp_settings 完全同键的已读非空值，每值最多 100 字节。省略或 null 不比较；不一致、过期或不可用返回 409，重新核对后确认。动作额外需要权限：host lifecycle / Agent 动作需要 agents.manage；read-config/read-managed-config 需要 agent-config.read；deploy/import-existing 需要 agent-config.write。",
         "operationId": "createTask_api_v1_tasks",
         "requestBody": {
           "content": {
@@ -33274,6 +33498,7 @@
               "example": {
                 "action": "upgrade-agent",
                 "agent_id": "agt_0000000000000001",
+                "batch_id": "0123456789abcdef0123456789abcdef",
                 "skip_if_current": true
               },
               "schema": {
@@ -33284,6 +33509,14 @@
                   },
                   "agent_id": {
                     "type": "string"
+                  },
+                  "batch_id": {
+                    "description": "可选，查询或重放已受理回执需 tasks.read；省略、空串、null 保留原行为。预存 32 位小写十六进制随机值，独立节点共用；同账号、原 Key、同批每节点一项，已受理或跳过的相同输入复用，变更返回 409。断线先 GET /task-batches/{id}，缺失不是失败，禁止盲重发。",
+                    "pattern": "^([0-9a-f]{32}|)$",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "config_id": {
                     "type": "string"
@@ -33313,15 +33546,11 @@
                     "type": "integer"
                   },
                   "expected_instance_id": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "description": "必须提供实际目标实例；配置任务主实例用空字符串，共享实例用实际 shr_… ID；不自动选择。"
+                    "description": "批量内核操作必填：主实例空字符串，共享实例实际 shr_ ID。旧请求省略或 null 沿用授权实例。",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "expected_tcp_parameters": {
                     "$ref": "#/components/schemas/core_TCPSettings"
@@ -33358,93 +33587,14 @@
             "content": {
               "application/json": {
                 "example": {
-                  "action": "check-caddy",
-                  "agent_id": "example",
-                  "attempt": 1,
-                  "certificates": [
-                    {
-                      "certificate": "example",
-                      "id": "resource_example",
-                      "private_key": "example",
-                      "version": 1
-                    }
-                  ],
-                  "cnip_source": {
-                    "format": "example",
-                    "ipv4_url": "example",
-                    "ipv6_url": "example"
-                  },
-                  "config_content": "example",
-                  "config_id": "example",
-                  "config_version": 1,
-                  "core_source": "example",
-                  "core_version": "example",
+                  "action": "upgrade-agent",
+                  "agent_id": "agt_0000000000000001",
+                  "attempt": 0,
                   "created_at": "2026-11-10T12:00:00Z",
-                  "engine": "mihomo",
-                  "error": "example",
-                  "existing_source_id": "example",
-                  "finished_at": "2026-11-10T12:00:00Z",
-                  "id": "resource_example",
-                  "import_source_digest": "example",
-                  "install_if_missing": false,
-                  "lease_id": "example",
-                  "mainland_access_policies": [
-                    {
-                      "agent_id": "example",
-                      "block_mainland_destination": false,
-                      "block_mainland_source": false,
-                      "cnip_prefixes": [
-                        "example"
-                      ],
-                      "config_version": 1,
-                      "engine": "mihomo",
-                      "kind": "example",
-                      "port": 1,
-                      "tag": "example"
-                    }
-                  ],
-                  "output": "example",
-                  "reused": false,
-                  "shared_instance": false,
-                  "shared_traffic_id": "example",
-                  "started_at": "2026-11-10T12:00:00Z",
-                  "status": "pending",
-                  "submission_id": "example",
-                  "tcp_settings": {},
-                  "tls_frontends": [
-                    {
-                      "acme_email": "example",
-                      "automatic_certificate": false,
-                      "backend_port": 1,
-                      "certificate": "example",
-                      "certificate_path": "example",
-                      "domain": "example",
-                      "host": "example",
-                      "local_only": false,
-                      "method": "example",
-                      "mode": "example",
-                      "path": "example",
-                      "private_key": "example",
-                      "private_key_path": "example",
-                      "public_port": 1,
-                      "reality_name": "example",
-                      "reality_names": [
-                        "example"
-                      ],
-                      "shared_ingress_generation": 1,
-                      "static_html": "example",
-                      "tag": "example",
-                      "transport": "example"
-                    }
-                  ],
-                  "tls_migration": {
-                    "id": "resource_example",
-                    "mode": "example",
-                    "port": 1,
-                    "routes": [
-                      null
-                    ]
-                  }
+                  "engine": "",
+                  "id": "tsk_0000000000000001",
+                  "reused": true,
+                  "status": "pending"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_Task"
@@ -33457,93 +33607,13 @@
             "content": {
               "application/json": {
                 "example": {
-                  "action": "check-caddy",
-                  "agent_id": "example",
-                  "attempt": 1,
-                  "certificates": [
-                    {
-                      "certificate": "example",
-                      "id": "resource_example",
-                      "private_key": "example",
-                      "version": 1
-                    }
-                  ],
-                  "cnip_source": {
-                    "format": "example",
-                    "ipv4_url": "example",
-                    "ipv6_url": "example"
-                  },
-                  "config_content": "example",
-                  "config_id": "example",
-                  "config_version": 1,
-                  "core_source": "example",
-                  "core_version": "example",
+                  "action": "upgrade-agent",
+                  "agent_id": "agt_0000000000000001",
+                  "attempt": 0,
                   "created_at": "2026-11-10T12:00:00Z",
-                  "engine": "mihomo",
-                  "error": "example",
-                  "existing_source_id": "example",
-                  "finished_at": "2026-11-10T12:00:00Z",
-                  "id": "resource_example",
-                  "import_source_digest": "example",
-                  "install_if_missing": false,
-                  "lease_id": "example",
-                  "mainland_access_policies": [
-                    {
-                      "agent_id": "example",
-                      "block_mainland_destination": false,
-                      "block_mainland_source": false,
-                      "cnip_prefixes": [
-                        "example"
-                      ],
-                      "config_version": 1,
-                      "engine": "mihomo",
-                      "kind": "example",
-                      "port": 1,
-                      "tag": "example"
-                    }
-                  ],
-                  "output": "example",
-                  "reused": false,
-                  "shared_instance": false,
-                  "shared_traffic_id": "example",
-                  "started_at": "2026-11-10T12:00:00Z",
-                  "status": "pending",
-                  "submission_id": "example",
-                  "tcp_settings": {},
-                  "tls_frontends": [
-                    {
-                      "acme_email": "example",
-                      "automatic_certificate": false,
-                      "backend_port": 1,
-                      "certificate": "example",
-                      "certificate_path": "example",
-                      "domain": "example",
-                      "host": "example",
-                      "local_only": false,
-                      "method": "example",
-                      "mode": "example",
-                      "path": "example",
-                      "private_key": "example",
-                      "private_key_path": "example",
-                      "public_port": 1,
-                      "reality_name": "example",
-                      "reality_names": [
-                        "example"
-                      ],
-                      "shared_ingress_generation": 1,
-                      "static_html": "example",
-                      "tag": "example",
-                      "transport": "example"
-                    }
-                  ],
-                  "tls_migration": {
-                    "id": "resource_example",
-                    "mode": "example",
-                    "port": 1,
-                    "routes": [
-                      null
-                    ]
-                  }
+                  "engine": "",
+                  "id": "tsk_0000000000000001",
+                  "status": "pending"
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_Task"

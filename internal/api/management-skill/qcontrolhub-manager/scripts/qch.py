@@ -213,6 +213,38 @@ def resource(item):
     return result
 
 
+def batch_item(row):
+    result = resource(row)
+    if not isinstance(row, dict):
+        return result
+    if matches(row.get("batch_id"), r"[0-9a-f]{32}"):
+        result["batch_id"] = row["batch_id"]
+    if row.get("instance_id") == "":
+        result["instance_id"] = ""
+    if row.get("status") == "skipped":
+        result["status"] = "skipped"
+    if allowed(row.get("action"), {"validate", "deploy", "start", "stop", "restart", "upgrade-agent", "install", "configure-tcp"}):
+        result["action"] = row["action"]
+    if type(row.get("current_version")) is int:
+        result["current_version"] = row["current_version"]
+    if type(row.get("applied")) is bool:
+        result["applied"] = row["applied"]
+    return result
+
+
+def certificate_receipt(value):
+    result = resource(value)
+    if matches(value.get("operation_id"), r"[0-9a-f]{32}"):
+        result["operation_id"] = value["operation_id"]
+    if matches(value.get("order_id"), r"cor_[0-9a-f]{16}"):
+        result["order_id"] = value["order_id"]
+    if allowed(value.get("status"), {"issued", "retrying", "waiting_dns", "validating", "canceling"}):
+        result["status"] = value["status"]
+    if type(value.get("reused")) is bool:
+        result["reused"] = value["reused"]
+    return result
+
+
 def route_identity(row):
     result = resource(row)
     if not isinstance(row, dict):
@@ -530,6 +562,11 @@ def project(path, value, contract):
                 result["dates"].append(current)
         result["records"] = project_rows(value.get("records"), measurement_record)
         return result
+    if path.startswith("/task-batches/"):
+        return project_rows(value, batch_item)
+    if isinstance(value, dict) and (path.startswith("/certificate-operations/") or path == "/certificates" and "id" in value
+                                    or re.fullmatch(r"/certificates/crt_[0-9a-f]{16}/renew", path)):
+        return certificate_receipt(value)
     if path == "/port-forward-instances":
         if isinstance(value, dict) and urllib.parse.parse_qs(url.query).get("view") == ["editor"]:
             return {"instances": project_rows(value.get("instances"), forward_step),
@@ -669,6 +706,10 @@ def call(base, key, method, path, body, deadline, submission=None, accept="appli
     for attempt in range(3):
         status, headers, value = fetch(opener, request, deadline)
         if 200 <= status < 300:
+            if status == 204 and method == "POST" and path == "/tasks" and body:
+                payload = json.loads(body)
+                if isinstance(payload, dict) and payload.get("batch_id"):
+                    return {"status": "skipped"}
             return value
         code = {400: "invalid_input", 401: "authentication_failed", 403: "permission_denied", 404: "target_missing",
                 409: "conflict", 429: "rate_limited"}.get(status, "server_failure" if status >= 500 else "http_failure")
@@ -732,15 +773,52 @@ def main():
         candidate = data.get("task_id") if isinstance(data, dict) else None
         if isinstance(candidate, str) and re.fullmatch(r"tsk_[0-9a-f]{16}", candidate):
             lookup = migrate[1] + "/tls-migrations/" + candidate
+    receipt_lookup = None
+    if args.method == "POST" and body:
+        payload = json.loads(body)
+        if isinstance(payload, dict):
+            batch = payload.get("batch_id")
+            agent = payload.get("agent_id")
+            operation = payload.get("operation_id")
+            if (re.fullmatch(r"/(?:tasks|configs/cfg_[0-9a-f]{16}/tasks)", args.path)
+                    and matches(batch, r"[0-9a-f]{32}") and matches(agent, r"agt_[0-9a-f]{16}")):
+                receipt_lookup = f"/task-batches/{batch}?agent_id={agent}"
+            elif (re.fullmatch(r"/certificates(?:/crt_[0-9a-f]{16}/renew)?", args.path)
+                  and matches(operation, r"[0-9a-f]{32}")):
+                receipt_lookup = f"/certificate-operations/{operation}"
     last = None
     while True:
         try:
             write = args.method != "GET"
             limit = min(deadline, time.monotonic() + args.budget * 0.75) if write else deadline
             value = call(base, key, args.method, args.path, body, limit, submission, media)
+            if receipt_lookup:
+                if not isinstance(value, dict):
+                    raise Failure("invalid_submission_response")
+                if batch and args.path == "/tasks" and value.get("status") == "skipped":
+                    return batch_item({"batch_id": batch, "agent_id": agent, "instance_id": "",
+                                       "action": "upgrade-agent", "status": "skipped"})
+                if batch and (value.get("agent_id") != agent or not matches(value.get("id"), r"tsk_[0-9a-f]{16}")):
+                    raise Failure("invalid_submission_response")
+                if args.path == "/certificates" and not matches(value.get("id"), r"crt_[0-9a-f]{16}"):
+                    raise Failure("invalid_submission_response")
+                if args.path.endswith("/renew") and (value.get("operation_id") != operation
+                        or value.get("certificate_id") != args.path.split("/")[2]
+                        or not matches(value.get("order_id"), r"cor_[0-9a-f]{16}")):
+                    raise Failure("invalid_submission_response")
         except Failure as error:
             classification = error.result["classification"]
-            if write and classification in ("connection_failure", "read_timeout", "server_failure"):
+            uncertain = classification in ("connection_failure", "read_timeout", "server_failure", "response_too_large",
+                                            "invalid_submission_response") or error.result.get("status") == 408
+            if receipt_lookup and (uncertain or classification == "conflict"):
+                # An original receipt need not correspond to the interrupted
+                # inputs. Do not turn a conflict or transport error into success.
+                try:
+                    found = call(base, key, "GET", receipt_lookup, None, deadline)
+                    error.result["receipt"] = project(receipt_lookup, found, spec)
+                except Failure:
+                    pass
+            if write and uncertain:
                 error.result["result"] = "unknown"
                 if lookup:
                     expected = candidate if migrate else submission

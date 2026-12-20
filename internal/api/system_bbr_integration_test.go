@@ -117,6 +117,13 @@ func TestSystemTCPAPIAndTaskLifecycle(t *testing.T) {
 	if err := json.Unmarshal(call("POST", "/tasks", "tcp-admin", input, 201).Body.Bytes(), &task); err != nil {
 		t.Fatal(err)
 	}
+	// Correlation can adopt the same active task without bypassing its TCP
+	// precondition, even when an older client issued it without a batch ID.
+	batch := struct {
+		core.TaskRequest
+		BatchID string `json:"batch_id"`
+	}{input, "0123456789abcdef0123456789abcdef"}
+	call("POST", "/tasks", "tcp-admin", batch, 200)
 	input.ExpectedTCPParameters = nil // legacy clients may omit the precondition
 	normalized, _ := core.NormalizeTCPSettings(input.TCPSettings)
 	if !reflect.DeepEqual(task.TCPSettings, normalized) {
@@ -152,6 +159,20 @@ func TestSystemTCPAPIAndTaskLifecycle(t *testing.T) {
 	}
 	if err := db.CompleteTask(ctx, agent.ID, task.ID, core.TaskResultRequest{LeaseID: running.LeaseID, Error: "simulated write failure"}); err != nil {
 		t.Fatal(err)
+	}
+	var receipts []store.TaskBatchItem
+	lookup := "/task-batches/" + batch.BatchID
+	if err := json.Unmarshal(call("GET", lookup, "tcp-admin", nil, 200).Body.Bytes(), &receipts); err != nil || len(receipts) != 1 || receipts[0].TaskID != task.ID || receipts[0].Status != "failed" {
+		t.Fatalf("lost failed TCP receipt: %v %v", receipts, err)
+	}
+	var replay core.Task
+	if err := json.Unmarshal(call("POST", "/tasks", "tcp-admin", batch, 200).Body.Bytes(), &replay); err != nil || !replay.Reused || replay.ID != task.ID {
+		t.Fatalf("TCP replay reissued task: %s %v", replay.ID, err)
+	}
+	batch.ExpectedTCPParameters["net.ipv4.tcp_ecn"] = "1"
+	call("POST", "/tasks", "tcp-admin", batch, 409)
+	if err := json.Unmarshal(call("GET", lookup, "tcp-reader", nil, 200).Body.Bytes(), &receipts); err != nil || len(receipts) != 0 {
+		t.Fatalf("TCP receipt crossed accounts: %v %v", receipts, err)
 	}
 	// An unrelated user cannot resolve the administrator's task at all.
 	call("POST", "/tasks/"+task.ID+"/retry", "tcp-operator", nil, 404)

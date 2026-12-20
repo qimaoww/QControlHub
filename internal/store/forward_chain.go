@@ -261,13 +261,20 @@ func (s *Store) RetryForwardChain(ctx context.Context, id, failedTaskID string) 
 	return chain, nil
 }
 
-const forwardAppliedSQL = `EXISTS (SELECT 1 FROM agent_engine_ownership o WHERE NOT t.shared_instance
-	  AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=t.owner_id AND o.config_id=t.config_id
+// The ownership record follows the configuration owner, which can differ
+// from the administrator submitting a standalone deployment. Callers pass
+// only a fixed SQL column reference, never a request value.
+func appliedConfigSQL(owner string) string {
+	return `EXISTS (SELECT 1 FROM agent_engine_ownership o WHERE NOT t.shared_instance
+	  AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=` + owner + ` AND o.config_id=t.config_id
 	  AND o.config_version=t.config_version AND NOT o.uncertain AND NOT o.config_uncertain)
 	 OR EXISTS (SELECT 1 FROM agent_shared_instance_ownership o JOIN agent_shares g ON g.id=o.share_id
 	  WHERE t.shared_instance AND g.enabled AND g.status='accepted' AND t.engine=ANY(g.engines)
-	  AND o.share_id=t.shared_traffic_id AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=t.owner_id
+	  AND o.share_id=t.shared_traffic_id AND o.agent_id=t.agent_id AND o.engine=t.engine AND o.owner_id=` + owner + `
 	  AND o.config_id=t.config_id AND o.config_version=t.config_version AND NOT o.uncertain AND NOT o.config_uncertain)`
+}
+
+var forwardAppliedSQL = appliedConfigSQL("t.owner_id")
 
 // Check the whole applied suffix in a single snapshot, including a newer
 // task on the same revision which may still be pending or have failed.

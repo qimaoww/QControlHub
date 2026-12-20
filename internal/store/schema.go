@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 118
+const currentSchemaVersion = 119
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -1396,6 +1396,24 @@ CREATE TABLE IF NOT EXISTS config_binding_receipts (
 CREATE INDEX IF NOT EXISTS config_binding_receipts_task_idx ON config_binding_receipts(task_id);
 CREATE INDEX IF NOT EXISTS config_binding_receipts_owner_idx ON config_binding_receipts(owner_id);
 
+
+-- A retained identity must not become executable again when task history
+-- expires or an issued certificate is removed. Do not copy logs or secrets.
+CREATE TABLE IF NOT EXISTS task_batch_receipts (
+ owner_id text NOT NULL, api_key_id text NOT NULL, batch_id text NOT NULL,
+ agent_id text NOT NULL, instance_id text NOT NULL, action text NOT NULL, engine text NOT NULL,
+ config_id text NOT NULL, config_version integer NOT NULL, payload_hash bytea NOT NULL,
+ task_id text NOT NULL DEFAULT '', task_created_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(),
+ PRIMARY KEY(owner_id,api_key_id,batch_id,agent_id)
+);
+CREATE INDEX IF NOT EXISTS task_batch_receipts_latest_node_idx
+ ON task_batch_receipts(owner_id,api_key_id,created_at DESC,batch_id DESC)
+ WHERE action IN ('upgrade-agent','install','start','stop','restart');
+CREATE TABLE IF NOT EXISTS certificate_operation_receipts (
+ owner_id text NOT NULL, api_key_id text NOT NULL, operation_id text NOT NULL,
+ payload_hash bytea NOT NULL, certificate_id text NOT NULL DEFAULT '', order_id text NOT NULL DEFAULT '',
+ PRIMARY KEY(owner_id,api_key_id,operation_id)
+);
 
 -- A chain owns ordinary immutable deploy tasks. Only the last hop starts
 -- unblocked. Advance in the receipt transaction, including cancellation and

@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -94,11 +95,27 @@ func (s *Server) authorizeProxyTask(w http.ResponseWriter, r *http.Request, acti
 	return true
 }
 
+func (s *Server) getTaskBatch(w http.ResponseWriter, request *http.Request) {
+	query, err := url.ParseQuery(request.URL.RawQuery)
+	agentID := query.Get("agent_id")
+	if err != nil || !utf8.ValidString(agentID) || strings.ContainsRune(agentID, 0) || len(query["agent_id"]) > 1 {
+		writeError(w, http.StatusBadRequest, "invalid agent_id filter")
+		return
+	}
+	items, err := s.store.TaskBatch(request.Context(), request.PathValue("id"), agentID, s.sessionAllows(request, core.PermissionConfigsRead))
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
 func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 	var input struct {
 		core.TaskRequest
-		PreferCached  bool `json:"prefer_cached,omitempty"`
-		SkipIfCurrent bool `json:"skip_if_current,omitempty"`
+		BatchID       string `json:"batch_id,omitempty"`
+		PreferCached  bool   `json:"prefer_cached,omitempty"`
+		SkipIfCurrent bool   `json:"skip_if_current,omitempty"`
 	}
 	if err := decodeJSON(w, request, &input, 64<<10); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -106,6 +123,10 @@ func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 	}
 	if input.ExpectedTCPParameters != nil && !s.sessionAllows(request, core.PermissionMetricsRead) {
 		writeError(w, http.StatusForbidden, "TCP baseline comparison requires metrics.read")
+		return
+	}
+	if input.BatchID != "" && (input.PreferCached || input.ConfigID != "" || input.Action == core.ActionDeploy || input.Action == core.ActionValidate) {
+		writeError(w, http.StatusBadRequest, "use the configuration execution endpoint for batched configurations")
 		return
 	}
 	if input.PreferCached && input.Action != core.ActionReadConfig && input.Action != core.ActionReadManagedConfig {
@@ -133,7 +154,7 @@ func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 	if input.PreferCached {
 		task, err = s.store.CreateTaskWithReadCache(request.Context(), input.TaskRequest, automaticConfigReadCacheTTL)
 	} else {
-		task, err = s.store.CreateTask(request.Context(), input.TaskRequest)
+		task, err = s.store.CreateBatchTask(request.Context(), input.TaskRequest, store.BatchTaskOptions{ID: input.BatchID, SkipIfCurrent: input.SkipIfCurrent, CanReadTasks: s.sessionAllows(request, core.PermissionTasksRead)})
 	}
 	if err != nil {
 		if errors.Is(err, store.ErrAgentAlreadyCurrent) {
@@ -144,7 +165,10 @@ func (s *Server) createTask(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	task.ConfigContent = ""
-	if !(task.Reused && task.Status == core.TaskSucceeded) {
+	if !s.sessionAllows(request, core.PermissionAgentConfigRead) {
+		task.ForwardOperationID = ""
+	}
+	if !task.Reused || (input.BatchID == "" && task.Status != core.TaskSucceeded) {
 		s.recordAudit(request, "task.created", task.ID, string(task.Action)+" "+string(task.Engine)+" "+task.AgentID)
 	}
 	status := http.StatusCreated

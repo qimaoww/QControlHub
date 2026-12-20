@@ -390,6 +390,13 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 	}
 	inspect(handler, 0)
 	g.annotate(op, handler, method, path)
+	if handler == "getTaskBatch" || handler == "getCertificateOperation" {
+		pattern := "^[0-9a-f]{32}$"
+		if handler == "getTaskBatch" {
+			pattern = "^([0-9a-f]{32}|latest-node)$"
+		}
+		params[0].(object)["schema"] = object{"type": "string", "pattern": pattern}
+	}
 	if handler == "listCoreLogs" {
 		params = append(params, object{"name": "If-None-Match", "in": "header", "required": false, "schema": object{"type": "string"},
 			"description": "同一认证会话、同一原始查询上次返回的 ETag。委托 API Key 的脱敏响应不使用条件验证。"})
@@ -443,7 +450,7 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 	}
 
 	if path == "/api/v1/tasks" && method == "post" {
-		op["description"] = "创建任务；受理不代表完成。按返回 id 查询 GET /api/v1/tasks/{id}，pending/running 等待，succeeded/failed/canceled 终止；结果不确定先查询，禁止盲目重复提交。configure-tcp 可附 expected_tcp_parameters（需 metrics.read），逐键提交与 tcp_settings 完全同键的已读非空值，每值最多 100 字节。省略或 null 不比较；不一致、过期或不可用返回 409，重新核对后确认。动作额外需要权限：host lifecycle / Agent 动作需要 agents.manage；read-config/read-managed-config 需要 agent-config.read；deploy/import-existing 需要 agent-config.write。"
+		op["description"] = "创建任务；受理不代表完成。batch_id 仅支持 configure-tcp、upgrade-agent、install、start、stop、restart；内核操作必须指定 expected_instance_id。批量配置请用 /configs/{id}/tasks。按返回 id 查询 GET /api/v1/tasks/{id}，pending/running 等待，succeeded/failed/canceled 终止；结果不确定先查询，禁止盲目重复提交。configure-tcp 可附 expected_tcp_parameters（需 metrics.read），逐键提交与 tcp_settings 完全同键的已读非空值，每值最多 100 字节。省略或 null 不比较；不一致、过期或不可用返回 409，重新核对后确认。动作额外需要权限：host lifecycle / Agent 动作需要 agents.manage；read-config/read-managed-config 需要 agent-config.read；deploy/import-existing 需要 agent-config.write。"
 	}
 	item, _ := paths[path].(object)
 	if item == nil {

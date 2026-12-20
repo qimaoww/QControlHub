@@ -129,6 +129,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/v1/tasks/failures", s.requireAllPermissions(nil, http.HandlerFunc(s.recordPanelFailure)))
 	mux.Handle("GET /api/v1/tasks/{id}/diagnostics", s.requirePermission(core.PermissionTasksRead, http.HandlerFunc(s.getTaskDiagnostic)))
 	mux.Handle("POST /agent/v1/tasks/{id}/diagnostics", s.agent(http.HandlerFunc(s.uploadTaskDiagnostic)))
+	mux.Handle("GET /api/v1/task-batches/{id}", s.requirePermission(core.PermissionTasksRead, http.HandlerFunc(s.getTaskBatch)))
 	mux.Handle("GET /api/v1/tasks", s.requirePermission(core.PermissionTasksRead, http.HandlerFunc(s.listTasks)))
 	mux.Handle("GET /api/v1/system-tcp/tasks", s.requirePermission(core.PermissionTasksRead, http.HandlerFunc(s.latestSystemTCPTasks)))
 	mux.Handle("GET /api/v1/system-tcp/parameters", s.requirePermission(core.PermissionAgentsRead, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {

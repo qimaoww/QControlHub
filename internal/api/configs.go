@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -226,6 +227,7 @@ func (s *Server) restoreConfigRevision(w http.ResponseWriter, request *http.Requ
 // ownership, exact revision, target allocation and installation authorization.
 func (s *Server) createConfigExecutionTask(w http.ResponseWriter, r *http.Request) {
 	var input struct {
+		BatchID               string      `json:"batch_id,omitempty"`
 		AgentID               string      `json:"agent_id"`
 		Action                core.Action `json:"action"`
 		ExpectedConfigVersion int         `json:"expected_config_version"`
@@ -236,7 +238,8 @@ func (s *Server) createConfigExecutionTask(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if (input.Action != core.ActionValidate && input.Action != core.ActionDeploy) || input.ExpectedConfigVersion < 1 || input.ExpectedInstanceID == nil {
+	if (input.Action != core.ActionValidate && input.Action != core.ActionDeploy) ||
+		input.ExpectedConfigVersion < 1 || input.ExpectedConfigVersion > math.MaxInt32 || input.ExpectedInstanceID == nil {
 		writeError(w, http.StatusBadRequest, "请选择校验或部署，并指定已保存配置及目标实例。")
 		return
 	}
@@ -245,12 +248,19 @@ func (s *Server) createConfigExecutionTask(w http.ResponseWriter, r *http.Reques
 		writeStoreError(w, err)
 		return
 	}
-	task, err := s.store.CreateTask(r.Context(), core.TaskRequest{AgentID: input.AgentID, Engine: config.Engine, ConfigID: config.ID, ExpectedConfigVersion: input.ExpectedConfigVersion, Action: input.Action, ExpectedInstanceID: input.ExpectedInstanceID, InstallIfMissing: input.InstallIfMissing})
+	task, err := s.store.CreateBatchTask(r.Context(), core.TaskRequest{
+		AgentID: input.AgentID, Engine: config.Engine, ConfigID: config.ID,
+		ExpectedConfigVersion: input.ExpectedConfigVersion, Action: input.Action,
+		ExpectedInstanceID: input.ExpectedInstanceID, InstallIfMissing: input.InstallIfMissing,
+	}, store.BatchTaskOptions{ID: input.BatchID, CanReadTasks: s.sessionAllows(r, core.PermissionTasksRead)})
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
 	task.ConfigContent = ""
+	if !s.sessionAllows(r, core.PermissionAgentConfigRead) {
+		task.ForwardOperationID = ""
+	}
 	if !task.Reused {
 		s.recordAudit(r, "config.task_created", task.ID, string(task.Action)+" "+string(task.Engine)+" "+task.AgentID)
 	}

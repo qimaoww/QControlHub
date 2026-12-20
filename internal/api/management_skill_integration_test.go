@@ -423,6 +423,56 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	if raw = run(server.URL+"/api/v1", "POST", "/users", map[string]any{}, false); !bytes.Contains(raw, []byte(`"status": 403`)) {
 		t.Fatal("transport did not report denial")
 	}
+	// Exercise the shipped client, not a local import of its projection helpers.
+	batchID := strings.Repeat("a", 32)
+	batchAgent, _ := ownedConfigScopeAPIAgent(t, ctx, db, admin, "skill-receipt")
+	// The legacy mixed-port revision above is a redaction fixture, not an executable listener.
+	batchPath := "/agents/" + batchAgent.ID + "/configs/mihomo"
+	var target core.Agent
+	key.call("GET", batchPath+"/state", nil, http.StatusOK, &target)
+	if target.ID != batchAgent.ID || !target.CanManage || target.SharedAllocation != nil || !target.Runtime[core.EngineMihomo].Installed {
+		t.Fatal("validation requires the enrolled node's installed main instance")
+	}
+	var batchConfig core.Config
+	raw = run(base, "PUT", batchPath, configScopeAPIConfig(t, 21553), true)
+	rejectText(raw, `"content"`, "same-tag", "personal config")
+	if json.Unmarshal(raw, &batchConfig) != nil || batchConfig.ID == "" || batchConfig.ID == actual.ID ||
+		batchConfig.AgentID != target.ID || batchConfig.Engine != core.EngineMihomo || batchConfig.Version != 1 {
+		t.Fatal("release client did not confirm the saved node configuration and version")
+	}
+	validation := map[string]any{"agent_id": target.ID, "batch_id": batchID, "action": "validate", "expected_config_version": batchConfig.Version, "expected_instance_id": ""}
+	var submitted core.Task
+	raw = run(base, "POST", "/configs/"+batchConfig.ID+"/tasks", validation, true)
+	rejectText(raw, `"config_content"`, "same-tag", "skill-receipt")
+	if json.Unmarshal(raw, &submitted) != nil || submitted.ID == "" || submitted.AgentID != target.ID || submitted.Engine != batchConfig.Engine ||
+		submitted.ConfigID != batchConfig.ID || submitted.ConfigVersion != batchConfig.Version || submitted.Status != core.TaskPending {
+		t.Fatal("release client lost the submitted configuration task or its target")
+	}
+	raw = run(base, "GET", "/task-batches/"+batchID+"?agent_id="+target.ID, nil, true)
+	rejectText(raw, "private-test", "21552", "skill-receipt", "same-tag", `"content"`, `"config_content"`)
+	var receipts []store.TaskBatchItem
+	if json.Unmarshal(raw, &receipts) != nil || len(receipts) != 1 || receipts[0].BatchID != batchID || receipts[0].AgentID != target.ID ||
+		receipts[0].TaskID != submitted.ID || receipts[0].ConfigID != batchConfig.ID || receipts[0].Engine != batchConfig.Engine ||
+		receipts[0].ConfigVersion != batchConfig.Version || receipts[0].CurrentVersion != batchConfig.Version ||
+		receipts[0].InstanceID != "" || !bytes.Contains(raw, []byte(`"instance_id"`)) ||
+		receipts[0].Action != core.ActionValidate || receipts[0].Status != "pending" || receipts[0].Applied != nil {
+		t.Fatal("release client lost configuration receipt fields")
+	}
+	_, certKey := testCreateBusinessKey(t, admin, []core.Permission{core.PermissionCertificatesRead, core.PermissionCertificatesManage})
+	operationID := strings.Repeat("c", 32)
+	issue := map[string]any{"name": "private-label", "domains": []string{"receipt.example.test"}, "key_type": "ecdsa256", "days": 30, "source": "self-signed", "operation_id": operationID}
+	raw = runWithKey(certKey.Secret, base, "POST", "/certificates", issue, true)
+	rejectText(raw, "private-label", "receipt.example.test", "private_key")
+	var issued core.Certificate
+	if json.Unmarshal(raw, &issued) != nil || issued.ID == "" {
+		t.Fatal("certificate ID missing")
+	}
+	raw = runWithKey(certKey.Secret, base, "GET", "/certificate-operations/"+operationID, nil, true)
+	var certReceipt store.CertificateOperation
+	if json.Unmarshal(raw, &certReceipt) != nil || certReceipt.OperationID != operationID || certReceipt.CertificateID != issued.ID || certReceipt.Status != "issued" {
+		t.Fatal("release client lost certificate receipt fields")
+	}
+	rejectText(raw, "private-label", "receipt.example.test", "private_key")
 	// Even a malicious response redirect cannot send the bearer to another origin.
 	var hits atomic.Int32
 	receiver := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
@@ -487,6 +537,11 @@ func checkReleaseCatalog(t *testing.T, ctx context.Context, python, root string)
 func installReleaseSkill(t *testing.T, ctx context.Context, key configScopeAPIClient) string {
 	t.Helper()
 	data := key.call("GET", "/management-skill", nil, 200, nil)
+	return unpackReleaseSkill(t, ctx, data)
+}
+
+func unpackReleaseSkill(t *testing.T, ctx context.Context, data []byte) string {
+	t.Helper()
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		t.Fatal(err)
@@ -529,4 +584,61 @@ func installReleaseSkill(t *testing.T, ctx context.Context, key configScopeAPICl
 		t.Fatal("distributed Skill manifest is invalid")
 	}
 	return root
+}
+
+// Exercise the real downloadable archive even without a DB or network. Only
+// the transport is replaced; the installed CLI must use its own catalog,
+// lookup path, budget and output whitelist.
+func TestManagementSkillSubmissionRecoveryOffline(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("Python 3 is required for the distributed Skill transport")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	server := &Server{}
+	bundle, spec := httptest.NewRecorder(), httptest.NewRecorder()
+	server.downloadManagementSkill(bundle, httptest.NewRequest("GET", "/api/v1/management-skill", nil))
+	server.getAPIContract(spec, httptest.NewRequest("GET", "/api/v1/openapi.json", nil))
+	root := unpackReleaseSkill(t, ctx, bundle.Body.Bytes())
+	contract, err := os.ReadFile(filepath.Join(root, "references/openapi.json"))
+	if err != nil || !bytes.Equal(contract, spec.Body.Bytes()) {
+		t.Fatal("downloaded contract differs from release zip")
+	}
+	checkReleaseCatalog(t, ctx, python, root)
+	cmd := exec.CommandContext(ctx, python, "-B", "-c", `
+import json, os, sys, qch
+os.environ.update(QCH_API_BASE="https://panel.invalid/api/v1", QCH_API_KEY="qch_key_offline_fixture")
+operation = "a" * 32
+agent, config, cert = "agt_" + "1"*16, "cfg_" + "2"*16, "crt_" + "3"*16
+batch = {"agent_id": agent, "batch_id": operation, "action": "deploy", "expected_config_version": 1, "expected_instance_id": ""}
+item = {"agent_id": agent, "batch_id": operation, "action": "deploy", "instance_id": "", "task_id": "tsk_"+"4"*16,
+        "config_id": config, "config_version": 1, "current_version": 2, "applied": False, "status": "succeeded"}
+order = {"certificate_id": cert, "operation_id": operation, "order_id": "cor_"+"5"*16, "status": "retrying"}
+for path, body, lookup, received, expected in [
+    (f"/configs/{config}/tasks", batch, f"/task-batches/{operation}?agent_id={agent}", [dict(item,content="omit")], [item]),
+    (f"/certificates/{cert}/renew", {"operation_id": operation}, f"/certificate-operations/{operation}", dict(order,private_key="omit"), order),
+]:
+    calls = []
+    def transport(opener, request, deadline):
+        calls.append((request.method, request.selector, deadline))
+        if len(calls) == 1:
+            raise qch.Failure("read_timeout")
+        return 200, {}, received
+    qch.fetch = transport
+    sys.argv = ["qch.py", "POST", path]
+    qch.read_body = lambda args: json.dumps(body).encode()
+    try:
+        qch.main()
+        raise AssertionError("timeout reported as success")
+    except qch.Failure as failure:
+        assert failure.result["result"] == "unknown" and failure.result["receipt"] == expected
+    assert [(m,p) for m,p,d in calls] == [("POST","/api/v1"+path), ("GET","/api/v1"+lookup)]
+    assert calls[0][2] < calls[1][2]
+`)
+	cmd.Dir = filepath.Join(root, "scripts")
+	cmd.Env = []string{"PYTHONDONTWRITEBYTECODE=1"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("offline submission lookup: %v: %s", err, out)
+	}
 }

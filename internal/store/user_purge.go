@@ -208,6 +208,8 @@ func (s *Store) PurgeUser(ctx context.Context, id string) (PurgedUser, error) {
 		`UPDATE enrollment_tokens SET owner_id='',admin_hidden=false,reusable=false,
 			revoked_at=COALESCE(revoked_at,now()),token_ciphertext=NULL WHERE owner_id=$1`,
 		`DELETE FROM config_binding_receipts WHERE owner_id=$1`,
+		`DELETE FROM task_batch_receipts WHERE owner_id=$1`,
+		`DELETE FROM certificate_operation_receipts WHERE owner_id=$1`,
 		`DELETE FROM tasks WHERE owner_id=$1 AND action='panel-failure'`,
 		`UPDATE tasks SET owner_id='' WHERE owner_id=$1`,
 		`UPDATE ip_quality_history SET owner_id='' WHERE owner_id=$1`,

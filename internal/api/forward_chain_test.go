@@ -119,6 +119,10 @@ func TestForwardChainDeployAndResume(t *testing.T) {
 	submission.Draft.Network = "udp"
 	alice.call("POST", root, submission, 409, nil)
 	for _, step := range chain.Steps[:2] {
+		alice.call("POST", "/configs/"+step.ConfigID+"/tasks", map[string]any{
+			"batch_id": "0123456789abcdef0123456789abcdef", "agent_id": step.AgentID, "action": "deploy",
+			"expected_config_version": step.ConfigVersion, "expected_instance_id": step.InstanceID,
+		}, 409, nil)
 		if task, err := db.ClaimTask(ctx, step.AgentID); err != nil || task != nil {
 			t.Fatalf("premature dispatch: %v %v", task, err)
 		}
