@@ -15,10 +15,11 @@ func TestTaskPollingKeepsTheScrollContainerStable(t *testing.T) {
 		`patch(context, taskContext(ctx, task, targetAgent, date(task.created_at, {now:observedAt})))`,
 		`selection.setBaseAndExtent`,
 		`if(follow)output.scrollTop=output.scrollHeight`,
-		`const taskPoller = startPagePoller(`, `() => initialRead.load({background:true}), pollDelay)`,
+		`const taskPoller = startPagePoller(`, `() => taskRead.load({background:true}), pollDelay)`,
 		`cadence.observe(list(tasks))`, `cadence.delay(ctx.state.data.settings?.task_poll_interval_ms)`,
 		`taskPoller.start()`, `taskPoller.stop()`, `readOrderedNodes(ctx.api, '/agents?view=picker')`,
-		`initialRead = readRegion(ctx, '任务', refresh,`, `stack(filter, initialRead.element, section(null, results))`,
+		`keepFailureOnPoll:true`, `void taskRead.load();`,
+		`taskRead = readRegion(ctx, '任务', refresh,`, `stack(filter, taskRead.element, section(null, results))`,
 		`node('time', {className:'a-task-time a-record-line'`,
 		`if (Date.now() - agentsLoadedAt < 30000) return;`,
 	} {
