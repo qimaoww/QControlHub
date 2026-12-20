@@ -469,7 +469,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["summary"] = "查询签发或续期回执"
 		op["description"] = "按预存的 32 位小写十六进制操作 ID 读取原账号、原 Key 的签发或续期回执。ACME 始终关联原 order_id，succeeded/failed/canceled 终止，unknown 未核实；自签与导入为 issued。证书撤销共享不会授予查询申请的权限。"
 	case "listTasks":
-		op["description"] = "按创建时间、ID 倒序排列。传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。"
+		op["description"] = "按创建时间、ID 倒序排列。拓扑监测组的定时和手动探测均不属于任务；普通网络诊断仍属于任务。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。"
 	case "diagnosticNodes":
 		op["description"] = "node_ips 与节点页一致，用于拓扑和工具测量；capabilities.addresses 是 Agent 本地可绑定地址。"
 	case "createDiagnostic":

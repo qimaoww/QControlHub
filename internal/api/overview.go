@@ -5,8 +5,7 @@ import (
 )
 
 func (s *Server) overview(w http.ResponseWriter, request *http.Request) {
-	excludeTopologyProbes := request.URL.Query().Get("exclude_topology_probes") == "true"
-	result, err := s.store.OverviewForView(request.Context(), excludeTopologyProbes)
+	result, err := s.store.Overview(request.Context())
 	if err != nil {
 		writeInternalError(w, err)
 		return

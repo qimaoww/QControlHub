@@ -26343,7 +26343,7 @@
         "operationId": "overview_api_v1_overview",
         "parameters": [
           {
-            "description": "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。",
+            "description": "兼容旧客户端。无论是否传入，拓扑探测都不计入任务。",
             "in": "query",
             "name": "exclude_topology_probes",
             "required": false,
@@ -33329,9 +33329,19 @@
     },
     "/api/v1/tasks": {
       "get": {
-        "description": "按创建时间、ID 倒序排列。传入 exclude_topology_probes=true 可在应用条数上限前排除网络拓扑监测组探测。省略时保留全部有权访问的记录。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。",
+        "description": "按创建时间、ID 倒序排列。拓扑监测组的定时和手动探测均不属于任务；普通网络诊断仍属于任务。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。",
         "operationId": "listTasks_api_v1_tasks",
         "parameters": [
+          {
+            "description": "兼容旧客户端。无论是否传入，拓扑探测都不计入任务。",
+            "in": "query",
+            "name": "exclude_topology_probes",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
           {
             "description": "结果数量；各接口按约束限制，非页码。",
             "in": "query",
@@ -33376,16 +33386,6 @@
             "required": false,
             "schema": {
               "type": "string"
-            }
-          },
-          {
-            "description": "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。",
-            "in": "query",
-            "name": "exclude_topology_probes",
-            "required": false,
-            "schema": {
-              "default": false,
-              "type": "boolean"
             }
           },
           {

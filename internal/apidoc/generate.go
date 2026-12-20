@@ -263,6 +263,11 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 		}
 		params = append(params, object{"name": key, "in": "query", "required": false, "schema": querySchema(path, key), "description": queryDescription(path, key)})
 	}
+	// Older clients still send this flag. Probe isolation is now unconditional
+	// for both task reads and counts, not for diagnostic history.
+	if handler == "listTasks" || handler == "overview" {
+		addQuery("exclude_topology_probes")
+	}
 	// Resolve request bodies and direct query reads from the real handler chain.
 	seen := map[string]bool{}
 	var inspect func(string, int)
@@ -669,6 +674,9 @@ func queryDescription(path, key string) string {
 		return "仅 view=detail 时生效且必填，单个非空节点 ID，最多 128 字节，不含 NUL 和首尾空白。"
 	}
 	if key == "exclude_topology_probes" {
+		if path == "/api/v1/tasks" || path == "/api/v1/overview" {
+			return "兼容旧客户端。无论是否传入，拓扑探测都不计入任务。"
+		}
 		return "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。"
 	}
 	if key == "mask_ip" {

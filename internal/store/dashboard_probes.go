@@ -1175,7 +1175,7 @@ func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.
 			_ = tx.Rollback(ctx)
 			return err
 		}
-		if err := syncDiagnosticTask(ctx, tx, d); err != nil {
+		if err := syncDiagnosticOutcome(ctx, tx, d); err != nil {
 			_ = tx.Rollback(ctx)
 			return err
 		}
@@ -1299,7 +1299,7 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 }
 
 // A run made entirely from fresh hop results is already terminal. Attach it
-// before syncing so its task and independent route history complete together.
+// before syncing so the sample can resolve its own route.
 func attachDashboardProbeSession(ctx context.Context, tx pgx.Tx, pairID string, d core.DiagnosticSession, nextRunAt *time.Time) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE dashboard_probe_pairs
@@ -1307,7 +1307,7 @@ func attachDashboardProbeSession(ctx context.Context, tx pgx.Tx, pairID string, 
 		WHERE id=$1`, pairID, d.ID, d.CreatedAt, nextRunAt); err != nil {
 		return err
 	}
-	return syncDiagnosticTask(ctx, tx, d)
+	return syncDiagnosticOutcome(ctx, tx, d)
 }
 
 func truncateRunes(value string, maxRunes int) string {

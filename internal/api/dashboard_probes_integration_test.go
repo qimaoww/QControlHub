@@ -274,6 +274,12 @@ func TestDashboardProbePairsCRUDPermissionsAndScheduling(t *testing.T) {
 	if len(foregroundTasks) != 0 {
 		t.Fatal("scheduled probe appeared in foreground tasks")
 	}
+	alice.call("GET", "/tasks?action=network-diagnostic", nil, 200, &foregroundTasks)
+	if len(foregroundTasks) != 0 {
+		t.Fatal("scheduled probe appeared in the default task list")
+	}
+	alice.call("GET", "/tasks/"+sample.SessionID, nil, 404, nil)
+	alice.call("GET", "/tasks/"+sample.SessionID+"/diagnostics", nil, 404, nil)
 	if sample.Forward == nil || sample.Reverse == nil || sample.Forward.AvgMS == nil || *sample.Forward.AvgMS != 14.2 || *sample.Reverse.AvgMS != 17.3 {
 		t.Fatalf("unexpected bidirectional sample metrics: %+v", sample)
 	}
@@ -528,7 +534,7 @@ func TestDashboardProbeChainABCDExtension(t *testing.T) {
 	}
 
 	// A separate route can complete entirely from fresh physical receipts,
-	// with its own task and history even though no agent receives new work.
+	// with its own history but no task or newly dispatched work.
 	subset := createReq
 	subset.GroupName = "复用同一双向跳段"
 	subset.AutoEnabled = false
@@ -540,6 +546,7 @@ func TestDashboardProbeChainABCDExtension(t *testing.T) {
 		reused.Latest.Reverse == nil || reused.Latest.Reverse.AvgMS == nil || *reused.Latest.Reverse.AvgMS != *sample.Hops[0].Reverse.AvgMS {
 		t.Fatalf("fully reused route did not get its own bidirectional sample: %+v", reused.Latest)
 	}
+	alice.call("GET", "/tasks/"+reused.LastSessionID+"?view=status", nil, 404, nil)
 	var reusedSession core.DiagnosticSession
 	alice.call("GET", "/network-diagnostics/"+reused.LastSessionID, nil, 200, &reusedSession)
 	if len(reusedSession.DispatchedHops) != 0 || len(reusedSession.Results) != 2 {

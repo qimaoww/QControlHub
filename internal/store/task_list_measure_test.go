@@ -231,8 +231,22 @@ func measureTaskListRead(t *testing.T, s *Store, ctx context.Context, filter Tas
 	return expected
 }
 
-// A single recent probe must not force the default task page to decode the
-// entire diagnostic archive. The older sessions do not belong to this page.
+func migrateLegacyProbeTasks(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `ALTER TABLE tasks DROP COLUMN legacy_topology_probe;
+		DROP INDEX network_diagnostic_probe_expiry_idx;
+		DELETE FROM qcontrolhub_schema_migrations WHERE version>=119;
+		INSERT INTO qcontrolhub_schema_migrations(version) VALUES(119)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A manual task among recent legacy probes must not cause a full scan of
+// the diagnostic archive, either to filter probes or to authorize that task.
 func TestTaskListForegroundProbeLookup(t *testing.T) {
 	s := openPerformanceStore(t)
 	ctx := context.Background()
@@ -243,20 +257,22 @@ func TestTaskListForegroundProbeLookup(t *testing.T) {
 	}
 	if _, err := s.pool.Exec(ctx, `INSERT INTO tasks (id,agent_id,owner_id,engine,action,status,attempt,created_at)
 		SELECT 'task-'||i,'landing',$1,'mihomo','status','succeeded',1,now()-i*interval '1 second' FROM generate_series(1,200) i
-		UNION ALL SELECT 'probe-1',NULL,$1,'','network-diagnostic','succeeded',1,now()`, user.ID); err != nil {
+		UNION ALL SELECT 'probe-'||i,NULL,$1,'','network-diagnostic','succeeded',1,now()+i*interval '1 second' FROM generate_series(1,4000) i`, user.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `INSERT INTO network_diagnostic_sessions (id,owner_id,owner_admin,request_id,node1,node2,document,state,deadline)
-		SELECT 'probe-'||i,$1,false,'run-'||i,'landing','','{"topology_probe":true,"request":{"target_mode":"ip"}}','succeeded',now() FROM generate_series(1,4000) i`, user.ID); err != nil {
+		SELECT 'probe-'||i,$1,false,'run-'||i,'landing','',jsonb_build_object('topology_probe',i>1,
+		'request','{"target_mode":"ip"}'::jsonb),'succeeded',now() FROM generate_series(1,4000) i`, user.ID); err != nil {
 		t.Fatal(err)
 	}
+	migrateLegacyProbeTasks(t, s)
 	if _, err := s.pool.Exec(ctx, `ANALYZE tasks; ANALYZE network_diagnostic_sessions; ANALYZE agents`); err != nil {
 		t.Fatal(err)
 	}
-	filter := TaskFilter{View: "summary", ExcludeTopologyProbes: true, Limit: 100}
+	filter := TaskFilter{View: "summary", Limit: 100}
 	for _, actor := range []context.Context{scope, WithConfigScope(ctx, user.ID, true)} {
 		rows, err := s.QueryTasks(actor, filter)
-		if err != nil || len(rows) != 100 || rows[0].ID != "task-1" || rows[99].ID != "task-100" {
+		if err != nil || len(rows) != 100 || rows[0].ID != "probe-1" || rows[1].ID != "task-1" || rows[99].ID != "task-99" {
 			t.Fatalf("unexpected foreground window: %d rows, %v", len(rows), err)
 		}
 		statement, args := taskListStatement(actor, filter)
@@ -265,7 +281,7 @@ func TestTaskListForegroundProbeLookup(t *testing.T) {
 			if walkPlan(plan.Plan.planNode, func(node planNode) bool {
 				return node.RelationName == "network_diagnostic_sessions" && node.NodeType == "Seq Scan" && node.SharedHitBlocks+node.SharedReadBlocks > 0
 			}) {
-				t.Error("task list scanned the diagnostic archive for one probe")
+				t.Error("task list scanned the diagnostic archive for one manual diagnostic")
 			}
 			return nil
 		})
@@ -303,7 +319,7 @@ func TestTaskListIndexMeasurements(t *testing.T) {
 	}
 	filters := []TaskFilter{{Status: core.TaskFailed}, {Status: core.TaskSucceeded}, {AgentID: "bench-21"}}
 	for i := range filters {
-		filters[i].View, filters[i].ExcludeTopologyProbes, filters[i].Limit = "summary", true, 100
+		filters[i].View, filters[i].Limit = "summary", 100
 	}
 	for _, candidate := range []string{"baseline", "status", "agent_id"} {
 		t.Run(candidate, func(t *testing.T) {

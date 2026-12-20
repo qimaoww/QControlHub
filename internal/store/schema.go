@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 119
+const currentSchemaVersion = 120
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -590,6 +590,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS agents_public_key_unique_idx ON agents(public_
 	CREATE INDEX IF NOT EXISTS config_revisions_recent_idx ON config_revisions(config_id,version DESC);
 CREATE INDEX IF NOT EXISTS tasks_agent_queue_idx ON tasks(agent_id, status, created_at);
 CREATE INDEX IF NOT EXISTS tasks_created_idx ON tasks(created_at DESC);
+-- Old probes keep their original retention links, but no longer occupy the
+-- task window. New probes have no task row at all.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS legacy_topology_probe boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS tasks_foreground_idx ON tasks(created_at DESC,id DESC) WHERE NOT legacy_topology_probe;
 CREATE INDEX IF NOT EXISTS tasks_status_created_idx ON tasks(status,created_at DESC);
 CREATE INDEX IF NOT EXISTS tasks_agent_created_idx ON tasks(agent_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS tasks_system_tcp_recent_idx ON tasks(agent_id,created_at DESC,id DESC) WHERE action IN ('enable-bbr','disable-bbr','configure-tcp');
@@ -679,6 +683,7 @@ WHERE NOT traffic_config_confirmed AND config_id<>'' AND config_version>0 AND
   AND t.shared_instance AND t.shared_traffic_id=state.share_id AND t.config_id=state.config_id AND t.config_version=state.config_version
   AND t.action='deploy' AND t.status='succeeded' AND t.finished_at IS NOT NULL));
 CREATE INDEX IF NOT EXISTS tasks_owner_created_idx ON tasks(owner_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS tasks_owner_foreground_idx ON tasks(owner_id,created_at DESC,id DESC) WHERE NOT legacy_topology_probe;
 CREATE TABLE IF NOT EXISTS metric_samples (
     agent_id text NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     sampled_at timestamptz NOT NULL,
@@ -1479,7 +1484,7 @@ CREATE TABLE IF NOT EXISTS network_diagnostic_sessions (
 );
 ALTER TABLE network_diagnostic_sessions ADD COLUMN IF NOT EXISTS node_ids text[] NOT NULL DEFAULT '{}'::text[];
 ALTER TABLE network_diagnostic_sessions DROP CONSTRAINT IF EXISTS network_diagnostic_sessions_id_fkey;
--- Only topology probes and authorization-only receipts expire with tasks.
+-- Only pre-v120 probes and authorization-only receipts expire with tasks.
 ALTER TABLE network_diagnostic_sessions ADD COLUMN IF NOT EXISTS dependent_task_id text REFERENCES tasks(id) ON DELETE CASCADE;
 -- A retired account no longer owns an idempotency key. Keep the original
 -- request in its report, not in the administrator's replay namespace.
@@ -1494,7 +1499,8 @@ ALTER TABLE network_diagnostic_sessions ADD COLUMN IF NOT EXISTS measurement_sta
  THEN 'unreached' ELSE state END
 ) STORED;
 CREATE INDEX IF NOT EXISTS network_diagnostic_dependent_idx ON network_diagnostic_sessions(dependent_task_id) WHERE dependent_task_id IS NOT NULL;
-UPDATE network_diagnostic_sessions ds SET dependent_task_id=id WHERE dependent_task_id IS NULL AND ` + diagnosticIsTopologyProbe + `;
+CREATE INDEX IF NOT EXISTS network_diagnostic_probe_expiry_idx ON network_diagnostic_sessions(created_at,id)
+ WHERE dependent_task_id IS NULL AND state IN ('succeeded','failed','canceled') AND ` + diagnosticIsTopologyProbe + `;
 CREATE INDEX IF NOT EXISTS network_diagnostic_archive_idx ON network_diagnostic_sessions(owner_id,created_at DESC,id DESC)
  WHERE state IN ('succeeded','failed','canceled');
 CREATE INDEX IF NOT EXISTS network_diagnostic_active_idx ON network_diagnostic_sessions(deadline)

@@ -78,6 +78,19 @@ func (s *Store) drainRetention(ctx context.Context, query string, args ...any) (
 // The history index leads with pair_id. Keep both passes out of the
 // diagnostic result transaction, including the per-pair count cutoff.
 func (s *Store) pruneDashboardProbeSamples(ctx context.Context, now time.Time) error {
+	// A standalone probe has no task to cascade from. Keep its full report
+	// through the topology history window, never prune in-flight work or a
+	// manual report (including an authorization-only receipt).
+	if _, err := s.drainRetention(ctx, `WITH expired AS MATERIALIZED (
+		SELECT id FROM network_diagnostic_sessions
+		WHERE dependent_task_id IS NULL AND state IN ('succeeded','failed','canceled')
+		AND `+diagnosticIsTopologyProbe+` AND created_at<$1 AND deadline<$1
+		ORDER BY created_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
+	), removed_keys AS (
+		DELETE FROM api_key_work WHERE kind='network-diagnostic' AND work_id IN (SELECT id FROM expired)
+	) DELETE FROM network_diagnostic_sessions WHERE id IN (SELECT id FROM expired)`, now.Add(-core.DashboardProbeRetentionWindow), retentionBatchSize); err != nil {
+		return fmt.Errorf("prune topology sessions: %w", err)
+	}
 	for _, pass := range []struct {
 		condition string
 		value     any

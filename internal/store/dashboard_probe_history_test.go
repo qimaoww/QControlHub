@@ -30,9 +30,23 @@ func TestDashboardProbeSampleRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if _, err := db.pool.Exec(ctx, `INSERT INTO network_diagnostic_sessions
+		(id,owner_id,owner_admin,request_id,node1,node2,document,state,created_at,deadline)
+		SELECT kind,'',true,kind,'a','b',jsonb_build_object('topology_probe',kind<>'manual'),
+			CASE WHEN kind='active' THEN 'running' ELSE 'succeeded' END,
+			$1::timestamptz - interval '1 hour', CASE WHEN kind='recent' THEN $1::timestamptz ELSE $1::timestamptz - interval '1 minute' END
+		FROM unnest(ARRAY['old','manual','active','recent']) kind`, cutoff); err != nil {
+		t.Fatal(err)
+	}
+
 	for range 2 {
 		if err := db.pruneDashboardProbeSamples(ctx, now); err != nil {
 			t.Fatal(err)
+		}
+		var retained bool
+		if err := db.pool.QueryRow(ctx, `SELECT array_agg(id ORDER BY id)=ARRAY['active','manual','recent']
+			FROM network_diagnostic_sessions`).Scan(&retained); err != nil || !retained {
+			t.Fatalf("standalone probe history retention: %v, %v", retained, err)
 		}
 		var count int
 		var oldest string
