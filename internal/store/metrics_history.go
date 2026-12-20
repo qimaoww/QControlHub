@@ -26,13 +26,11 @@ func (s *Store) RecordCurrentAgentMetricSamples(ctx context.Context) (int64, err
 	return s.recordAgentMetricSamples(ctx, now.Add(-MetricSampleInterval-grace), now.Add(grace))
 }
 
-func (s *Store) recordAgentMetricSamples(ctx context.Context, after, through time.Time) (int64, error) {
-	result, err := s.pool.Exec(ctx, `
-		INSERT INTO metric_samples (
-			agent_id, sampled_at, cpu_percent, memory_percent, rx_rate_bps, tx_rate_bps,
+const metricSampleColumns = `agent_id, sampled_at, cpu_percent, memory_percent, rx_rate_bps, tx_rate_bps,
 			cpu_cores, cpu_available, memory_available, memory_used_bytes, memory_total_bytes,
-			disk_used_bytes, disk_total_bytes, network_rate_available, network_rx_bytes, network_tx_bytes
-		)
+			disk_used_bytes, disk_total_bytes, network_rate_available, network_rx_bytes, network_tx_bytes`
+
+const currentMetricReports = `
 		SELECT agents.id, m.collected_at,
 			CASE WHEN m.cpu_available THEN m.cpu_percent ELSE COALESCE(m.sampled_cpu_percent, 0) END,
 			CASE WHEN m.memory_available AND m.memory_total_bytes > 0
@@ -57,12 +55,54 @@ func (s *Store) recordAgentMetricSamples(ctx context.Context, after, through tim
 			network_rx_bytes bigint, network_tx_bytes bigint
 		)
 		CROSS JOIN LATERAL (SELECT m.network_available IS TRUE AND m.network_rate_available IS NOT FALSE AS available) rate
-		WHERE revoked_at IS NULL AND m.collected_at > $1 AND m.collected_at <= $2
-		ON CONFLICT (agent_id, sampled_at) DO NOTHING`, after, through)
-	if err != nil {
-		return 0, fmt.Errorf("record metric samples: %w", err)
+		WHERE revoked_at IS NULL AND m.collected_at > $1 AND m.collected_at <= $2`
+
+// The FK on metric_samples takes a key-share lock on each parent. A single
+// diagnostic reservation holding FOR UPDATE used to stall (and roll back)
+// the whole fleet. Commit everything lockable now. Only blocked reports cross
+// the wire, as sample rows, never as full live state. Retry the exact readings
+// even if a newer heartbeat overwrites the live snapshot during the wait.
+const saveMetricReports = `, ready AS MATERIALIZED (
+		SELECT a.id FROM agents a JOIN reports r ON r.agent_id=a.id
+		WHERE a.revoked_at IS NULL FOR KEY SHARE OF a SKIP LOCKED
+	), saved AS (
+		INSERT INTO metric_samples (` + metricSampleColumns + `)
+		SELECT r.* FROM reports r JOIN ready ON ready.id=r.agent_id
+		ON CONFLICT (agent_id, sampled_at) DO NOTHING RETURNING 1
+	)
+	SELECT (SELECT count(*) FROM saved), jsonb_agg(r) FROM reports r
+	WHERE NOT EXISTS (SELECT 1 FROM ready WHERE ready.id=r.agent_id)`
+
+const recordMetricReports = `WITH reports (` + metricSampleColumns + `) AS MATERIALIZED (` + currentMetricReports + `)` + saveMetricReports
+const retryMetricReports = `WITH reports AS MATERIALIZED (
+	SELECT ` + metricSampleColumns + ` FROM jsonb_populate_recordset(NULL::metric_samples, $1) r
+	WHERE EXISTS (SELECT 1 FROM agents a WHERE a.id=r.agent_id AND a.revoked_at IS NULL)
+)` + saveMetricReports
+
+func (s *Store) recordAgentMetricSamples(ctx context.Context, after, through time.Time) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var total int64
+	var pending []byte
+	row := s.pool.QueryRow(ctx, recordMetricReports, after, through)
+	for delay := 50 * time.Millisecond; ; delay = min(2*delay, time.Second) {
+		var saved int64
+		if err := row.Scan(&saved, &pending); err != nil {
+			return total, fmt.Errorf("record metric samples: %w", err)
+		}
+		total += saved
+		if len(pending) == 0 {
+			return total, nil
+		}
+		// The recorder's deadline bounds retries. Release the pool connection
+		// between attempts rather than waiting on a row lock inside a batch.
+		select {
+		case <-ctx.Done():
+			return total, fmt.Errorf("record busy agent samples: %w", ctx.Err())
+		case <-time.After(delay):
+		}
+		row = s.pool.QueryRow(ctx, retryMetricReports, pending)
 	}
-	return result.RowsAffected(), nil
 }
 
 // MetricSamples returns historical samples for one agent ordered oldest first.

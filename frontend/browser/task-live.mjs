@@ -1,7 +1,76 @@
 import { startAnalytics } from '../analytics/app.js';
 import { rowAction, assert, waitFor, delay, toast } from './assertions.mjs';
 
+// A late page size can supersede the initial read before it has rendered any rows.
+export async function testTaskFirstRead(preview = false) {
+  const nativeFetch = globalThis.fetch;
+  const session = {role:'user', user_id:'reader', permissions:['tasks.read', 'settings.read'], csrf_token:'task-fixture'};
+  const reply = (value, status = 200) => new Response(JSON.stringify(value), {status, headers:{'Content-Type':'application/json'}});
+  const task = {id:'live-0', agent_id:'alpha', action:'validate', engine:'mihomo', status:'succeeded', created_at:new Date().toISOString()};
+  let limit, restore, recover, releaseSettings, settingsReady, polling;
+  const reads = [];
+  globalThis.fetch = async (url, options = {}) => {
+    if (!String(url).startsWith('/api/v1')) return nativeFetch(url, options);
+    const parsed = new URL(url, location.href);
+    switch (parsed.pathname.slice(7)) {
+      case '/auth/session': return reply(session);
+      case '/tasks/failures': return reply({id:'failure'});
+      case '/preferences/ui': return reply({revision:1, values:restore ? {tasks:{limit:'50'}} : {}});
+      case '/settings':
+        await settingsReady;
+        return reply({task_page_size:limit, task_poll_interval_ms:5000});
+      case '/tasks': {
+        const size = parsed.searchParams.get('limit');
+        reads.push(size);
+        releaseSettings();
+        if (recover) return reply([task]);
+        if (polling || (size === '100' && (restore || limit === 50))) {
+          await new Promise(resolve => options.signal.addEventListener('abort', resolve, {once:true}));
+          return reply([{...task, id:'obsolete'}]);
+        }
+        await delay(60);
+        return reply({error:'读取超时，请重试。'}, 504);
+      }
+      default: throw new Error(`Unexpected first-read request: ${parsed.pathname}`);
+    }
+  };
+  try {
+    for (const source of ['default', 'settings', 'preferences']) {
+      window.dispatchEvent(new Event('pagehide'));
+      history.replaceState(null, '', '#tasks');
+      const app = document.createElement('div');
+      document.body.replaceChildren(app);
+      settingsReady = new Promise(resolve => { releaseSettings = resolve; });
+      limit = source === 'settings' ? 50 : 100;
+      restore = source === 'preferences';
+      recover = polling = false;
+      reads.length = 0;
+      startAnalytics({app, session});
+      const retry = await waitFor(() => app.querySelector('.a-read-error:not([hidden]) button'), `${source} 首次失败后没有重试入口`);
+      const table = app.querySelector('.a-task-table');
+      assert.ok(table.hasAttribute('data-read-failed') && !table.querySelector('.a-skeleton-row'), `${source} 失败后仍显示加载占位`);
+      assert.ok(!toast('保留上次数据'), '首次失败并无可保留的数据');
+      assert.equal(reads.at(-1), source === 'default' ? '100' : '50', '未使用当前查询');
+      if (source === 'default') assert.equal(reads.length, 1, '相同条数重复读取');
+      retry.addEventListener('click', () => { recover = true; }, {capture:true, once:true});
+      if (preview) await new Promise(() => {});
+      const beforePoll = reads.length;
+      polling = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      await waitFor(() => reads.length > beforePoll, '未尝试后台恢复');
+      assert.ok(table.hasAttribute('data-read-failed') && retry.checkVisibility(), '后台请求遮住了重试入口');
+      retry.click();
+      await waitFor(() => app.querySelector('[data-task-id="live-0"]'), '重新读取未显示任务');
+      assert.ok(!table.querySelector('[data-task-id="obsolete"]') && !table.hasAttribute('data-read-failed'), '过期响应覆盖重试结果');
+    }
+  } finally {
+    window.dispatchEvent(new Event('pagehide'));
+    globalThis.fetch = nativeFetch;
+  }
+}
+
 export async function testLiveTaskRuntime(preview = false) {
+  if (!preview) await testTaskFirstRead();
   const nativeFetch = globalThis.fetch, nativeNow = Date.now, nativeTimeout = window.setTimeout, nativeClearTimeout = window.clearTimeout;
   let clockOffset = 0;
   Date.now = () => nativeNow() + clockOffset;

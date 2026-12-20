@@ -193,6 +193,82 @@ func TestRecordCurrentAgentMetricSamples(t *testing.T) {
 	}
 }
 
+func TestMetricRecorderIsolatesLockedAgent(t *testing.T) {
+	db := openPerformanceStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	busy := sharedTestAgent(t, db, ctx)
+	free := sharedTestAgent(t, db, ctx)
+	received := time.Now().UTC().Truncate(time.Microsecond)
+	for _, id := range []string{busy.ID, free.ID} {
+		metrics, err := encodeHeartbeatMetrics(&core.HostMetrics{NetworkAvailable: true, NetworkRXBPS: 17}, received)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.recordAgentLiveState(ctx, id, metrics); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The same lock taken when reserving nodes for scheduled diagnostics.
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `SELECT id FROM agents WHERE id=$1 FOR UPDATE`, busy.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A new reading becomes visible when the reservation ends. It must not
+	// replace the original sample in the retry or get a second slot this tick.
+	if _, err := tx.Exec(ctx, `UPDATE agent_live_state SET metrics=metrics ||
+		jsonb_build_object('collected_at',now() + interval '1 second','network_rx_bps',42)
+		WHERE agent_id=$1`, busy.ID); err != nil {
+		t.Fatal(err)
+	}
+	var saved int64
+	var recordErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		saved, recordErr = db.RecordCurrentAgentMetricSamples(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	// Do not release the busy row until the independent report is durable.
+	for {
+		var count int
+		if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM metric_samples WHERE agent_id=$1`, free.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count == 1 {
+			break
+		}
+		select {
+		case <-done:
+			t.Fatalf("recorder stopped before committing the independent report: %v", recordErr)
+		case <-ctx.Done():
+			t.Fatal("locked agent blocked the entire sample window")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if recordErr != nil || saved != 2 {
+		t.Fatalf("saved %d reports across retries: %v", saved, recordErr)
+	}
+	for _, id := range []string{busy.ID, free.ID} {
+		rows, err := db.MetricSamples(ctx, id, received, 2)
+		if err != nil || len(rows) != 1 || !rows[0].SampledAt.Equal(received) || rows[0].RXRateBPS != 17 {
+			t.Fatalf("expected one original report, got %+v: %v", rows, err)
+		}
+	}
+}
+
 func TestMetricHistoryDoesNotRepeatLastCPUReading(t *testing.T) {
 	databaseURL := os.Getenv("QCH_TEST_DATABASE_URL")
 	if databaseURL == "" {

@@ -72,11 +72,9 @@ func recordAgentMetricSamples(ctx context.Context, dataStore *store.Store) {
 	// Preserve the last real report across a restart rather than waiting a
 	// full interval for the first tick. The report timestamp deduplicates it.
 	for ctx.Err() == nil {
-		sampleCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		_, err := dataStore.RecordCurrentAgentMetricSamples(sampleCtx)
-		cancel()
+		saved, err := dataStore.RecordCurrentAgentMetricSamples(ctx)
 		if err != nil && ctx.Err() == nil {
-			slog.Warn("record agent metric samples", "error", err)
+			slog.Warn("record agent metric samples", "saved", saved, "error", err)
 		}
 		select {
 		case <-ctx.Done():

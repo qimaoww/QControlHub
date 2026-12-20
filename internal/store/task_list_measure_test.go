@@ -231,6 +231,50 @@ func measureTaskListRead(t *testing.T, s *Store, ctx context.Context, filter Tas
 	return expected
 }
 
+// A single recent probe must not force the default task page to decode the
+// entire diagnostic archive. The older sessions do not belong to this page.
+func TestTaskListForegroundProbeLookup(t *testing.T) {
+	s := openPerformanceStore(t)
+	ctx := context.Background()
+	user, scope := sharedTestUser(t, s, ctx, "task-landing")
+	if _, err := s.pool.Exec(ctx, `INSERT INTO agents (id,name,owner_id,os,arch,capabilities,public_key,last_seen,enrolled_at)
+		VALUES ('landing','node',$1,'linux','amd64','["mihomo"]',decode(repeat('ab',32),'hex'),now(),now())`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO tasks (id,agent_id,owner_id,engine,action,status,attempt,created_at)
+		SELECT 'task-'||i,'landing',$1,'mihomo','status','succeeded',1,now()-i*interval '1 second' FROM generate_series(1,200) i
+		UNION ALL SELECT 'probe-1',NULL,$1,'','network-diagnostic','succeeded',1,now()`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO network_diagnostic_sessions (id,owner_id,owner_admin,request_id,node1,node2,document,state,deadline)
+		SELECT 'probe-'||i,$1,false,'run-'||i,'landing','','{"topology_probe":true,"request":{"target_mode":"ip"}}','succeeded',now() FROM generate_series(1,4000) i`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `ANALYZE tasks; ANALYZE network_diagnostic_sessions; ANALYZE agents`); err != nil {
+		t.Fatal(err)
+	}
+	filter := TaskFilter{View: "summary", ExcludeTopologyProbes: true, Limit: 100}
+	for _, actor := range []context.Context{scope, WithConfigScope(ctx, user.ID, true)} {
+		rows, err := s.QueryTasks(actor, filter)
+		if err != nil || len(rows) != 100 || rows[0].ID != "task-1" || rows[99].ID != "task-100" {
+			t.Fatalf("unexpected foreground window: %d rows, %v", len(rows), err)
+		}
+		statement, args := taskListStatement(actor, filter)
+		err = s.withTaskListReader(actor, func(reader requestExecutor) error {
+			plan := explainTaskStatement(t, actor, reader, "foreground", statement, args...)
+			if walkPlan(plan.Plan.planNode, func(node planNode) bool {
+				return node.RelationName == "network_diagnostic_sessions" && node.NodeType == "Seq Scan" && node.SharedHitBlocks+node.SharedReadBlocks > 0
+			}) {
+				t.Error("task list scanned the diagnostic archive for one probe")
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // Opt-in only. Compare the real scoped statement and equal write batches, not
 // an unscoped SELECT or a temporary copy missing the other production indexes.
 func TestTaskListIndexMeasurements(t *testing.T) {

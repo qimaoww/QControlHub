@@ -36,6 +36,10 @@ try {
     const { testNodeAddressRuntime } = await import('./browser/node-address.mjs');
     await testNodeAddressRuntime(scenario);
   } else if (mode.startsWith("task-retry")) {
+    if (new URLSearchParams(scenario.initialAnchor.split('?')[1]).get('first-read') === 'timeout') {
+      const { testTaskFirstRead } = await import('./browser/task-live.mjs');
+      await testTaskFirstRead(true);
+    }
     if (new URLSearchParams(location.search).get('preview') === 'tasks-live') {
       const { testLiveTaskRuntime } = await import('./browser/task-live.mjs');
       await testLiveTaskRuntime(true);
