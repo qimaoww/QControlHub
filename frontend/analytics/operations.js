@@ -735,7 +735,6 @@ export async function tasksPage(ctx) {
     taskPoller.stop();
     draw([]);
   }
-  let readSequence = 0, filtering = false;
   let agents = [], agentsLoadedAt = -Infinity, lastTasks = [], agentsPending, agentsVerified = false;
   const agentField = resourceField('节点', 'agent_id', filters.agent_id || '', { options: [['', '全部节点'], ...(filters.agent_id ? [[filters.agent_id, filters.agent_id]] : [])] });
   const agentPicker = agentField.querySelector('select');
@@ -767,17 +766,12 @@ export async function tasksPage(ctx) {
       field("操作", "action", filters.action || "", { options: [["", "全部操作"], ...taskFilterActions.map(action => [action, actionName(action)])] }),
       field("条数", "limit", filters.limit ?? String(panelDefaults.task_page_size), { type: "number", min: 1, max: 500 })),
   ], async (values, _, request) => {
-    const sequence = ++readSequence; filtering = true;
+    // A restored filter supersedes the same read region as a manual filter.
+    // Only a response actually rendered there can mark the first read ready.
     cadence.reset();
-    try {
-      const tasks = await request.api(taskListPath(values));
-      if (!request.current() || sequence !== readSequence) return;
-      observed(tasks);
-      ctx.state.data.taskFilters = values; draw(tasks);
-    } catch (error) {
-      if (request.current() && sequence === readSequence) denied(error);
-      throw error;
-    } finally { if (sequence === readSequence) filtering = false; }
+    taskRead.stop();
+    const tasks = await taskRead.load({signal: request.signal});
+    if (tasks && request.current()) ctx.state.data.taskFilters = values;
   }, () => ({ status: "", agent_id: "", action: "", limit: String(defaultPageSize()) }));
   filter.classList.add('a-task-filters', 'a-summary-toolbar');
   const currentFilters = () => Object.fromEntries(new FormData(filter));
@@ -878,15 +872,13 @@ export async function tasksPage(ctx) {
             await ctx.mutate(control, async () => {
               await ctx.api(`/tasks/${pathID(task.id)}`, { method: "DELETE" });
               ctx.announce("已提交取消请求");
-              if (ctx.current()) await refresh(ctx.signal);
+              if (ctx.current()) await taskRead.load();
             });
           }, { tone: "danger" })])),
       ];
     }, { taskID: task.id, task })));
   }
   async function refresh(signal) {
-    if (filtering) return;
-    const sequence = ++readSequence;
     try {
       const updateAgents = async () => {
         if (!ctx.can('agents.read')) { agents = []; agentsVerified = false; delete ctx.state.data.taskAgents; return; }
@@ -902,7 +894,7 @@ export async function tasksPage(ctx) {
           if (!ctx.current()) return;
           if ([401,403].includes(error.status)) {
             agents = []; agentsVerified = false; delete ctx.state.data.taskAgents;
-            draw(lastTasks);
+            if (lastTasks.length) draw(lastTasks);
           }
         }
         agentsLoadedAt = Date.now();
@@ -911,29 +903,28 @@ export async function tasksPage(ctx) {
       };
       const updateSettings = async () => {
         if (!ctx.can('settings.read') || Date.now() - settingsLoadedAt < 30000) return;
+        settingsLoadedAt = Date.now();
         try {
           const settings = await ctx.api('/settings');
           if (!ctx.current()) return;
           taskPoller.start();
           if (!preferencesAdopted) {
             preferencesAdopted = true;
-            if (!queryTouched && !ctx.state.data.taskFilters && panelSettingOptions.task_page_size.includes(settings.task_page_size)) {
-              filters.limit = filter.elements.limit.value = String(settings.task_page_size);
+            const size = settings.task_page_size;
+            if (!queryTouched && !ctx.state.data.taskFilters && panelSettingOptions.task_page_size.includes(size) &&
+                filter.elements.limit.value !== String(size)) {
+              filter.elements.limit.value = String(size);
               filter.requestSubmit();
             }
           }
         }
         catch (error) { if (error.name === 'AbortError') throw error; }
-        if (ctx.current()) settingsLoadedAt = Date.now();
       };
       void updateAgents().catch(() => {});
       void updateSettings().catch(() => {});
-      const tasks = await ctx.api(taskListPath(currentFilters()), {signal});
-      if (!ctx.current() || sequence !== readSequence) return;
-      observed(tasks);
-      draw(tasks);
+      return await ctx.api(taskListPath(currentFilters()), {signal});
     } catch (error) {
-      if (!ctx.current() || sequence !== readSequence) return;
+      if (!ctx.current() || signal.aborted) throw error;
       denied(error);
       if (error.status === 403) {
         error.message = `任务访问权限已变化，请重新读取。\n${error.message}`;
@@ -942,12 +933,15 @@ export async function tasksPage(ctx) {
     }
   }
   taskTable.setLoading(true);
-  const initialRead = readRegion(ctx, '任务', refresh, () => {}, {view:taskTable, clear:() => draw([])});
+  const taskRead = readRegion(ctx, '任务', refresh, tasks => {
+    observed(tasks);
+    draw(tasks);
+  }, {view:taskTable, clear:() => draw([]), keepFailureOnPoll:true});
   const taskPoller = startPagePoller({ ...ctx, current: () => ctx.current() && !pollingDenied },
-    () => initialRead.load({background:true}), pollDelay);
-  void initialRead.load();
-  ctx.onRefresh(() => { cadence.reset(); captureTaskTimes([]); return initialRead.load(); });
-  return stack(filter, initialRead.element, section(null, results));
+    () => taskRead.load({background:true}), pollDelay);
+  void taskRead.load();
+  ctx.onRefresh(() => { cadence.reset(); captureTaskTimes([]); return taskRead.load(); });
+  return stack(filter, taskRead.element, section(null, results));
 }
 
 export async function quotaPage(ctx) {

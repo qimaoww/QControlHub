@@ -86,7 +86,12 @@ func taskListStatement(ctx context.Context, filter TaskFilter) (string, []any) {
 	where += ownerClause(ctx, "owner_id", &args)
 	where += taskAccessClause(ctx, &args)
 	if filter.ExcludeTopologyProbes && (filter.Action == "" || filter.Action == core.ActionNetworkDiagnostic) {
-		where += excludeTopologyProbeTasks
+		// This list stops at LIMIT. A NOT EXISTS here can hash every diagnostic
+		// document on the first probe. The session ID is unique, so look up
+		// only the candidate task and keep the old missing/NULL semantics.
+		where += ` AND (action <> 'network-diagnostic' OR (
+			SELECT ` + diagnosticIsTopologyProbe + ` FROM network_diagnostic_sessions ds WHERE ds.id=tasks.id
+		) IS NOT TRUE)`
 	}
 	args = append(args, scopeForConfig(ctx).OwnerID, limit)
 	return `SELECT ` + taskReadColumns(filter.View, len(args)-1) + `

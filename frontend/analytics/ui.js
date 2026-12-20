@@ -147,7 +147,7 @@ export function autoFilter(ctx, fields, load, resetValues = {}) {
     form.setAttribute("aria-busy", "true");
     try {
       await load(formData(form), form, {
-        current, api: (path, options = {}) => ctx.api(path, { ...options, signal }),
+        current, signal, api: (path, options = {}) => ctx.api(path, { ...options, signal }),
       });
     } catch (error) {
       if (current() && error.name !== "AbortError" && !error.intentionalCancellation) ctx.announce(error.message, "error");

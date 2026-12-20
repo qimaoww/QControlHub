@@ -99,27 +99,33 @@ export function skeletonBlock(lines = 3) {
     Array.from({length:lines}, () => node('i', {className:'a-skeleton'})));
 }
 
-export function readRegion(ctx, label, read, apply, { active = () => true, clear = () => {}, view, retry: allowRetry = true, blocking = true } = {}) {
+export function readRegion(ctx, label, read, apply, { active = () => true, clear = () => {}, view, retry: allowRetry = true, blocking = true, keepFailureOnPoll = false } = {}) {
   let lastError = '', dismissError;
   const retry = button('重新读取', () => void load(), { title:`重新读取${label}` });
   const element = node('div', {hidden:true, className:'a-read-error'});
   let controller, generation = 0, ready = false, pending;
   const current = expected => ctx.current() && active() && expected === generation;
-  function load({ background = false } = {}) {
-    if (pending) return pending;
+  function load({ background = false, signal: callerSignal } = {}) {
+    if (pending) {
+      if (!keepFailureOnPoll || background || element.hidden) return pending;
+      // The retry control is still visible during a silent recovery attempt.
+      // Give the user's explicit retry a fresh deadline instead of joining it.
+      controller.abort();
+    }
     controller = new AbortController();
     const expected = ++generation;
-    pending = run(expected, background).finally(() => { if (generation === expected) pending = null; });
+    const signals = [ctx.signal, controller.signal];
+    if (callerSignal) signals.push(callerSignal);
+    pending = run(expected, background, AbortSignal.any(signals)).finally(() => { if (generation === expected) pending = null; });
     return pending;
   }
-  async function run(expected, background) {
-    const signal = AbortSignal.any([ctx.signal, controller.signal]);
+  async function run(expected, background, signal) {
     const regions = [typeof view === 'function' ? view() : view].flat().filter(Boolean);
     if (!background && !element.hidden) {
       element.hidden = true;
       element.replaceChildren();
     }
-    if (!ready) for (const region of regions) {
+    if (!ready && !(background && keepFailureOnPoll)) for (const region of regions) {
       if (region.tableState?.failed) region.setLoading(true);
       region.querySelectorAll('[data-read-failed]').forEach(item => item.setLoading?.(true));
     }
