@@ -17,7 +17,7 @@ func TestTaskPollingKeepsTheScrollContainerStable(t *testing.T) {
 		`if(follow)output.scrollTop=output.scrollHeight`,
 		`const taskPoller = startPagePoller(`, `() => taskRead.load({background:true}), pollDelay)`,
 		`cadence.observe(list(tasks))`, `cadence.delay(ctx.state.data.settings?.task_poll_interval_ms)`,
-		`taskPoller.start()`, `taskPoller.stop()`, `readOrderedNodes(ctx.api, '/agents?view=picker')`,
+		`taskPoller.start()`, `taskPoller.stop()`, `const metadata = createMetadataReader(ctx.api)`, `readOrderedNodes(metadata.read, '/agents?view=picker')`,
 		`keepFailureOnPoll:true`, `void taskRead.load();`,
 		`taskRead = readRegion(ctx, '任务', refresh,`, `stack(filter, taskRead.element, section(null, results))`,
 		`node('time', {className:'a-task-time a-record-line'`,

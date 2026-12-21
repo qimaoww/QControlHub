@@ -116,13 +116,17 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   await checkAddresses();
   await checkNodeAddress({ page, fixture, evaluate, wait, screenshot, api, identity, record, mode, call });
   const nodeCard = `.a-node-card[data-agent-id="${agentID}"]`;
-  const regionSettings = 'dialog[open][aria-label="节点设置"]';
-  const openRegionSettings = async () => {
+  const regionSettings = `dialog[open][aria-label="节点设置"]:has(form[data-node-settings-form="${agentID}"])`;
+  const openNodeSettings = async () => {
     await click('节点设置', nodeCard);
-    await evaluate(page, "document.querySelector('dialog[open] [data-ns-tab=node]').click()");
-    await wait(page, "document.querySelector('dialog[open] [name=region_mode]')?.checkVisibility()");
+    // The monitor first reads the selected node's detail projection. A shell
+    // or a different node's dialog does not mean this form is ready.
+    const tab = `${regionSettings} [data-ns-tab=node]:enabled`;
+    await wait(page, `document.querySelector('${tab}')?.checkVisibility()`);
+    await evaluate(page, `document.querySelector('${tab}').click()`);
+    await wait(page, `document.querySelector('${tab}[aria-selected=true]') && document.querySelector('${regionSettings} [name=region_mode]')?.checkVisibility()`);
   };
-  await openRegionSettings();
+  await openNodeSettings();
   await evaluate(page, "document.querySelector('dialog[open] [aria-controls=ns-region-picker]').click()");
   await wait(page, "document.querySelector('dialog[open] [data-region-choice=JP]')?.checkVisibility()");
   assert.ok(await evaluate(page, "[...document.querySelectorAll('dialog[open] .ns-region-options button')].every(button=>!button.textContent.includes('√')&&!button.textContent.includes('✓'))"));
@@ -143,7 +147,7 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.equal((await api(page,identity,'GET','/agents')).find(agent=>agent.id===agentID).labels.region_code,'DE');
   await navigate('#traffic');await navigate('#node-settings');
   assert.ok(await evaluate(page, `!!document.querySelector('.a-node-card[data-agent-id="${agentID}"] .a-probe-flag[data-region-code=DE]')`),'manual region survives remount');
-  await openRegionSettings();
+  await openNodeSettings();
   await evaluate(page, "(() => {const mode=document.querySelector('dialog[open] [name=region_mode]');mode.value='auto';mode.dispatchEvent(new Event('change',{bubbles:true}));})()");
   await click('保存更改', regionSettings);
   await wait(page, "!document.querySelector('[aria-busy=true]') && document.querySelector('dialog[open] .ns-footer button:last-child')?.disabled");
@@ -194,11 +198,9 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   const token=(await api(page,identity,'GET','/enrollment-tokens')).find(token=>token.name==='独立主题添加验证');assert.ok(token?.id);
   assert.ok(await evaluate(page,"[...document.querySelectorAll('dialog[open] pre')].some(item=>item.textContent.includes('/install-agent.sh')&&item.textContent.includes('X-QControlHub-Enrollment'))"));
   await close();await api(page,identity,'DELETE',`/enrollment-tokens/${token.id}`,undefined,204);
-  await click('节点设置', `.a-node-card[data-agent-id="${agentID}"]`);
-  await wait(page, "!!document.querySelector('dialog[open] [data-ns-tab=node]')");
-  await evaluate(page, "document.querySelector('dialog[open] [data-ns-tab=node]').click()");
-  await wait(page,"!!document.querySelector('dialog[open] [name=name]')");
-  await evaluate(page,"(()=>{const form=document.querySelector('dialog[open] [name=name]').form;form.elements.name.value='主题工作流节点';form.requestSubmit()})()");
+  await openNodeSettings();
+  await wait(page, `document.querySelector('${regionSettings} [name=name]:enabled')?.checkVisibility()`);
+  await evaluate(page, `(()=>{const form=document.querySelector('${regionSettings} [name=name]').form;form.elements.name.value='主题工作流节点';form.requestSubmit()})()`);
   await wait(page,"!document.querySelector('[aria-busy=true]') && document.querySelector('.a-main').textContent.includes('主题工作流节点')");
   assert.equal((await api(page,identity,'GET','/agents')).find(agent=>agent.id===agentID).name,'主题工作流节点');
   await wait(page,"!!document.querySelector('.a-toast') && !document.getAnimations().some(animation=>animation.id==='analytics-feedback')");

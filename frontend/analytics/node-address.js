@@ -1,6 +1,6 @@
 import { nodeAddressSetting, publicAddressRows } from '../modules/agent-address-model.js';
 import { node, field, muted, stack, pathID } from './ui.js';
-import { date } from './operations.js';
+import { formatDate as date } from "./appearance.js";
 import { patch } from './live-dom.js';
 
 const addressModes = [['auto', '自动获取'], ['interface', '指定网卡'], ['probe', '公网探测'], ['manual', '手动设置']];

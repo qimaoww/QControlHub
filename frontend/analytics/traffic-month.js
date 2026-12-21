@@ -1,6 +1,6 @@
 import { beginRead } from './loading.js';
 import { dashboardMonthBytes, utcMonth } from '../modules/dashboard-model.js';
-import { bytes } from './operations.js';
+import { bytes } from "./traffic-format.js";
 import { summaryStrip } from './summary-strip.js';
 import { bindPreferenceFields } from './preferences.js';
 import { actions, button, field, filterbar, list, query, stack } from './ui.js';
@@ -16,6 +16,7 @@ export function trafficMonth(ctx) {
   const retry = button('重新读取', load, {hidden:true});
   const page = stack(filterbar(stats.element, actions(monthField, retry)));
   let read, loaded, selected = '';
+  const cooldowns = new Map();
   function paint() {
     if (!loaded) return;
     let received = 0, sent = 0;
@@ -42,12 +43,16 @@ export function trafficMonth(ctx) {
     const signal = AbortSignal.any([ctx.signal,current.signal]);
     const finish = beginRead(ctx, '月度流量', stats.element, {signal});
     try {
+      const blocked = cooldowns.get(month);
+      if (blocked?.retryAt > Date.now()) throw blocked;
+      cooldowns.delete(month);
       const value = await ctx.api(query('/traffic-usage', {month, view:'summary'}), {signal});
       if (!ctx.current() || current.signal.aborted) return;
       if (value.month !== month) throw new Error('流量月份不匹配');
       loaded = value; retry.hidden = true; paint();
     } catch (error) {
       if (!ctx.current() || current.signal.aborted) return;
+      if (error.retryAt > Date.now()) cooldowns.set(month, error);
       if ([401,403,404].includes(error.status)) clear();
       ctx.announce(error.message, 'error');
       retry.hidden = false;

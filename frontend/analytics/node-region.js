@@ -1,5 +1,5 @@
 import { bindPreferenceFields } from "./preferences.js";
-import { geoRegionDetails } from '../modules/region-model.js';
+import { geoRegionDetails, regionFlagCode } from '../modules/region-model.js';
 import { node, button, actions, field, muted, list, pathID } from './ui.js';
 
 // Avoid requesting a failed public flag asset on every telemetry refresh.
@@ -9,26 +9,37 @@ export function regionFlag(region, lazy = false) {
   const flag = node('span', { className: 'a-probe-flag', role: 'img', 'aria-label': region?.name || '国家／地区未知', title: region ? `${region.name} (${region.code})` : '国家／地区未知' });
   if (!region) { flag.textContent = '—'; return flag; }
   flag.dataset.regionCode = region.code;
-  const code = region.flagCode.toLowerCase();
-  if (Date.now() < (flagRetryAfter.get(code) || 0)) { flag.textContent = region.code; return flag; }
-  const image = node('img', { src: `/api/v1/region-flags/${code}`, alt: '', decoding: 'async', loading: lazy ? 'lazy' : 'eager', draggable: 'false' });
-  image.addEventListener('error', () => {
-    flagRetryAfter.set(code, Date.now() + 60_000);
-    image.parentNode?.replaceChildren(region.code);
-  }, { once: true });
-  flag.append(image);
+  if (!retryRegionFlag(flag, lazy)) flag.textContent = region.code;
   return flag;
 }
 
-export function nodeRegionFlag(ctx, agent) {
-  const inline = geoRegionDetails(agent?.labels?.region_code) || geoRegionDetails(agent?.region_code);
-  if (!agent || inline || Object.hasOwn(agent, 'region_code') || !ctx.can('agents.read')) return regionFlag(inline);
+// Restore only the missing image. Shared assets (including CN/TW) use the
+// same retry window, even when several rows fail in the same refresh.
+export function retryRegionFlag(flag, lazy = false) {
+  const code = regionFlagCode(flag.dataset.regionCode).toLowerCase();
+  const retryAt = flagRetryAfter.get(code) || 0;
+  if (Date.now() < retryAt) return false;
+  const image = node('img', { src: `/api/v1/region-flags/${code}`, alt: '', decoding: 'async', loading: lazy ? 'lazy' : 'eager', draggable: 'false' });
+  image.addEventListener('error', () => {
+    // A delayed error from an older group must not extend or reopen its window.
+    if ((flagRetryAfter.get(code) || 0) === retryAt) flagRetryAfter.set(code, Date.now() + 60_000);
+    const parent = image.parentNode;
+    if (parent) parent.replaceChildren(parent.dataset.regionCode);
+  }, { once: true });
+  flag.replaceChildren(image);
+  return true;
+}
+
+// Every row for a legacy agent shares one in-flight lookup. Its identity
+// changes on address changes and retries, including when the old read failed.
+let regionReadID = 0;
+function readLegacyRegion(ctx, agent) {
   const cache = ctx.state.data.agentRegions ||= new Map();
   const key = JSON.stringify([agent.id, agent.metrics?.public_ipv4, agent.metrics?.public_ipv6, agent.metrics?.observed_public_ip, agent.metrics?.network_interfaces]);
   let entry = cache.get(key);
   if (entry?.retryAt && Date.now() >= entry.retryAt) entry = null;
   if (!entry) {
-    entry = {};
+    entry = { id: ++regionReadID, key };
     entry.request = ctx.api(`/agents/${pathID(agent.id)}/region`).then(value => {
       entry.region = geoRegionDetails(value?.country_code); entry.ready = true;
       return entry.region;
@@ -39,16 +50,32 @@ export function nodeRegionFlag(ctx, agent) {
     });
     cache.set(key, entry);
   }
-  const flag = regionFlag(entry.region);
+  return entry;
+}
+
+export function regionReadRevision(ctx, agent) {
+  if (!agent || Object.hasOwn(agent, 'region_code') || !ctx.can('agents.read') || geoRegionDetails(agent.labels?.region_code)) return 0;
+  return readLegacyRegion(ctx, agent).id;
+}
+
+export function nodeRegionFlag(ctx, agent, lazy = false) {
+  const inline = geoRegionDetails(agent?.labels?.region_code) || geoRegionDetails(agent?.region_code);
+  if (!agent || inline || Object.hasOwn(agent, 'region_code') || !ctx.can('agents.read')) return regionFlag(inline, lazy);
+  const entry = readLegacyRegion(ctx, agent);
+  const flag = regionFlag(entry.region, lazy);
   const showReadError = () => {
     if (!entry.error) return;
     flag.setAttribute('aria-label', '国家／地区读取失败');
     flag.title = `国家／地区读取失败：${entry.error.message}`;
   };
   showReadError();
+  // Keyed table patches must mount the flag that owns the pending callback,
+  // not merge it into an ID-only placeholder and discard the callback.
+  if (!entry.ready) flag.dataset.refreshKey = `region-${entry.id}`;
   if (!entry.ready) void entry.request.then(region => {
-    if (ctx.current() && flag.isConnected && !geoRegionDetails(agent.labels?.region_code) && !Object.hasOwn(agent, 'region_code')) {
-      const fresh = regionFlag(region);
+    if (ctx.current() && flag.isConnected && ctx.state.data.agentRegions?.get(entry.key) === entry && !geoRegionDetails(agent.labels?.region_code) && !Object.hasOwn(agent, 'region_code')) {
+      delete flag.dataset.refreshKey;
+      const fresh = regionFlag(region, lazy);
       flag.replaceChildren(...fresh.childNodes);
       flag.setAttribute('aria-label', fresh.getAttribute('aria-label'));
       flag.title = fresh.title;

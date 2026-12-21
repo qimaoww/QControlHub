@@ -73,16 +73,18 @@ export function poll(ctx, run, delay = 2000) {
 // Callers that receive fresh data outside a tick can re-arm the same timer.
 export function startPagePoller(ctx, run, delay) {
   const poller = createPoller({
+    visibleSignal: ctx.signal,
     isActive: () => ctx.current(),
     coalesce: false,
     delay: () => typeof delay === 'function' ? delay() : delay,
     async run() {
-      try { if (!document.hidden) await run(); }
-      catch (error) { if (ctx.current() && error.name !== 'AbortError') ctx.onRefreshError?.(error); }
+      try { await run(); }
+      catch (error) {
+        poller.defer(error);
+        if (ctx.current() && error.name !== 'AbortError') ctx.onRefreshError?.(error);
+      }
     },
   });
-  document.addEventListener('visibilitychange', poller.trigger, { signal: ctx.signal });
-  ctx.signal.addEventListener('abort', poller.stop, { once: true });
   poller.start();
   return poller;
 }

@@ -17,7 +17,7 @@
 }
 @font-face {
   font-family:"Inter";
-  src:url("./fonts/inter-list-latin.woff2") format("woff2");
+  src:url("./fonts/inter-list-latin.woff2?v=150dd3db1b96d8bb") format("woff2");
   font-weight:100 900;
   font-display:swap;
 }

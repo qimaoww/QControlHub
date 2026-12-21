@@ -1,6 +1,6 @@
 import {node, button, icon, muted, actions, link, pathID, statusBadge} from './ui.js';
 import {snapshot, binaryBytes, unitsPair, clockTime, rate, percent, plot} from './node-telemetry.js';
-import {date} from './operations.js';
+import { formatDate as date } from "./appearance.js";
 import {nodeName} from './node-region.js';
 
 const sinceFormatter=new Intl.RelativeTimeFormat('zh-CN',{numeric:'auto'});
@@ -69,11 +69,21 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
   function gauge(label,key,detail){
     return node('div',{'data-gauge':key},muted(label),dataValue(key),bar(null),dataValue(detail,'small'));
   }
+  function seenText(a) {
+    const arch = a.arch || a.reported_arch || a.platform_arch;
+    const seen = a.status === 'online' ? '刚刚' : relative(a);
+    return [seen, a.can_manage === false ? '共享实例' : arch].filter(Boolean).join(' · ');
+  }
+  function syncSeen(row, a) {
+    const label = row.querySelector('.nm-seen');
+    const title = date(a.last_seen), text = seenText(a);
+    if (label.title !== title) label.title = title;
+    if (label.textContent !== text) label.textContent = text;
+  }
   function card(a){
     const p=snapshot(a);
     const reading=(key,label)=>node('div',{},muted(label),dataValue(key),node('small',{},'MiB/s'));
-    const arch=a.arch || a.reported_arch || a.platform_arch;
-    const seen=a.status==='online'?'刚刚':relative(a);
+
     const article=node('article',{className:'a-node-card','data-agent-id':a.id},
       node('header',{},identity(a,''),state(a),dragControl(a)),
       addresses(a),
@@ -81,7 +91,7 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
         node('div',{},muted('累计收发'),dataValue('total'))),
         plot(a.id,'net','card')),
       node('div',{className:'nm-gauges'},gauge('CPU','cpu','cores'),gauge('内存','mem','memory'),gauge('磁盘','disk','capacity')),
-      node('footer',{},node('span',{className:'nm-seen'+(a.status==='online'?' online':''),title:date(a.last_seen)},[seen,a.can_manage===false?'共享实例':arch].filter(Boolean).join(' · ')),tools(a)));
+      node('footer',{},node('span',{className:'nm-seen'+(a.status==='online'?' online':''),title:date(a.last_seen)},seenText(a)),tools(a)));
     updateReadings(article,p);
     return article;
   }
@@ -117,11 +127,11 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
     const point = snapshot(a);
     // A fresh sample timestamp alone has no visible effect on a collapsed row.
     const open = !cards && expanded() === a.id;
-    const values = open ? [point, a.runtime, a.metrics?.network_rx_bytes, a.metrics?.network_tx_bytes] :
+    const values = open ? [point, a.runtime, Boolean(a.metrics?.network_available), a.metrics?.network_rx_bytes, a.metrics?.network_tx_bytes] :
       cards ? [point.cpu,point.cores,point.memoryUsed,point.memoryTotal,point.diskUsed,point.diskTotal,point.rx,point.tx,point.total,a.arch,a.reported_arch,a.platform_arch] :
       [point.cpu,point.mem,point.disk,point.rx,point.tx];
     return [a.name,a.status,a.can_manage,a.labels?.region_code,a.region_code,peers().has(a.name),canManage(a),
-      (cards || a.status !== 'online') && date(a.last_seen),a.status !== 'online' && relative(a),values];
+      !cards && a.status !== 'online' && date(a.last_seen), !cards && a.status !== 'online' && relative(a), values];
   }
   function listRows(a) {
     const p=snapshot(a), on=a.status==='online', open=expanded()===a.id;
@@ -143,9 +153,9 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
 
     return node('div',{className:'nm-list a-table-scroll'},node('table',{'aria-label':'节点监控'},node('thead',{},node('tr',{},columns.map(([k,v])=>node('th',{scope:'col',className:'nm-'+k},v)))),node('tbody',{},rows)));
   }
-  function sync(root,agents){
-    const agentById=new Map(agents.map(a=>[a.id,a]));
-    for(const el of root.querySelectorAll('qch-telemetry')){
+  function sync(plots,agentById){
+    for(const el of plots){
+      if (!el.isConnected) continue;
       const a=agentById.get(el.dataset.plotAgent);
       if(!a)continue;
       const variant=el.dataset.variant,isCard=variant==='card';
@@ -155,5 +165,5 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
         preview:isCard?sample=>updateReadings(el.closest('article'),sample || snapshot(a)):null});
     }
   }
-  return {card,table,listRows,signature,sync};
+  return {card,table,listRows,signature,sync,syncSeen};
 }

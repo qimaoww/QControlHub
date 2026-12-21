@@ -4,7 +4,7 @@ import { allEngines } from "../modules/runtime-defaults.js";
 import { bindPreferenceFields } from "./preferences.js";
 import { createConnectionCache, sameConnectionValue } from "../modules/client-connection-cache.js";
 import { requestCoreLogJSON as boundedRead } from "../modules/core-log-read.js";
-import { createPoller } from "../modules/poller.js";
+import { createPoller, createMetadataReader } from "../modules/poller.js";
 import { defaultConnectionFilters, connectionQuery, connectionLocationLabel } from "../modules/client-connection-model.js";
 import { savedNodeOrder, orderNodesBySavedOrder } from "../modules/node-order.js";
 import { geoRegionDetails } from "../modules/region-model.js";
@@ -12,8 +12,7 @@ import { redactDiagnostic } from "../modules/errors.js";
 import { node, button, actions, stack, copyText, field, badge, muted, formData } from "./ui.js";
 import { summaryStrip } from "./summary-strip.js";
 import { observationTable, observationFilters } from "./observability-table.js";
-import { date } from "./operations.js";
-import { panelTimeZone } from "./appearance.js";
+import { formatDate as date, panelTimeZone } from "./appearance.js";
 import { connectionSources } from "./source-status.js";
 import { nodeName, nodeDialogContext, regionFlag } from "./node-region.js";
 
@@ -50,7 +49,7 @@ const engineName = value => ({ mihomo: "Mihomo", xray: "Xray", "sing-box": "sing
 export async function connectionsPage(ctx) {
   const data = ctx.state.data;
   const cache = data.analyticsConnectionCache ||= createConnectionCache();
-  let scopeReady = false, coldReadTimedOut = false;
+  let scopeReady = false, pollingSuspended = false;
   const scopePending = ctx.connectionScope || boundedRead(ctx.api, "/client-connections?scope_only=true", { signal: ctx.signal });
   const scopeRestore = scopePending.then(verified => cache.restore(verified.scope, () => ctx.current() && !scopeReady));
   void scopeRestore.catch(() => {});
@@ -124,6 +123,7 @@ export async function connectionsPage(ctx) {
     select.value = regions.some(region => region.code === value) ? value : "";
     select.title = geoRegionDetails(select.value)?.name || "全部国家 / 地区";
   }
+  const metadata = createMetadataReader(ctx.api);
   let nodeDirectory = new Map(), directoryPending = false, directoryReadAt = -Infinity;
   function sourceAgent(id, name) {
     const agent = nodeDirectory.get(id);
@@ -133,7 +133,7 @@ export async function connectionsPage(ctx) {
     if (!ctx.can('agents.read') || directoryPending || Date.now() - directoryReadAt < 30000) return;
     directoryPending = true;
     try {
-      const agents = await ctx.api('/agents', {signal:ctx.signal});
+      const agents = await metadata.read('/agents', {signal:ctx.signal});
       if (!ctx.current() || !Array.isArray(agents)) return;
       nodeDirectory = new Map(agents.map(agent => [agent.id,agent]));
     } catch (error) {
@@ -221,6 +221,7 @@ export async function connectionsPage(ctx) {
     previous.disabled = !cursors.length; next.disabled = !nextCursor;
   }
   async function load({ target = "", history = [], force = false, changedScope = false, verifiedRestore = false, background = false } = {}) {
+    if (force && scopeWatch.waiting()) return;
     void readDirectory();
     if (force && forcePending || reading && !changedScope && target === cursor) return;
     reading = true;
@@ -309,7 +310,7 @@ export async function connectionsPage(ctx) {
       dismissReadFailure?.();
       dismissReadFailure = undefined;
       failures = 0;
-      if (coldReadTimedOut) { coldReadTimedOut = false; scopeWatch.start(); }
+      if (pollingSuspended) { pollingSuspended = false; scopeWatch.start(); }
       result = fresh;
       cursor = target; cursors = history; nextCursor = result.next_cursor || "";
       if (!filters.agent_id) sources = result.sources || [];
@@ -353,7 +354,8 @@ export async function connectionsPage(ctx) {
           if ([401, 403, 404, 409].includes(failure.status)) {
             cache.clear(); result = null; sources = []; nextCursor = ""; updateSources(); paint();
           } else {
-            for (const record of missing) absentLocations.set(record.client_ip, Date.now() + connectionPollDelay);
+            const nextRead = Math.max(failure.retryAt || 0, Date.now() + connectionPollDelay);
+            for (const record of missing) absentLocations.set(record.client_ip, nextRead);
           }
           ctx.announce(`属地更新失败：${redactDiagnostic(failure.message)}`, "error");
         });
@@ -388,8 +390,13 @@ export async function connectionsPage(ctx) {
       if ((!result || result.preview) && ([408, 504, 524].includes(failure.status) || failure.code === "read_timeout")) {
         // There is no complete page to confirm. Focus and timer ticks must
         // not restart a timed-out month scan. A user read can resume polling.
-        result = null; nextCursor = ""; coldReadTimedOut = true; scopeWatch.stop();
+        result = null; nextCursor = ""; pollingSuspended = true; scopeWatch.stop();
       }
+      if ([401, 403].includes(failure.status)) {
+        pollingSuspended = true;
+        scopeWatch.stop();
+      }
+      scopeWatch.defer(failure);
       failures++;
       const message = result && !result.preview ? "更新失败，保留上次结果" : "读取失败，请重试";
       if (failures === 1 || !background) {
@@ -420,16 +427,18 @@ export async function connectionsPage(ctx) {
   // A history confirmation revalidates the session and live grants itself.
   // Avoid a separate scope request on each polling tick.
   const scopeWatch = createPoller({
-    isActive: () => ctx.current() && !document.hidden && !initializing && !coldReadTimedOut,
+    visibleSignal: ctx.signal,
+    isActive: () => ctx.current() && !initializing && !pollingSuspended,
     delay: () => Math.min(120_000, connectionPollDelay * 2 ** Math.min(failures, 4)),
     run: () => load({ target: cursor, history: cursors, background:true }),
   });
-  const visibility = () => document.hidden ? scopeWatch.stop() : void scopeWatch.trigger();
-  document.addEventListener("visibilitychange", visibility, { signal: ctx.signal });
   window.addEventListener("focus", () => void scopeWatch.trigger(), { signal: ctx.signal });
 
   ctx.signal.addEventListener("abort", () => { controller?.abort(); clearTimeout(timer); scopeWatch.stop(); cache.flush(); }, { once: true });
-  ctx.onRefresh(() => load({ target: cursor, history: cursors, force: true }));
+  ctx.onRefresh(() => {
+    metadata.retryDenied();
+    return load({ target: cursor, history: cursors, force: true });
+  });
   updateSources(); paint();
   // Mount usable filters while the first authenticated read is pending. The
   // table owns its busy state; unknown totals and sources are never success.

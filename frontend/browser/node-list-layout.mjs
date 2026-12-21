@@ -250,14 +250,37 @@ export async function testNodeListLayout({ testAPI }) {
   if (new URLSearchParams(location.search).has('preview')) return;
   const regionCard = cardFor('ag_03');
   const flag = () => regionCard.querySelector('.nm-id .a-probe-flag');
-  flag().querySelector('img').dispatchEvent(new Event('error'));
-  assert.equal(flag().textContent,'JP','旗帜失败未回退到地区码');
-  const now = Date.now;
+  const secondFlag = cardFor('ag_04').querySelector('.nm-id .a-probe-flag');
+  const sentinel = dense.at(-1), originalName = sentinel.name;
+  const lazyPlot = cardFor(sentinel.id).querySelector('qch-telemetry');
+  const now = Date.now, start = now(), create = document.createElement, built = [];
   try {
-    Date.now = () => now() + 60_001;
+    document.createElement = function(tag, ...args) {
+      const element = create.call(this, tag, ...args);
+      if (tag === 'article') built.push(element);
+      return element;
+    };
+    Date.now = () => start;
+    flag().querySelector('img').dispatchEvent(new Event('error'));
+    assert.equal(flag().textContent,'JP','旗帜失败未回退到地区码');
+    Date.now = () => start + 1000;
+    secondFlag.querySelector('img').dispatchEvent(new Event('error'));
+    sentinel.name = 'updated-offscreen';
     document.dispatchEvent(new Event('visibilitychange'));
-    await waitFor(() => flag().querySelector('img')?.naturalWidth > 0,'同一节点未在退避后恢复旗帜');
-  } finally { Date.now = now; }
+    await waitFor(() => cardFor(sentinel.id).textContent.includes(sentinel.name), '冷却期间正常节点刷新被阻塞');
+    assert.ok(!built.some(el => ['ag_03','ag_04'].includes(el.dataset.agentId)), '冷却期间为重试旗帜重建了节点卡片');
+    assert.equal(secondFlag.textContent, 'JP');
+    assert.equal(cardFor(sentinel.id).querySelector('qch-telemetry'), lazyPlot);
+    if (box(lazyPlot).top > innerHeight) assert.ok(!lazyPlot.shadowRoot.firstChild, '屏外重绘提前创建了图表');
+    Date.now = () => start + 60_001;
+    sentinel.name = originalName;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => [flag(), secondFlag].every(el => el.querySelector('img')?.naturalWidth > 0), '同一地区未在退避后恢复全部旗帜');
+  } finally {
+    Date.now = now;
+    document.createElement = create;
+    sentinel.name = originalName;
+  }
   assert.equal(cardFor('ag_03'),regionCard,'恢复地区图片时替换了整个节点');
   const chart = cardFor(online.id).querySelector('qch-telemetry');
   const reading = key => cardFor(online.id).querySelector(`[data-reading=${key}]`).textContent;
@@ -273,6 +296,8 @@ export async function testNodeListLayout({ testAPI }) {
   chart.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}));
   assert.equal(reading('cores'), '8 核');
   assert.equal(reading('cpu'), '42.0%');
+  lazyPlot.scrollIntoView({block:'center'});
+  await waitFor(() => lazyPlot.shadowRoot.querySelector('svg path'), '屏外重绘后图表进入视口未渲染');
   const offlineCard = cardFor(offline.id);
   const saved = offlineCard.querySelector('qch-telemetry');
   offlineCard.scrollIntoView({block:'center'});

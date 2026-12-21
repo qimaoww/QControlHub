@@ -7,6 +7,14 @@ export function selectMenuOpen(select) {
   return select.matches(':open') || Boolean(select.nextElementSibling?.matches('.a-resource-trigger[aria-expanded=true]'));
 }
 
+// Delay cosmetic changes while the user is choosing, but never keep revoked
+// options. The empty value is the page's permanent unfiltered choice.
+export function keepOpenOptions(select, choices, key = ([id]) => id) {
+  if (!selectMenuOpen(select)) return false;
+  const allowed = new Set(choices.map(key));
+  return Array.from(select.options).every(option => !option.value || allowed.has(option.value));
+}
+
 function resourceName(option) {
   if (option?.closest('select')?.dataset.resourceKind) return '';
   return option?.querySelector('.a-probe-name strong')?.textContent.trim() || '';

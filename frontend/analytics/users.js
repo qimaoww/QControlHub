@@ -5,7 +5,8 @@ import { readRegion, loadingTable } from "./loading.js";
 import { editUserAllocations } from "./user-allocations.js";
 import { userPermissions, defaultPermissions, userActionRestriction } from "../modules/user-model.js";
 import { filterbar, node, button, actions, stack, grid, section, table, statusBadge, field, muted, list, pathID, notice } from "./ui.js";
-import { bytes, date } from "./operations.js";
+import { bytes } from "./traffic-format.js";
+import { formatDate as date } from "./appearance.js";
 import { patch } from "./live-dom.js";
 
 export async function usersPage(ctx) {

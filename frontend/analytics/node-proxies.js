@@ -1,5 +1,5 @@
 import { actions, badge, button, muted, node, section } from './ui.js';
-import { date } from './operations.js';
+import { formatDate as date } from "./appearance.js";
 import { patch } from './live-dom.js';
 
 const states = { activating: '启动中', deactivating: '停止中', reloading: '重载中', missing: '未安装', unmanaged: '未托管', inactive: '已停止', failed: '服务失败', pending: '待切换', active: '运行中' };

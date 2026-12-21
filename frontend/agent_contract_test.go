@@ -24,7 +24,7 @@ func TestNodeSidebarsUseDraggedNodeSettingsOrder(t *testing.T) {
 		"analytics/substore.js":      {`savedNodeOrder()`, `groupSubStoreProfiles`},
 		"analytics/tcp.js":           {`orderNodesBySavedOrder(list(agents), order?.ids)`},
 		"analytics/ip-quality.js":    {`orderNodesBySavedOrder(list(snapshot.agents), nodeOrder)`},
-		"analytics/operations.js":    {`orderNodesBySavedOrder(list(readings.get("agents")), readings.get("order")?.ids)`},
+		"analytics/operations.js":    {`const agents = readings.get("agents"), ids = readings.get("order")?.ids`, `orderNodesBySavedOrder(list(agents), ids)`},
 	} {
 		content := frontendSources(t, path)
 		for _, marker := range markers {

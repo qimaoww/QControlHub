@@ -1,6 +1,6 @@
 import {beginRead,dialogContext} from './loading.js';
 import {node,button,actions,stack,table,muted,list,pathID} from './ui.js';
-import {date} from './operations.js';
+import { formatDate as date } from "./appearance.js";
 import {historyPoint,markArchiveGaps,plot,percent,rate} from './node-telemetry.js';
 
 // Keep narrow spikes visible when several samples occupy one screen pixel.

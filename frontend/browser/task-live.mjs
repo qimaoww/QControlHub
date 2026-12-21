@@ -69,8 +69,101 @@ export async function testTaskFirstRead(preview = false) {
   }
 }
 
+async function testTaskAgentDirectory(directoryFirst) {
+  const nativeFetch = globalThis.fetch, now = Date.now;
+  const session = {role:'user', user_id:'task-directory', permissions:['tasks.read','agents.read'], csrf_token:'task-fixture'};
+  const list = Promise.withResolvers(), directory = Promise.withResolvers(), region = Promise.withResolvers();
+  const agents = [
+    {id:'alpha', name:'同名节点', region_code:'US', labels:{region_code:'JP'}},
+    {id:'legacy', name:'同名节点'},
+    ...Array.from({length:22}, (_, i) => ({id:`available-${i}`, name:`节点 ${i}`, region_code:''})),
+  ];
+  const ids = ['alpha', 'legacy', ...Array.from({length:25}, (_, i) => `missing-${i}`)];
+  // The first page has two missing IDs; all 25 occur across the 100 tasks.
+  const firstPage = [...Array.from({length:10}, (_, i) => ids[i % 2]), ...ids.slice(2,4)];
+  const tasks = Array.from({length:100}, (_, i) => ({id:`directory-${i}`, agent_id:firstPage[i] || ids[i % ids.length],
+    action:'validate', engine:'mihomo', status:'running', created_at:'2026-11-06T10:00:00Z'}));
+  const reply = (value, status = 200) => new Response(JSON.stringify(value), {status, headers:{'Content-Type':'application/json'}});
+  const lookups = [];
+  let denied = false;
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).startsWith('/api/v1')) return nativeFetch(url, options);
+    const parsed = new URL(url, location.href), path = parsed.pathname.slice(7);
+    if (path === '/auth/session') return reply(session);
+    if (path === '/preferences/ui') return reply({revision:1, values:{}});
+    if (path === '/preferences/node-order') return reply({ids:[], revision:1});
+    if (path === '/agents') {
+      assert.equal(parsed.searchParams.get('view'), 'picker');
+      await directory.promise;
+      return denied ? reply({error:'目录权限已撤销'}, 403) : reply(agents);
+    }
+    if (path.startsWith('/agents/') && path.endsWith('/region')) {
+      lookups.push(path);
+      if (path !== '/agents/legacy/region') return reply({error:'不可见节点'}, 404);
+      await region.promise;
+      return reply({country_code:'DE'});
+    }
+    if (path === '/tasks') {
+      assert.equal(parsed.searchParams.get('exclude_topology_probes'), 'true');
+      await list.promise;
+      return reply(tasks);
+    }
+    if (path === '/tasks/directory-1') return reply(tasks[1]);
+    if (path === '/tasks/failures') return reply({id:'failure'});
+    throw new Error(`Unexpected task directory request: ${path}`);
+  };
+  const app = document.createElement('div');
+  const row = index => app.querySelector(`[data-task-id="directory-${index}"]`)?.closest('tr');
+  const flag = element => element?.querySelector('.a-probe-flag');
+  const picker = () => app.querySelector('select[name=agent_id]');
+  const detail = () => document.querySelector('dialog[open].a-task-receipt');
+  try {
+    window.dispatchEvent(new Event('pagehide'));
+    history.replaceState(null, '', '#tasks');
+    document.body.replaceChildren(app);
+    startAnalytics({app, session});
+    if (directoryFirst) {
+      directory.resolve();
+      await waitFor(() => picker()?.options.length === agents.length + 1, '任务未返回时节点目录未独立就绪');
+    }
+    list.resolve();
+    const first = await waitFor(() => row(1), '任务首屏不应等待节点目录');
+    first.querySelector('[data-task-id] button').click();
+    await waitFor(() => flag(detail()), '任务详情未就绪');
+    if (!directoryFirst) {
+      assert.equal(lookups.length, 0, '目录未确认时按任务 ID 请求了地区');
+      assert.equal(flag(first).textContent, '—');
+      directory.resolve();
+    }
+    await waitFor(() => flag(row(0))?.dataset.regionCode === 'JP' && row(1)?.querySelector('.a-probe-id'), '目录未回填同名节点与手动地区');
+    assert.equal(row(1), first, '目录回填替换了原任务行');
+    assert.equal(row(0).querySelector('.a-probe-id').textContent, 'alpha');
+    assert.equal(first.querySelector('.a-probe-id').textContent, 'legacy');
+    assert.equal(flag(row(10)).textContent, '—', '缺失节点没有保留未知地区');
+    region.resolve();
+    await waitFor(() => flag(first)?.dataset.regionCode === 'DE' && flag(detail())?.dataset.regionCode === 'DE', '旧目录迟到的地区未回填行和详情');
+    assert.equal(flag(picker().querySelector('[value=legacy]')).dataset.regionCode, 'DE');
+    denied = true;
+    Date.now = () => now() + 31_000;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => picker().options.length === 1 && flag(first)?.textContent === '—' && flag(detail())?.textContent === '—', '撤权后目录信息未清除');
+    assert.equal(first.querySelector('.a-probe-name strong').textContent, 'legacy');
+    assert.equal(lookups.join(), '/agents/legacy/region', '仅旧版可见节点允许一次地区解析');
+  } finally {
+    directory.resolve(); list.resolve(); region.resolve();
+    window.dispatchEvent(new Event('pagehide'));
+    detail()?.close();
+    globalThis.fetch = nativeFetch;
+    Date.now = now;
+  }
+}
+
 export async function testLiveTaskRuntime(preview = false) {
-  if (!preview) await testTaskFirstRead();
+  if (!preview) {
+    await testTaskFirstRead();
+    await testTaskAgentDirectory(false);
+    await testTaskAgentDirectory(true);
+  }
   const nativeFetch = globalThis.fetch, nativeNow = Date.now, nativeTimeout = window.setTimeout, nativeClearTimeout = window.clearTimeout;
   let clockOffset = 0;
   Date.now = () => nativeNow() + clockOffset;

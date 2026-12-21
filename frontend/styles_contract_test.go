@@ -55,10 +55,27 @@ func TestMotionSystemCoversWorkspaceInteractions(t *testing.T) {
 	}
 }
 
+func TestStartupAndAnalyticsShareVersionedInterFont(t *testing.T) {
+	const font = "inter-list-latin.woff2"
+	content := mustReadFrontendFile(t, "analytics/fonts/"+font)
+	version := fmt.Sprintf("%x", sha256.Sum256(content))[:16]
+	for sheet, prefix := range map[string]string{
+		"startup.css":              "./analytics/fonts/",
+		"analytics/theme-base.css": "./fonts/",
+		"analytics/theme.css":      "./fonts/",
+	} {
+		css := string(mustReadFrontendFile(t, sheet))
+		want := `url("` + prefix + font + `?v=` + version + `")`
+		if strings.Count(css, font) != 1 || !strings.Contains(css, want) {
+			t.Errorf("%s must reference the single content-versioned Inter asset %s", sheet, want)
+		}
+	}
+}
+
 func TestNativeConsoleStylesRemainExact(t *testing.T) {
 	styles := mustReadFrontendFile(t, "analytics/theme.css")
 	// Pin the generated surface after browser review of the desktop and mobile workspaces.
-	const expected = "b43ec2c823b05b57c1c0745a23a8dd75f8e0573d691a214a1e2d28db3f3864d0"
+	const expected = "bc816cbac9c9ccc2b4e5206bf8b4cf6282bb6284bc241cc7b51dd3d86f4051e6"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(styles)); actual != expected {
 		t.Fatalf("native theme hash = %s, want approved surface %s", actual, expected)
 	}

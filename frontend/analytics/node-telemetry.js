@@ -181,8 +181,11 @@ function line(points) {
 const telemetryElement = () => class TelemetryPlot extends HTMLElement {
   constructor() {
     super();
-    const root=this.attachShadow({mode:'open'});
-    this.svg=svgPart('svg',{'aria-hidden':'true',part:'chart'}); root.append(this.svg);
+    this.attachShadow({mode:'open'});
+  }
+  initialize(){
+    this.svg=svgPart('svg',{'aria-hidden':'true',part:'chart'});
+    this.shadowRoot.append(this.svg);
     this.addEventListener('pointermove',e=>{
       if(e.pointerType==='mouse')this.pinned=false;
       else if(!this.touch)return;
@@ -208,9 +211,16 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
       this.resizeFrame=requestAnimationFrame(()=>{this.paint();if(this.index!=null)this.inspect(this.index);});
     });
   }
-  connectedCallback(){this.resize.observe(this);}
-  disconnectedCallback(){this.resize.disconnect();cancelAnimationFrame(this.resizeFrame);this.clear();}
+  connectedCallback(){this.resize?.observe(this);}
+  disconnectedCallback(){
+    if (!this.resize) return;
+    this.resize.disconnect();cancelAnimationFrame(this.resizeFrame);this.clear();
+  }
   configure(model){
+    if (!this.svg) {
+      this.initialize();
+      if (this.isConnected) this.resize.observe(this);
+    }
     const prior=this.model;
     this.model=model;
     if(prior && this.points===model.points && prior.mode===model.mode && prior.emptyLabel===model.emptyLabel){

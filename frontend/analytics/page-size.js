@@ -1,5 +1,5 @@
 import { readRegion } from './loading.js';
-import { field } from './ui.js';
+import { actions, button, field, muted, node } from './ui.js';
 
 export const pageSizes = [30, 50, 100, 200];
 export function pageSizePreference(ctx, page, onChange) {
@@ -49,4 +49,22 @@ export function recordPages(onChange, initialSize = 30) {
     slice(values) { total = values.length; this.clamp(); return values.slice((page - 1) * size, page * size); },
     summary() { return `共 ${total} 条 · ${this.start}–${this.end} 条 · 第 ${page} / ${this.last} 页`; },
   };
+}
+
+// Keep each page's visibility rule and account-bound size selector separate.
+// The summary and buttons stay mounted while rows and page bounds change.
+export function pageNavigation(paging, sizeControl) {
+  const count = muted(sizeControl ? '共 — 条 · 第 — / — 页' : '');
+  const previous = button('上一页', () => paging.setPage(paging.page - 1));
+  const next = button('下一页', () => paging.setPage(paging.page + 1));
+  previous.disabled = next.disabled = true;
+  const element = node('div', { className: 'a-pagination', hidden: !sizeControl }, count, actions(sizeControl, previous, next));
+  function update(visible) {
+    element.toggleAttribute('hidden', !visible);
+    const summary = paging.summary();
+    if (count.textContent !== summary) count.textContent = summary;
+    previous.toggleAttribute('disabled', paging.page <= 1);
+    next.toggleAttribute('disabled', paging.page >= paging.last);
+  }
+  return { element, update };
 }

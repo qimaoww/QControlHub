@@ -347,7 +347,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const area = node('fieldset',{className:'a-form-fields a-stack'});
     const protocolHint = muted('保存后将切换协议，客户端需更新接入配置。'); protocolHint.hidden = true;
     let protocol, baseline, request=0, revision=0, box, initialInput=input;
-    let forwardTarget;
+    let forwardTarget, certificateSelector;
     let credentialSyncEpoch = 0, credentialGenerate, dismissCredentialError;
     const protocolDrafts = new Map();
     const interruptedCredentials = new Set();
@@ -476,6 +476,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       if(special.length)sections.push(group('协议参数',node('div',{className:'a-form-grid'},special.map(control)),true));
       if (protocol.uses_wireguard) sections.push(...wireGuardClientSections(plan));
       sections.push(group('客户端与路由',node('div',{className:'a-form-grid'},['client_address','client_port','client_host',...(engine==='mihomo'?['listener_routing_mark','listener_rule','listener_proxy']:[])].map(control))));
+      certificateSelector?.dispose();
       area.replaceChildren(...sections);
       if (unnamed && plan.tag === row.target_tag) {
         form.elements.tag.value = '';
@@ -525,7 +526,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         const field = input.closest('.a-field');
         if (field) (field.querySelector('.a-actions') || field.appendChild(actions())).append(generate);
       }
-      bindAnalyticsCertificateSelector(ctx, { form: area, protocol, plan, requireManagedCertificate: operation === 'add', identifyFromPath: false });
+      certificateSelector = bindAnalyticsCertificateSelector(ctx, { form: area, protocol, plan, requireManagedCertificate: operation === 'add', identifyFromPath: false });
       const methodControl = form.elements.namedItem('method');
       const credentialControl = form.elements.namedItem('credential');
       let syncedInput;

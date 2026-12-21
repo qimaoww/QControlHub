@@ -9,13 +9,14 @@ import { trafficTable } from './traffic-table.js';
 import { metricTrack } from './metric-track.js';
 import { bindNodeOrdering } from './node-ordering.js';
 import { pageSizePreference } from './page-size.js';
-import { nodeName, nodeRegionFlag, nodeDialogContext } from './node-region.js';
-import { mergeTrafficPorts, orderTrafficItems, trafficCardIdentity, trafficPolicyEditable, trafficCardOrderKey, eligibleAgents, policyStatus, policyStatusKey, trafficRateForDisplay, protocolName, dateInputValue, reusableTrafficSnapshot } from '../modules/traffic-model.js';
+import { nodeName, nodeRegionFlag, regionReadRevision, nodeDialogContext } from './node-region.js';
+import { mergeVisibleTrafficCardOrder, mergeTrafficPorts, samePolicyDeployments, orderTrafficItems, trafficCardIdentity, trafficPolicyEditable, trafficCardOrderKey, eligibleAgents, policyStatus, policyStatusKey, trafficRateForDisplay, protocolName, dateInputValue, reusableTrafficSnapshot } from '../modules/traffic-model.js';
 import { createNodeOrderSync, orderNodesBySavedOrder } from '../modules/node-order.js';
 import { accountStorage } from '../modules/account-storage.js';
-import { createPoller } from '../modules/poller.js';
+import { sameReadValue } from '../modules/read-coordinator.js';
+import { createPoller, createMetadataReader } from '../modules/poller.js';
 import { filterbar, node, button, dragHandle, actions, stack, section, statusBadge, field, muted, list, pathID } from './ui.js';
-import { bytes } from './operations.js';
+import { bytes } from './traffic-format.js';
 
 const quotaPercent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const largeQuotaPercent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1, notation: 'compact' });
@@ -30,8 +31,12 @@ export async function trafficPage(ctx) {
   const byID = new Map();
   let policiesReady = false, agentsReady = false, endpointsReady = false;
   let details;
-  const ordering = createNodeOrderSync((path, options = {}) => ctx.api(path, { ...options, body: options.body ? JSON.parse(options.body) : undefined }), accountStorage, ctx.current);
-  const portOrdering = createNodeOrderSync((path, options = {}) => ctx.api(path, { ...options, body: options.body ? JSON.parse(options.body) : undefined }), accountStorage, ctx.current, true, { endpoint: "/preferences/traffic-order", key: trafficCardOrderKey,
+  const metadata = createMetadataReader(ctx.api);
+  const orderAPI = (path, options = {}) => options.body
+    ? ctx.api(path, { ...options, body: JSON.parse(options.body) })
+    : metadata.read(path, options);
+  const ordering = createNodeOrderSync(orderAPI, accountStorage, ctx.current);
+  const portOrdering = createNodeOrderSync(orderAPI, accountStorage, ctx.current, true, { endpoint: "/preferences/traffic-order", key: trafficCardOrderKey,
     migrationIDs: ids => { const visible = new Set(mergeTrafficPorts(policies, endpoints).map(trafficCardIdentity)); return ids.filter(id => visible.has(id)); },
   });
   const savedTrafficCardOrder = () => portOrdering.ids();
@@ -57,14 +62,19 @@ export async function trafficPage(ctx) {
   const controls = [search, scope, agentFilter, engineFilter, statusFilter];
   let readSequence = 0, readController, lastError = false;
   const monthly = trafficMonth(ctx);
-  const allItems = () => orderTrafficItems(mergeTrafficPorts(policies, endpoints), savedTrafficCardOrder(), ordering.ids());
+  let merged, pending, pollingDenied = false;
+  const mergedItems = () => merged ??= mergeTrafficPorts(policies, endpoints);
+  function allItems() {
+    return orderTrafficItems(mergedItems(), savedTrafficCardOrder(), ordering.ids());
+  }
   const dragging = bindNodeOrdering(ctx, results.root, {
-    enabled: () => !document.querySelector('dialog.a-dialog[open]'),
+    enabled: () => !pollingDenied && !document.querySelector('dialog.a-dialog[open]'),
     order: () => visibleItems(allItems()).map(item => item.key),
     save: async ids => {
-      const selected = new Set(ids), incoming = [...ids];
-      const all = allItems(), identities = new Map(all.map(item => [item.key, trafficCardIdentity(item)]));
-      const complete = all.map(item => identities.get(selected.has(item.key) ? incoming.shift() : item.key));
+      if (pollingDenied) return;
+      const identities = new Map(allItems().map(item => [item.key, trafficCardIdentity(item)]));
+      const moved = ids.filter(key => identities.has(key));
+      const complete = mergeVisibleTrafficCardOrder([...identities.keys()], moved).map(key => identities.get(key));
       await portOrdering.save(complete);
     }, redraw: () => draw(), saved: '端口顺序已保存',
   });
@@ -93,17 +103,27 @@ export async function trafficPage(ctx) {
     const matches = trafficFilter();
     return items.filter(item => matches(item.policy || item.endpoint));
   }
+  // The session snapshot owns the untouched JSON responses. Only page-local
+  // projections are mutable: handlers retain their identity across refreshes.
   function keepObjects(target, received, key) {
+    if (sameReadValue(target, received)) return false;
     const old = new Map(target.map(value => [key(value), value]));
     target.length = 0;
     for (const value of received) {
       const retained = old.get(key(value)) || {};
-      for (const name of Object.keys(retained)) if (!(name in value)) delete retained[name];
-      target.push(Object.assign(retained, value));
+      for (const name in retained) if (!Object.hasOwn(value, name)) delete retained[name];
+      for (const name in value) {
+        const field = value[name];
+        if (sameReadValue(retained[name], field)) continue;
+        retained[name] = field && typeof field === 'object' ? structuredClone(field) : field;
+      }
+      target.push(retained);
     }
+    return true;
   }
   function acceptAgents(nodes) {
-    keepObjects(agents, list(nodes), value => value.id);
+    agentsReady = true;
+    if (!keepObjects(agents, list(nodes), value => value.id)) return;
     byID.clear();
     duplicateNames.clear();
     const names = new Set();
@@ -112,10 +132,9 @@ export async function trafficPage(ctx) {
       if (names.has(agent.name)) duplicateNames.add(agent.name);
       names.add(agent.name);
     }
-    agentsReady = true;
   }
   function acceptPorts(ports) {
-    keepObjects(endpoints, list(ports), endpointKey);
+    if (keepObjects(endpoints, list(ports), endpointKey)) merged = null;
     endpointsReady = true;
   }
   function updateAgentFilter() {
@@ -135,15 +154,47 @@ export async function trafficPage(ctx) {
         if (selected && !select.value) ctx.preferences?.patch('traffic', { agent: '' });
       }
   }
-  async function reload({ quiet = false, initial = false } = {}) {
+  async function reload(options = {}) {
+    if (options.quiet && poller.waiting()) return false;
+    poller.checkDeadline();
+    if (pending && !options.fresh) return pending;
+    const work = readTraffic(options).finally(() => { if (pending === work) pending = null; });
+    pending = work;
+    return work;
+  }
+  async function readTraffic({ quiet = false, initial = false } = {}) {
     readController?.abort(); readController = new AbortController();
     const expected = ++readSequence;
     const signal = AbortSignal.any([ctx.signal, readController.signal]);
+    // Promise.all reports only the first failure. A later denial or longer
+    // server cooldown from a sibling read must still take effect.
+    function failed(error) {
+      if (!ctx.current() || expected !== readSequence || signal.aborted) return;
+      poller.defer(error);
+      if ([401, 403, 404].includes(error.status)) {
+        pollingDenied = true;
+        policiesReady = endpointsReady = agentsReady = false;
+        poller.stop();
+        merged = null;
+        delete data.analyticsTrafficSnapshot;
+        readController.abort();
+        agents.length = policies.length = endpoints.length = 0; byID.clear(); duplicateNames.clear(); monthly.clear();
+        if (details?.box.open) details.unavailable();
+        if (addQuota) addQuota.disabled = true;
+        // A failed authorization check is not an empty picker response. Keep
+        // the saved ID until the next successful authorized directory read.
+        const select = agentFilter.querySelector('select');
+        firstAgent ??= select.value;
+        select.replaceChildren(select.querySelector('button'), node('option', { value: '' }, '全部节点'));
+        delete select.dataset.options;
+        results.update([], false, '暂无已部署端口，成功部署配置后显示流量监控');
+      }
+    }
     try {
       const canReadNodes = ctx.can('agents.read');
       const cached = initial && reusableTrafficSnapshot(data.analyticsTrafficSnapshot, { data, session, canRead: canReadNodes, epoch });
       const publish = () => {
-        if (!ctx.current() || expected !== readSequence) return;
+        if (!ctx.current() || signal.aborted || expected !== readSequence) return;
         addQuota && (addQuota.disabled = !policiesReady || !agentsReady || !eligibleAgents(agents).some(agent => ctx.can('traffic.manage', agent)));
         updateAgentFilter();
         const available = policies.length > 0 || endpoints.length > 0 || policiesReady && endpointsReady;
@@ -153,10 +204,20 @@ export async function trafficPage(ctx) {
           if (!dragging.active() && !document.querySelector('dialog.a-dialog[open]')) draw();
         }
       };
+      // Accept each independent read immediately. Coalesce sibling resolutions
+      // from this turn, without holding a successful section for a slow peer.
+      let scheduled = false;
+      async function publishPartial() {
+        if (scheduled) return;
+        scheduled = true;
+        await Promise.resolve();
+        scheduled = false;
+        if (!policiesReady || !endpointsReady || !agentsReady) publish();
+      }
       for (const order of [ordering, portOrdering]) {
         const before = order.ids();
         void order.load().then(({ ids }) => {
-          if (!ctx.current() || expected !== readSequence) return;
+          if (!ctx.current() || signal.aborted || expected !== readSequence) return;
           if (ids.length === before.length && ids.every((id, index) => id === before[index])) return;
           if (order === ordering) updateAgentFilter();
           draw();
@@ -164,17 +225,21 @@ export async function trafficPage(ctx) {
       }
       // Show the first available section during startup. Once a complete view
       // exists, replace it in one pass, never mixing old and new deployments.
-      const progressive = !cached && !(policiesReady && endpointsReady && agentsReady);
+      const progressive = !pollingDenied && !cached && !(policiesReady && endpointsReady && agentsReady);
       const acceptPolicies = page => {
-        keepObjects(policies, list(cached || canReadNodes ? page : page.policies), value => value.id);
+        const received = list(cached || canReadNodes ? page : page.policies);
+        if (merged && !samePolicyDeployments(policies, received)) merged = null;
+        keepObjects(policies, received, value => value.id);
         policiesReady = true;
         if (!cached && !canReadNodes) acceptAgents(page.agents);
       };
       const read = async (request, accept) => {
-        const value = await request;
-        if (progressive && ctx.current() && expected === readSequence) {
+        let value;
+        try { value = await request; }
+        catch (error) { failed(error); throw error; }
+        if (progressive && ctx.current() && !signal.aborted && expected === readSequence) {
           accept(value);
-          if (!policiesReady || !endpointsReady || !agentsReady) publish();
+          await publishPartial();
         }
         return value;
       };
@@ -192,36 +257,33 @@ export async function trafficPage(ctx) {
       publish();
       if (!ctx.current() || expected !== readSequence) return false;
       if (!cached) data.analyticsTrafficSnapshot = { data, session, canRead: canReadNodes, epoch, at: Date.now(),
-        agents: structuredClone(agents), policies: structuredClone(policies), endpoints: structuredClone(endpoints) };
+        agents: list(canReadNodes ? nodes : page.agents), policies: list(canReadNodes ? page : page.policies), endpoints: list(ports) };
+      if (pollingDenied) { pollingDenied = false; poller.start(); }
       lastError = false;
       if (details?.box.open) {
-        const policy = mergeTrafficPorts(policies, endpoints).find(item => item.policy?.id === details.policyID)?.policy;
+        const policy = mergedItems().find(item => item.policy?.id === details.policyID)?.policy;
         if (policy) details.update(policy, byID.get(policy.agent_id));
         else details.unavailable();
       }
       return true;
     } catch (error) {
       if (!ctx.current() || expected !== readSequence || error.name === 'AbortError') return false;
-      if ([401, 403, 404].includes(error.status)) {
-        delete data.analyticsTrafficSnapshot;
-        readSequence++; readController.abort();
-        agents.length = policies.length = endpoints.length = 0; byID.clear(); duplicateNames.clear(); monthly.clear();
-        if (details?.box.open) details.unavailable();
-        draw();
-      }
       if (!quiet) throw error;
       const message = [401, 403, 404].includes(error.status) ? '流量访问权限已变化' : policiesReady && endpointsReady ? '刷新失败，保留上次数据' : policiesReady || endpointsReady ? '部分数据读取失败，保留已读取的数据' : '流量读取失败，请重试';
       if (!lastError) ctx.announce(`${message}：${error.message}`, 'error');
       lastError = true; return false;
     }
   }
-  const poller = createPoller({ run: () => reload({ quiet: true }), isActive: () => ctx.current() && !document.hidden && !document.querySelector('dialog.a-dialog[open]:not([data-traffic-details]):not([data-traffic-sync])'), delay: () => 2000 });
+  const poller = createPoller({
+    visibleSignal: ctx.signal, run: () => reload({ quiet: true }), coalesce: false,
+    isActive: () => ctx.current() && !pollingDenied && !document.querySelector('dialog.a-dialog[open]:not([data-traffic-details]):not([data-traffic-sync])'),
+    delay: () => 2000,
+  });
   const stop = () => { readController?.abort(); poller.stop(); };
   ctx.signal.addEventListener('abort', stop, { once: true });
-  document.addEventListener('visibilitychange', () => document.hidden ? poller.stop() : void poller.trigger(), { signal: ctx.signal });
   document.addEventListener('close', () => { if (ctx.current() && !document.querySelector('dialog.a-dialog[open]')) { draw(); poller.start(); } }, { capture: true, signal: ctx.signal });
   async function afterWrite(message) {
-    const refreshed = await reload({ quiet: true });
+    const refreshed = await reload({ quiet: true, fresh: true });
     if (ctx.current()) ctx.announce(refreshed ? message : `${message}，列表刷新失败，请重试。`, refreshed ? '' : 'error');
   }
   function edit(policy = null, endpoint = null) {
@@ -295,15 +357,15 @@ export async function trafficPage(ctx) {
     const status = item.policy ? policyStatus(value, agent) : [policiesReady ? '等待同步' : '正在读取配额…', 'warn'];
     // Retained objects keep actions bound to the latest API fields. Compare
     // only visible state, including rate expiry even if no new sample arrived.
-    const signature = JSON.stringify([
-      value.agent_id, agent?.name, duplicateNames.has(agent?.name), agent?.status, agent?.labels?.region_code, agent?.region_code,
+    const signature = [
+      value.agent_id, agent?.name, duplicateNames.has(agent?.name), agent?.status, agent?.labels?.region_code, agent?.region_code, regionReadRevision(ctx, agent),
       value.port, value.engine, value.protocol, value.is_current_user, value.owner_name, !!value.share_id,
-      status, writable, canAdd, policiesReady, agentsReady, value.quota_enabled, value.limit_bytes, value.used_bytes,
-      !!value.shared_quota, value.shared_quota?.limit_bytes, value.shared_quota?.used_bytes,
-      value.received_bytes, value.sent_bytes, receive, send,
-    ]);
-    const resolved = !agent || Object.hasOwn(agent, 'region_code') || !ctx.can('agents.read');
-    if (resolved && previous?.value === value && previous.agent === agent && previous.signature === signature) return null;
+      status, writable, canAdd, policiesReady, agentsReady, value.quota_enabled, !!value.shared_quota,
+    ];
+    const counters = [value.limit_bytes, value.used_bytes, value.shared_quota?.limit_bytes, value.shared_quota?.used_bytes,
+      value.received_bytes, value.sent_bytes, receive, send];
+    const metricsOnly = previous?.value === value && previous.agent === agent && sameReadValue(previous.signature, signature);
+    if (metricsOnly && sameReadValue(previous.counters, counters)) return null;
     const controls = () => actions(
       item.policy && button('统计详情', () => { details = trafficDetails(ctx, value, agent, { canManage: policy => trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can), change, edit }); }),
       writable && button(value.quota_enabled === false ? '设置配额' : '编辑配额', () => edit(value)),
@@ -336,24 +398,30 @@ export async function trafficPage(ctx) {
       return compact ? node('span', {className:'a-traffic-quota-line'}, captions, available && track) : stack(captions, track);
     };
     const transfer = (label, counter, speed) => stack(muted(label), node('b', {}, item.policy ? bytes(value[counter]) : '—'), muted(item.policy ? `当前 ${bytes(speed)}/s` : '等待采样'));
-    const [amount, unit = ''] = cumulative().split('\u00a0');
-    return { snapshot: { value, agent, signature }, card: () => node('article', { className: 'a-card a-probe', 'data-traffic-key': item.key },
+    function cardMetrics() {
+      const [amount, unit = ''] = cumulative().split('\u00a0');
+      return node('div', { className: 'a-stat' },
+        muted('累计流量'), actions(node('strong', {}, amount), muted(unit)),
+        quota(),
+        node('div', { className: 'a-probe-network' }, transfer('累计接收', 'received_bytes', receive), transfer('累计发送', 'sent_bytes', send)));
+    }
+    const metricCells = () => [
+      node('span', {className:'a-record-line'}, node('strong', {}, cumulative()), quota(true)),
+      item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(receive)}/s`}, bytes(value.received_bytes)) : '—',
+      item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(send)}/s`}, bytes(value.sent_bytes)) : '—',
+    ];
+    return { snapshot: { value, agent, signature, counters }, metricsOnly, cardMetrics, metricCells, card: () => node('article', { className: 'a-card a-probe', 'data-traffic-key': item.key },
       node('div', { className: 'a-probe-head' }, node('div', {},
-        node('div', { className: 'a-probe-name' }, nodeRegionFlag(ctx, agent), node('h2', {}, agent?.name || value.agent_id)),
+        node('div', { className: 'a-probe-name' }, nodeRegionFlag(ctx, agent, true), node('h2', {}, agent?.name || value.agent_id)),
         actions(node('b', {}, String(value.port)), muted(`${value.engine} · ${protocolName(value.protocol)}`)),
         !value.is_current_user && muted(value.owner_name || '其他用户'),
         (value.shared_quota || value.share_id) && muted('共享实例')), node('div', {}, state())),
-      node('div', { className: 'a-stat' },
-        muted('累计流量'), actions(node('strong', {}, amount), muted(unit)),
-        quota(),
-        node('div', { className: 'a-probe-network' }, transfer('累计接收', 'received_bytes', receive), transfer('累计发送', 'sent_bytes', send))),
+      cardMetrics(),
       node('div', { className: 'a-probe-footer' }, controls())), cells: () => [
       identity(),
       node('span', {className:'a-record-line'}, node('strong', {className:'a-badge'}, String(value.port)), muted(`${value.engine} · ${protocolName(value.protocol)}`)),
       state(),
-      node('span', {className:'a-record-line'}, node('strong', {}, cumulative()), quota(true)),
-      item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(receive)}/s`}, bytes(value.received_bytes)) : '—',
-      item.policy ? node('span', {className:'a-record-line', title:`当前 ${bytes(send)}/s`}, bytes(value.sent_bytes)) : '—',
+      ...metricCells(),
       controls(),
     ] };
   }
@@ -376,10 +444,10 @@ export async function trafficPage(ctx) {
       const control = event.currentTarget;
       if (control.disabled) return;
       control.disabled = true;
-      const box = trafficSync(ctx, { agentByID: id => byID.get(id), trafficFilter, onSaved: () => reload({ quiet: true }) });
+      const box = trafficSync(ctx, { agentByID: id => byID.get(id), trafficFilter, onSaved: () => reload({ quiet: true, fresh: true }) });
       box.addEventListener('close', () => { control.disabled = false; }, { once: true });
     })] : []),
-    ...(ctx.can('traffic.manage') ? [button('批量操作', () => trafficBatch(ctx, policies.filter(trafficFilter()).filter(policy => trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can)), id => byID.get(id), () => reload({ quiet: true })))] : []));
+    ...(ctx.can('traffic.manage') ? [button('批量操作', () => trafficBatch(ctx, policies.filter(trafficFilter()).filter(policy => trafficPolicyEditable(policy, byID.get(policy.agent_id), ctx.can)), id => byID.get(id), () => reload({ quiet: true, fresh: true })))] : []));
   const reset = [...toolbar.querySelectorAll('button')].find(button => button.textContent === '重置');
   reset?.replaceWith(button('重置', () => {
     const defaults = { search: '', scope: 'current', agent: '', engine: '', status: '' };
@@ -404,6 +472,7 @@ export async function trafficPage(ctx) {
     if (saved.view) results.restoreView(saved.view);
   });
   ctx.onRefresh(() => {
+    metadata.retryDenied();
     const finish = beginRead(ctx, '端口流量', results.root);
     return Promise.all([reload({quiet:true}).finally(finish), monthly.load()]);
   });

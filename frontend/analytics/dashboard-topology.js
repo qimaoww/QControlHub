@@ -1,3 +1,4 @@
+import { sameReadValue } from "../modules/read-coordinator.js";
 import { skeletonBlock } from './loading.js';
 import {
   buildProbeGroupModels,
@@ -251,7 +252,7 @@ export function createDashboardTopologySection(ctx, {
   let disposed = false;
   let paintScheduled = false;
   let paintForced = false;
-  let lastPaintSignature = "";
+  let lastPaintSignature;
   let observedWidth = 0;
   const historyPage = isStandalonePage ? "topology" : "dashboard";
   const historyPreference = isStandalonePage ? "history_range" : "topo_history_range";
@@ -1868,7 +1869,7 @@ export function createDashboardTopologySection(ctx, {
     if (denied) nextStatus = "无诊断读取权限";
     else if (failed) nextStatus = rawPairs.length ? "刷新失败 · 保留上次记录" : "探测链路读取失败";
 
-    const sig = JSON.stringify([
+    const sig = [
       isStandalonePage,
       renderWidth,
       layout,
@@ -1898,11 +1899,11 @@ export function createDashboardTopologySection(ctx, {
         nodes: g.nodes,
         hops: g.hops,
         overall: g.overall,
-        history: isStandalonePage ? g.history.length : g.history,
+        history: g.history,
         latestAt: g.overall.sampledAt,
       })),
-    ]);
-    if (!force && sig === lastPaintSignature) {
+    ];
+    if (!force && sameReadValue(sig, lastPaintSignature)) {
       for (const time of bodyHost.querySelectorAll("time.a-con-link-time")) {
         const age = sampleAge(time.dateTime);
         if (time.textContent !== age) time.textContent = age;

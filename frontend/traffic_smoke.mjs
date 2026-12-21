@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mergeTrafficPorts, orderTrafficItems, trafficCardIdentity } from "./modules/traffic-model.js";
+import { samePolicyDeployments, mergeTrafficPorts, orderTrafficItems, trafficCardIdentity } from "./modules/traffic-model.js";
 
 const mixedItems = Object.freeze([
   { policy: { agent_id: "alpha", port: 443 } },
@@ -31,6 +31,12 @@ assert.deepEqual(mergeTrafficPorts([policy], []), [], "a stale policy cannot out
 assert.deepEqual(mergeTrafficPorts([{ ...policy, config_id: "old", config_version: 1 }], [{ ...policy, config_id: "new", config_version: 1 }]).map(item => item.kind), ["endpoint"], "a different instance never inherits an old policy");
 const current = { ...policy, owner_id: 'alice', config_id: 'cfg', config_version: 2 };
 const legacy = { ...policy, owner_id: 'alice' };
+assert.ok(samePolicyDeployments([current], [{...current, used_bytes:42, receive_bps:3}]));
+for (const change of [{id:'other'}, {deployment_confirmed:false}, {monitoring_enabled:false}, {config_id:'old'}, {config_version:1},
+  {port:8443}, {agent_id:'beta'}, {engine:'xray'}, {owner_id:'bob'}]) {
+  assert.equal(samePolicyDeployments([current], [{...current, ...change}]), false, `stale deployment: ${Object.keys(change)}`);
+}
+assert.equal(samePolicyDeployments([current,legacy], [legacy,current]), false);
 for (const mismatch of [{owner_id:'bob'}, {engine:'xray'}, {agent_id:'beta'}, {port:8443}]) {
   assert.deepEqual(mergeTrafficPorts([legacy,current], [{...current,...mismatch}]).map(item => item.kind), ['endpoint']);
 }

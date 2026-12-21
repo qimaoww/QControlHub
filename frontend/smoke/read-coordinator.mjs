@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
-import { createReadCoordinator, readsAffectedByWrite } from '../modules/read-coordinator.js';
+import { sameReadValue, createReadCoordinator, readsAffectedByWrite } from '../modules/read-coordinator.js';
 
 export async function run() {
+  const snapshot = { items:[{id:1, bytes:0}, {id:2, bytes:null}] };
+  assert.ok(sameReadValue(snapshot, structuredClone(snapshot)));
+  assert.ok(!sameReadValue(snapshot, {items:[...snapshot.items].reverse()}));
+  assert.ok(!sameReadValue(snapshot, {items:[snapshot.items[0], {id:2}]}));
+  assert.ok(!sameReadValue(snapshot, {items:[{id:1, bytes:1}, snapshot.items[1]]}));
+  assert.ok(!sameReadValue([], {}));
   const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
   const tick = () => new Promise(setImmediate);
   const calls = [];

@@ -1,3 +1,5 @@
+import { sameReadValue as sameConnectionValue } from "./read-coordinator.js";
+
 const databaseName = "qcontrolhub:connections";
 const storeName = "pages";
 const scopeRange = scope => IDBKeyRange.bound([scope], [scope, []]);
@@ -11,12 +13,7 @@ export function clearConnectionStorage() {
   } catch { /* Storage can be disabled. */ }
 }
 
-export function sameConnectionValue(a, b) {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && sameConnectionValue(a[key], b[key]));
-}
+export { sameConnectionValue };
 
 function openConnectionDatabase() {
   return new Promise((resolve, reject) => {

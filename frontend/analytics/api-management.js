@@ -5,8 +5,7 @@ import { apiDocsPage } from "./api-docs.js";
 import { beginRead, loadingTable } from "./loading.js";
 import { userPermissions } from "../modules/user-model.js";
 import { node, icon, button, actions, stack, section, table, badge, statusBadge, field, filterbar, code, muted, list, pathID, notice, copyText, link } from "./ui.js";
-import { date } from "./operations.js";
-import { panelTimeZone } from "./appearance.js";
+import { formatDate as date, panelTimeZone } from "./appearance.js";
 import { wallTime, wallTimeInstant } from "../modules/wall-time.js";
 import { patch } from "./live-dom.js";
 

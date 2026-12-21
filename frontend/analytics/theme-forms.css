@@ -2,7 +2,6 @@
 .a-field-label { font-size: var(--text-label); font-weight: 500; line-height: 20px; }
 .a-field-hint { font-size: var(--text-caption); color: var(--soft-ink); line-height: 1.6; }
 .a-field input, .a-field select, .a-field textarea { min-width: 0; width: 100%; min-height: 40px; padding: 9px 12px; border: 1px solid #d4d4d8; border-radius: 6px; background: var(--paper); font-size: var(--text-body); line-height: 20px; font-weight: 400; }
-.a-field select { padding-inline-end: 32px; }
 .a-field input::placeholder, .a-field textarea::placeholder { color: #71717a; font-weight: 400; }
 .a-field textarea { resize: vertical; line-height: 1.65; }
 .a-field :is(input, select, textarea):disabled { background: var(--canvas); color: var(--soft-ink); }
@@ -10,7 +9,6 @@
 .a-check input { flex: none; accent-color: var(--ink); width: 16px; height: 16px; margin: 2px 0 0; }
 .a-form-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 20px; row-gap: 20px; align-items: start; }
 .a-form-grid > div:has(> button[type="submit"]) { align-self: start; padding-top: 28px; }
-.a-target-form { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
 .a-form-grid > .a-check { margin-top: 28px; }
 .a-form-fields { border: 0; padding: 0; margin: 0; min-width: 0; gap: 20px; }
 .a-code, .a-editor textarea, .a-source-editor { font-size: var(--text-label); font-weight: 400; line-height: 1.75; font-variant-ligatures: none; }

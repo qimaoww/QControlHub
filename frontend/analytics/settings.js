@@ -3,7 +3,7 @@ import { readRegion, loadingTable } from "./loading.js";
 import { panelNavigation } from "./panel-layout.js";
 import { settingsProxyPanel } from "./proxy-ingresses.js";
 import { node, button, actions, stack, grid, section, table, badge, field, code, muted, list, pathID, copyText, link } from "./ui.js";
-import { date } from "./operations.js";
+import { formatDate as date } from "./appearance.js";
 import { siteBrandingSettings } from "./site-branding.js";
 
 const numericFields = [

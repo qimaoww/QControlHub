@@ -1,22 +1,53 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { createRouteModuleLoader } from "./modules/route-loader.js";
 import { taskListCadence, taskRetryState, taskTiming, coreSourceName, coreSourceLabel } from "./modules/task-model.js";
 
 // Native pages perform work when called. Importing their modules must remain
 // inert so route loading cannot start requests, read the DOM or mount a page.
 const descriptors = new Map(["document", "window", "fetch", "localStorage"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 const unexpected = () => assert.fail("native route import performed browser work");
+// Other suites import operations and map helpers first. Use a fresh URL for
+// each frontend module so this check sees the whole cold dependency graph.
+const root = new URL("./", import.meta.url).href;
+const imports = new Set();
+const cold = registerHooks({
+  resolve(specifier, context, next) {
+    const result = next(specifier, context);
+    if (!result.url.startsWith(root) || !result.url.endsWith(".js")) return result;
+    imports.add(result.url.slice(root.length));
+    return { ...result, url: `${result.url}?route-smoke` };
+  },
+});
 try {
   for (const key of descriptors.keys()) Object.defineProperty(globalThis, key, { configurable: true, value: key === "fetch" ? unexpected : new Proxy({}, { get: unexpected }) });
   for (const [path, exports] of [
     ["operations", ["dashboardPage", "topologyPage", "tasksPage", "quotaPage"]], ["settings", ["settingsPage"]],
     ["client-access", ["clientAccessPage"]], ["substore", ["substorePage"]],
-    ["traffic", ["trafficPage"]], ["users", ["usersPage"]],
+    ["traffic", ["trafficPage"]], ["users", ["usersPage"]], ["observability", ["logsPage"]],
     ["nodes", ["nodesPage"]], ["live-config", ["liveConfigPage"]],
   ]) {
     const module = await import(`./analytics/${path}.js`);
     for (const name of exports) assert.equal(typeof module[name], "function", `${path}.${name} is the shipped page entry`);
   }
+  const operations = () => import("./analytics/operations.js");
+  const routes = createRouteModuleLoader({ tasks: operations, quota: operations, dashboard: operations });
+  const tasks = await routes.load("tasks");
+  assert.equal(await routes.load("quota"), tasks);
+  const heavy = ["analytics/dashboard.js", "analytics/dashboard-topology.js", "analytics/pacific-map-data.js"];
+  for (const file of heavy) assert.ok(!imports.has(file), `unrelated routes loaded ${file}`);
+  assert.equal(await routes.preload("dashboard"), tasks, "dashboard uses the existing operations entry");
+  for (const file of heavy) assert.ok(imports.has(file), `dashboard preload missed ${file}`);
+  const components = await import("./analytics/dashboard.js");
+  for (const name of ["createTelemetryStore", "createDashboardTopologySection", "createTrafficStage"]) {
+    assert.equal(typeof components[name], "function", `dashboard dependency missing: ${name}`);
+  }
+  for (const name of ["dashboardPage", "topologyPage"]) {
+    assert.equal(components[name], undefined, `operations must be the only owner of ${name}`);
+    assert.equal(await tasks[name]({ current: () => false }), undefined, `${name} should ignore stale navigation`);
+  }
 } finally {
+  cold.deregister();
   for (const [key, descriptor] of descriptors) {
     if (descriptor) Object.defineProperty(globalThis, key, descriptor);
     else delete globalThis[key];

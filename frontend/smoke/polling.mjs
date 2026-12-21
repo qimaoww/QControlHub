@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 
+import { createPoller, createMetadataReader } from "../modules/poller.js";
 import { poll } from "../analytics/live-dom.js";
 
 import { mergeVisibleTrafficCardOrder, mergeTrafficPorts, orderTrafficItems } from "../modules/traffic-model.js";
@@ -57,6 +58,23 @@ try {
     "filtered traffic reordering preserves hidden card positions",
   );
 
+  const requested = [];
+  const metadata = createMetadataReader(async path => {
+    requested.push(path);
+    if (path === '/settings') throw Object.assign(Error('limited'), { retryAt: Date.now() + 120000 });
+    if (path === '/agents') throw Object.assign(Error('denied'), { status: 403 });
+    return path;
+  });
+  for (let i = 0; i < 2; i++) {
+    await assert.rejects(metadata.read('/settings'), /limited/);
+    await assert.rejects(metadata.read('/agents'), /denied/);
+    assert.equal(await metadata.read('/order'), '/order');
+  }
+  metadata.retryDenied();
+  await assert.rejects(metadata.read('/settings'), /limited/);
+  await assert.rejects(metadata.read('/agents'), /denied/);
+  assert.deepEqual(requested, ['/settings', '/agents', '/order', '/order', '/agents']);
+
   // Exercise the shipped poller rather than a retired route's timer loop.
   const previousSetTimeout = globalThis.setTimeout, previousClearTimeout = globalThis.clearTimeout;
   const timers = new Map(); let timerID = 0;
@@ -83,16 +101,40 @@ try {
     fail = false; const retry = tick(); await Promise.resolve();
     assert.equal(calls, 3, 'native polling does not retry after failure');
     release(); await retry;
-    globalThis.document.hidden = true; await tick();
+    const visibility = hidden => {
+      document.hidden = hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    visibility(true); visibility(true); await tick();
     assert.equal(calls, 3, 'hidden native page still requests the fleet');
-    assert.equal(timers.size, 1, 'hidden native polling loses its resume timer');
-    globalThis.document.hidden = false;
+    assert.equal(timers.size, 0, 'hidden native page still wakes up');
+    visibility(false); visibility(false); await Promise.resolve();
+    assert.equal(calls, 4, 'resume did not coalesce to one request');
+    visibility(true); visibility(false); await Promise.resolve();
+    assert.equal(calls, 4, 'resume duplicated a slow request');
+    release(); await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    assert.equal(timers.size, 1, 'resume must rearm exactly one timer');
     current = false; await tick();
-    assert.equal(calls, 3, 'departed native route requests old fleet');
+    assert.equal(calls, 4, 'departed native route requests old fleet');
     assert.equal(timers.size, 0, 'departed native route retains a timer');
     current = true;
     const pending = tick(); await Promise.resolve(); current = false; controller.abort(); release(); await pending;
     assert.equal(timers.size, 0, 'disposing an in-flight native poll retains a timer');
+    const lifetime = new AbortController();
+    let requests = 0, timeout;
+    const limited = createPoller({
+      visibleSignal: lifetime.signal, isActive: () => true, delay: () => 2000,
+      run() { requests++; limited.defer({retryAt: Date.now() + 3_000_000_000}); },
+      setTimer(callback, delay) { timeout = delay; return setTimeout(callback, delay); },
+    });
+    await limited.trigger();
+    visibility(true); visibility(false); await limited.trigger();
+    assert.equal(requests, 1, 'visibility or manual trigger bypassed Retry-After');
+    assert.equal(timeout, 2147483647, 'long backoff overflowed the browser timer');
+    await [...timers.values()][0]();
+    assert.equal(requests, 1, 'timer slice bypassed the absolute deadline');
+    lifetime.abort(); visibility(true); visibility(false);
+    assert.equal(timers.size, 0, 'closed dialog retained its timer or visibility binding');
   } finally {
     current = false; controller.abort();
     globalThis.setTimeout = previousSetTimeout; globalThis.clearTimeout = previousClearTimeout;

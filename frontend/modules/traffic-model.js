@@ -29,8 +29,9 @@ export function mergeVisibleTrafficCardOrder(allKeys = [], visibleKeys = []) {
   const merged = allKeys.map((key) =>
     visible.has(key) ? visibleKeys[nextVisible++] : key,
   );
+  const present = new Set(merged);
   for (const key of visibleKeys) {
-    if (!merged.includes(key)) merged.push(key);
+    if (!present.has(key)) { merged.push(key); present.add(key); }
   }
   return merged;
 }
@@ -60,6 +61,15 @@ export function trafficRateForDisplay(
 function deploymentKey({ agent_id, engine, port, owner_id, config_id, config_version }, exact) {
   return JSON.stringify(exact ? { agent_id, engine, port, owner_id, config_id, config_version }
     : { agent_id, engine, port, owner_id });
+}
+
+// A counter update must not rebuild the deployment join. Include every policy
+// field used by deploymentKey, membership, card identity and list ordering.
+const deploymentFields = ["id", "agent_id", "engine", "port", "owner_id", "config_id", "config_version",
+  "deployment_confirmed", "monitoring_enabled"];
+export function samePolicyDeployments(current, received) {
+  return current.length === received.length && current.every((policy, index) =>
+    deploymentFields.every(field => policy[field] === received[index][field]));
 }
 
 export function mergeTrafficPorts(policies = [], endpoints = []) {

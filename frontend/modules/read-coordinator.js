@@ -89,3 +89,21 @@ export function readsAffectedByWrite(path) {
   if (resource.startsWith('/settings')) return key => /^\/settings(?:[/?]|$)/.test(key);
   return () => true;
 }
+
+// API responses are JSON trees. Compare all fields (including removals) without
+// materializing large serialized copies. Array order is significant.
+export function sameReadValue(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left)) {
+    if (!Array.isArray(right) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) if (!sameReadValue(left[i], right[i])) return false;
+    return true;
+  }
+  if (Array.isArray(right)) return false;
+  for (const key in left) {
+    if (!Object.hasOwn(right, key) || !sameReadValue(left[key], right[key])) return false;
+  }
+  for (const key in right) if (!Object.hasOwn(left, key)) return false;
+  return true;
+}

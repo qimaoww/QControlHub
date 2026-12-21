@@ -4,7 +4,7 @@ import { proxyIngressEditor, proxyIngressLabel } from "./proxy-ingresses.js";
 import { preparedDialog, readRegion } from "./loading.js";
 import { parseSharedPorts, formatSharedPorts, selectedSharedEngines, sharedLimitBytes, sharedLimitGiB, agentShareStatus } from '../modules/user-model.js';
 import { node, button, actions, stack, grid, section, field, muted, notice, pathID, list } from './ui.js';
-import { bytes } from './operations.js';
+import { bytes } from "./traffic-format.js";
 
 export function editAgentSharing(ctx, agent) {
   if (agent.can_manage === false || !ctx.can('agents.manage', agent)) return;

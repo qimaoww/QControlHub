@@ -1,6 +1,7 @@
-import { node, button, actions, muted } from './ui.js';
-import { recordPages } from './page-size.js';
+import { node, button, muted } from './ui.js';
+import { recordPages, pageNavigation } from './page-size.js';
 import { patch } from './live-dom.js';
+import { retryRegionFlag } from './node-region.js';
 
 // Live samples update cells without rebuilding focused controls or pagination.
 export function trafficTable(columns, { describe, view = 'cards', onViewChange = () => {}, canSwitch = () => true }) {
@@ -22,22 +23,26 @@ export function trafficTable(columns, { describe, view = 'cards', onViewChange =
     onViewChange(view, restoring); rows.clear(); body.replaceChildren(); cards.replaceChildren(); paint();
   }
   const empty = node('p', { className: 'a-empty', role:'status' });
-  const count = muted('');
   let items = [];
   const paging = recordPages(() => paint());
   const rows = new Map();
-  const previous = button('上一页', () => { paging.setPage(paging.page - 1); });
-  const next = button('下一页', () => { paging.setPage(paging.page + 1); });
-  const pages = node('div', { className: 'a-pagination' }, count, actions(previous, next));
-  const root = node('div', { className: 'a-stack a-traffic-results' }, records, listSection, cards, empty, pages);
+  const pages = pageNavigation(paging);
+  const root = node('div', { className: 'a-stack a-traffic-results' }, records, listSection, cards, empty, pages.element);
   function updateCard(card, content) {
+    if (content.metricsOnly) {
+      patch(card.querySelector('.a-stat'), content.cardMetrics());
+      return card;
+    }
     const fresh = content.card();
     if (card) patch(card, fresh);
     return card || fresh;
   }
   function updateRow(row, key, content) {
     row ||= node('tr', { 'data-traffic-key': key });
-    content.cells().forEach((value, column) => {
+    const cells = content.metricsOnly ? content.metricCells() : content.cells();
+    const start = content.metricsOnly ? 3 : 0;
+    cells.forEach((value, index) => {
+      const column = start + index;
       const next = node('td', { 'data-column': columns[column] }, value);
       const old = row.children[column];
       if (!old) row.append(next);
@@ -54,9 +59,11 @@ export function trafficTable(columns, { describe, view = 'cards', onViewChange =
     visible.forEach((item, index) => {
       const previous = rows.get(item.key);
       let row = previous?.row;
-      // A failed flag replaces its image with text. Keep the normal retry path.
-      const retryFlag = row?.querySelector('.a-probe-flag[data-region-code]')?.childElementCount === 0;
-      const content = describe(item, retryFlag ? null : previous?.snapshot);
+      const content = describe(item, previous?.snapshot);
+      if (previous && (!content || content.metricsOnly)) {
+        const flag = row.querySelector('.a-probe-flag[data-region-code]');
+        if (flag && !flag.childElementCount) retryRegionFlag(flag, view === 'cards');
+      }
       if (content) {
         row = view === 'cards' ? updateCard(row, content) : updateRow(row, item.key, content);
         rows.set(item.key, { row, snapshot: content.snapshot });
@@ -66,13 +73,13 @@ export function trafficTable(columns, { describe, view = 'cards', onViewChange =
         else container.insertBefore(row, container.children[index] || null);
       }
     });
-    listSection.hidden = view !== 'list' || !items.length; cards.hidden = view !== 'cards' || !items.length;
+    listSection.toggleAttribute('hidden', view !== 'list' || !items.length);
+    cards.toggleAttribute('hidden', view !== 'cards' || !items.length);
     const summary = `${items.length} 个端口 · 当前周期`;
     if (records.textContent !== summary) records.textContent = summary;
-    scroll.hidden = !items.length; empty.hidden = !!items.length; pages.hidden = view === 'cards' || paging.last <= 1;
-    const pageSummary = paging.summary();
-    if (count.textContent !== pageSummary) count.textContent = pageSummary;
-    previous.disabled = paging.page <= 1; next.disabled = paging.page >= paging.last;
+    scroll.toggleAttribute('hidden', !items.length);
+    empty.toggleAttribute('hidden', !!items.length);
+    pages.update(view === 'list' && paging.last > 1);
   }
   return {
     root, tools,

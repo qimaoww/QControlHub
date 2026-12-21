@@ -147,6 +147,21 @@ func TestStaticAssetsUseBuildGeneratedCacheKeys(t *testing.T) {
 	}
 }
 
+func TestDashboardDependencyChainUsesBuildCacheKeys(t *testing.T) {
+	for path, dependency := range map[string]string{
+		"analytics/app.js":                `dashboard: () => import('./operations.js?v=cache-test')`,
+		"analytics/operations.js":         `import("./dashboard.js?v=cache-test")`,
+		"analytics/dashboard.js":          `from "./dashboard-topology.js?v=cache-test"`,
+		"analytics/dashboard-topology.js": `from "./dashboard-linkmap.js?v=cache-test"`,
+		"analytics/dashboard-linkmap.js":  `from "./pacific-map-data.js?v=cache-test"`,
+	} {
+		output := rewriteModuleCacheImports(t, string(mustReadFrontendFile(t, path)))
+		if !strings.Contains(output, dependency) {
+			t.Errorf("%s: missing versioned dependency %q", path, dependency)
+		}
+	}
+}
+
 func rewriteModuleCacheImports(t *testing.T, source string) string {
 	t.Helper()
 	dockerfile := mustReadFrontendFile(t, "../Dockerfile")
@@ -171,7 +186,7 @@ func rewriteModuleCacheImports(t *testing.T, source string) string {
 
 func TestSPAModulesArePublished(t *testing.T) {
 	for _, name := range []string{
-		"bootstrap.js", "analytics/app.js", "analytics/operations.js",
+		"bootstrap.js", "analytics/app.js", "analytics/operations.js", "analytics/dashboard.js", "analytics/traffic-format.js",
 		"analytics/dashboard-console.js", "analytics/dashboard-panel.js", "analytics/dashboard-traffic.js",
 		"analytics/dashboard-probes.js", "analytics/dashboard-topology.js", "analytics/dashboard-topo-shared.js", "analytics/dashboard-linkmap.js", "analytics/pacific-map-data.js",
 		"analytics/dashboard-telemetry.js",

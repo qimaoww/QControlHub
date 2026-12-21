@@ -5,7 +5,7 @@ import { nodeName } from './node-region.js';
 import { proxyIngressLabel } from "./proxy-ingresses.js";
 import { agentShareStatus, sharedPortsLabel } from '../modules/user-model.js';
 import { node, button, actions, stack, section, table, badge, muted, field, filterbar, pathID, list } from './ui.js';
-import { bytes } from './operations.js';
+import { bytes } from "./traffic-format.js";
 import { patch } from './live-dom.js';
 
 export function quotaInvitations(ctx, onAccess = () => {}) {

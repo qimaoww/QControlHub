@@ -389,7 +389,8 @@ function gridOf(stage, values, axis, now) {
   const cache = stage.gridCache;
   if (cache && cache.stamp === stamp && sameItems(cache.values, values)) return cache;
   if (cache?.stamp !== stamp) { stage.hover = -1; stage.pinned = -1; stage.rove = -1; }
-  stage.gridCache = { stamp, values, revision: (cache?.revision || 0) + 1, grid: buildDashboardTrafficGrid(rowsOf(values), axis, now) };
+  const rows = rowsOf(values);
+  stage.gridCache = { stamp, values, rows, revision: (cache?.revision || 0) + 1, grid: buildDashboardTrafficGrid(rows, axis, now) };
   return stage.gridCache;
 }
 
@@ -464,22 +465,30 @@ function rangeContextText(view, period) {
   return `${prefix} · ${spanText}（UTC）`;
 }
 
-function rankTraffic(stage, limit) {
-  const view = stage.view;
-  const raw = stage.getPolicies();
+function rankTraffic(stage) {
+  const { view, gridCache } = stage;
+  const raw = stage.getPolicies(), agents = stage.getAgents(), orderIDs = stage.getOrderIDs();
+  const scope = stage.scopeSelect.value || "all";
+  const { start, end } = view.range;
+  const prev = gridCache.liveRank, now = Date.now();
+  if (prev && prev.raw === raw && prev.scope === scope && prev.start === start && prev.end === end &&
+      sameItems(prev.orderIDs, orderIDs) && sameItems(prev.agents, agents) && now >= prev.at && now <= gridCache.validUntil) {
+    return prev.result;
+  }
   const policies = Array.isArray(raw) ? raw : list(raw?.policies);
-  const agents = stage.getAgents();
-  return rankDashboardTrafficView({
-    rows: rowsOf(view.sources.map(item => item.value)), month: view.month, today: view.today, range: view.range,
+  const result = rankDashboardTrafficView({
+    rows: gridCache.rows, history: gridCache, month: view.month, today: view.today, range: view.range,
     agents, policies, pageAgents: Array.isArray(raw) ? NO_ITEMS : list(raw?.agents),
-    scope: stage.scopeSelect.value || "all", limit, orderIDs: stage.getOrderIDs(),
+    scope, limit: "all", orderIDs,
   });
+  gridCache.liveRank = { raw, scope, start, end, orderIDs: [...orderIDs], agents, at: now, result };
+  return result;
 }
 
 function paintRankDialog(stage) {
   if (!stage.rankDialog?.open || !stage.view) return;
   const ready = Boolean(stage.view.sources.at(-1).value);
-  const ranked = rankTraffic(stage, "all");
+  const ranked = rankTraffic(stage);
   const items = ready ? ranked.items : NO_ITEMS;
   const text = `${rangeContextText(stage.view, stage.period)} · 共 ${ranked.totalCount} 个节点`;
   if (stage.rankMeta.textContent !== text) stage.rankMeta.textContent = text;
@@ -492,7 +501,7 @@ function paintRankDialog(stage) {
 
 function paintNodeDialog(stage) {
   if (!stage.nodeDialog?.open || !stage.view || !stage.nodeDialogID) return;
-  const ranked = rankTraffic(stage, "all");
+  const ranked = rankTraffic(stage);
   const item = ranked.items.find(entry => entry.agentID === stage.nodeDialogID);
   if (!item) return;
   const meta = item.agent || { id: item.agentID, name: item.agentID, region_code: "" };
@@ -511,7 +520,7 @@ function paintNodeDialog(stage) {
 function paintLanes(stage) {
   const view = stage.view;
   if (!view) return;
-  const ranked = rankTraffic(stage, String(LANE_FOLD));
+  const ranked = rankTraffic(stage);
   const ready = Boolean(view.sources.at(-1).value);
   const items = ready ? ranked.items.slice(0, LANE_FOLD) : NO_ITEMS;
   const stamp = JSON.stringify([ready, view.range, ranked.totalCount, ranked.maxUsed, items.map(laneSignature)]);
@@ -672,7 +681,7 @@ function plotClick(stage, event) {
 
 function openNodeDialog(stage, agentID) {
   if (!stage.view || !agentID) return;
-  const ranked = rankTraffic(stage, "all");
+  const ranked = rankTraffic(stage);
   const item = ranked.items.find(entry => entry.agentID === agentID);
   if (!item) return;
   const name = item.agent?.name || item.agentID || "关联节点";

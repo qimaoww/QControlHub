@@ -1,3 +1,4 @@
+import { createPoller } from "../modules/poller.js";
 import { panelCalendarDate } from './appearance.js';
 import { nodeName } from './node-region.js';
 import { node, field, button, muted, actions, list } from './ui.js';
@@ -26,8 +27,10 @@ export function bindAnalyticsCertificateSelector(ctx, { form, protocol, plan = {
   if (sniField) feedback.append(sniField);
   const initial = plan.panel_certificate_id || (identifyFromPath ? certificatePath.value.match(/^\/etc\/qcontrolhub\/panel-certificates\/([^/]+)\//)?.[1] : '') || '';
   const localPaths = new Map(['certificate_path', 'private_key_path'].map(name => [name, initial && input(name)?.value.startsWith(prefix) ? '' : input(name)?.value || '']));
-  let managed = Boolean(initial), items = [], loading = true, failed = false, signature = '', sequence = 0, timer;
-  const live = () => ctx.current() && form.isConnected && wrapper.isConnected;
+  let managed = Boolean(initial), items = [], loading = true, failed = false, signature = '';
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([ctx.signal, lifetime.signal]);
+  const live = () => !signal.aborted && ctx.current() && form.isConnected && wrapper.isConnected && !form.closest('dialog:not([open])');
   const availability = cert => !cert ? '证书已删除或授权已撤销' : !cert.not_after || !cert.version ? '尚未签发' : !Number.isFinite(Date.parse(cert.not_after)) ? '有效期无效' : Date.parse(cert.not_before) > Date.now() ? '尚未生效' : Date.parse(cert.not_after) <= Date.now() ? '已过期' : '';
   const matches = (domain, name) => domain === name || domain.startsWith('*.') && name.endsWith(domain.slice(1)) && name.split('.').length === domain.split('.').length;
   const description = cert => {
@@ -100,9 +103,9 @@ export function bindAnalyticsCertificateSelector(ctx, { form, protocol, plan = {
   select.addEventListener('change', event => update(event));
   input('tls_mode')?.addEventListener('change', () => { mode(); update(undefined, true); });
   for (const name of ['tls_server_name','reality_server_name']) input(name)?.addEventListener('input', () => update(undefined, true));
-  function options() {
+  function options(revoked = false) {
     const next = JSON.stringify(items.map(cert => [cert.id, cert.owned, cert.name, description(cert)]));
-    if (next === signature || document.activeElement === select || select.contains(document.activeElement) || select.matches(':open')) return;
+    if (next === signature || !revoked && (document.activeElement === select || select.contains(document.activeElement) || select.matches(':open'))) return;
     signature = next;
     const value = select.value;
     const picker = select.querySelector(':scope > button');
@@ -119,31 +122,35 @@ export function bindAnalyticsCertificateSelector(ctx, { form, protocol, plan = {
     if (value && !items.some(cert => cert.id === value)) { const missing = new Option('所选证书不可用',value); missing.disabled = true; select.add(missing); }
     select.value = value;
   }
-  async function refresh() {
-    clearTimeout(timer);
-    if (!live()) return;
-    const request = ++sequence;
+  async function read() {
     retry.disabled = true;
     try {
-      const resource = await ctx.api('/certificates');
-      if (!live() || request !== sequence) return;
+      const resource = await ctx.api('/certificates', { signal });
+      if (!live()) return;
       items = list(resource.items); loading = false; failed = false;
       options();
     } catch (error) {
-      if (!live() || request !== sequence || error.name === 'AbortError' || error.intentionalCancellation) return;
+      if (!live() || error.name === 'AbortError' || error.intentionalCancellation) return;
+      poller.defer(error);
+      if ([401, 403, 404].includes(error.status)) { items = []; signature = ''; options(true); poller.stop(); }
       if (!failed) ctx.announce('证书列表加载失败，已保留选择', 'error');
       loading = false; failed = true;
     }
     finally {
-      if (live() && request === sequence) { retry.disabled = false; update(undefined, true); timer = setTimeout(refresh, 15000); }
+      if (live()) { retry.disabled = false; update(undefined, true); }
     }
   }
   select.addEventListener('blur', () => { if (live()) options(); });
-  ctx.signal.addEventListener('abort', () => { sequence++; clearTimeout(timer); }, { once: true });
-  form.closest('dialog')?.addEventListener('close', () => { sequence++; clearTimeout(timer); }, { once: true });
+  const poller = createPoller({ visibleSignal: signal, run: read, isActive: live, coalesce: false, delay: () => 15000 });
+  const refresh = poller.trigger;
+  const dispose = () => lifetime.abort();
   update();
   // The caller opens its dialog in the same turn; delayed responses still
   // require the original route, account and connected form.
-  queueMicrotask(() => { if (live()) void refresh(); });
-  return { refresh, validate: () => update(undefined, true) };
+  queueMicrotask(() => {
+    if (!live()) return dispose();
+    form.closest('dialog')?.addEventListener('close', dispose, { once: true, signal });
+    void refresh();
+  });
+  return { refresh, dispose, validate: () => update(undefined, true) };
 }

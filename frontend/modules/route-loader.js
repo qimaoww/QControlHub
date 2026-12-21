@@ -11,7 +11,10 @@ export function createRouteModuleLoader(factories) {
 
     const request = Promise.resolve()
       .then(factory)
-      .then((value) => {
+      .then(async (value) => {
+        // A shared module is ready for this route only once its optional
+        // dependencies have loaded, including during navigation preload.
+        if (typeof value?.prepareRoute === "function") await value.prepareRoute(name);
         loaded.set(name, value);
         pending.delete(name);
         return value;

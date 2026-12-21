@@ -317,6 +317,8 @@ function buildAgentMetaMap(agents = [], pageAgents = []) {
 }
 
 function buildPolicyAgentRollup(policies = [], agentMeta = new Map(), scope = "all") {
+  const now = Date.now();
+  let validUntil = Infinity;
   const byAgent = new Map();
   let hasCrossOwner = false;
   for (const policy of policies || []) {
@@ -352,8 +354,10 @@ function buildPolicyAgentRollup(policies = [], agentMeta = new Map(), scope = "a
     entry.used += used;
     const agent = agentMeta.get(policy.agent_id);
     const sampledAt = Date.parse(policy.last_collected_at || policy.last_reported_at);
-    const onlineAndFresh = (!agent?.status || agent.status === "online") && (!Number.isFinite(sampledAt) || Date.now() - sampledAt <= 15000);
+    const expires = sampledAt + 15000;
+    const onlineAndFresh = (!agent?.status || agent.status === "online") && (!Number.isFinite(sampledAt) || now <= expires);
     if (policy.enforcement_available !== false && onlineAndFresh) {
+      if (Number.isFinite(expires)) validUntil = Math.min(validUntil, expires);
       if (finiteNonNegative(Number(policy.receive_bps))) entry.receiveBPS += Number(policy.receive_bps);
       if (finiteNonNegative(Number(policy.send_bps))) entry.sendBPS += Number(policy.send_bps);
     }
@@ -367,7 +371,7 @@ function buildPolicyAgentRollup(policies = [], agentMeta = new Map(), scope = "a
     if (normalizeQuotaBlocked(policy, agent)) entry.blocked = true;
     byAgent.set(policy.agent_id, entry);
   }
-  return { byAgent, hasCrossOwner };
+  return { byAgent, hasCrossOwner, validUntil };
 }
 
 // A ranking normally covers the elapsed days of one UTC month. An explicit
@@ -376,6 +380,62 @@ function buildPolicyAgentRollup(policies = [], agentMeta = new Map(), scope = "a
 const inRankingRange = (day, range, month, today) => range
   ? Boolean(day) && day >= range.start && day <= range.end
   : Boolean(day?.startsWith(`${month}-`)) && day <= today;
+
+function sortUsage(entries, orderIDs) {
+  const orderIndex = new Map(orderIDs.map((id, idx) => [id, idx]));
+  return entries.sort((a, b) => {
+    if (b.used !== a.used) return b.used - a.used;
+    const oa = orderIndex.has(a.agentID) ? orderIndex.get(a.agentID) : Number.MAX_SAFE_INTEGER;
+    const ob = orderIndex.has(b.agentID) ? orderIndex.get(b.agentID) : Number.MAX_SAFE_INTEGER;
+    if (oa !== ob) return oa - ob;
+    return a.agentID.localeCompare(b.agentID);
+  });
+}
+
+// Daily totals and tie breaks do not depend on live rates or agent metadata.
+// Only the owning grid supplies a memo; other callers may pass mutable rows.
+function rankedHistory({ rows, month, today, range, scope, policyMap, policies, orderIDs, history }) {
+  const currentPolicies = new Set();
+  if (scope === "current") {
+    for (const policy of policies) if (policy?.is_current_user === true && policy.id) currentPolicies.add(policy.id);
+  }
+  const prior = history?.ranking;
+  if (prior && prior.rows === rows && prior.scope === scope && prior.month === month && prior.today === today &&
+      prior.start === range?.start && prior.end === range?.end &&
+      prior.orderIDs.length === orderIDs.length && prior.orderIDs.every((id, i) => id === orderIDs[i]) &&
+      prior.agents.length === policyMap.size && prior.agents.every(id => policyMap.has(id)) &&
+      prior.current.length === currentPolicies.size && prior.current.every(id => currentPolicies.has(id))) {
+    return prior.sorted;
+  }
+  const totals = new Map();
+  for (const id of policyMap.keys()) {
+    totals.set(id, { received: 0, sent: 0, used: 0 });
+  }
+  for (const row of rows || []) {
+    if (!row?.agent_id || !inRankingRange(row.day, range, month, today)) continue;
+    // Older servers return policy rows; dashboard summaries carry the
+    // confirmed current-account split from the same authorized snapshot.
+    const current = scope === "current" && row.current_policy_count != null;
+    if (scope === "current" && !policyMap.has(row.agent_id)) continue;
+    if (current && !row.current_policy_count) continue;
+    if (!current && scope === "current" && !currentPolicies.has(row.policy_id)) continue;
+    const received = Number(current ? row.current_received_bytes : row.received_bytes);
+    const sent = Number(current ? row.current_sent_bytes : row.sent_bytes);
+    const rx = finiteNonNegative(received) ? received : 0;
+    const tx = finiteNonNegative(sent) ? sent : 0;
+    const prev = totals.get(row.agent_id) || { received: 0, sent: 0, used: 0 };
+    prev.received += rx;
+    prev.sent += tx;
+    prev.used += rx + tx;
+    totals.set(row.agent_id, prev);
+  }
+  const sorted = sortUsage(Array.from(totals, ([agentID, item]) => ({ agentID, ...item })), orderIDs);
+  if (history) history.ranking = {
+    rows, month, today, scope, start: range?.start, end: range?.end, orderIDs: [...orderIDs],
+    agents: [...policyMap.keys()], current: [...currentPolicies], sorted,
+  };
+  return sorted;
+}
 
 export function rankDashboardTrafficView({
   period = "month",
@@ -389,11 +449,12 @@ export function rankDashboardTrafficView({
   limit = "5",
   orderIDs = [],
   range = null,
+  history,
 } = {}) {
   const agentMeta = buildAgentMetaMap(agents, pageAgents);
-  const { byAgent: policyMap, hasCrossOwner: policyCrossOwner } = buildPolicyAgentRollup(policies, agentMeta, scope);
+  const { byAgent: policyMap, hasCrossOwner: policyCrossOwner, validUntil } = buildPolicyAgentRollup(policies, agentMeta, scope);
+  if (history) history.validUntil = validUntil;
   const hasCrossOwner = policyCrossOwner || [...agentMeta.values()].some((a) => a.is_current_user === false || a.shared === true);
-  const orderIndex = new Map(orderIDs.map((id, idx) => [id, idx]));
   let entries = [];
 
   if (period === "cycle") {
@@ -403,33 +464,12 @@ export function rankDashboardTrafficView({
       agent: agentMeta.get(item.agentID) || null,
       quotaPercent: item.limitBytes > 0 ? Math.min(1000, (item.limitedUsedBytes / item.limitBytes) * 100) : null,
     }));
+    sortUsage(entries, orderIDs);
   } else {
-    // Usage is reported per port policy. A shared node can hold policies
-    // belonging to several accounts, so its ID alone cannot identify usage.
-    const currentPolicies = new Set(policies.filter(policy => policy?.is_current_user === true).map(policy => policy.id).filter(Boolean));
-    const totals = new Map();
-    for (const id of policyMap.keys()) {
-      totals.set(id, { received: 0, sent: 0, used: 0 });
-    }
-    for (const row of rows || []) {
-      if (!row?.agent_id || !inRankingRange(row.day, range, month, today)) continue;
-      // Older servers return policy rows; dashboard summaries carry the
-      // confirmed current-account split from the same authorized snapshot.
-      const current = scope === "current" && row.current_policy_count != null;
-      if (scope === "current" && !policyMap.has(row.agent_id)) continue;
-      if (current && !row.current_policy_count) continue;
-      if (!current && scope === "current" && !currentPolicies.has(row.policy_id)) continue;
-      const received = Number(current ? row.current_received_bytes : row.received_bytes);
-      const sent = Number(current ? row.current_sent_bytes : row.sent_bytes);
-      const rx = finiteNonNegative(received) ? received : 0;
-      const tx = finiteNonNegative(sent) ? sent : 0;
-      const prev = totals.get(row.agent_id) || { received: 0, sent: 0, used: 0 };
-      prev.received += rx;
-      prev.sent += tx;
-      prev.used += rx + tx;
-      totals.set(row.agent_id, prev);
-    }
-    entries = [...totals.entries()].map(([agentID, item]) => {
+    // Policy ownership, unlike agent identity alone, scopes old per-port rows.
+    const totals = rankedHistory({ rows, month, today, range, scope, policyMap, policies, orderIDs, history });
+    entries = totals.map(item => {
+      const { agentID } = item;
       const p = policyMap.get(agentID);
       return {
         agentID,
@@ -450,14 +490,6 @@ export function rankDashboardTrafficView({
       };
     });
   }
-
-  entries.sort((a, b) => {
-    if (b.used !== a.used) return b.used - a.used;
-    const oa = orderIndex.has(a.agentID) ? orderIndex.get(a.agentID) : Number.MAX_SAFE_INTEGER;
-    const ob = orderIndex.has(b.agentID) ? orderIndex.get(b.agentID) : Number.MAX_SAFE_INTEGER;
-    if (oa !== ob) return oa - ob;
-    return a.agentID.localeCompare(b.agentID);
-  });
 
   const totalUsed = entries.reduce((sum, item) => sum + item.used, 0);
   const maxUsed = entries.length ? entries[0].used : 0;

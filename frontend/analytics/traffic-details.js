@@ -4,7 +4,7 @@ import { beginRead, dialogContext, loadingTable } from "./loading.js";
 import { badge, node, button, actions, stack, field, query, list, muted } from './ui.js';
 import { binaryBytes as bytes } from './node-telemetry.js';
 import { formatDate } from './appearance.js';
-import { date, trafficDayColumns, trafficDayRows } from './operations.js';
+import { trafficDayColumns, trafficDayRows } from './traffic-format.js';
 import { protocolName, cycleName, trafficAccountingState } from '../modules/traffic-model.js';
 import { patch } from './live-dom.js';
 
@@ -43,7 +43,7 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
       ['接收 / 发送', `${bytes(policy.received_bytes)} / ${bytes(policy.sent_bytes)}`],
       ['已用 / 配额', `${bytes(policy.used_bytes)} / ${policy.quota_enabled === false ? '持续统计' : bytes(policy.limit_bytes)}`],
       ['超额处理', policy.quota_enabled === false ? '未设置配额' : policy.auto_block === false ? '仅统计' : '自动封禁'],
-      ['统计来源', source], ['最近采样', date(policy.last_collected_at || policy.last_reported_at)],
+      ['统计来源', source], ['最近采样', formatDate(policy.last_collected_at || policy.last_reported_at)],
     ];
     facts.push(['入站标签', accounting?.inbound || '—'], ['出站标签', accounting?.outbounds?.join('、') || '—']);
     if (shared) facts.push(['共享额度', `${bytes(shared.used_bytes)} / ${shared.limit_bytes ? bytes(shared.limit_bytes) : '不限量'}`],
@@ -62,10 +62,10 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
       partialEgress && muted('Mihomo：回环及非全局单播目标仅计入口。'));
     patch(summary, stack(node('dl', {className:'a-traffic-account-facts'}, facts.map(([label,value]) =>
       node('div', {'data-refresh-key':label}, node('dt', {}, label), node('dd', {}, value)))), links, scope, diagnostic));
-    if (changed && input.value === new Date().toISOString().slice(0, 7)) {
+    if ((changed || pending) && input.value === new Date().toISOString().slice(0, 7)) {
       awaitingPeak = false;
-      if (request) pending = true;
-      else void read(true);
+      pending = Boolean(request);
+      if (!request) void read(true);
     }
   }
   const month = field('月份（UTC）', 'month', new Date().toISOString().slice(0, 7), { type: 'month', required: true });
@@ -91,7 +91,8 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
   }
   placeManagement();
   portrait.addEventListener('change', placeManagement, {signal:local.signal});
-  let request, pending = false;
+  let request, pending = false, deniedMonth;
+  const cooldowns = new Map();
   function changeMonth() {
     request?.abort(); request = null; pending = false; awaitingPeak = false;
     days.hidden = false;
@@ -101,13 +102,24 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
   }
   async function read(background = false) {
     if (!local.current() || !input.checkValidity() || !input.value) return;
+    const selected = input.value;
+    if (background && deniedMonth === selected) return;
+    const blocked = cooldowns.get(selected);
+    if (background && (document.hidden || blocked?.retryAt > Date.now())) {
+      pending = true;
+      return;
+    }
+    pending = false;
     const active = new AbortController();
     request = active;
     const signal = AbortSignal.any([local.signal, active.signal]);
     const finish = beginRead(local, '每日流量', days, {signal, background});
     try {
+      if (blocked?.retryAt > Date.now()) throw blocked;
+      cooldowns.delete(selected);
       const result = await local.api(query('/traffic-usage', { policy_id: policy.id, agent_id: policy.agent_id, month: input.value }), { signal });
       if (signal.aborted || !local.current()) return;
+      if (deniedMonth === selected) deniedMonth = undefined;
       const rows = list(result.days);
       const latestDay = lastSample?.slice(0, 10);
       const today = rows.find(row => row.day === latestDay);
@@ -118,7 +130,11 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
       feedback.hidden = true;
     } catch (error) {
       if (signal.aborted || !local.current()) return;
-      if ([401, 403, 404].includes(error.status)) days.updateRows([]);
+      if (error.retryAt > Date.now()) cooldowns.set(selected, error);
+      if ([401, 403, 404].includes(error.status)) {
+        deniedMonth = selected;
+        days.updateRows([]);
+      }
       days.setReadError();
       days.hidden = false;
       ctx.announce(error.message, 'error');
