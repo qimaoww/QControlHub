@@ -130,10 +130,10 @@ async function testCertificateSelectorStates() {
   const controller=new AbortController();
   const form=node('form',{className:'a-stack'},field('证书','certificate_path','/etc/test.crt'),field('私钥','private_key_path','/etc/test.key'),field('SNI','tls_server_name',''));
   document.querySelector('main').append(form);
-  let fail=false;
+  let fail=false, requests=0;
   const base={id:'crt_0000000000000001',name:'one.example.test',domains:['one.example.test'],source:'import',owned:true,version:1,not_before:new Date(Date.now()-86400000).toISOString(),not_after:'2099-01-01T18:00:00Z',status:'issued'};
   let items=[base,{...base,id:'crt_0000000000000002',name:'未签发',version:0,not_after:null},{...base,id:'crt_0000000000000003',name:'将生效',not_before:new Date(Date.now()+86400000).toISOString()},{...base,id:'crt_0000000000000004',name:'已过期',not_after:new Date(Date.now()-86400000).toISOString()},{...base,id:'crt_0000000000000005',owned:false,name:'多域名',domains:['*.example.test','two.example.test']}];
-  const selector=bindAnalyticsCertificateSelector({announce:await testNotifications(controller.signal),api:async()=>{if(fail)throw Error('offline');return {items}},signal:controller.signal,current:()=>!controller.signal.aborted},{form,protocol:{supports_tls:true},plan:{}});
+  const selector=bindAnalyticsCertificateSelector({announce:await testNotifications(controller.signal),api:async()=>{requests++;if(fail)throw Error('offline');return {items}},signal:controller.signal,current:()=>!controller.signal.aborted},{form,protocol:{supports_tls:true},plan:{}});
   const select=form.elements.panel_certificate_id,summary=form.querySelector('[role=status].a-muted'),retry=[...form.querySelectorAll('button')].find(button=>button.textContent==='重试');
   await waitFor(()=>select.options.length===6,'certificate loading did not settle');
   const refresh=async()=>{await selector.refresh();await paint()};
@@ -167,5 +167,22 @@ async function testCertificateSelectorStates() {
   assert.equal(form.elements.tls_server_name.value,'','wildcard/multiple domains supplied invalid SNI');
   select.value='';select.dispatchEvent(new Event('change',{bubbles:true}));
   assert.equal(form.elements.certificate_path.value,'/etc/test.crt','local certificate path lost');assert.equal(form.elements.private_key_path.value,'/etc/test.key','local key path lost');
-  controller.abort();form.remove();
+  const hidden = Object.getOwnPropertyDescriptor(document, 'hidden');
+  const visibility = value => {
+    Object.defineProperty(document, 'hidden', {configurable:true, value});
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  try {
+    const before = requests;
+    visibility(true); await selector.refresh();
+    assert.equal(requests, before, 'hidden certificate selector still loaded');
+    visibility(false); visibility(false); await paint();
+    assert.equal(requests, before + 1, 'selector visibility recovery reads were lost or duplicated');
+    selector.dispose(); visibility(true); visibility(false); await paint();
+    assert.equal(requests, before + 1, 'replaced protocol retained a certificate subscription');
+  } finally {
+    if (hidden) Object.defineProperty(document, 'hidden', hidden);
+    else delete document.hidden;
+    controller.abort();form.remove();
+  }
 }

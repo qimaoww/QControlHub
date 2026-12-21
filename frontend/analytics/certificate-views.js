@@ -1,6 +1,6 @@
 import { beginRead, skeletonBlock } from './loading.js';
 import { actions, button, field, list, muted, node, pathID, stack, table } from './ui.js';
-import { date } from './operations.js';
+import { formatDate as date } from "./appearance.js";
 
 // Orders and grants are scoped to a certificate by the server. Read only the
 // selected certificate and discard late responses after a tab or target change.

@@ -1,7 +1,7 @@
 /* Public entry presentation; removed when the selected theme takes over. */
 @font-face {
   font-family: "Inter";
-  src: url("./analytics/fonts/inter-list-latin.woff2") format("woff2");
+  src: url("./analytics/fonts/inter-list-latin.woff2?v=150dd3db1b96d8bb") format("woff2");
   font-weight: 100 900;
   font-display: swap;
 }

@@ -18,7 +18,7 @@ function instrument(path, source) {
   if (path.endsWith("/analytics/observability.js")) {
     // Accelerate only this fixture's log polling. Session revalidation and
     // transport/body deadlines must keep their real production timing.
-    source = source.replace('createPoller({ run: load,', 'createPoller({ setTimer: (callback, delay) => setTimeout(callback, window.__logPollDelay ?? delay), run: load,');
+    source = source.replace('const poller = createPoller({', 'const poller = createPoller({ setTimer: (callback, delay) => setTimeout(callback, window.__logPollDelay ?? delay),');
     source += '\nwindow.__logPollTimingFixture = true;\n';
   }
   if (path.endsWith("/analytics/observability-table.js")) {
@@ -35,7 +35,7 @@ function instrument(path, source) {
   if (path.endsWith("/analytics/nodes.js")) {
     source = source.replace("function draw(live = false) {", `function draw(...args) { ${record("draw", "measuredDraw(...args)")} } function measuredDraw(live = false) {`);
   }
-  if (path.endsWith("/analytics/operations.js")) {
+  if (path.endsWith("/analytics/traffic-format.js")) {
     source = source.replace("export const bytes = value => {", "const measuredBytes = value => {");
     source += `\nexport const bytes = value => { ${record("bytes", "measuredBytes(value)")} };`;
   }

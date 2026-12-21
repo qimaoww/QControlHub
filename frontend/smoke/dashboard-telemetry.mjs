@@ -161,6 +161,33 @@ export async function run() {
   assert.deepEqual(monthNoAgentsPerm.items.map((x) => x.agentID), ["agt-a", "agt-b"]);
   assert.equal(monthNoAgentsPerm.items[1].agent.name, "Shared B");
 
+  const history = {}, tied = {
+    history, month: '2026-12', today: '2027-01-01', range: {start:'2026-12-31', end:'2027-01-01'},
+    rows: [
+      {agent_id:'a', policy_id:'mine', day:'2026-12-31', received_bytes:5},
+      {agent_id:'b', policy_id:'shared', day:'2027-01-01', received_bytes:5},
+    ],
+    policies: [{id:'mine', agent_id:'a', is_current_user:true, receive_bps:3}],
+    orderIDs: ['b','a'],
+  };
+  assert.equal(rankDashboardTrafficView(tied).items[0].agentID, 'b');
+  const prior = history.ranking;
+  tied.policies[0].receive_bps = 9;
+  assert.equal(rankDashboardTrafficView(tied).items[1].receiveBPS, 9);
+  assert.equal(history.ranking, prior, 'rate changes must not reaggregate daily history');
+  tied.orderIDs.reverse();
+  assert.equal(rankDashboardTrafficView(tied).items[0].agentID, 'a');
+  tied.rows = [tied.rows[0], {...tied.rows[1], received_bytes:12}];
+  assert.equal(rankDashboardTrafficView(tied).totalUsed, 17, 'late same-length daily correction');
+  tied.range.end = '2026-12-31';
+  assert.equal(rankDashboardTrafficView(tied).totalUsed, 5, 'UTC boundary');
+  tied.scope = 'current';
+  assert.equal(rankDashboardTrafficView(tied).totalUsed, 5);
+  tied.policies[0].id = 'replacement';
+  assert.equal(rankDashboardTrafficView(tied).totalUsed, 0, 'policy replacement exposed prior usage');
+  tied.policies[0].is_current_user = false;
+  assert.equal(rankDashboardTrafficView(tied).totalCount, 0, 'revoked account retained prior rank');
+
   const sharedMonthlyRanking = {
     month: "2026-11",
     today: "2026-11-10",

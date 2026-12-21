@@ -3,9 +3,9 @@ import { summaryStrip } from './summary-strip.js';
 import { actionMenu } from './action-menu.js';
 import { bindPreferenceFields } from './preferences.js';
 import { panelNavigation } from './panel-layout.js';
-import { resourceField, selectMenuOpen } from './resource-picker.js';
+import { resourceField, selectMenuOpen, keepOpenOptions } from './resource-picker.js';
 import { tcpBatch } from './tcp-batch.js';
-import { pageSizePreference, recordPages } from './page-size.js';
+import { pageSizePreference, recordPages, pageNavigation } from './page-size.js';
 import { readRegion, loadingTable } from "./loading.js";
 import { systemBBRState, validateTCPSelection, validateTCPAvailability, hasTCPParameter, taskLabel, tcpPersistencePath, normalizeTCPValue, tcpParameterGroup, tcpParameterGroups, tcpByteHint, tcpDrift } from '../modules/system-bbr-model.js';
 import { systemTCPPresets, prepareTCPPreset } from '../modules/system-bbr-presets.js';
@@ -50,12 +50,7 @@ export async function tcpPage(ctx) {
   results.append(resultTable);
   const paging = recordPages(() => draw());
   const pageSize = pageSizePreference(ctx, 'tcp', size => paging.setSize(size));
-  // Keep the summary line on narrow screens without claiming an empty result.
-  const pageCount = muted('共 — 条 · 第 — / — 页');
-  const previous = button('上一页', () => paging.setPage(paging.page - 1));
-  const next = button('下一页', () => paging.setPage(paging.page + 1));
-  previous.disabled = next.disabled = true;
-  const pages = node('div', { className: 'a-pagination' }, pageCount, actions(pageSize.element, previous, next));
+  const pages = pageNavigation(paging, pageSize.element);
   let serial = 0, viewRefresh, actionRefresh;
   const dialogs = new Set(), confirmations = new Map();
   const observe = refresh => { dialogs.add(refresh); };
@@ -351,9 +346,7 @@ export async function tcpPage(ctx) {
     if (!agentsReady) return;
     const available = availableNodes();
     const signature = JSON.stringify(available.map(agent => [agent.id, agent.name, agent.status, agent.region_code, agent.labels?.region_code]));
-    const allowed = new Set(available.map(agent => agent.id));
-    const removed = [...picker.options].some(option => option.value && !allowed.has(option.value));
-    if (picker.dataset.options !== signature && (removed || !selectMenuOpen(picker))) {
+    if (picker.dataset.options !== signature && !keepOpenOptions(picker, available, agent => agent.id)) {
       picker.replaceChildren(picker.querySelector('button'), node('option', {value:''}, '全部节点'),
         ...available.map(agent => node('option', {value:agent.id,'data-status':agent.status}, nodeName(ctx,agent))));
       picker.dataset.options = signature;
@@ -386,10 +379,7 @@ export async function tcpPage(ctx) {
       && (!alg.value || metrics.congestion_control === alg.value) && (!state.value || flags[state.value])
       && [agent.name,agent.id,metrics.kernel_release,metrics.congestion_control].some(value=>String(value || '').toLowerCase().includes(term)));
     const ordered = paging.slice(visible);
-    const summary = paging.summary();
-    if (pageCount.textContent !== summary) pageCount.textContent = summary;
-    previous.toggleAttribute('disabled', paging.page <= 1); next.toggleAttribute('disabled', paging.page >= paging.last);
-    pages.toggleAttribute('hidden', !visible.length);
+    pages.update(visible.length > 0);
     const rows = ordered.map(({agent,metrics,current,task,flags,drift}) => {
       const name = button(nodeName(ctx,agent,available),()=>{ expand(expanded === agent.id ? '' : agent.id); draw(); },
         {className:'a-tcp-expand', 'data-tcp-expand':agent.id, 'aria-expanded':String(expanded === agent.id)});
@@ -436,5 +426,5 @@ export async function tcpPage(ctx) {
   ctx.onRefresh(refreshView);
   poll(ctx, () => refreshView({background:true}), 5000);
   void refreshView();
-  return stack(toolbar, agentRead.element, taskRead.element, rulesRead.element, orderRead.element, pageSize.status, node('div',{className:'a-tcp-table'},results,pages));
+  return stack(toolbar, agentRead.element, taskRead.element, rulesRead.element, orderRead.element, pageSize.status, node('div',{className:'a-tcp-table'},results,pages.element));
 }

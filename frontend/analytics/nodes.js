@@ -1,6 +1,6 @@
 import { nodeProxyManager } from './node-proxies.js';
 import { bindPreferenceFields } from "./preferences.js";
-import { pageSizePreference, recordPages } from './page-size.js';
+import { pageSizePreference, recordPages, pageNavigation } from './page-size.js';
 import { managedCoreBlockReason } from "../modules/managed-core-state.js";
 import { skeletonBlock, readRegion, loadingTable, dialogContext } from "./loading.js";
 import { createNodeOrderSync, orderNodesBySavedOrder } from "../modules/node-order.js";
@@ -10,7 +10,7 @@ import { nodeAddress } from './node-address.js';
 import { openNodeBatch } from "./node-batch.js";
 import { bindNodeOrdering } from "./node-ordering.js";
 import { patch, poll } from "./live-dom.js";
-import { duplicateNodeNames, nodeRegion, nodeRegionFields, nodeRegionFlag, nodeName, nodeDialogContext } from './node-region.js';
+import { duplicateNodeNames, nodeRegion, nodeRegionFields, nodeRegionFlag, regionReadRevision, retryRegionFlag, nodeName, nodeDialogContext } from './node-region.js';
 import { nodeMetrics } from './node-metrics.js';
 import { telemetryStore, binaryBytes as bytes } from './node-telemetry.js';
 import { nodeMonitor } from './node-monitor.js';
@@ -55,7 +55,7 @@ export async function nodesPage(context) {
   let filter = 'all';
   const history = telemetryStore(ctx, () => {
     if (view === 'cards') {
-      monitor.sync(results, agents);
+      monitor.sync(visiblePlots, plotAgents);
       hydrateVisible();
     } else {
       rowSignatures.delete(expandedID);
@@ -66,17 +66,33 @@ export async function nodesPage(context) {
     expanded:()=>expandedID, toggle:toggleDetails,
     openHistory:a=>nodeMetrics(nodeDialogContext(ctx,a),a)});
   const visiblePlots = new Set();
+  let plotAgents = new Map();
   const chartObserver = new IntersectionObserver(entries=>{
-    for(const {target,isIntersecting} of entries){if(isIntersecting)visiblePlots.add(target);else visiblePlots.delete(target);}
+    if (!ctx.current()) return;
+    for (const {target, isIntersecting} of entries) {
+      if (isIntersecting && observedPlots.has(target)) visiblePlots.add(target);
+      else visiblePlots.delete(target);
+    }
+    monitor.sync(visiblePlots, plotAgents);
     hydrateVisible();
   });
+  // Keyboard focus can reach a graph before its first intersection callback.
+  function activatePlot(event) {
+    const plot = event.target.closest('qch-telemetry');
+    if (plot && !visiblePlots.has(plot)) monitor.sync([plot], plotAgents);
+  }
+  results.addEventListener('focusin', activatePlot, {signal:ctx.signal});
+  results.addEventListener('pointerdown', activatePlot, {capture:true, signal:ctx.signal});
   function hydrateVisible(){history.hydrate([...visiblePlots].filter(el=>el.isConnected).map(el=>el.dataset.plotAgent));}
   let observedPlots=new Set();
   function syncPlots(){
     const current=new Set(results.querySelectorAll('qch-telemetry'));
     for(const el of observedPlots)if(!current.has(el)){chartObserver.unobserve(el);visiblePlots.delete(el);}
     for(const el of current)if(!observedPlots.has(el))chartObserver.observe(el);
-    observedPlots=current;monitor.sync(results,agents);hydrateVisible();
+    observedPlots = current;
+    plotAgents = new Map(agents.map(agent => [agent.id, agent]));
+    monitor.sync(visiblePlots, plotAgents);
+    hydrateVisible();
   }
   ctx.signal.addEventListener('abort',()=>chartObserver.disconnect(),{once:true});
   const phone = matchMedia('(max-width:40rem), (max-width:56rem) and (max-height:32rem) and (orientation:landscape)');
@@ -118,15 +134,13 @@ export async function nodesPage(context) {
   let view = 'cards', controlsLayout;
   const paging = recordPages(() => draw(true));
   const pageSize = pageSizePreference(ctx, 'nodes', size => paging.setSize(size));
-  const pageCount = muted('');
-  const previousPage = button('上一页', () => paging.setPage(paging.page - 1));
-  const nextPage = button('下一页', () => paging.setPage(paging.page + 1));
+  const navigation = pageNavigation(paging);
   const sizeFooter = node('div',{className:'a-node-size-footer'});
   const desktopSize = node('div', {className:'a-node-toolbar-size'});
   const compactList = matchMedia('(max-width:40rem)');
   function placeSize() { (compactList.matches ? sizeFooter : desktopSize).append(pageSize.element); }
   compactList.addEventListener('change',placeSize,{signal:ctx.signal});placeSize();
-  const pages = node('div', { className: 'a-pagination', hidden: true }, pageCount, actions(previousPage, nextPage));
+  const pages = navigation.element;
   let batchBox;
   const cardToggle = button('卡片',event=>void ctx.mutate(event.currentTarget,()=>setView('cards')),{glyph:'grid'});
   const listToggle = button('列表',event=>void ctx.mutate(event.currentTarget,()=>setView('list')),{glyph:'list'});
@@ -260,7 +274,7 @@ export async function nodesPage(context) {
     if (!dialogUpdates.size) detailTarget = null;
     const selected = detailTarget;
     let received, detailError;
-    if (ctx.can('tasks.read')) void Promise.all(Object.entries(uninstallTasks).map(async ([key, id]) => {
+    if (ctx.can('tasks.read') && Object.keys(uninstallTasks).length) void Promise.all(Object.entries(uninstallTasks).map(async ([key, id]) => {
       try { return [key, id, await ctx.api(`/tasks/${pathID(id)}?view=status`)]; }
       catch { return [key, id, null]; }
     })).then(states => {
@@ -347,11 +361,7 @@ export async function nodesPage(context) {
       window.history.replaceState(rest,'');
     }
     pageSize.element.toggleAttribute('hidden', view !== 'list');
-    pages.toggleAttribute('hidden', view !== 'list' || paging.last <= 1);
-    const pageSummary = paging.summary();
-    if (pageCount.textContent !== pageSummary) pageCount.textContent = pageSummary;
-    previousPage.toggleAttribute('disabled', paging.page <= 1);
-    nextPage.toggleAttribute('disabled', paging.page >= paging.last);
+    navigation.update(view === 'list' && paging.last > 1);
     if (cardToggle.getAttribute('aria-pressed') !== String(view === 'cards')) {
       cardToggle.setAttribute('aria-pressed', String(view === 'cards'));
       listToggle.setAttribute('aria-pressed', String(view === 'list'));
@@ -362,18 +372,13 @@ export async function nodesPage(context) {
     const signature = JSON.stringify([view, controlsLayout, wideList.matches, Boolean(agents.length), expandedID,
       hideAddresses, ctx.can('agents.read'), ctx.can('agent-config.read'), ctx.can('metrics.read'), shown.map(a => a.id)]);
     duplicateNames = duplicateNodeNames(agents);
-    // A flag may fall back to its region code after the row was cached.
-    // Invalidate only those rows; regionFlag owns the retry cooldown.
-    for (const flag of results.querySelectorAll('.nm-id .a-probe-flag[data-region-code]:not(:has(img))')) {
-      const row = flag.closest('article[data-agent-id],tr.nm-row');
-      if (row) rowSignatures.delete(row.dataset.agentId || row.dataset.refreshKey);
-    }
     const next = new Map();
     const changed = [];
-    for (const agent of shown) {
-      const key = JSON.stringify([monitor.signature(agent,cards),addressRows(agent),manualConnectionAddressNote(agent.labels)]);
-      const needsRegion = ctx.can('agents.read') && !Object.hasOwn(agent,'region_code') && !geoRegionDetails(agent.labels?.region_code);
-      if (needsRegion || rowSignatures.get(agent.id) !== key) changed.push(agent);
+    const stableCards = cards && signature === renderSignature ? results.firstElementChild?.children : null;
+    for (const [index, agent] of shown.entries()) {
+      const key = JSON.stringify([monitor.signature(agent,cards),addressRows(agent),manualConnectionAddressNote(agent.labels),regionReadRevision(ctx, agent)]);
+      if (rowSignatures.get(agent.id) !== key) changed.push(agent);
+      else if (stableCards) monitor.syncSeen(stableCards[index], agent);
       next.set(agent.id,key);
     }
     if (renderSignature !== signature) {
@@ -396,7 +401,11 @@ export async function nodesPage(context) {
           if (detail) patch(row.nextElementSibling,detail);
         }
       }
-    } else { hydrateVisible(); return; }
+    }
+    for (const flag of results.querySelectorAll('.nm-id .a-probe-flag[data-region-code]:not(:has(img))')) {
+      retryRegionFlag(flag);
+    }
+    if (renderSignature === signature && !changed.length) { hydrateVisible(); return; }
     rowSignatures = next;
     renderSignature = signature;
     syncPlots();

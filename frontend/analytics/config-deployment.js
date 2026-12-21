@@ -61,10 +61,10 @@ export function deploymentStatus(ctx, { base, getConfig, isPreview, agent, engin
     if (message && message !== lastMessage) ctx.announce(message, "error");
     lastMessage = message;
   }
+  let denied = false;
   const poller = createPoller({
-    isActive: ctx.current, delay: () => 3000,
+    visibleSignal: ctx.signal, isActive: ctx.current, delay: () => 3000,
     async run() {
-      if (document.hidden) return;
       const config = getConfig();
       try {
         const fresh = await ctx.api(`${base}/workspace?view=deployment`);
@@ -84,7 +84,10 @@ export function deploymentStatus(ctx, { base, getConfig, isPreview, agent, engin
         report();
       } catch (error) {
         if (!ctx.current() || config !== getConfig() || error.name === "AbortError") return;
+        poller.defer(error);
         if ([401,403,404].includes(error.status)) {
+          denied = true;
+          poller.stop();
           paint({state:"unknown"});
           report("当前配置不可读取，请重新核对部署状态。");
         } else {
@@ -93,7 +96,6 @@ export function deploymentStatus(ctx, { base, getConfig, isPreview, agent, engin
       }
     },
   });
-  ctx.signal.addEventListener("abort", () => poller.stop(), { once: true });
   poller.start();
   return {
     element,
@@ -101,6 +103,7 @@ export function deploymentStatus(ctx, { base, getConfig, isPreview, agent, engin
       if (!sameRevision(rowsConfig, getConfig())) paint({state:"unknown"});
     },
     resetPorts(workspace) {
+      if (denied) { denied = false; poller.start(); }
       ports.clear();
       rowsConfig = workspace.config;
       report();

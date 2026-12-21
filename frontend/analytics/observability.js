@@ -1,5 +1,5 @@
 import { beginRead } from './loading.js';
-import { resourceField, selectMenuOpen } from './resource-picker.js';
+import { resourceField, selectMenuOpen, keepOpenOptions } from './resource-picker.js';
 import { allEngines as engines } from "../modules/runtime-defaults.js";
 import { bindPreferenceFields } from "./preferences.js";
 import { sourceStatus } from "./source-status.js";
@@ -12,12 +12,12 @@ import { readCoreLogWindow, requestCoreLogJSON } from "../modules/core-log-read.
 import { createCoreLogCache } from "../modules/core-log-cache.js";
 import { filterCoreLogEntries, coreLogFilterCounts, levelName, coreLogStoragePolicy } from "../modules/core-log-model.js";
 import { coreLogInstanceName, coreLogSourceState, coreLogSourceStatus } from "../modules/core-log-source-status.js";
-import { createPoller } from "../modules/poller.js";
+import { createPoller, createMetadataReader } from "../modules/poller.js";
 import { node, button, actions, stack, copyText, field, muted, formData, badge, statusBadge } from "./ui.js";
 import { summaryStrip } from "./summary-strip.js";
 import { observationStream, observationFilters } from "./observability-table.js";
 import { nodeName } from "./node-region.js";
-import { date } from "./operations.js";
+import { formatDate as date } from "./appearance.js";
 export { connectionsPage } from "./connections.js";
 const engineName = engine => ({ mihomo: "Mihomo", xray: "Xray", "sing-box": "sing-box", "ss-rust": "SS-Rust" })[engine] || engine;
 const instanceLabel = source => source?.username && source.instance_id !== "main" ? `${source.username} · 共享实例` : coreLogInstanceName(source);
@@ -33,9 +33,10 @@ export async function logsPage(ctx) {
       engine: engines.includes(target.get('engine')) ? target.get('engine') : '' };
   }
   let filters = { limit: 1000, ...data.coreLogFilters }, automatic = data.coreLogAutoRefresh !== false;
-  let initializing = true;
+  let initializing = true, pollingDenied = false;
   let entries = [], sources = [], page = 0, anchor = null, serial = 0, controller, pendingRead, failures = 0, incomplete = false, readState = "loading";
   let signature = data.analyticsLogAccessSignature || "", scope = "", queryFrame, cache = data.analyticsLogCache ||= createCoreLogCache();
+  const metadata = createMetadataReader(ctx.api);
   let nodeOrder = savedNodeOrder(), sourceUnavailable = false;
   let agentLabels = new Map(), sourcesKnown = false;
   let lastError = "", dismissError;
@@ -95,11 +96,8 @@ export async function logsPage(ctx) {
   function options(name, values) {
     const select = controls.elements[name], value = filters[name] || "";
     const key = JSON.stringify(values);
-    if (select.dataset.options !== key && selectMenuOpen(select)) {
-      const allowed = new Set(values.map(([id]) => id));
-      if ([...select.options].every(option => allowed.has(option.value))) return;
-    }
     if (select.dataset.options !== key) {
+      if (keepOpenOptions(select, values)) return;
       select.replaceChildren(node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")), ...values.map(([id,text,state]) => node("option", { value:id, "data-status":state }, name === "agent_id" && id ? nodeName(ctx, {id,name:text}) : text)));
       select.dataset.options = key;
     }
@@ -119,6 +117,17 @@ export async function logsPage(ctx) {
     options("engine", [["", "全部内核"], ...engines.filter(engine => available.some(source => source.engine === engine && (!filters.instance_id || source.instance_id === filters.instance_id))).map(engine => [engine, engine])]);
   }
   const sourceKey = record => [record.agent_id, record.instance_id || "main", record.engine].join("\0");
+  const sourceByKey = new Map();
+  function acceptSources(received) {
+    sources = received;
+    sourcesKnown = true;
+    sourceByKey.clear();
+    for (const source of sources) sourceByKey.set(sourceKey(source), source);
+  }
+  function sourceFor(record) {
+    const source = sourceByKey.get(sourceKey(record));
+    if (!record.owner_id || source?.owner_id === record.owner_id) return source;
+  }
   let indexedWindow;
   const lastObserved = new Map();
   function updateSourceStatus(relevant) {
@@ -146,7 +155,7 @@ export async function logsPage(ctx) {
 
   let displayedLog;
   function logFields(record) {
-    const source = sources.find(source => source.agent_id === record.agent_id && source.engine === record.engine && source.instance_id === record.instance_id);
+    const source = sourceFor(record);
     const engine = engineName(record.engine);
     const agentName = agentLabels.get(record.agent_id) || record.agent_id;
     const agent = {id:record.agent_id, name:agentName};
@@ -212,8 +221,8 @@ export async function logsPage(ctx) {
       ];
     }, !entries.length && readState === "failed" ? "日志读取失败" :
       entries.length ? "没有匹配日志" : sourceUnavailable ? "暂无日志" : !relevant.length ? "没有获授权的日志实例" : collectionState.emptyTitle || "暂无匹配日志", record => record.id, record => [
-      record.message, record.logged_at, record.level, record.engine, record.instance_id, agentLabels.get(record.agent_id),
-      sources.find(source => source.agent_id === record.agent_id && source.engine === record.engine && source.instance_id === record.instance_id)?.username,
+      record.message, record.logged_at, record.level, sourceKey(record), agentLabels.get(record.agent_id),
+      sourceFor(record)?.username,
       today, date(record.logged_at).split(" · ", 1)[0],
     ].join('\0'), preserveScroll, !entries.length && readState === 'loading');
     const pagination = `第 ${page + 1} / ${Math.max(1, Math.ceil(visible.length / pageSize))} 页 · 每页 ${pageSize} 条`;
@@ -228,14 +237,22 @@ export async function logsPage(ctx) {
     // Initial, manual and scheduled refreshes share the current read. A target
     // change explicitly releases it below before starting the replacement.
     if (pendingRead) return pendingRead;
+    if (poller.waiting()) {
+      readState = "failed";
+      draw();
+      return Promise.resolve();
+    }
     const read = readLogs(background).finally(() => { if (pendingRead === read) pendingRead = null; });
     pendingRead = read;
     return read;
   }
   function showReadFailure(failure) {
+    poller.defer(failure);
     failures++; readState = "failed";
     if ([401, 403, 404].includes(failure.status)) {
-      entries = []; sources = []; sourcesKnown = true; incomplete = false;
+      pollingDenied = true;
+      poller.stop();
+      entries = []; acceptSources([]); incomplete = false;
       sourceUnavailable = true;
       data.analyticsLogAccessSignature = signature = "";
       data.analyticsLogCache = cache = createCoreLogCache();
@@ -264,7 +281,7 @@ export async function logsPage(ctx) {
     try {
       // Ordering is presentation metadata. Its latency or failure must never
       // gate an authorized log read, including on first entry and retry.
-      void ctx.api('/preferences/node-order', { signal }).then(order => {
+      void metadata.read('/preferences/node-order', { signal }).then(order => {
         if (current() && Array.isArray(order?.ids)) { nodeOrder = order.ids; sourceOptions(); }
       }).catch(() => {});
       const key = coreLogScopeKey(filters), candidate = cache.preview(key);
@@ -274,9 +291,7 @@ export async function logsPage(ctx) {
       const windowController = new AbortController();
       const abortWindow = () => windowController.abort();
       signal.addEventListener("abort", abortWindow, { once: true });
-      let grants;
-      const identity = record => JSON.stringify([record.agent_id, record.engine, record.instance_id || "main"]);
-      const allowed = record => grants.has(identity(record)) && (!record.owner_id || grants.get(identity(record)) === record.owner_id);
+      const allowed = record => Boolean(sourceFor(record));
       const authorized = value => {
         if (!directoryReady) return value;
         return value.every(allowed) ? value : value.filter(allowed);
@@ -314,8 +329,8 @@ export async function logsPage(ctx) {
         if (!current() || directoryController.signal.aborted) return;
         const access = JSON.stringify(receivedSources.map(source => [source.agent_id, source.instance_id, source.engine, source.owner_id, source.grant_revision]));
         if (access !== signature) cache = data.analyticsLogCache = createCoreLogCache();
-        data.analyticsLogAccessSignature = signature = access; sources = receivedSources; sourcesKnown = true;
-        sourceUnavailable = false; grants = new Map(sources.map(source => [identity(source), source.owner_id])); directoryReady = true;
+        data.analyticsLogAccessSignature = signature = access; acceptSources(receivedSources);
+        sourceUnavailable = false; directoryReady = true;
         entries = authorized(entries);
         if (displayedLog && !allowed(displayedLog.record)) displayedLog.box.close();
         const normalized = normalizeCoreLogScope(filters, sources);
@@ -337,6 +352,7 @@ export async function logsPage(ctx) {
         draw(true);
       }).catch(failure => {
         if (!current() || directoryController.signal.aborted) return;
+        poller.defer(failure);
         sourceFailure = failure; sourceUnavailable = true;
         if ([401, 403, 404].includes(failure.status)) {
           denied = failure; abortWindow();
@@ -387,6 +403,10 @@ export async function logsPage(ctx) {
       }
       if (!current()) return;
       windowComplete = true;
+      if (pollingDenied) {
+        pollingDenied = false;
+        if (automatic) poller.start();
+      }
       // A directory that finished after the network window may reflect a grant
       // revoked during that read. Do not retain its protected rows in memory.
       result = authorized(result);
@@ -404,8 +424,12 @@ export async function logsPage(ctx) {
       if (!windowComplete) abortDirectory();
     }
   }
-  const poller = createPoller({ run: () => load(true), isActive: () => ctx.current() && automatic && !document.hidden, delay: () => Math.min(60000, 10000 * 2 ** failures) });
-  ctx.onRefresh(() => load());
+  const poller = createPoller({
+    visibleSignal: ctx.signal, run: () => load(true), coalesce: false,
+    isActive: () => ctx.current() && automatic && !pollingDenied,
+    delay: () => Math.min(60000, 10000 * 2 ** failures),
+  });
+  ctx.onRefresh(() => { metadata.retryDenied(); return load(); });
   function changed(restoring = false) {
     if (restoring !== true) initializing = false;
     const before = coreLogScopeKey(filters);
@@ -426,7 +450,6 @@ export async function logsPage(ctx) {
   });
   controls.elements.q.addEventListener("compositionstart", () => cancelAnimationFrame(queryFrame));
   controls.elements.q.addEventListener("compositionend", () => { cancelAnimationFrame(queryFrame); changed(); });
-  document.addEventListener("visibilitychange", () => { if (document.hidden) poller.stop(); else if (automatic) void poller.trigger(); }, { signal: ctx.signal });
   ctx.signal.addEventListener("abort", () => { cancelAnimationFrame(queryFrame); controller?.abort(); poller.stop(); displayedLog?.box.close(); }, { once: true });
   const preferenceFields = bindPreferenceFields(ctx, 'logs', [controls], {
     explicit: target.has('agent') ? ['agent_id', 'instance_id', 'engine'] : [],

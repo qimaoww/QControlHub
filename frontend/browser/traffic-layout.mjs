@@ -386,6 +386,32 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
     assert.ok(!item(4).querySelector('[role=meter]') && item(4).textContent.includes('未设置配额'), 'monitor-only port fabricates a quota');
     assert.ok(item(6).textContent.includes('共享配额') && item(6).textContent.includes('共享已用75%'), 'shared pool usage confused with port usage');
   };
+  const refresh = async () => {
+    const button = [...document.querySelectorAll('button')].find(control => control.textContent === '刷新' && control.checkVisibility());
+    button.click();
+    await waitFor(() => !button.disabled, 'traffic refresh did not settle');
+  };
+  await waitFor(() => item(0)?.querySelector('.a-probe-flag img'), 'traffic card region did not load');
+  const initialCard = item(0), firstFlag = initialCard.querySelector('.a-probe-flag');
+  const now = Date.now, create = document.createElement, built = [];
+  try {
+    firstFlag.querySelector('img').dispatchEvent(new Event('error'));
+    document.createElement = function(tag, ...args) {
+      const element = create.call(this, tag, ...args);
+      if (tag === 'article') built.push(element);
+      return element;
+    };
+    await refresh();
+    assert.equal(firstFlag.textContent, firstFlag.dataset.regionCode);
+    assert.ok(!built.some(el => el.dataset.trafficKey === key(0)), 'flag cooldown rebuilt an unchanged traffic card');
+    Date.now = () => now() + 60_001;
+    await refresh();
+    await waitFor(() => firstFlag.querySelector('img')?.loading === 'lazy', 'flag did not retry with lazy loading');
+    assert.equal(item(0), initialCard, 'flag recovery replaced the card');
+  } finally {
+    Date.now = now;
+    document.createElement = create;
+  }
   inspectQuotas();
   assert.equal(document.querySelector('.a-traffic-page .a-filter-fields .a-field select')?.name,'agent','traffic node filter must be first');
   [...document.querySelectorAll('.a-main button')].find(button => button.textContent === '列表').click();
@@ -470,11 +496,6 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   const policy = testAPI.trafficPolicies[1], shared = testAPI.trafficPolicies[6].shared_quota;
   const sample = policy.last_collected_at;
   const receive = () => item(1).querySelector('[data-column="累计接收"] [title]').title;
-  const refresh = async () => {
-    const button = [...document.querySelectorAll('button')].find(control => control.textContent === '刷新' && control.checkVisibility());
-    button.click();
-    await waitFor(() => !button.disabled, 'traffic refresh did not settle');
-  };
   policy.last_collected_at = new Date(Date.now() - 60_000).toISOString();
   shared.revoked = true;
   await refresh();

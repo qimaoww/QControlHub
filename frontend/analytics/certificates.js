@@ -1,3 +1,4 @@
+import { createPoller } from "../modules/poller.js";
 import { receiptSignal, submitWithReceipt } from './batch-receipts.js';
 import { resourceField } from './resource-picker.js';
 import { segmentedField } from './preset-picker.js';
@@ -11,7 +12,7 @@ import { beginRead, readRegion, loadingTable, dialogContext, skeletonBlock } fro
 import { patch } from "./live-dom.js";
 import { certificateOrderPresentation, certificateOrderDiagnostic } from "../modules/certificate-order.js";
 import { filterbar, node, button, actions, stack, grid, section, table, badge, statusBadge, field, muted, list, pathID, notice, code } from "./ui.js";
-import { date } from "./operations.js";
+import { formatDate as date } from "./appearance.js";
 
 const certStates = {
   ready:['可用','ok'], available:['可用','ok'], issued:['已签发','ok'], succeeded:['成功','ok'], active:['有效','ok'], valid:['有效','ok'],
@@ -194,24 +195,34 @@ export async function certificatesPage(ctx) {
     const body = stack(detailView);
     const box = ctx.dialog('证书详情', body, { wide:true, surface:'a-cert-detail' });
     box.dataset.certificateId = id;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([ctx.signal, controller.signal]);
-    let timer;
-    function schedulePoll() {
-      clearTimeout(timer);
-      if (!ctx.current() || !box.open || signal.aborted) return;
+    const local = dialogContext(ctx, box);
+    function pollDelay() {
       // Shared access can be revoked even when all orders are idle.
       // Terminal orders may still have pending DNS or HTTP cleanup.
       const busy = !data?.certificate.owned || ['queued','pending','issuing','processing','retrying'].includes(data.certificate.status) ||
         list(data.orders).some(order => order.stage === 'cleanup' || !['succeeded','failed','canceled'].includes(order.status));
-      timer = setTimeout(poll, busy ? 3000 : 15000);
+      return busy ? 3000 : 15000;
     }
-    async function read() {
+    const poller = createPoller({
+      visibleSignal: local.signal, isActive: local.current,
+      run: poll, coalesce: false, delay: pollDelay,
+    });
+    let pending;
+    async function read({ fresh = false } = {}) {
+      if (!local.current()) return;
+      poller.checkDeadline();
+      if (pending && !fresh) return pending;
+      const work = readDetail(fresh).finally(() => {
+        if (pending === work) { pending = null; poller.start(); }
+      });
+      pending = work;
+      return work;
+    }
+    async function readDetail(fresh) {
       const sequence = ++modalRead;
-      clearTimeout(timer);
       try {
-        const next = await ctx.api(`/certificates/${pathID(id)}`, { signal });
-        if (!ctx.current() || !box.open || sequence !== modalRead) return;
+        const next = await local.api(`/certificates/${pathID(id)}`, { fresh });
+        if (!local.current() || sequence !== modalRead) return;
         const previous = data?.certificate;
         const cert = next.certificate;
         if (previous && ['owned','source','method','auto_renew'].some(key => previous[key] !== cert[key])) {
@@ -221,12 +232,13 @@ export async function certificatesPage(ctx) {
         box.querySelector('h2').textContent = cert.name || '证书详情';
         drawDetail();
       } catch (error) {
+        if (sequence === modalRead) poller.defer(error);
         if (ctx.current() && box.open && sequence === modalRead && [401, 403, 404].includes(error.status)) {
           box.close(); resource = { items: [] }; draw();
           void reload().catch(failure => { if (ctx.current() && failure.name !== 'AbortError') ctx.announce(failure.message, 'error'); });
         }
         throw error;
-      } finally { if (sequence === modalRead) schedulePoll(); }
+      }
     }
     function drawDetail() {
       const certificate = data.certificate;
@@ -249,7 +261,7 @@ export async function certificatesPage(ctx) {
               await afterWrite('证书已删除', {列表:reload});
               return;
             }
-            await afterWrite('操作已提交', {详情:read, 列表:reload});
+            await afterWrite('操作已提交', {详情:() => read({fresh:true}), 列表:reload});
           } finally {
             controls.forEach((control, index) => { if (control.isConnected) control.disabled = disabled[index]; });
           }
@@ -263,7 +275,7 @@ export async function certificatesPage(ctx) {
           const form = ctx.form(pairFields(), "保存替换", async values => {
             await ctx.api(`/certificates/${pathID(id)}/replace`, { method: "POST", body: values });
             replace.close();
-            await afterWrite('证书已替换', {详情:read, 列表:reload});
+            await afterWrite('证书已替换', {详情:() => read({fresh:true}), 列表:reload});
           });
           const replace = ctx.dialog("替换证书", form, { wide: true });
         }),
@@ -302,7 +314,7 @@ export async function certificatesPage(ctx) {
           const form = ctx.form([field("用户名", "username", "", { required: true })], "保存授权", async values => {
             await ctx.api(`/certificates/${pathID(id)}/grants`, { method: "POST", body: values });
             grantDialog.close();
-            await afterWrite('证书授权已保存', {详情:read});
+            await afterWrite('证书授权已保存', {详情:() => read({fresh:true})});
           });
           form.dataset.certificateGrant = id;
           const grantDialog = ctx.dialog("证书使用授权", form);
@@ -342,14 +354,11 @@ export async function certificatesPage(ctx) {
       );
       patch(detailView, fresh);
     }
-    const initialRead = readRegion(dialogContext(ctx, box), '证书详情', read, () => {}, {view:detailView});
+    const initialRead = readRegion(local, '证书详情', read, () => {}, {view:detailView});
     body.prepend(initialRead.element);
     async function poll() {
       if (!ctx.current() || !box.open) return;
-      if (document.hidden || document.querySelector("dialog[open]:last-of-type") !== box || document.querySelector("[aria-busy=true]")) {
-        schedulePoll();
-        return;
-      }
+      if (document.querySelector("dialog[open]:last-of-type") !== box || document.querySelector("[aria-busy=true]")) return;
       try {
         await read();
       } catch (error) {
@@ -359,9 +368,6 @@ export async function certificatesPage(ctx) {
     }
     // Grant forms remain stable; the refresh control also updates every order.
     void initialRead.load();
-    const stop = () => { clearTimeout(timer); controller.abort(); };
-    box.addEventListener("close", () => { stop(); ctx.signal.removeEventListener("abort", stop); }, { once: true });
-    ctx.signal.addEventListener("abort", stop, { once: true });
   }
   function accounts() {
     if (accountManager?.box.open) return accountManager.refresh();

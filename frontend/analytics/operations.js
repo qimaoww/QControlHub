@@ -1,9 +1,9 @@
-import { resourceField, selectMenuOpen } from './resource-picker.js';
+import { resourceField, keepOpenOptions } from './resource-picker.js';
 import { actionMenu } from './action-menu.js';
 import { binaryBytes } from "./node-telemetry.js";
-import { nodeName, nodeDialogContext } from './node-region.js';
+import { duplicateNodeNames, nodeName, nodeDialogContext } from './node-region.js';
 import { panelDefaults, panelSettingOptions, taskFilterActions } from "../modules/runtime-defaults.js";
-import { createPoller } from "../modules/poller.js";
+import { createPoller, createMetadataReader } from "../modules/poller.js";
 import { bindPreferenceFields } from "./preferences.js";
 import { beginRead, readRegion, loadingTable, dialogContext, preparedDialog } from "./loading.js";
 import { quotaInvitations } from "./invitations.js";
@@ -12,43 +12,14 @@ import { captureReadTimes, formatDate } from "./appearance.js";
 import { bindSourceEditorTools } from "./source-editor.js";
 import { readableConfigSource } from '../modules/code-format.js';
 import { editAgentSharing } from "./sharing.js";
-import { dashboardTrafficPeriodMonths, isProbeRunning, mergePanelMetricsHistory, summarizeDashboardNodes, utcMonth } from "../modules/dashboard-model.js";
 import { summaryStrip } from "./summary-strip.js";
 import { orderNodesBySavedOrder, readOrderedNodes } from "../modules/node-order.js";
 import { diagnosticError, redactDiagnostic } from "../modules/errors.js";
 import { coreSourceLabel, taskListCadence, taskRetryState, taskTiming } from "../modules/task-model.js";
-import { autoFilter, filterbar, node, button, actions, stack, section, table, badge, statusBadge, field, code, muted, link, query, pathID, list, notice, copyText } from "./ui.js";
+import { autoFilter, node, button, actions, stack, section, table, badge, statusBadge, field, code, muted, link, query, pathID, list, notice, copyText } from "./ui.js";
+import { bytes, trafficDayColumns, trafficDayRows } from "./traffic-format.js";
 
-import { createLiveCells, quantityParts } from "./dashboard-console.js";
-import { createPanelHostController } from "./dashboard-panel.js";
-import { createDashboardProbeController } from "./dashboard-probes.js";
-import { createDashboardTopologySection } from "./dashboard-topology.js";
-import { createEdgeTelemetryController } from "./dashboard-telemetry.js";
-import { createTrafficStage } from "./dashboard-traffic.js";
-
-const byteFormatters = [0, 1].map(maximumFractionDigits => new Intl.NumberFormat("zh-CN", { maximumFractionDigits }));
-const rateBytes = value => binaryBytes(value).replace(" ", "\u00a0");
-export const bytes = value => {
-  const amount = Math.max(0, Number(value) || 0);
-  const exponent = amount ? Math.max(0, Math.min(4, Math.floor(Math.log(amount) / Math.log(1024)))) : 0;
-  return `${byteFormatters[exponent ? 1 : 0].format(amount / 1024 ** exponent)}\u00a0${["B", "KB", "MB", "GB", "TB"][exponent]}`;
-};
-export const trafficDayColumns = ['日期（UTC）', '接收', '发送', '合计', '接收采样峰值', '发送采样峰值'];
-
-export function trafficDayRows(days, formatBytes = bytes) {
-  return days.flatMap(day => {
-    const sampled = day.peak_sampled || day.peak_receive_bps > 0 || day.peak_send_bps > 0;
-    const peak = value => sampled ? `${formatBytes(value)}/s` : '—';
-    const rows = [[day.day, formatBytes(day.received_bytes), formatBytes(day.sent_bytes), formatBytes(day.used_bytes), peak(day.peak_receive_bps), peak(day.peak_send_bps)]];
-    if (day.undated_since) {
-      const rx = day.undated_received_bytes || 0, tx = day.undated_sent_bytes || 0;
-      const start = day.undated_since === '0001-01-01' ? '起始未知' : day.undated_since;
-      rows.push([`${start} 至 ${day.day}（日期待定）`, formatBytes(rx), formatBytes(tx), formatBytes(rx + tx), '—', '—']);
-    }
-    return rows;
-  });
-}
-
+export { bytes, trafficDayColumns, trafficDayRows };
 export const date = formatDate;
 export const status = value => statusBadge(({ online: "在线", offline: "离线", active: "运行中", inactive: "已停止", unknown: "未知", activating: "启动中", deactivating: "停止中", pending: "准备中", queued: "排队中", running: "执行中", succeeded: "成功", failed: "失败", canceled: "已取消", accepted: "已接受", rejected: "已拒绝" })[value] || value || "未知",
   ["online", "active", "succeeded", "accepted"].includes(value) ? "ok" : ["pending", "queued", "running"].includes(value) ? "warn" : ["offline", "failed"].includes(value) ? "bad" : "");
@@ -59,91 +30,16 @@ export const actionName = value => ({
   "disable-bbr": "关闭 BBR", "configure-tcp": "配置 TCP", "check-nginx":"检查 Nginx", "update-nginx":"更新 Nginx", "check-caddy":"检查 Caddy", "update-caddy":"更新 Caddy", "ip-quality": "IP 质量检测", "network-diagnostic":"网络诊断",
 })[value] || value;
 
-// Dashboard and standalone topology share the same independent read lifecycle.
-function createTelemetryStore(ctx, { getMonth = utcMonth, onSuccess, onSettled } = {}) {
-  const readings = new Map();
-  const signatures = new Map();
-  const states = new Map();
-  const requests = new Map();
-  const reading = new Map();
-
-  async function readResource(key, path, force = false) {
-    if (!ctx.current() || (requests.has(key) && !force)) return;
-    requests.get(key)?.abort();
-    const controller = new AbortController();
-    requests.set(key, controller);
-    if (!readings.has(key)) states.set(key, "loading");
-    const requestedMonth = getMonth();
-    try {
-      const value = await ctx.api(path, { signal: AbortSignal.any([ctx.signal, controller.signal]) });
-      if (!ctx.current() || requests.get(key) !== controller) return;
-      if (key === "traffic" && value.month !== requestedMonth) throw new Error("流量月份不匹配");
-      if (key.startsWith("usage:") && value.month !== key.slice(6)) throw new Error("流量月份不匹配");
-      const signature = JSON.stringify(value);
-      if (signatures.get(key) !== signature || !readings.has(key)) {
-        readings.set(key, value);
-        signatures.set(key, signature);
-        onSuccess?.(key, value);
-      }
-      states.set(key, "ready");
-    } catch (error) {
-      if (!ctx.current() || requests.get(key) !== controller || error.name === "AbortError") return;
-      if ([401,403].includes(error.status)) { readings.delete(key); signatures.delete(key); states.set(key, "denied"); }
-      else states.set(key, "failed");
-    } finally {
-      if (ctx.current() && requests.get(key) === controller) {
-        requests.delete(key);
-        await onSettled?.(key);
-      }
-    }
+// The dashboard and standalone topology share one route key. Tasks, quota
+// and callers of taskDetail only need the lightweight operations module.
+let dashboardComponents;
+export async function prepareRoute(name) {
+  if (name === "dashboard" && !dashboardComponents) {
+    dashboardComponents = await import("./dashboard.js");
   }
-
-  function read(key, path, force = false) {
-    if (reading.has(key) && !force) return reading.get(key);
-    const work = readResource(key, path, force);
-    reading.set(key, work);
-    void work.finally(() => { if (reading.get(key) === work) reading.delete(key); }).catch(() => {});
-    return work;
-  }
-
-  function applyProbeReceipt(pair) {
-    const probes = readings.get("probes");
-    if (!ctx.current() || !probes?.pairs?.some((current) => current.id === pair?.id)) return;
-    const value = { ...probes, pairs: probes.pairs.map((current) => current.id === pair.id ? pair : current) };
-    readings.set("probes", value);
-    signatures.set("probes", JSON.stringify(value));
-    onSettled?.("probes");
-  }
-
-  const probePollInterval = () => {
-    const pairs = readings.get("probes")?.pairs;
-    return Array.isArray(pairs) && pairs.some((p) => isProbeRunning(p)) ? 2000 : 5000;
-  };
-
-  let lastOrderRead = 0;
-  function fleetSources(manual) {
-    if (!ctx.can('agents.read') || (!manual && states.get('agents') === 'denied')) return [];
-    const sources = [['agents', '/agents?view=dashboard']];
-    if (manual || Date.now() - lastOrderRead >= 30000) {
-      sources.push(['order', '/preferences/node-order']);
-      lastOrderRead = Date.now();
-    }
-    return sources;
-  }
-
-  ctx.signal.addEventListener("abort", () => { requests.forEach(controller => controller.abort()); }, { once: true });
-
-  return {
-    readings,
-    states,
-    read,
-    fleetSources,
-    forget(key) { readings.delete(key); signatures.delete(key); states.delete(key); },
-    shouldPoll: (key, manual) => manual || states.get(key) !== "denied",
-    probePollInterval,
-    applyProbeReceipt,
-  };
 }
+
+const rateBytes = value => binaryBytes(value).replace(" ", "\u00a0");
 
 const BLANK_FIGURE = ["—", ""];
 const NO_SUBS = Object.freeze([]);
@@ -156,6 +52,13 @@ const taskNumbers = (overview) => ({
 });
 
 export async function dashboardPage(ctx) {
+  if (!dashboardComponents) await prepareRoute("dashboard");
+  if (!ctx.current()) return;
+  const {
+    createTelemetryStore, createLiveCells, quantityParts, createPanelHostController,
+    createDashboardProbeController, createDashboardTopologySection, createEdgeTelemetryController,
+    createTrafficStage, dashboardTrafficPeriodMonths, mergePanelMetricsHistory, summarizeDashboardNodes, utcMonth,
+  } = dashboardComponents;
   let month = utcMonth(), displayedMonth = month;
   const can = permission => ctx.can(permission);
   let panelHistory = [];
@@ -185,7 +88,16 @@ export async function dashboardPage(ctx) {
   const liveCells = createLiveCells();
   const rateTrace = [];
   const usageKey = (monthKey) => `usage:${monthKey}`;
-  const orderedAgents = () => orderNodesBySavedOrder(list(readings.get("agents")), readings.get("order")?.ids);
+  let fleetAgents, fleetOrder, ordered;
+  function orderedAgents() {
+    const agents = readings.get("agents"), ids = readings.get("order")?.ids;
+    if (!ordered || fleetAgents !== agents || fleetOrder !== ids) {
+      fleetAgents = agents;
+      fleetOrder = ids;
+      ordered = orderNodesBySavedOrder(list(agents), ids);
+    }
+    return ordered;
+  }
   // Fleet rate samples behind the live trace, oldest first. A refresh
   // without a valid sample leaves a gap instead of a zero.
   function sampleRate(agents) {
@@ -373,7 +285,8 @@ export async function dashboardPage(ctx) {
     // than the live node and host samples.
     const historyDue = manual || !historyLastFetch || now - historyLastFetch >= 30000;
     const fleet = store.fleetSources(manual);
-    const sources = [["overview", "/overview?exclude_topology_probes=true"], ...fleet];
+    const sources = [...fleet];
+    if (shouldPoll("overview", manual)) sources.unshift(["overview", "/overview?exclude_topology_probes=true"]);
     if (can("panel-metrics.read") && shouldPoll("metrics", manual)) sources.push(["metrics", "/panel-metrics"]);
     if (can("traffic.read")) {
       if (historyDue && shouldPoll("traffic", manual)) sources.push(["traffic", query("/traffic-usage", { month, view: "dashboard" })]);
@@ -426,6 +339,9 @@ export async function dashboardPage(ctx) {
 }
 
 export async function topologyPage(ctx) {
+  if (!dashboardComponents) await prepareRoute("dashboard");
+  if (!ctx.current()) return;
+  const { createTelemetryStore, createDashboardProbeController, createDashboardTopologySection } = dashboardComponents;
   const can = (permission) => ctx.can(permission);
   let topologySection;
 
@@ -487,11 +403,17 @@ export async function topologyPage(ctx) {
   );
 }
 
+// Only a real directory entry can require legacy region resolution. A task
+// ID alone says nothing about permission to read that node or its address.
+const taskPlaceholder = id => ({id, name:id, region_code:''});
 function taskAgent(ctx, task, targetAgent) {
-  if (!task.agent_id) return null;
-  return (targetAgent?.id === task.agent_id && targetAgent) ||
-    (ctx.can('agents.read') && ctx.state.data.taskAgents?.find(agent => agent.id === task.agent_id)) ||
-    {id:task.agent_id, name:task.agent_id};
+  const id = task.agent_id;
+  if (!id) return null;
+  if (ctx.taskDirectory) {
+    return (ctx.can('agents.read') && ctx.taskDirectory.byID.get(id)) || taskPlaceholder(id);
+  }
+  return (targetAgent?.id === id && targetAgent) ||
+    (ctx.can('agents.read') && ctx.state.data.taskAgents?.find(agent => agent.id === id)) || taskPlaceholder(id);
 }
 
 async function retryTask(ctx, task, control, agent) {
@@ -526,7 +448,7 @@ function taskContext(ctx, task, targetAgent, created) {
   if (task.action === "panel-failure") return stack(muted(`面板操作 · ${created}`),muted("未进入 Agent 执行"));
   const agent = taskAgent(ctx, task, targetAgent);
   const source = coreSourceLabel(task.engine, task.core_version, task.core_source);
-  return stack(actions(task.agent_id && nodeName(ctx, agent || {id:task.agent_id, name:task.agent_id}), muted(created), muted(task.id)),
+  return stack(actions(task.agent_id && nodeName(ctx, agent), muted(created), muted(task.id)),
     muted(task.attempt ? `第 ${task.attempt} 次执行` : '尚未开始'),
     muted(`${task.engine || '来源未返回内核'} · ${task.shared_instance ? `共享实例 ${task.shared_traffic_id || '来源未返回实例标识'}` : '主实例'}`),
     !task.config_id && task.core_version && muted(`内核版本 ${task.core_version}${source ? ` · ${source}` : ''}`),
@@ -568,16 +490,22 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
   const box = ctx.dialog(title, content, { wide: true });
   box.classList.add("a-task-dialog", "a-task-receipt");
   let reading = false;
-  const controller = new AbortController();
-  const signal = AbortSignal.any([ctx.signal, controller.signal]);
-  const stop = () => { detailPoller.stop(); controller.abort(); };
-  const active = () => ctx.current() && box.open;
-  let chain;
+  const local = dialogContext(ctx, box);
+  const access = new AbortController();
+  const signal = AbortSignal.any([local.signal, access.signal]);
+  const active = () => local.current() && !access.signal.aborted;
+  let chain, observedAt;
+  function paintContext() {
+    patch(context, taskContext(ctx, task, targetAgent, date(task.created_at, {now:observedAt})));
+  }
+  ctx.taskDirectory?.changes.addEventListener('change', () => {
+    if (active() && task.agent_id) paintContext();
+  }, {signal});
   async function readChain(value) {
     if (!value.forward_operation_id) { chain?.clear(); return; }
     if (!chain) {
       const { forwardTaskReceipt } = await import('./forward-tasks.js');
-      if (!active()) return;
+      if (!active() || document.hidden) return;
       chain = forwardTaskReceipt(ctx, signal, active);
       timing.after(chain.panel);
       retry.after(chain.retry);
@@ -601,7 +529,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
     state.textContent = label; heading.replaceChildren(state);
     failure.textContent = message;
     task = {status:"denied"}; refresh.disabled = true; copy.disabled = true; retry.hidden = true;
-    paintDiagnosis(); stop();
+    paintDiagnosis(); access.abort();
   }
   function requireMatch(candidate) {
     if (!matchesTask || matchesTask(candidate)) return;
@@ -611,6 +539,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
   }
   async function read({ automatic = false } = {}) {
     if (reading || !active()) return;
+    detailPoller.checkDeadline();
     reading = true;
     try {
       if (task.status !== "loading") requireMatch(task);
@@ -619,7 +548,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
       const terminal = ['succeeded', 'failed', 'canceled'].includes(task.status);
       if (automatic && terminal) {
         const state = await ctx.api(`/tasks/${pathID(taskID)}?view=status`, { signal });
-        if (!active()) return;
+        if (!active() || document.hidden) return;
         requireMatch(state);
         if (diagnosticSignature && ['status', 'attempt', 'finished_at', 'error'].every(key => state[key] === task[key])) {
           if (chain || state.forward_operation_id) await readChain(state);
@@ -635,13 +564,13 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
       task = latest;
       const timeKey = taskTimeKey(task);
       if (!automatic) captureTaskTimes([]);
-      const observedAt = captureTaskTimes([timeKey]).get(timeKey);
+      observedAt = captureTaskTimes([timeKey]).get(timeKey);
       const engine = taskEngine(task) || "", action = actionName(task.action) || "", duration = taskTiming(task, observedAt);
       retry.toggleAttribute("hidden", !ctx.can("tasks.execute") || !taskRetryState(task).canRetry);
       if (engineLabel.textContent !== engine) engineLabel.textContent = engine;
       if (actionLabel.textContent !== action) actionLabel.textContent = action;
       if (timing.textContent !== duration) timing.textContent = duration;
-      patch(context, taskContext(ctx, task, targetAgent, date(task.created_at, {now:observedAt})));
+      paintContext();
       paintDiagnosis();
       const next = status(task.status);
       if (state.textContent !== next.textContent) { state.textContent = next.textContent; state.className = next.className; }
@@ -650,6 +579,7 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
       let text = redactDiagnostic(task.output);
       const signature = JSON.stringify([task.status,task.attempt,task.finished_at]);
       if (["succeeded","failed","canceled"].includes(task.status) && diagnosticSignature !== signature) {
+        if (automatic && document.hidden) return;
         const diagnostic = await ctx.api(`/tasks/${pathID(taskID)}/diagnostics`, {signal});
         if (!active()) return;
         requireMatch(task);
@@ -688,29 +618,32 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
         output.hidden = !text;
         if(follow)output.scrollTop=output.scrollHeight;
       }
-      if (chain || task.forward_operation_id) await readChain(task);
+      if ((!automatic || !document.hidden) && (chain || task.forward_operation_id)) await readChain(task);
     } catch (error) {
-      if (active() && [403, 404].includes(error.status)) clearDetail("无权读取", "无权读取此任务。");
+      if (active()) detailPoller.defer(error);
+      if (active() && [401, 403, 404].includes(error.status)) clearDetail("无权读取", "无权读取此任务。");
       throw error;
     } finally { reading = false; }
   }
   // Terminal receipts still reauthorize access; this detail cadence is independent
   // of the account's task-list refresh preference.
   const detailPoller = createPoller({
+    visibleSignal: signal,
     isActive: () => active() && task.status !== 'denied', coalesce: false, delay: () => 2000,
     async run() {
-      try { if (!document.hidden) await read({ automatic: true }); }
+      try { await read({ automatic: true }); }
       catch (error) { if (active() && error.name !== 'AbortError') failure.textContent = error.message; }
     },
   });
-  box.addEventListener("close", () => { stop(); ctx.signal.removeEventListener("abort", stop); }, {once:true});
-  ctx.signal.addEventListener("abort", stop, {once:true});
-  const initialRead = readRegion(dialogContext(ctx, box), '任务详情', () => read(), () => {}, {view:context});
+  const initialRead = readRegion(local, '任务详情', () => read(), () => {}, {view:context});
   content.prepend(initialRead.element);
   void initialRead.load().finally(() => detailPoller.start());
 }
 
-export async function tasksPage(ctx) {
+export async function tasksPage(context) {
+  const taskDirectory = { byID: new Map(), changes: new EventTarget() };
+  const ctx = { ...context, taskDirectory };
+  delete ctx.state.data.taskAgents;
   const taskListPath = (values) => query("/tasks", { ...values, view:"summary", exclude_topology_probes: "true" });
   const defaultPageSize = () => {
     const value = ctx.state.data.settings?.task_page_size;
@@ -719,6 +652,7 @@ export async function tasksPage(ctx) {
   const failedLink = new URLSearchParams(location.hash.split("?")[1]).get("status") === "failed";
   const filters = { ...(ctx.state.data.taskFilters || { limit: String(defaultPageSize()) }) };
   if (failedLink) filters.status = "failed";
+  const metadata = createMetadataReader(ctx.api);
   let settingsLoadedAt = ctx.state.data.settings ? Date.now() : -Infinity;
   let preferencesAdopted = Boolean(ctx.state.data.settings || ctx.state.data.taskFilters), queryTouched = false;
   const cadence = taskListCadence();
@@ -736,13 +670,25 @@ export async function tasksPage(ctx) {
     draw([]);
   }
   let agents = [], agentsLoadedAt = -Infinity, lastTasks = [], agentsPending, agentsVerified = false;
+  let duplicates = new Set();
+  function setAgents(verified) {
+    agentsVerified = Boolean(verified);
+    agents = verified || [];
+    taskDirectory.byID = new Map(agents.map(agent => [agent.id, agent]));
+    duplicates = duplicateNodeNames(agents);
+    if (verified) ctx.state.data.taskAgents = agents;
+    else delete ctx.state.data.taskAgents;
+    if (lastTasks.length) draw(lastTasks);
+    else syncAgents();
+    taskDirectory.changes.dispatchEvent(new Event('change'));
+  }
   const agentField = resourceField('节点', 'agent_id', filters.agent_id || '', { options: [['', '全部节点'], ...(filters.agent_id ? [[filters.agent_id, filters.agent_id]] : [])] });
   const agentPicker = agentField.querySelector('select');
   let agentSignature;
   function syncAgents() {
     let selected = agentPicker.value;
-    const choices = ctx.can('agents.read') ? agents : [...new Set(lastTasks.map(task => task.agent_id))].map(id => ({ id, name: id }));
-    const unavailable = selected && agentsVerified && !choices.some(agent => agent.id === selected);
+    const choices = ctx.can('agents.read') ? agents : [...new Set(lastTasks.map(task => task.agent_id))].map(taskPlaceholder);
+    const unavailable = selected && agentsVerified && !taskDirectory.byID.has(selected);
     if (unavailable) {
       selected = ''; agentPicker.value = ''; preferenceFields.save({ agent_id: '' });
       queueMicrotask(() => { if (ctx.current()) filter.requestSubmit(); });
@@ -751,11 +697,9 @@ export async function tasksPage(ctx) {
     if (selected && !choices.some(agent => agent.id === selected)) options.push([selected, selected]);
     const signature = JSON.stringify(options);
     if (signature === agentSignature) return;
-    if (!unavailable && selectMenuOpen(agentPicker)) {
-      const available = new Set(options.map(([id]) => id));
-      if ([...agentPicker.options].every(option => available.has(option.value))) return;
-    }
-    agentPicker.replaceChildren(agentPicker.querySelector('button'), ...options.map(([value, label, , , status]) => node('option', { value, 'data-status':status }, value ? nodeName(ctx, choices.find(item => item.id === value) || {id:value, name:label}) : label)));
+    if (!unavailable && (agentsVerified || !ctx.can('agents.read')) && keepOpenOptions(agentPicker, options)) return;
+    agentPicker.replaceChildren(agentPicker.querySelector('button'), ...options.map(([value, label, , , status]) =>
+      node('option', { value, 'data-status':status }, value ? nodeName(ctx, taskDirectory.byID.get(value) || taskPlaceholder(value)) : label)));
     agentPicker.value = selected;
     agentSignature = signature;
   }
@@ -854,7 +798,7 @@ export async function tasksPage(ctx) {
       const creationTime = node('time', {className:'a-task-time a-record-line', datetime:task.created_at, title:created},
         node('span', {}, absolute), relative && muted(' · ' + relative));
       return [
-        actionName(task.action), task.agent_id ? nodeName(ctx, agents.find(agent => agent.id === task.agent_id) || {id:task.agent_id, name:task.agent_id}, agents) : taskEngine(task) || "面板", taskEngine(task),
+        actionName(task.action), task.agent_id ? nodeName(ctx, taskAgent(ctx, task), duplicates) : taskEngine(task) || "面板", taskEngine(task),
         node('div', {className:'a-task-status a-record-line', title:retryState.missingConfigVersion ? '缺少配置历史关联' : timing}, status(task.status), muted(timing)),
         creationTime,
         node('div', { className: 'a-actions', 'data-task-id': task.id }, button("详情", () => void ctx.mutate(null, () => taskDetail(ctx, task.id))), actionMenu('任务操作', [
@@ -879,25 +823,26 @@ export async function tasksPage(ctx) {
     }, { taskID: task.id, task })));
   }
   async function refresh(signal) {
+    taskPoller.checkDeadline();
     try {
       const updateAgents = async () => {
-        if (!ctx.can('agents.read')) { agents = []; agentsVerified = false; delete ctx.state.data.taskAgents; return; }
+        if (!ctx.can('agents.read')) {
+          if (agentsVerified) setAgents(null);
+          return;
+        }
         if (Date.now() - agentsLoadedAt < 30000) return;
         if (agentsPending) return agentsPending;
         agentsPending = (async () => {
-        try {
-          const latest = await readOrderedNodes(ctx.api, '/agents?view=picker');
-          if (!ctx.current()) return;
-          agents = latest; agentsVerified = true; ctx.state.data.taskAgents = agents; syncAgents(); if (lastTasks.length) draw(lastTasks);
-        } catch (error) {
-          if (error.name === 'AbortError') throw error;
-          if (!ctx.current()) return;
-          if ([401,403].includes(error.status)) {
-            agents = []; agentsVerified = false; delete ctx.state.data.taskAgents;
-            if (lastTasks.length) draw(lastTasks);
+          try {
+            const latest = await readOrderedNodes(metadata.read, '/agents?view=picker');
+            if (!ctx.current()) return;
+            setAgents(ctx.can('agents.read') ? latest : null);
+          } catch (error) {
+            if (error.name === 'AbortError') throw error;
+            if (!ctx.current()) return;
+            if ([401,403].includes(error.status)) setAgents(null);
           }
-        }
-        agentsLoadedAt = Date.now();
+          agentsLoadedAt = Date.now();
         })().finally(() => { agentsPending = null; });
         return agentsPending;
       };
@@ -905,7 +850,7 @@ export async function tasksPage(ctx) {
         if (!ctx.can('settings.read') || Date.now() - settingsLoadedAt < 30000) return;
         settingsLoadedAt = Date.now();
         try {
-          const settings = await ctx.api('/settings');
+          const settings = await metadata.read('/settings');
           if (!ctx.current()) return;
           taskPoller.start();
           if (!preferencesAdopted) {
@@ -925,6 +870,7 @@ export async function tasksPage(ctx) {
       return await ctx.api(taskListPath(currentFilters()), {signal});
     } catch (error) {
       if (!ctx.current() || signal.aborted) throw error;
+      taskPoller.defer(error);
       denied(error);
       if (error.status === 403) {
         error.message = `任务访问权限已变化，请重新读取。\n${error.message}`;
@@ -940,7 +886,7 @@ export async function tasksPage(ctx) {
   const taskPoller = startPagePoller({ ...ctx, current: () => ctx.current() && !pollingDenied },
     () => taskRead.load({background:true}), pollDelay);
   void taskRead.load();
-  ctx.onRefresh(() => { cadence.reset(); captureTaskTimes([]); return taskRead.load(); });
+  ctx.onRefresh(() => { metadata.retryDenied(); cadence.reset(); captureTaskTimes([]); return taskRead.load(); });
   return stack(filter, taskRead.element, section(null, results));
 }
 

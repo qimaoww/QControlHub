@@ -5,7 +5,7 @@ import { panelNavigation } from './panel-layout.js';
 import { userPermissions } from '../modules/user-model.js';
 import { proxyIngressEditor, proxyIngressLabel } from "./proxy-ingresses.js";
 import { preparedDialog, readRegion, loadingTable } from "./loading.js";
-import { bytes } from "./operations.js";
+import { bytes } from "./traffic-format.js";
 import { parseSharedPorts, sharedLimitBytes, sharedLimitGiB, formatSharedPorts, sharedPortsLabel, agentShareStatus, mergeUserAllocation } from '../modules/user-model.js';
 import { node, button, actions, stack, grid, field, muted, pathID, list, table, badge } from './ui.js';
 

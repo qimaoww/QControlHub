@@ -6,7 +6,7 @@ import { nodeName } from './node-region.js';
 import { patch } from './live-dom.js';
 import { readRegion, loadingTable, skeletonBlock } from "./loading.js";
 import { node, button, actions, stack, grid, section, table, badge, field, muted } from "./ui.js";
-import { date } from "./operations.js";
+import { formatDate as date } from "./appearance.js";
 import { requestID as id } from "./request-id.js";
 
 const types = [["telegram", "Telegram Bot"], ["webhook", "Webhook"], ["smtp", "SMTP 邮件"], ["bark", "Bark"], ["ntfy", "ntfy"], ["gotify", "Gotify"]];
