@@ -17,11 +17,12 @@ import { connectionSources } from "./source-status.js";
 import { nodeName, nodeDialogContext, regionFlag } from "./node-region.js";
 
 const connectionPollDelay = 10_000;
-// Preserve immediately reachable history across reloads without letting slow storage hold the UI.
-async function settleCache(operation) {
+// Wait for the local cache transaction before reload-sensitive boundaries
+// finish without letting stalled storage freeze the interface indefinitely.
+async function settleCache(operation, limitMs = 250) {
   let timeout;
   try {
-    await Promise.race([operation, new Promise(resolve => { timeout = setTimeout(resolve, 100); })]);
+    await Promise.race([operation, new Promise(resolve => { timeout = setTimeout(resolve, limitMs); })]);
   } finally { clearTimeout(timeout); }
 }
 const groupKeys = new WeakMap();
@@ -315,8 +316,9 @@ export async function connectionsPage(ctx) {
       cursor = target; cursors = history; nextCursor = result.next_cursor || "";
       if (!filters.agent_id) sources = result.sources || [];
       else sources = sources.length ? sources.map(source => result.sources?.find(value => value.agent_id === source.agent_id) || source) : result.sources || [];
+      const previousSelection = cache.selection;
       cache.select({ filters: { ...filters }, cursor, cursors, nodeOrder, timeZoneKey, sources: sources.map(source => ({ agent_id: source.agent_id, agent_name: source.agent_name })) }, observedAt);
-      if (!unchanged && fresh.cache_scope) {
+      if (fresh.cache_scope && (!unchanged || cache.selection !== previousSelection)) {
         updateSources(); paint();
         await settleCache(cache.flush());
         if (!current()) return;
@@ -448,7 +450,7 @@ export async function connectionsPage(ctx) {
     const restoration = settleCache(scopeRestore.then(() => { scopeReady = true; }, failure => {
       if ([401, 403, 404, 409].includes(failure.status)) throw failure;
       // Cache access stays closed. The history request verifies authority independently.
-    }));
+    }), 500);
     try {
       const [, order] = await Promise.all([preferenceFields.ready, initialNodeOrder, restoration]);
       if (!ctx.current()) return;

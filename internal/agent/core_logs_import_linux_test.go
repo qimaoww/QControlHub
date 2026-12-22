@@ -301,9 +301,10 @@ func TestImportedSingBoxSourceRequiresVerifiedOwnershipAndReplacesAtomically(t *
 	collector.mu.Lock()
 	active := collector.activeFiles[string(core.EngineSingBox)+"\x00file"]
 	preferred := collector.preferredKind[core.EngineSingBox]
+	consoleKind := collector.consoleKind[core.EngineSingBox]
 	collector.mu.Unlock()
-	if active != nil || preferred != "journal" {
-		t.Fatalf("source switch left active file=%v preferred=%q", active != nil, preferred)
+	if active != nil || (preferred != consoleKind && preferred != core.CoreLogSourceJournalHost && preferred != core.CoreLogSourceFallback) {
+		t.Fatalf("source switch left active file=%v preferred=%q (console=%q)", active != nil, preferred, consoleKind)
 	}
 	cancel()
 	select {

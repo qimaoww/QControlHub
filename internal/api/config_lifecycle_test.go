@@ -33,11 +33,25 @@ func TestCatalogInboundLifecycle(t *testing.T) {
 				}
 				base := "/agents/" + node.ID + "/configs/" + string(engine)
 				var saved configMutationResult
-				finish := func() { t.Helper(); completeConfigScopeAPITask(t, ctx, db, saved.Task) }
+				lastStep := "init"
+				lastConfigVersion := 0
+				t.Cleanup(func() {
+					if t.Failed() {
+						t.Logf("lifecycle context: engine=%s shared=%v last_step=%q last_config_version=%d last_task_id=%s last_task_status=%s last_task_error=%q",
+							engine, shared, lastStep, lastConfigVersion, saved.Task.ID, saved.Task.Status, saved.Task.Error)
+					}
+				})
+				finish := func(step string) {
+					t.Helper()
+					lastStep = step
+					lastConfigVersion = saved.Config.Version
+					completeConfigScopeAPITask(t, ctx, db, saved.Task)
+				}
 				mutate := func(operation, original string, input serverconfig.Input) {
 					t.Helper()
+					lastStep = fmt.Sprintf("mutate(%s,%s->%s)", operation, original, input.Tag)
 					client.call("POST", base+"/server-inbounds", map[string]any{"operation": operation, "original_tag": original, "expected_version": saved.Config.Version, "intent": "deploy", "input": input, "preserve_ss_rust_globals": true}, http.StatusOK, &saved)
-					finish()
+					finish(lastStep)
 				}
 				for _, protocol := range serverconfig.Protocols(engine) {
 					t.Run(protocol.Key, func(t *testing.T) {
@@ -81,7 +95,7 @@ func TestCatalogInboundLifecycle(t *testing.T) {
 							if saved.Config.Content != originalSource {
 								t.Fatal("management changed the source")
 							}
-							finish()
+							finish(fmt.Sprintf("management(disabled=%d)", len(disabled)))
 							client.call("GET", base+"/workspace", nil, 200, &workspace)
 							found := false
 							for _, object := range workspace.ManagedObjects {
@@ -116,7 +130,7 @@ func TestCatalogInboundLifecycle(t *testing.T) {
 						}
 						disabled := []serverconfig.ManagedResource{{Section: section, Tag: input.Tag}}
 						client.call("PUT", base+"/management", map[string]any{"version": saved.Config.Version, "intent": "deploy", "disabled": disabled}, 200, &saved)
-						finish()
+						finish("disable-renamed")
 						input.Port = 24114
 						mutate("modify", input.Tag, input)
 						state, err := db.ConfigManagementState(store.WithConfigScope(ctx, client.userID, false), saved.Config.ID, saved.Config.Version)
@@ -124,7 +138,7 @@ func TestCatalogInboundLifecycle(t *testing.T) {
 							t.Fatalf("edit reenabled source: %+v %v", state, err)
 						}
 						client.call("PUT", base+"/management", map[string]any{"version": saved.Config.Version, "intent": "deploy", "disabled": []any{}}, 200, &saved)
-						finish()
+						finish("reenable-renamed")
 						inputs := serverconfig.ParseAll(engine, saved.Config.Content)
 						if len(inputs) != 2 {
 							t.Fatalf("neighbor lost: %+v", inputs)

@@ -134,7 +134,7 @@ func ssRustFixtureUpdater(t *testing.T, gnu, musl []byte, mutate func(*githubRel
 func TestSSRustInstallFallbackAndFailureCleanup(t *testing.T) {
 	good := ssRustArchiveFixture(t, "echo 'shadowsocks 1.25.0'")
 	glibc := ssRustArchiveFixture(t, strings.ReplaceAll(ssRustGLIBCFixture, "`GLIBC", "\\`GLIBC"))
-	for _, test := range []struct {
+	tests := []struct {
 		name, body string
 		fallback   bool
 	}{
@@ -148,8 +148,11 @@ func TestSSRustInstallFallbackAndFailureCleanup(t *testing.T) {
 		{name: "GLIBC fragment is insufficient", body: "echo 'GLIBC_2.39 not found' >&2; exit 1"},
 		{name: "diagnostic encoding and secrets", body: "printf 'password=fixture-secret \\377\\033\\001 failed\\n' >&2; exit 1"},
 		{name: "output limit", body: "dd if=/dev/zero bs=70000 count=1; exit 1"},
-	} {
+	}
+	for _, test := range tests {
+		test := test
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			primary := glibc
 			if test.body != "" {
 				primary = ssRustArchiveFixture(t, test.body)
@@ -196,7 +199,9 @@ func TestSSRustInstallFallbackAndFailureCleanup(t *testing.T) {
 	}
 
 	for _, failure := range []string{"missing musl", "fallback wrong version", "fallback checksum", "checksum", "archive", "missing primary"} {
+		failure := failure
 		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
 			primary, fallback := glibc, good
 			if failure == "missing musl" {
 				fallback = nil

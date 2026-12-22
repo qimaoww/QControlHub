@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/coder/websocket/wsjson"
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -18,6 +19,9 @@ func diagnosticTestParameters() core.DiagnosticParameters {
 // A quiet probe may have no new result to wake the control plane. Renew its
 // command over the socket with time to spare before the Agent's watchdog.
 func TestNetworkDiagnosticRenewsQuietCommand(t *testing.T) {
+	if core.DiagnosticCommandLease != 10*time.Second {
+		t.Fatalf("default diagnostic command lease: %v", core.DiagnosticCommandLease)
+	}
 	db, ctx, admin, _ := newConfigScopeAccounts(t)
 	features := []string{core.AgentFeatureNetworkDiagnostics}
 	agent, key := enrollWSSAgentForUser(t, ctx, admin, db, "quiet-mtr", features)
@@ -40,7 +44,9 @@ func TestNetworkDiagnosticRenewsQuietCommand(t *testing.T) {
 	}
 	var session core.DiagnosticSession
 	admin.call("POST", "/network-diagnostics", request, http.StatusCreated, &session)
-	server := httptest.NewServer(admin.handler)
+	srv := New(db, Config{AdminToken: configScopeFixtureAdminToken})
+	srv.diagnosticRenewalInterval = 150 * time.Millisecond
+	server := httptest.NewServer(srv.Handler())
 	defer server.Close()
 	conn := dialPublicIPProbeWSS(t, ctx, server.URL, agent.ID, key)
 	defer conn.CloseNow()
@@ -51,7 +57,7 @@ func TestNetworkDiagnosticRenewsQuietCommand(t *testing.T) {
 	// The initial dispatch and the creation signal may both be ready. Leave the
 	// Agent silent across successive renewals to exercise the timer itself.
 	for range 4 {
-		message := readWSSFrameType(t, frames, core.WireDiagnostics, core.DiagnosticCommandLease*3/4)
+		message := readWSSFrameType(t, frames, core.WireDiagnostics, 2*time.Second)
 		if len(message.Diagnostics) != 1 || message.Diagnostics[0].SessionID != session.ID || message.Diagnostics[0].Role != "probe" {
 			t.Fatalf("unexpected renewed command: %+v", message.Diagnostics)
 		}

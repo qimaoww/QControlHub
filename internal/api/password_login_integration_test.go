@@ -53,60 +53,65 @@ func TestDatabaseLoginPreservesPasswordBytes(t *testing.T) {
 	const token = "password-login-environment-fixture"
 	handler := New(db, Config{AdminToken: token}).Handler()
 	admin := configScopeAPIClient{t: t, handler: handler, token: token}
-	for _, tc := range []struct{ name, password string }{
-		{"leading", "  original password"},
-		{"trailing", "original password  "},
-		{"unicode-space", "\u3000\t中文密码 🔑\u00a0\n"},
-		{"minimum-chinese", "中文密码"},
-		{"combining", "e\u0301-password-🔑"},
-		{"special", "quotes\"'\\\x00<&>!$%"},
-		{"spaces-only", strings.Repeat(" ", 12)},
-		{"maximum", strings.Repeat("界", 24)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var user core.User
-			role := core.RoleUser
-			if tc.name == "leading" {
-				role = core.RoleAdmin
-			}
-			admin.call("POST", "/users", core.UserRequest{Username: strings.ToUpper(tc.name), Password: tc.password,
-				Role: role, Permissions: []core.Permission{core.PermissionOverviewRead}}, http.StatusCreated, &user)
-			_, originalHash, err := db.UserForLogin(ctx, user.Username)
-			if err != nil {
-				t.Fatal(err)
-			}
-			login, identity := managementLogin(t, handler, " "+strings.ToUpper(user.Username)+" ", tc.password, http.StatusOK)
-			if identity["user_id"] != user.ID || identity["workspace_id"] != user.ID || identity["role"] != string(role) || identity["auth_type"] != "database_account" {
-				t.Fatal("database identity or ownership changed")
-			}
-			login.call("GET", "/auth/session", nil, http.StatusOK, nil)
-			// A fresh process must expire the old cookie and accept the original password.
-			fresh := New(db, Config{AdminToken: token}).Handler()
-			login.handler = fresh
-			login.call("GET", "/auth/session", nil, http.StatusUnauthorized, nil)
-			remote, _ := managementLogin(t, fresh, user.Username, tc.password, http.StatusOK)
-			managementLogin(t, fresh, user.Username, tc.password+"x", http.StatusUnauthorized)
-			if trimmed := strings.TrimSpace(tc.password); trimmed != tc.password {
-				managementLogin(t, fresh, user.Username, trimmed, http.StatusUnauthorized)
-			}
-			// Omitted password on profile/permission updates must preserve the hash.
-			admin.call("PUT", "/users/"+user.ID, map[string]any{"display_name": "Renamed", "permissions": []string{"overview.read", "configs.read"}}, http.StatusOK, nil)
-			remote.call("GET", "/auth/session", nil, http.StatusUnauthorized, nil)
-			_, afterHash, err := db.UserForLogin(ctx, user.Username)
-			if err != nil || originalHash != afterHash {
-				t.Fatal("profile update changed password hash")
-			}
-			remote, _ = managementLogin(t, fresh, user.Username, tc.password, http.StatusOK)
-			reset := "\u3000reset password 🔑 "
-			admin.call("PUT", "/users/"+user.ID, map[string]any{"password": reset}, http.StatusOK, nil)
-			remote.call("GET", "/auth/session", nil, http.StatusUnauthorized, nil)
-			managementLogin(t, fresh, user.Username, tc.password, http.StatusUnauthorized)
-			active, _ := managementLogin(t, fresh, user.Username, reset, http.StatusOK)
-			admin.call("PUT", "/users/"+user.ID, map[string]any{"disabled": true}, http.StatusOK, nil)
-			active.call("GET", "/auth/session", nil, http.StatusUnauthorized, nil)
-			managementLogin(t, fresh, user.Username, reset, http.StatusUnauthorized)
-		})
-	}
+	t.Run("cases", func(t *testing.T) {
+		for _, tc := range []struct{ name, password string }{
+			{"leading", "  original password"},
+			{"trailing", "original password  "},
+			{"unicode-space", "\u3000\t中文密码 🔑\u00a0\n"},
+			{"minimum-chinese", "中文密码"},
+			{"combining", "e\u0301-password-🔑"},
+			{"special", "quotes\"'\\\x00<&>!$%"},
+			{"spaces-only", strings.Repeat(" ", 12)},
+			{"maximum", strings.Repeat("界", 24)},
+		} {
+			tc := tc
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				subAdmin := configScopeAPIClient{t: t, handler: handler, token: token}
+				var user core.User
+				role := core.RoleUser
+				if tc.name == "leading" {
+					role = core.RoleAdmin
+				}
+				subAdmin.call("POST", "/users", core.UserRequest{Username: strings.ToUpper(tc.name), Password: tc.password,
+					Role: role, Permissions: []core.Permission{core.PermissionOverviewRead}}, http.StatusCreated, &user)
+				_, originalHash, err := db.UserForLogin(ctx, user.Username)
+				if err != nil {
+					t.Fatal(err)
+				}
+				login, identity := managementLogin(t, handler, " "+strings.ToUpper(user.Username)+" ", tc.password, http.StatusOK)
+				if identity["user_id"] != user.ID || identity["workspace_id"] != user.ID || identity["role"] != string(role) || identity["auth_type"] != "database_account" {
+					t.Fatal("database identity or ownership changed")
+				}
+				login.call("GET", "/auth/session", nil, http.StatusOK, nil)
+				// A fresh process must expire the old cookie and accept the original password.
+				fresh := New(db, Config{AdminToken: token}).Handler()
+				login.handler = fresh
+				login.call("GET", "/auth/session", nil, http.StatusUnauthorized, nil)
+				remote, _ := managementLogin(t, fresh, user.Username, tc.password, http.StatusOK)
+				managementLogin(t, fresh, user.Username, tc.password+"x", http.StatusUnauthorized)
+				if trimmed := strings.TrimSpace(tc.password); trimmed != tc.password {
+					managementLogin(t, fresh, user.Username, trimmed, http.StatusUnauthorized)
+				}
+				// Omitted password on profile/permission updates must preserve the hash.
+				subAdmin.call("PUT", "/users/"+user.ID, map[string]any{"display_name": "Renamed", "permissions": []string{"overview.read", "configs.read"}}, http.StatusOK, nil)
+				remote.call("GET", "/auth/session", nil, http.StatusUnauthorized, nil)
+				_, afterHash, err := db.UserForLogin(ctx, user.Username)
+				if err != nil || originalHash != afterHash {
+					t.Fatal("profile update changed password hash")
+				}
+				remote, _ = managementLogin(t, fresh, user.Username, tc.password, http.StatusOK)
+				reset := "\u3000reset password 🔑 "
+				subAdmin.call("PUT", "/users/"+user.ID, map[string]any{"password": reset}, http.StatusOK, nil)
+				remote.call("GET", "/auth/session", nil, http.StatusUnauthorized, nil)
+				managementLogin(t, fresh, user.Username, tc.password, http.StatusUnauthorized)
+				active, _ := managementLogin(t, fresh, user.Username, reset, http.StatusOK)
+				subAdmin.call("PUT", "/users/"+user.ID, map[string]any{"disabled": true}, http.StatusOK, nil)
+				active.call("GET", "/auth/session", nil, http.StatusUnauthorized, nil)
+				managementLogin(t, fresh, user.Username, reset, http.StatusUnauthorized)
+			})
+		}
+	})
 	for _, password := range []string{strings.Repeat("x", 11), strings.Repeat("界", 25)} {
 		admin.call("POST", "/users", core.UserRequest{Username: "invalid", Password: password, Role: core.RoleUser}, http.StatusBadRequest, nil)
 	}

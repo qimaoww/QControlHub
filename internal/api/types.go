@@ -37,6 +37,7 @@ type Config struct {
 }
 
 type Server struct {
+	diagnosticRenewalInterval  time.Duration // test hook; defaults to core.DiagnosticCommandLease/3
 	coreLogValidators          coreLogValidators
 	clientConnectionReads      atomic.Int32
 	store                      *store.Store
