@@ -687,7 +687,7 @@ export async function tasksPage(context) {
   let agentSignature;
   function syncAgents() {
     let selected = agentPicker.value;
-    const choices = ctx.can('agents.read') ? agents : [...new Set(lastTasks.map(task => task.agent_id))].map(taskPlaceholder);
+    const choices = ctx.can('agents.read') ? agents : [...new Set(lastTasks.map(task => task.agent_id).filter(Boolean))].map(taskPlaceholder);
     const unavailable = selected && agentsVerified && !taskDirectory.byID.has(selected);
     if (unavailable) {
       selected = ''; agentPicker.value = ''; preferenceFields.save({ agent_id: '' });

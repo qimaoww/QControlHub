@@ -472,7 +472,7 @@ function rankTraffic(stage) {
   const { start, end } = view.range;
   const prev = gridCache.liveRank, now = Date.now();
   if (prev && prev.raw === raw && prev.scope === scope && prev.start === start && prev.end === end &&
-      sameItems(prev.orderIDs, orderIDs) && sameItems(prev.agents, agents) && now >= prev.at && now <= gridCache.validUntil) {
+      sameItems(prev.orderIDs, orderIDs) && sameItems(prev.agents, agents) && now >= prev.at && now <= prev.validUntil) {
     return prev.result;
   }
   const policies = Array.isArray(raw) ? raw : list(raw?.policies);
@@ -481,7 +481,7 @@ function rankTraffic(stage) {
     agents, policies, pageAgents: Array.isArray(raw) ? NO_ITEMS : list(raw?.agents),
     scope, limit: "all", orderIDs,
   });
-  gridCache.liveRank = { raw, scope, start, end, orderIDs: [...orderIDs], agents, at: now, result };
+  gridCache.liveRank = { raw, scope, start, end, orderIDs: [...orderIDs], agents: [...agents], at: now, validUntil: result.validUntil, result };
   return result;
 }
 

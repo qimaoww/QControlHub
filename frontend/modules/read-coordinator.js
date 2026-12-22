@@ -74,7 +74,7 @@ export function readsAffectedByWrite(path) {
   if (resource.startsWith('/preferences/')) return key => key.split('?')[0] === resource;
   const grants = resource.match(/^(\/agents\/[^/]+\/diagnostic-grants)(?:\/|$)/);
   if (grants) return key => key.split('?')[0] === grants[1] || key.startsWith(grants[1] + '/')
-    || /^\/network-diagnostics(?:[/?]|$)/.test(key);
+    || /^\/network-diagnostics(?:[/?]|$)/.test(key) || /^\/dashboard\/probes(?:[/?]|$)/.test(key);
   // Diagnostic retries and cancellations also enter through the task API.
   const diagnostic = resource.match(/^\/(?:network-diagnostics|tasks)\/(ndg_[^/]+)/)?.[1];
   if (diagnostic || /^\/network-diagnostics(?:\/|$)/.test(resource)) {
@@ -83,10 +83,10 @@ export function readsAffectedByWrite(path) {
   }
   if (resource.startsWith('/tasks')) {
     const task = resource.match(/^\/tasks\/([^/]+)/)?.[1];
-    return key => /^\/(agents|configs|deployments|client-access|traffic-policies|traffic-endpoints|overview)(?:[/?]|$)/.test(key)
+    return key => /^\/(agents|configs|deployments|client-access|traffic-policies|traffic-endpoints|overview|task-batches|port-forward-chains)(?:[/?]|$)/.test(key)
       || /^\/tasks(?:\?|$)/.test(key) || Boolean(task && key.split('?')[0] === `/tasks/${task}`);
   }
-  if (resource.startsWith('/settings')) return key => /^\/settings(?:[/?]|$)/.test(key);
+  if (resource.startsWith('/settings')) return key => /^\/(settings|overview|agents|measurement-records)(?:[/?]|$)/.test(key);
   return () => true;
 }
 

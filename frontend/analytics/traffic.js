@@ -62,7 +62,7 @@ export async function trafficPage(ctx) {
   const controls = [search, scope, agentFilter, engineFilter, statusFilter];
   let readSequence = 0, readController, lastError = false;
   const monthly = trafficMonth(ctx);
-  let merged, pending, pollingDenied = false;
+  let merged, pending, pollingDenied = false, nodeDirectoryDenied = false;
   const mergedItems = () => merged ??= mergeTrafficPorts(policies, endpoints);
   function allItems() {
     return orderTrafficItems(mergedItems(), savedTrafficCardOrder(), ordering.ids());
@@ -157,7 +157,7 @@ export async function trafficPage(ctx) {
   async function reload(options = {}) {
     if (options.quiet && poller.waiting()) return false;
     poller.checkDeadline();
-    if (pending && !options.fresh) return pending;
+    if (pending && !options.fresh) return options.quiet ? pending.catch(() => false) : pending;
     const work = readTraffic(options).finally(() => { if (pending === work) pending = null; });
     pending = work;
     return work;
@@ -191,7 +191,7 @@ export async function trafficPage(ctx) {
       }
     }
     try {
-      const canReadNodes = ctx.can('agents.read');
+      let canReadNodes = ctx.can('agents.read') && !nodeDirectoryDenied;
       const cached = initial && reusableTrafficSnapshot(data.analyticsTrafficSnapshot, { data, session, canRead: canReadNodes, epoch });
       const publish = () => {
         if (!ctx.current() || signal.aborted || expected !== readSequence) return;
@@ -243,12 +243,22 @@ export async function trafficPage(ctx) {
         }
         return value;
       };
-      const [page, ports, nodes] = await Promise.all(cached ? [cached.policies, cached.endpoints, cached.agents] : [
+      let [page, ports, nodes] = await Promise.all(cached ? [cached.policies, cached.endpoints, cached.agents] : [
         read(ctx.api(canReadNodes ? '/traffic-policies' : '/traffic-policies?view=page', { signal }), acceptPolicies),
         read(ctx.api('/traffic-endpoints', { signal }), acceptPorts),
-        canReadNodes ? read(ctx.api('/agents?view=picker', { signal }), acceptAgents) : [],
+        canReadNodes ? read(metadata.read('/agents?view=picker', { signal }).catch(error => {
+          if (error.status !== 403) throw error;
+          nodeDirectoryDenied = true;
+          return null;
+        }), value => { if (value !== null) acceptAgents(value); }) : [],
       ]);
       if (!ctx.current() || expected !== readSequence) return false;
+      if (!cached && canReadNodes && nodes === null) {
+        canReadNodes = false;
+        page = await read(ctx.api('/traffic-policies?view=page', { signal }), acceptPolicies);
+        if (!ctx.current() || expected !== readSequence) return false;
+        nodes = [];
+      }
       if (!progressive) {
         acceptPolicies(page);
         acceptPorts(ports);
@@ -472,6 +482,7 @@ export async function trafficPage(ctx) {
     if (saved.view) results.restoreView(saved.view);
   });
   ctx.onRefresh(() => {
+    nodeDirectoryDenied = false;
     metadata.retryDenied();
     const finish = beginRead(ctx, '端口流量', results.root);
     return Promise.all([reload({quiet:true}).finally(finish), monthly.load()]);

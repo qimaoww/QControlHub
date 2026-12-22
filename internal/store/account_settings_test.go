@@ -282,3 +282,126 @@ func TestRetentionBatchesRecheckPolicyAndResume(t *testing.T) {
 		}
 	}
 }
+
+func TestPruneToolsCleansAPIKeyWorkAndRetriesSettingConflict(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	user, owner := sharedTestUser(t, db, ctx, "retention-api-key")
+	agent1 := sharedTestAgent(t, db, owner)
+	agent2 := sharedTestAgent(t, db, owner)
+	settings := core.DefaultPanelSettings()
+	settings.ToolRecordRetentionDays = 7
+	settings.TaskRetentionDays = 7
+	if _, err := db.SavePanelSettings(owner, settings); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	oldTime := now.Add(-15 * 24 * time.Hour)
+
+	// Create an API key row so api_key_work FK is satisfied.
+	keyID := "key_retention_test"
+	if _, err := db.pool.Exec(ctx, `INSERT INTO admin_api_keys(id,name,prefix,digest,creator_type,creator_id,owner_id,permissions)
+		VALUES($1,'retention-key','qch_ret_',decode(repeat('ab',32),'hex'),'user',$2,$2,'["tasks.execute"]'::jsonb)`,
+		keyID, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Linked manual diagnostic whose task still exists: must become receipt and keep api_key_work.
+	if _, err := db.pool.Exec(ctx, `INSERT INTO tasks(id,agent_id,engine,action,status,attempt,owner_id,created_at,finished_at)
+		VALUES('ndg_linked',NULL,'','network-diagnostic','succeeded',1,$1,$2,$2)`, user.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	doc := `{"topology_probe":false,"request":{"target_mode":"","node1":{"instance_id":""},"node2":{"instance_id":""},"nodes":[]}}`
+	if _, err := db.pool.Exec(ctx, `INSERT INTO network_diagnostic_sessions(id,owner_id,owner_admin,request_id,node1,node2,document,state,deadline,created_at)
+		VALUES('ndg_linked',$1,false,'req-linked',$2,$3,$4::jsonb,'succeeded',$5,$5),
+		      ('ndg_orphan',$1,false,'req-orphan',$2,$3,$4::jsonb,'succeeded',$5,$5)`,
+		user.ID, agent1.ID, agent2.ID, doc, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO api_key_work(kind,work_id,api_key_id,permissions)
+		VALUES('network-diagnostic','ndg_linked',$1,'["tasks.execute"]'::jsonb),
+		      ('network-diagnostic','ndg_orphan',$1,'["tasks.execute"]'::jsonb)`, keyID); err != nil {
+		t.Fatal(err)
+	}
+	// Also insert an expired standalone dashboard probe sample (global cleanup).
+	if _, err := db.pool.Exec(ctx, `INSERT INTO dashboard_probe_pairs(id,owner_id,name,group_name,node1_agent_id,node1_address,node2_agent_id,node2_address,parameters)
+		VALUES('pair_ret',$1,'p','g-ret',$2,'1.1.1.1',$3,'8.8.8.8','{}'::jsonb)`, user.ID, agent1.ID, agent2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO dashboard_probe_samples(id,pair_id,session_id,state,sampled_at)
+		VALUES('dps_old','pair_ret','ndg_probe_old','succeeded',$1)`, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	// Insert >1 batch of expired tasks so a concurrent settings update can conflict between batches.
+	if _, err := db.pool.Exec(ctx, `INSERT INTO tasks(id,agent_id,engine,action,status,owner_id,created_at,finished_at)
+		SELECT 'ret-task-'||i,$1,'mihomo','status','succeeded',$2,$3,$3 FROM generate_series(1,$4) i`,
+		agent1.ID, user.ID, oldTime, retentionBatchSize+10); err != nil {
+		t.Fatal(err)
+	}
+	// Deterministically bump user_panel_settings.revision once via a non-transactional
+	// sequence on the first delete attempt, verifying PruneAccountData retries on
+	// ErrConflict, rebuilds its plan, and succeeds cleanly on attempt 2.
+	if _, err := db.pool.Exec(ctx, `
+		CREATE SEQUENCE retry_once_seq;
+		CREATE FUNCTION bump_settings_rev_once() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF nextval('retry_once_seq') = 1 THEN
+				UPDATE user_panel_settings SET revision = revision + 1 WHERE owner_id = OLD.owner_id;
+			END IF;
+			RETURN OLD;
+		END $$;
+		CREATE TRIGGER bump_settings_rev_once AFTER DELETE ON tasks
+		FOR EACH ROW WHEN (OLD.id = 'ret-task-1') EXECUTE FUNCTION bump_settings_rev_once()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PruneAccountData(ctx, now); err != nil {
+		t.Fatalf("expected PruneAccountData to recover from single ErrConflict, got %v", err)
+	}
+	var seqVal int64
+	if err := db.pool.QueryRow(ctx, `SELECT last_value FROM retry_once_seq`).Scan(&seqVal); err != nil || seqVal < 2 {
+		t.Fatalf("expected retry trigger to fire at least twice, last_value=%d err=%v", seqVal, err)
+	}
+	var orphanSess, orphanKey, linkedKey, oldSample, oldTasks int
+	if err := db.pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM network_diagnostic_sessions WHERE id='ndg_orphan'),
+		(SELECT count(*) FROM api_key_work WHERE kind='network-diagnostic' AND work_id='ndg_orphan'),
+		(SELECT count(*) FROM api_key_work WHERE kind='network-diagnostic' AND work_id='ndg_linked'),
+		(SELECT count(*) FROM dashboard_probe_samples WHERE id='dps_old'),
+		(SELECT count(*) FROM tasks WHERE id LIKE 'ret-task-%')`).Scan(&orphanSess, &orphanKey, &linkedKey, &oldSample, &oldTasks); err != nil {
+		t.Fatal(err)
+	}
+	if orphanSess != 0 || orphanKey != 0 || linkedKey != 1 || oldSample != 0 || oldTasks != 0 {
+		t.Fatalf("unexpected post-prune counts: orphanSess=%d orphanKey=%d linkedKey=%d oldSample=%d oldTasks=%d",
+			orphanSess, orphanKey, linkedKey, oldSample, oldTasks)
+	}
+	// Verify exhausted ErrConflict in plan.commit still runs independent global cleanups.
+	if _, err := db.pool.Exec(ctx, `INSERT INTO dashboard_probe_samples(id,pair_id,session_id,state,sampled_at)
+		VALUES('dps_old_2','pair_ret','ndg_probe_old_2','succeeded',$1)`, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO tasks(id,agent_id,engine,action,status,owner_id,created_at,finished_at)
+		VALUES('ret-conflict-task',$1,'mihomo','status','succeeded',$2,$3,$3)`, agent1.ID, user.ID, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `
+		CREATE FUNCTION bump_settings_rev_on_task_del() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			UPDATE user_panel_settings SET revision = revision + 1 WHERE owner_id = OLD.owner_id;
+			RETURN OLD;
+		END $$;
+		CREATE TRIGGER bump_settings_rev_on_task_del AFTER DELETE ON tasks
+		FOR EACH ROW WHEN (OLD.id = 'ret-conflict-task') EXECUTE FUNCTION bump_settings_rev_on_task_del()`); err != nil {
+		t.Fatal(err)
+	}
+	pruneErr := db.PruneAccountData(ctx, now)
+	if !errors.Is(pruneErr, ErrConflict) {
+		t.Fatalf("expected ErrConflict after exhausted retries, got %v", pruneErr)
+	}
+	var sample2, conflictTask int
+	if err := db.pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM dashboard_probe_samples WHERE id='dps_old_2'),
+		(SELECT count(*) FROM tasks WHERE id='ret-conflict-task')`).Scan(&sample2, &conflictTask); err != nil {
+		t.Fatal(err)
+	}
+	if sample2 != 0 || conflictTask != 1 {
+		t.Fatalf("expected global cleanup to run despite exhausted ErrConflict: sample2=%d conflictTask=%d", sample2, conflictTask)
+	}
+}

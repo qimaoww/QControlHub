@@ -14,13 +14,14 @@ export function createPoller({
   const active = () => !visibleSignal?.aborted && !(visibleSignal && document.hidden) && isActive();
   const cancelTimer = () => { clearTimer(timer); timer = null; };
   const waiting = () => retryAt > Date.now();
+  const background = () => trigger().catch(() => {});
   const schedule = () => {
     cancelTimer();
     if (!enabled || work || !active()) return;
     // Long Retry-After values exceed the browser's signed timer range. Check
     // the absolute deadline again on wake, on visibility and on manual ticks.
     const interval = Math.max(100, Number(delay()) || 1000, retryAt - Date.now());
-    timer = setTimer(trigger, Math.min(interval, 2147483647));
+    timer = setTimer(background, Math.min(interval, 2147483647));
   };
   function defer(error) {
     if (!(error?.retryAt > Date.now()) || error.retryAt <= retryAt) return;
@@ -63,7 +64,7 @@ export function createPoller({
   if (visibleSignal) {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) { cancelTimer(); queued = false; }
-      else if (enabled && !work) void trigger();
+      else if (enabled && !work) void background();
     }, { signal: visibleSignal });
     visibleSignal.addEventListener('abort', stop, { once: true });
   }

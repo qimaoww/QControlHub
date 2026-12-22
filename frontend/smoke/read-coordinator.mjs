@@ -80,7 +80,16 @@ export async function run() {
   const grant = readsAffectedByWrite('/agents/node/diagnostic-grants/person');
   assert.ok(grant('/agents/node/diagnostic-grants'));
   assert.ok(grant('/network-diagnostics/nodes'));
+  assert.ok(grant('/dashboard/probes'));
   assert.ok(!grant('/agents/other/diagnostic-grants'));
   assert.ok(!grant('/agents') && !grant('/metrics/node') && !grant('/preferences/node-order'));
+  const taskWrite = readsAffectedByWrite('/tasks');
+  assert.ok(taskWrite('/task-batches/abc'));
+  assert.ok(taskWrite('/port-forward-chains/fwd_1'));
+  const settingsWrite = readsAffectedByWrite('/settings');
+  for (const key of ['/settings', '/overview', '/agents', '/measurement-records?page=1']) {
+    assert.ok(settingsWrite(key), `/settings write must invalidate ${key}`);
+  }
+  assert.ok(!settingsWrite('/preferences/node-order'), '/settings write must preserve preferences');
   console.log('Read coordination: isolation, cancellation, fresh overlap, invalidation, recovery and capacity passed');
 }
