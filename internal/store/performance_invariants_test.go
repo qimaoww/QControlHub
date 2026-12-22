@@ -113,6 +113,16 @@ func TestTrafficUsageUpdatesStayHeapOnly(t *testing.T) {
 	s := openPerformanceStore(t)
 	ctx := context.Background()
 	agentID, usages := seedPerformanceAgent(t, s, 25)
+	// Confirm the reserved page space is still present before measuring.
+	var fillfactor string
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(array_to_string(reloptions,','),'')
+		FROM pg_class WHERE oid = to_regclass('port_traffic_policies')`).Scan(&fillfactor); err != nil {
+		t.Fatalf("read port_traffic_policies reloptions: %v", err)
+	}
+	if !strings.Contains(fillfactor, "fillfactor=75") {
+		t.Fatalf("port_traffic_policies reloptions = %q, want fillfactor=75", fillfactor)
+	}
 	// Autovacuum is disabled for the duration of the measurement: the database
 	// is shared with tests writing to their own tables, and a vacuum that
 	// reclaims pages under this one would move the size it is measured against.
@@ -131,25 +141,11 @@ func TestTrafficUsageUpdatesStayHeapOnly(t *testing.T) {
 	}
 	defer release()
 
-	// Storage growth is the assertion rather than the heap-only counter from
-	// pg_stat_user_tables. Those counters belong to the whole database and other
-	// tests running against it reset them, which made this test fail only in a
-	// full-suite run. Relation size is exact and private to this schema.
-	//
-	// Without reserved page space every one of these reports lands at the end of
-	// a page, splits it, and a 25-row table grows without bound. With it, the new
-	// row version goes into space the same page already had.
-	before := relationSize(t, s, "port_traffic_policies")
-
-	// Each report has to carry a timestamp newer than the stored baseline, and
-	// this fixture reports far faster than a real Agent, so the clock is
-	// advanced explicitly instead of relying on wall time between iterations.
-	const reports = 200
 	reportedAt := time.Now().UTC()
-	for report := range reports {
+	applyReport := func(seq int) {
+		t.Helper()
 		reportedAt = reportedAt.Add(time.Second)
-		// Monotonic counters, so every report is accepted and actually writes.
-		increment := uint64(report + 1)
+		increment := uint64(seq + 1)
 		next := make([]core.PortTrafficUsage, 0, len(usages))
 		for _, usage := range usages {
 			updated := usage
@@ -159,7 +155,36 @@ func TestTrafficUsageUpdatesStayHeapOnly(t *testing.T) {
 			next = append(next, updated)
 		}
 		if err := s.UpdatePortTrafficUsage(ctx, agentID, next, reportedAt); err != nil {
-			t.Fatalf("traffic report %d: %v", report, err)
+			t.Fatalf("traffic report %d: %v", seq, err)
+		}
+	}
+
+	// Warmup phase settles initial free-space map and HOT page chains before
+	// measuring steady-state growth.
+	const warmupReports = 20
+	for i := range warmupReports {
+		applyReport(i)
+	}
+	before := relationSize(t, s, "port_traffic_policies")
+
+	// Storage growth is the assertion rather than the heap-only counter from
+	// pg_stat_user_tables. Those counters belong to the whole database and other
+	// tests running against it reset them, which made this test fail only in a
+	// full-suite run. Relation size is exact and private to this schema.
+	const reports = 200
+	var checkpoints []string
+	var lastSize = before
+	var tailGrowth int64
+	for report := range reports {
+		applyReport(warmupReports + report)
+		if (report+1)%50 == 0 {
+			size := relationSize(t, s, "port_traffic_policies")
+			delta := size - lastSize
+			checkpoints = append(checkpoints, fmt.Sprintf("r=%d:size=%d(+%d)", report+1, size, delta))
+			if report+1 > 100 && delta > tailGrowth {
+				tailGrowth = delta
+			}
+			lastSize = size
 		}
 	}
 
@@ -169,18 +194,58 @@ func TestTrafficUsageUpdatesStayHeapOnly(t *testing.T) {
 		SELECT max(received_bytes) FROM port_traffic_policies WHERE agent_id=$1`, agentID).Scan(&received); err != nil {
 		t.Fatal(err)
 	}
-	if received != int64(100+reports) {
-		t.Fatalf("stored received_bytes = %d, want %d; the reports did not reach the table", received, 100+reports)
+	if received != int64(100+warmupReports+reports) {
+		t.Fatalf("stored received_bytes = %d, want %d; the reports did not reach the table", received, 100+warmupReports+reports)
 	}
 
-	after := relationSize(t, s, "port_traffic_policies")
+	after := lastSize
 	// 200 accepted reports across 25 policies is 5000 row versions. Even a
 	// couple of page splits would stay under this bound, while losing reserved
 	// page space grows the table by orders of magnitude more.
 	const growthBudget = 256 << 10
 	if growth := after - before; growth > growthBudget {
-		t.Fatalf("port_traffic_policies grew by %d bytes over %d reports; hot updates are no longer staying on-page", growth, reports)
+		t.Fatalf("port_traffic_policies grew by %d bytes over %d reports (before=%d after=%d tailMax=%d curve=[%s]); %s",
+			growth, reports, before, after, tailGrowth, strings.Join(checkpoints, ", "),
+			formatTableGrowthDiagnostics(ctx, s, "port_traffic_policies"))
 	}
+}
+
+func formatTableGrowthDiagnostics(ctx context.Context, s *Store, table string) string {
+	var parts []string
+	var relpages int64
+	var reloptions string
+	var totalBytes int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT c.relpages, COALESCE(array_to_string(c.reloptions, ','), ''), pg_total_relation_size(c.oid)
+		FROM pg_class c WHERE c.oid = to_regclass($1)`, table).Scan(&relpages, &reloptions, &totalBytes); err == nil {
+		parts = append(parts, fmt.Sprintf("relpages=%d reloptions=%q totalBytes=%d", relpages, reloptions, totalBytes))
+	} else {
+		parts = append(parts, fmt.Sprintf("pg_class_err=%v", err))
+	}
+	var upd, hotUpd, live, dead, vac, avac int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT n_tup_upd, n_tup_hot_upd, n_live_tup, n_dead_tup, vacuum_count, autovacuum_count
+		FROM pg_stat_user_tables WHERE relid = to_regclass($1)`, table).Scan(&upd, &hotUpd, &live, &dead, &vac, &avac); err == nil {
+		parts = append(parts, fmt.Sprintf("upd=%d hot_upd=%d live=%d dead=%d vacuum=%d autovacuum=%d", upd, hotUpd, live, dead, vac, avac))
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT pid, state, COALESCE(backend_xmin::text, ''), COALESCE(EXTRACT(EPOCH FROM (now() - xact_start))::int, -1), left(COALESCE(query, ''), 64)
+		FROM pg_stat_activity
+		WHERE datname = current_database() AND (backend_xmin IS NOT NULL OR state = 'idle in transaction')
+		ORDER BY xact_start NULLS LAST LIMIT 5`)
+	if err == nil {
+		defer rows.Close()
+		var xacts []string
+		for rows.Next() {
+			var pid, age int
+			var state, xmin, query string
+			if scanErr := rows.Scan(&pid, &state, &xmin, &age, &query); scanErr == nil {
+				xacts = append(xacts, fmt.Sprintf("pid=%d:%s:xmin=%s:age=%ds:%q", pid, state, xmin, age, query))
+			}
+		}
+		parts = append(parts, fmt.Sprintf("xmin_sessions=[%s]", strings.Join(xacts, "; ")))
+	}
+	return strings.Join(parts, " ")
 }
 
 func relationSize(t *testing.T, s *Store, table string) int64 {

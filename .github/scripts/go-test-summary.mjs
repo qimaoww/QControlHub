@@ -17,11 +17,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (event.Action === "start") pkg.startedAt = event.Time;
   if (event.Action === "output") pkg.output.push(event.Output);
   if (!event.Test && ["pass", "fail", "skip"].includes(event.Action)) {
-    pkg.seconds = event.Elapsed || 0;
-    pkg.result = event.Action;
+    pkg.seconds += event.Elapsed || 0;
+    pkg.result = event.Action === "fail" ? "fail" : (pkg.result === "fail" ? "fail" : event.Action);
     pkg.completedAt = event.Time;
     if (event.Action === "fail") process.stdout.write(pkg.output.join(""));
-    console.log(`[${name}] ${event.Action} ${event.Package} ${pkg.seconds.toFixed(3)}s`);
+    console.log(`[${name}] ${event.Action} ${event.Package} ${(event.Elapsed || 0).toFixed(3)}s`);
     pkg.output = [];
   }
 }

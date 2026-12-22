@@ -62,10 +62,27 @@ if (tool === "go") {
   record({ type: "tool", tool, args });
   if (args[0] === "list" && args.at(-1) === "./...") {
     console.log(config.packages.map((entry) => [entry.name, entry.directory, ...(entry.imports || ["", "", ""])].join("|")).join("\\n"));
+  } else if (args[0] === "test" && args[1] === "-list") {
+    const pkgName = args.at(-1);
+    const entry = config.packages.find((item) => item.name === pkgName);
+    const tests = entry?.tests || ["TestFixture"];
+    for (const testName of tests) console.log(testName);
+    console.log("ok  \t" + pkgName + "\t0.001s");
   } else if (args[0] === "test") {
     const shard = process.env.QCH_TEST_DATABASE_URL.match(/_shard([0-9]+)(?:\\?|$)/);
     if (!shard) throw new Error("missing shard database URL");
-    await runTask("go-" + shard[1]);
+    const runIdx = args.indexOf("-run");
+    const runPattern = runIdx >= 0 ? args[runIdx + 1] : "";
+    const skipIdx = args.indexOf("-skip");
+    const skipPattern = skipIdx >= 0 ? args[skipIdx + 1] : "";
+    record({ type: "go-test", shard: Number(shard[1]), pkg: args.at(-1), run: runPattern, skip: skipPattern, databaseURL: process.env.QCH_TEST_DATABASE_URL });
+    const unitKey = "go-" + shard[1] + (runPattern ? ":" + runPattern : "");
+    if (runPattern && config.failures[unitKey]) {
+      console.error("failure in " + unitKey + ": exit " + config.failures[unitKey]);
+      process.exitCode = config.failures[unitKey];
+    } else {
+      await runTask("go-" + shard[1]);
+    }
   } else {
     throw new Error("unexpected go invocation: " + args.join(" "));
   }
@@ -429,4 +446,125 @@ test("format gate excludes downloaded templates and checks new source directorie
   assert.notEqual(unformatted.status, 0);
   assert.match(unformatted.stdout, /new package\/new.go/);
   assert.doesNotMatch(unformatted.stdout + unformatted.stderr, /template.go/);
+});
+
+test("sub-package sharding partitions every discovered test exactly once and keeps skip filter", async (t) => {
+  const fixture = createFixture(t, { clusters: 2 });
+  // Create a heavy package via enough test functions that the planner splits it
+  // across both independent database clusters, and include one newly added test.
+  const root = mkdtempSync(join(tmpdir(), "qch-split-plan-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pkgDir = join(root, "heavy");
+  mkdirSync(pkgDir);
+  const testNames = Array.from({ length: 200 }, (_, i) => `TestHeavy${String(i).padStart(3, "0")}`);
+  testNames.push("TestBrandNewAutoIncluded");
+  writeFileSync(join(pkgDir, "heavy_test.go"),
+    'package heavy\nimport "testing"\n' + testNames.map(n => `func ${n}(t *testing.T) {}\n`).join(""));
+  writeFileSync(join(pkgDir, "db.go"), 'package heavy\nconst env = "QCH_TEST_DATABASE_URL"\n');
+  const smallDir = join(root, "small");
+  mkdirSync(smallDir);
+  writeFileSync(join(smallDir, "small_test.go"), 'package small\nimport "testing"\nfunc TestSmall(t *testing.T) {}\n');
+
+  const stub = join(root, "go-stub.mjs");
+  writeFileSync(stub, `
+    const args = process.argv.slice(2);
+    if (args[0] === "list") {
+      console.log("example.invalid/heavy|${pkgDir}|||");
+      console.log("example.invalid/small|${smallDir}|||");
+    } else if (args[0] === "test" && args[1] === "-list") {
+      for (const n of ${JSON.stringify(testNames)}) console.log(n);
+      console.log("ok  \\texample.invalid/heavy\\t0.001s");
+    } else {
+      throw new Error("unexpected args: " + args.join(" "));
+    }
+  `);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "go"), `#!/usr/bin/env bash\nexec ${shellQuote(process.execPath)} ${shellQuote(stub)} "$@"\n`, { mode: 0o755 });
+  const reportDir = join(root, "reports");
+  const completed = spawnSync("bash", [runnerPath, "--dry-run"], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      QCH_CI_REPORT_DIR: reportDir,
+      QCH_TEST_DATABASE_URL: "postgresql://fixture.invalid/base?sslmode=disable",
+      QCH_TEST_DATABASE_URL_2: "postgresql://secondary.invalid/base?sslmode=disable",
+      QCH_TEST_SHARDS: "3",
+    },
+  });
+  assert.equal(completed.status, 0, completed.stdout + completed.stderr);
+  const plan = JSON.parse(readFileSync(join(reportDir, "shard-plan.json"), "utf8"));
+  assert.equal(plan.splitPackages, 1);
+  const heavyUnits = plan.shards.slice(0, 2).flatMap(s => s.units).filter(u => u.pkg === "example.invalid/heavy");
+  assert.equal(heavyUnits.length, 2, "heavy DB package must split across 2 independent clusters");
+  assert.equal(plan.shards[2].units.some(u => u.pkg === "example.invalid/heavy"), false, "DB unit must not land on non-DB shard");
+  const seen = [];
+  for (const unit of heavyUnits) {
+    assert.match(unit.run, /^\^\(.+\)\$$/);
+    const names = unit.run.slice(2, -2).split("|");
+    seen.push(...names);
+  }
+  assert.deepEqual([...seen].sort(), [...testNames].sort(), "union of split units must match every discovered test exactly once");
+  assert.equal(new Set(seen).size, seen.length, "no test may appear in multiple units");
+  assert.ok(seen.includes("TestBrandNewAutoIncluded"));
+});
+
+test("split sub-package unit failure propagates non-zero exit and preserves -skip", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "qch-split-exec-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const pkgDir = join(root, "heavy");
+  mkdirSync(pkgDir);
+  const testNames = Array.from({ length: 160 }, (_, i) => `TestSplit${String(i).padStart(3, "0")}`);
+  writeFileSync(join(pkgDir, "heavy_test.go"),
+    'package heavy\nimport "testing"\n' + testNames.map(n => `func ${n}(t *testing.T) {}\n`).join(""));
+  writeFileSync(join(pkgDir, "db.go"), 'package heavy\nconst env = "QCH_TEST_DATABASE_URL"\n');
+  const eventPath = join(root, "events.jsonl");
+  writeFileSync(eventPath, "");
+  const stub = join(root, "tool-stub.mjs");
+  writeFileSync(stub, `
+    import { appendFileSync } from "node:fs";
+    const [tool, ...args] = process.argv.slice(2);
+    if (tool === "psql") {
+      if (args.at(-1).includes("pg_control_system")) console.log(args[0].includes("secondary") ? "2001" : "2002");
+      else console.log("1");
+    } else if (args[0] === "list") {
+      console.log("example.invalid/heavy|${pkgDir}|||");
+    } else if (args[0] === "test" && args[1] === "-list") {
+      for (const n of ${JSON.stringify(testNames)}) console.log(n);
+      console.log("ok  \\texample.invalid/heavy\\t0.001s");
+    } else if (args[0] === "test") {
+      const skip = args[args.indexOf("-skip") + 1];
+      const run = args[args.indexOf("-run") + 1];
+      const shard = process.env.QCH_TEST_DATABASE_URL.match(/_shard([0-9]+)/)[1];
+      appendFileSync(${JSON.stringify(eventPath)}, JSON.stringify({ shard, skip, run }) + "\\n");
+      const fail = shard === "2";
+      console.log(JSON.stringify({ Action: "start", Package: "example.invalid/heavy" }));
+      console.log(JSON.stringify({ Action: fail ? "fail" : "pass", Package: "example.invalid/heavy", Elapsed: 1.5 }));
+      process.exit(fail ? 1 : 0);
+    }
+  `);
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  for (const tool of ["go", "psql"]) {
+    writeFileSync(join(bin, tool), `#!/usr/bin/env bash\nexec ${shellQuote(process.execPath)} ${shellQuote(stub)} ${tool} "$@"\n`, { mode: 0o755 });
+  }
+  const reportDir = join(root, "reports");
+  const completed = spawnSync("bash", [runnerPath], {
+    cwd: root,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      QCH_CI_REPORT_DIR: reportDir,
+      QCH_TEST_DATABASE_URL: "postgresql://fixture.invalid/base?sslmode=disable",
+      QCH_TEST_DATABASE_URL_2: "postgresql://secondary.invalid/base?sslmode=disable",
+      QCH_TEST_SHARDS: "2",
+    },
+  });
+  assert.notEqual(completed.status, 0);
+  const recorded = readFileSync(eventPath, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(recorded.length, 2);
+  for (const item of recorded) assert.equal(item.skip, "^TestAgentBrowserRuntimeSmoke$");
 });

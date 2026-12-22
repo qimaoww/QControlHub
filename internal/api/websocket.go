@@ -275,7 +275,11 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 			}
 			// Renew active commands independently of progress notifications and
 			// the idle scan. Leave time for scheduling and transport delays.
-			diagnosticRenewal = time.After(core.DiagnosticCommandLease / 3)
+			renewal := s.diagnosticRenewalInterval
+			if renewal <= 0 {
+				renewal = core.DiagnosticCommandLease / 3
+			}
+			diagnosticRenewal = time.After(renewal)
 		}
 		return nil
 	}

@@ -141,12 +141,41 @@ func TestControlPlaneWaitsForMigrationAndBoundsFailure(t *testing.T) {
 					t.Fatalf("missing migration diagnostics: %s", output)
 				}
 			} else {
+				// Confirm the child process is actually blocked waiting on the
+				// agents table lock instead of sleeping for 22 blind seconds.
+				lockWaitDeadline := time.Now().Add(10 * time.Second)
+				blocked := false
+				for time.Now().Before(lockWaitDeadline) {
+					select {
+					case err := <-result:
+						result <- err
+						output, _ := os.ReadFile(logPath)
+						t.Fatalf("startup exited before migration could finish: %v\n%s", err, output)
+					default:
+					}
+					var waiting bool
+					if qErr := connection.QueryRow(ctx, `
+						SELECT EXISTS(
+							SELECT 1 FROM pg_locks l
+							JOIN pg_class c ON c.oid = l.relation
+							WHERE c.relname = 'agents' AND NOT l.granted
+						)`).Scan(&waiting); qErr == nil && waiting {
+						blocked = true
+						break
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				if !blocked {
+					output, _ := os.ReadFile(logPath)
+					t.Fatalf("startup process never blocked on agents migration lock:\n%s", output)
+				}
+				// Hold the lock briefly so startup proves it waits rather than failing fast.
 				select {
 				case err := <-result:
 					result <- err
 					output, _ := os.ReadFile(logPath)
-					t.Fatalf("startup exited before migration could finish: %v\n%s", err, output)
-				case <-time.After(22 * time.Second):
+					t.Fatalf("startup exited while waiting on migration lock: %v\n%s", err, output)
+				case <-time.After(2 * time.Second):
 				}
 				if response, err := client.Get("http://" + address + "/readyz"); err == nil {
 					response.Body.Close()

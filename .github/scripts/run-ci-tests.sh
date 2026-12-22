@@ -213,8 +213,26 @@ for ((index = 1; index <= shard_count; index++)); do
     ensure_database "$cluster_url" "shard${index}"
     printf '%s\n' "-> $name: $list"
     setsid bash -o pipefail -c '
-        QCH_TEST_DATABASE_URL="$1" go test -json -count=1 -timeout 20m -p 1 -skip "^TestAgentBrowserRuntimeSmoke$" ${@:4} 2>&1 |
-            node "$3" "$2"
+        db_url="$1"; name="$2"; summary="$3"; shift 3
+        declare -a whole=() filtered=()
+        for spec in "$@"; do
+            case "$spec" in
+                *::*) filtered+=("$spec") ;;
+                *) whole+=("$spec") ;;
+            esac
+        done
+        status=0
+        {
+            if [ "${#whole[@]}" -gt 0 ]; then
+                QCH_TEST_DATABASE_URL="$db_url" go test -json -count=1 -timeout 20m -p 1 -skip "^TestAgentBrowserRuntimeSmoke$" "${whole[@]}" || status=1
+            fi
+            for spec in "${filtered[@]}"; do
+                pkg="${spec%%::*}"
+                run_re="${spec#*::}"
+                QCH_TEST_DATABASE_URL="$db_url" go test -json -count=1 -timeout 20m -p 1 -run "$run_re" -skip "^TestAgentBrowserRuntimeSmoke$" "$pkg" || status=1
+            done
+            exit "$status"
+        } 2>&1 | node "$summary" "$name"
     ' _ "$(database_url "$cluster_url" "shard${index}")" "$name" "$summary_script" $list &
     task_pids+=("$!")
     if [ "$index" -le "$database_shard_count" ]; then database_task_pids+=("$!"); fi
