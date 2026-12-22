@@ -135,6 +135,52 @@ try {
     assert.equal(requests, 1, 'timer slice bypassed the absolute deadline');
     lifetime.abort(); visibility(true); visibility(false);
     assert.equal(timers.size, 0, 'closed dialog retained its timer or visibility binding');
+
+    // Timer and visibility triggers must swallow already-deferred rejections
+    // so they never escalate to unhandledRejection.
+    const unhandled = [];
+    const onUnhandled = reason => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const bgLife = new AbortController();
+      let bgCalls = 0, bgDeferred = 0;
+      const bgError = Object.assign(new Error('background failure'), { retryAt: Date.now() + 5000 });
+      const bg = createPoller({
+        visibleSignal: bgLife.signal, isActive: () => true, delay: () => 200,
+        run() {
+          bgCalls++;
+          const err = new Error('bg fail');
+          if (bgCalls === 1) throw bgError;
+          throw err;
+        },
+        setTimer(callback, ms) { if (ms >= 4000) bgDeferred++; return setTimeout(callback, ms); },
+      });
+      bg.start();
+      const firstTimer = [...timers.values()][0];
+      assert.ok(firstTimer, 'background poller must schedule a timer');
+      await firstTimer();
+      await Promise.resolve(); await Promise.resolve();
+      assert.equal(bgCalls, 1, 'timer callback did not run poller');
+      assert.ok(bgDeferred >= 1 && bg.waiting(), 'timer failure did not defer retryAt');
+      bgLife.abort();
+
+      const visLife = new AbortController();
+      let visCalls = 0;
+      const vis = createPoller({
+        visibleSignal: visLife.signal, isActive: () => true, delay: () => 200,
+        run: async () => { visCalls++; throw new Error('visibility fail'); },
+      });
+      vis.start();
+      visibility(true);
+      visibility(false);
+      await new Promise(resolve => previousSetTimeout(resolve, 10));
+      assert.equal(visCalls, 1, 'visibility resume did not run poller');
+      assert.equal(timers.size, 1, 'visibility failure did not reschedule timer');
+      visLife.abort();
+      assert.equal(unhandled.length, 0, `unexpected unhandledRejection: ${unhandled.join(', ')}`);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   } finally {
     current = false; controller.abort();
     globalThis.setTimeout = previousSetTimeout; globalThis.clearTimeout = previousClearTimeout;

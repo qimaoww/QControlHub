@@ -158,11 +158,46 @@ async function testTaskAgentDirectory(directoryFirst) {
   }
 }
 
+async function testTaskFilterSkipsEmptyAgentID() {
+  const nativeFetch = globalThis.fetch;
+  const session = { role: 'user', user_id: 'task-panel-only', permissions: ['tasks.read'], csrf_token: 'task-fixture' };
+  const reply = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+  const tasks = [
+    { id: 'panel-1', agent_id: '', engine: '', action: 'panel-failure', status: 'failed', created_at: '2026-11-06T10:00:00Z' },
+    { id: 'node-1', agent_id: 'alpha', engine: 'mihomo', action: 'validate', status: 'succeeded', created_at: '2026-11-06T10:00:00Z' },
+  ];
+  globalThis.fetch = async (url, options = {}) => {
+    if (!String(url).startsWith('/api/v1')) return nativeFetch(url, options);
+    const parsed = new URL(url, location.href), path = parsed.pathname.slice(7);
+    if (path === '/auth/session') return reply(session);
+    if (path === '/preferences/ui') return reply({ revision: 1, values: {} });
+    if (path === '/tasks/failures') return reply({ id: 'failure' });
+    if (path === '/tasks') return reply(tasks);
+    throw new Error(`Unexpected empty-agent task request: ${path}`);
+  };
+  try {
+    window.dispatchEvent(new Event('pagehide'));
+    history.replaceState(null, '', '#tasks');
+    const app = document.createElement('div');
+    document.body.replaceChildren(app);
+    startAnalytics({ app, session });
+    await waitFor(() => app.querySelector('[data-task-id="panel-1"]'), '面板任务未加载');
+    const picker = app.querySelector('select[name=agent_id]');
+    const emptyOptions = [...picker.options].filter(option => option.value === '');
+    assert.equal(emptyOptions.length, 1, '无 agents.read 时节点筛选出现重复空值项');
+    assert.equal([...picker.options].map(option => option.value).join(','), ',alpha', '节点筛选选项包含空 agent_id');
+  } finally {
+    window.dispatchEvent(new Event('pagehide'));
+    globalThis.fetch = nativeFetch;
+  }
+}
+
 export async function testLiveTaskRuntime(preview = false) {
   if (!preview) {
     await testTaskFirstRead();
     await testTaskAgentDirectory(false);
     await testTaskAgentDirectory(true);
+    await testTaskFilterSkipsEmptyAgentID();
   }
   const nativeFetch = globalThis.fetch, nativeNow = Date.now, nativeTimeout = window.setTimeout, nativeClearTimeout = window.clearTimeout;
   let clockOffset = 0;
@@ -339,7 +374,7 @@ export async function testLiveTaskRuntime(preview = false) {
     session.permissions.push('settings.read','agents.read','tasks.execute');
     const delays=[];
     window.setTimeout=(callback, timeout, ...args)=>{
-      if(callback.name!=='trigger'||timeout>5000)return nativeTimeout(callback,timeout,...args);
+      if(callback.name!=='background'||timeout>5000)return nativeTimeout(callback,timeout,...args);
       delays.push(timeout);
       const id=nativeTimeout(()=>{pollTimers.delete(id);callback(...args);},timeout);
       pollTimers.add(id);return id;

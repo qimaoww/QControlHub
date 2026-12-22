@@ -526,5 +526,29 @@ export async function run() {
   assert.ok(zoomed.radius >= camPair.radius && Array.isArray(zoomed.look), "3D zoomLinkCamera scales globe radius cleanly");
   assert.equal(sameLinkCamera(camPair, { look: [...camPair.look], radius: camPair.radius }), true, "sameLinkCamera identifies equal camera state");
 
+  // rankDashboardTrafficView returns per-scope validUntil so a scope without
+  // live samples (Infinity) never overwrites another scope's expiry window.
+  const freshCollectedAt = new Date().toISOString();
+  const sharedHistory = {};
+  const allRanked = rankDashboardTrafficView({
+    scope: "all",
+    history: sharedHistory,
+    policies: [
+      { id: "p-other", agent_id: "a1", is_current_user: false, last_collected_at: freshCollectedAt, receive_bps: 100, send_bps: 50, enforcement_available: true },
+    ],
+    agents: [{ id: "a1", status: "online" }],
+  });
+  assert.ok(Number.isFinite(allRanked.validUntil), "scope=all with live sample must return finite validUntil");
+  const currentRanked = rankDashboardTrafficView({
+    scope: "current",
+    history: sharedHistory,
+    policies: [
+      { id: "p-other", agent_id: "a1", is_current_user: false, last_collected_at: freshCollectedAt, receive_bps: 100, send_bps: 50, enforcement_available: true },
+    ],
+    agents: [{ id: "a1", status: "online" }],
+  });
+  assert.equal(currentRanked.validUntil, Infinity, "scope=current without live sample returns Infinity");
+  assert.ok(Number.isFinite(allRanked.validUntil) && allRanked.validUntil < currentRanked.validUntil, "per-scope validUntil stays independent");
+
   console.log("Dashboard telemetry model smoke passed");
 }

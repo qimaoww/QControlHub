@@ -212,6 +212,8 @@ const pruneToolsSQL = retentionPolicySQL + `expired AS MATERIALIZED (
                 'nodes',COALESCE((SELECT jsonb_agg(jsonb_build_object('agent_id',ep->>'agent_id','instance_id',ep->>'instance_id'))
                     FROM jsonb_array_elements(document#>'{request,nodes}') ep),'[]'::jsonb)))
             WHERE id IN (SELECT id FROM linked)
+        ), removed_keys AS (
+            DELETE FROM api_key_work WHERE kind='network-diagnostic' AND work_id IN (SELECT id FROM expired EXCEPT SELECT id FROM linked)
         ), removed AS (
             DELETE FROM network_diagnostic_sessions WHERE id IN (SELECT id FROM expired EXCEPT SELECT id FROM linked)
         ) SELECT id FROM expired`
@@ -349,48 +351,80 @@ func (s *Store) pruneAccountBatch(ctx context.Context, plan retentionPlan, query
 	return n, plan.commit(ctx, tx)
 }
 
+const retentionConflictAttempts = 3
+
 // PruneAccountData runs on the separate hourly budget. Drop whole partitions
 // first. Give every category a turn before draining any large backlog.
 func (s *Store) PruneAccountData(ctx context.Context, now time.Time) error {
-	plan, err := s.accountRetentionPlan(ctx, now)
-	if plan.policies == nil {
-		return err
-	}
-	failures := []error{err}
-	_, err = s.pruneCoreLogPartitions(ctx, plan.logCutoff, func(name string) error {
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			return err
+	var failures []error
+	var logCutoff time.Time
+	for attempt := range retentionConflictAttempts {
+		plan, planErr := s.accountRetentionPlan(ctx, now)
+		if plan.policies == nil {
+			return planErr
 		}
-		defer tx.Rollback(ctx)
-		if _, err := tx.Exec(ctx, "DROP TABLE IF EXISTS "+pgx.Identifier{name}.Sanitize()); err != nil {
-			return err
-		}
-		return plan.commit(ctx, tx)
-	})
-	if err != nil {
-		return errors.Join(failures[0], err)
-	}
-	pending := slices.Clone(accountRetentionBatches)
-	for len(pending) > 0 {
-		next := pending[:0]
-		for _, query := range pending {
-			n, err := s.pruneAccountBatch(ctx, plan, query)
+		logCutoff = plan.logCutoff
+		conflicted := false
+		var conflictErr error
+		_, err := s.pruneCoreLogPartitions(ctx, plan.logCutoff, func(name string) error {
+			tx, err := s.pool.Begin(ctx)
 			if err != nil {
-				failures = append(failures, err)
-				if ctx.Err() != nil || errors.Is(err, ErrConflict) {
-					return errors.Join(failures...)
+				return err
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, "DROP TABLE IF EXISTS "+pgx.Identifier{name}.Sanitize()); err != nil {
+				return err
+			}
+			return plan.commit(ctx, tx)
+		})
+		if err != nil {
+			if errors.Is(err, ErrConflict) {
+				conflicted = true
+				conflictErr = err
+			} else {
+				failures = append(failures, planErr, err)
+				return errors.Join(failures...)
+			}
+		} else {
+			pending := slices.Clone(accountRetentionBatches)
+			for len(pending) > 0 && !conflicted {
+				next := pending[:0]
+				for _, query := range pending {
+					n, err := s.pruneAccountBatch(ctx, plan, query)
+					if err != nil {
+						if errors.Is(err, ErrConflict) {
+							conflicted = true
+							conflictErr = err
+							break
+						}
+						failures = append(failures, err)
+						if ctx.Err() != nil {
+							failures = append(failures, planErr)
+							return errors.Join(failures...)
+						}
+					} else if n == retentionBatchSize {
+						next = append(next, query)
+					}
 				}
-			} else if n == retentionBatchSize {
-				next = append(next, query)
+				pending = next
 			}
 		}
-		pending = next
+		if ctx.Err() != nil {
+			failures = append(failures, planErr, conflictErr)
+			return errors.Join(failures...)
+		}
+		if conflicted && attempt+1 < retentionConflictAttempts {
+			continue
+		}
+		failures = append(failures, planErr, conflictErr)
+		break
 	}
 	failures = append(failures, s.pruneDashboardProbeSamples(ctx, now), s.PruneClientConnectionLocations(ctx))
-	_, err = s.PruneCoreLogBatches(ctx, plan.logCutoff)
-	failures = append(failures, err)
-	_, err = s.DropLegacyCoreLogs(ctx, now)
+	if !logCutoff.IsZero() {
+		_, err := s.PruneCoreLogBatches(ctx, logCutoff)
+		failures = append(failures, err)
+	}
+	_, err := s.DropLegacyCoreLogs(ctx, now)
 	failures = append(failures, err, s.pruneClientConnectionCache(ctx, now))
 	return errors.Join(failures...)
 }

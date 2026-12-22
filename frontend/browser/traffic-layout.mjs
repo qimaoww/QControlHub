@@ -508,7 +508,83 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   assert.ok(!item(6).textContent.includes('已撤销授权'), 'shared quota status did not recover');
   policy.last_collected_at = sample;
   await testTrafficPageSizes(testAPI);
+  await testTrafficDirectoryRevocationAndQuietOverlap();
   if(new URLSearchParams(location.search).has('preview')) { document.documentElement.dataset.trafficPreview = 'ready'; await new Promise(()=>{}); }
+}
+
+async function testTrafficDirectoryRevocationAndQuietOverlap() {
+  const nativeFetch = globalThis.fetch;
+  const session = { role: 'user', user_id: 'traffic-reader', permissions: ['traffic.read', 'agents.read'], csrf_token: 'traffic-fixture' };
+  const reply = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
+  const agents = [{ id: 'alpha', name: '节点 Alpha', status: 'online', region_code: 'US', capabilities: ['mihomo'] }];
+  const policy = { id: 'pol-1', agent_id: 'alpha', engine: 'mihomo', port: 443, protocol: 'tcp', is_current_user: true, deployment_confirmed: true, received_bytes: 100, sent_bytes: 200, used_bytes: 300, last_collected_at: new Date().toISOString() };
+  let denyAgents = false, failPolicies = false, pageViewReads = 0, policyReads = 0;
+  let holdInitial, releaseInitial;
+  const unhandled = [];
+  const onUnhandled = event => unhandled.push(event.reason);
+  window.addEventListener('unhandledrejection', onUnhandled);
+  globalThis.fetch = async (url, options = {}) => {
+    if (!String(url).startsWith('/api/v1')) return nativeFetch(url, options);
+    const parsed = new URL(url, location.href), path = parsed.pathname.slice(7);
+    if (path === '/auth/session') return reply(session);
+    if (path === '/preferences/ui') return reply({ revision: 1, values: {} });
+    if (path === '/preferences/node-order' || path === '/preferences/traffic-order') return reply({ ids: [], revision: 1 });
+    if (path === '/tasks/failures') return reply({ id: 'failure' });
+    if (path === '/traffic-usage') return reply({ month: parsed.searchParams.get('month'), timezone: 'UTC', days: [] });
+    if (path === '/traffic-endpoints') return reply([]);
+    if (path === '/agents') {
+      return denyAgents ? reply({ error: '节点权限已撤销' }, 403) : reply(agents);
+    }
+    if (path === '/traffic-policies') {
+      policyReads++;
+      if (holdInitial) await new Promise(resolve => { releaseInitial = resolve; });
+      if (failPolicies) return reply({ error: '临时流量读取失败' }, 503);
+      if (parsed.searchParams.get('view') === 'page') {
+        pageViewReads++;
+        return reply({ policies: [policy], agents });
+      }
+      return reply([policy]);
+    }
+    throw new Error(`Unexpected traffic revocation request: ${path}`);
+  };
+  try {
+    window.dispatchEvent(new Event('pagehide'));
+    history.replaceState(null, '', '#traffic');
+    const app = document.createElement('div');
+    document.body.replaceChildren(app);
+    startAnalytics({ app, session });
+    await waitFor(() => app.querySelector('[data-traffic-key="policy:pol-1"]'), 'traffic page did not load');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    denyAgents = true;
+    const beforePageView = pageViewReads;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => pageViewReads > beforePageView, 'revoking agents.read did not fall back to /traffic-policies?view=page');
+    assert.ok(app.querySelector('[data-traffic-key="policy:pol-1"]'), 'revoking agents.read cleared traffic policies');
+    const afterFallback = policyReads;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => policyReads > afterFallback, 'polling stopped after agents.read revocation');
+    assert.ok(app.querySelector('[data-traffic-key="policy:pol-1"]'), 'subsequent poll cleared traffic policies');
+
+    // Foreground non-quiet read failure overlapped by background quiet poll must not trigger unhandledrejection.
+    window.dispatchEvent(new Event('pagehide'));
+    denyAgents = false; failPolicies = true; holdInitial = true; releaseInitial = null;
+    const app2 = document.createElement('div');
+    document.body.replaceChildren(app2);
+    startAnalytics({ app: app2, session });
+    await waitFor(() => releaseInitial, 'initial traffic read did not start');
+    document.dispatchEvent(new Event('close'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    holdInitial = false;
+    releaseInitial();
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(unhandled.length, 0, `quiet overlap triggered unhandledrejection: ${unhandled.map(String).join(', ')}`);
+  } finally {
+    releaseInitial?.();
+    window.removeEventListener('unhandledrejection', onUnhandled);
+    window.dispatchEvent(new Event('pagehide'));
+    globalThis.fetch = nativeFetch;
+  }
 }
 
 async function testTrafficPageSizes(testAPI) {

@@ -500,6 +500,7 @@ export function rankDashboardTrafficView({
     totalUsed,
     maxUsed,
     hasCrossOwner,
+    validUntil,
   };
 }
 
