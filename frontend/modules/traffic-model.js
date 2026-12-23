@@ -124,7 +124,7 @@ export const dateInputValue = (value = new Date()) => {
     return date.toISOString().slice(0, 10);
   };
 export const cycleName = (value) => (value === "yearly" ? "每年" : "每月");
-export const protocolName = (value) => ({ tcp: "TCP", udp: "UDP", both: "TCP + UDP" })[value] || value;
+export const protocolName = (value) => ({ tcp: "TCP", udp: "UDP", both: "TCP/UDP" })[value] || value;
 export const quotaInputValue = (value) => {
     const gib = Number(value || 0) / gibibyte;
     if (!gib) return "";

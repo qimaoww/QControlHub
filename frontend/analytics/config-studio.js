@@ -22,7 +22,7 @@ import { bindOutboundPresetController } from '../modules/outbound-preset-control
 import { commonConfigFields } from '../modules/config-field-model.js';
 import { xrayMutableAPIServices } from '../modules/xray-api.js';
 import { configDeployBlockReason, prepareConfigDeployment } from '../modules/core-install-state.js';
-import { copyText, node, button, actions, stack, grid, section, table, badge, statusBadge, field, code, muted, notice, link, list, pathID } from './ui.js';
+import { copyText, node, button, actions, stack, grid, section, table, badge, statusBadge, field, setSelectOptions, code, muted, notice, link, list, pathID } from './ui.js';
 import { taskDetail, date } from './operations.js';
 
 const group = (title, content, open = false) => node('details', { className:'a-disclosure', open }, node('summary',{},title), node('div',{className:'a-disclosure-body'},content));
@@ -336,7 +336,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     const protocolSelect = field('协议','protocol',input?.protocol || protocols[0]?.key,{options:protocols.map(protocol=>[protocol.key,protocol.name])});
     protocolSelect.hidden = true;
     const picker = inboundPresetPicker(protocolSelect.querySelector('select'), protocols);
-    const docs = node('a', { className:'a-button a-core-docs', target:'_blank', rel:'noopener noreferrer' }, '内核 Wiki ↗');
+    const docs = node('a', { className:'a-button a-core-docs', target:'_blank', rel:'noopener noreferrer' }, '内核 Wiki');
     function syncPicker() {
       picker.sync();
       const url = protocols.find(item => item.key === protocolSelect.querySelector('select').value)?.docs;
@@ -665,7 +665,14 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     head?.lastElementChild?.before(badge([engine, version].filter(Boolean).join(' ')), docs);
     const footer = form.querySelector(':scope > .a-actions');
     const cancel = !footer?.querySelector('.a-form-cancel') && button('取消', () => box.querySelector('[aria-label=关闭]')?.click());
-    footer?.prepend(...[regenerate, native, cancel].filter(Boolean));
+    const toolButtons = [regenerate, native].filter(Boolean);
+    if (footer && toolButtons.length) {
+      const tools = actions(...toolButtons);
+      tools.classList.add('a-dialog-footer-tools');
+      footer.prepend(tools, ...(cancel ? [cancel] : []));
+    } else if (footer && cancel) {
+      footer.prepend(cancel);
+    }
     track(form,box); await choose();
   }
   function inboundSource(target,parent,selection,restoreDirty) {
@@ -746,7 +753,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     function choose() {
       capture(); const operation=form.elements.mutation.value;
       const choices=fields.filter(item=>operation==='add'?!current.present_fields?.[item.key]:current.present_fields?.[item.key]);
-      form.elements.key.replaceChildren(...choices.map(item=>node('option',{value:item.key},`${item.label} · ${item.key}`)));
+      setSelectOptions(form.elements.key, choices.map(item=>[item.key, `${item.label} · ${item.key}`]));
       selected=''; ready=false;void load();
     }
     form.elements.mutation.addEventListener('change',choose);form.elements.key.addEventListener('change',()=>void load());
@@ -970,7 +977,9 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
         canExport && button('复制连接', event => void ctx.mutate(event.currentTarget, () => copyInbound(input, selection))),
         writable && target && ['xray','sing-box','mihomo'].includes(engine) && button('出站',()=>{
           let binding='';try{requireSelection(selection);binding=outboundBinding(target);}catch(error){ctx.announce(error.message,'error');return;}
-          const chooser=ctx.dialog(`${target.tag} · 出站操作`,actions(['add','bind','modify','delete'].map((operation,index)=>button(['添加并绑定','绑定已有出站','修改绑定出站','删除绑定出站'][index],()=>{chooser.close();void outbound(target,operation,selection);},{disabled:['modify','delete'].includes(operation)&&!outboundObjects.some(item=>item.tag===binding)}))));
+          const choices = actions(['add','bind','modify','delete'].map((operation,index)=>button(['添加并绑定','绑定已有出站','修改绑定出站','删除绑定出站'][index],()=>{chooser.close();void outbound(target,operation,selection);},{tone:operation==='delete'?'danger':'',disabled:['modify','delete'].includes(operation)&&!outboundObjects.some(item=>item.tag===binding)})));
+          choices.classList.add('a-outbound-chooser');
+          const chooser=ctx.dialog(`${target.tag} · 出站操作`,choices);
         }),
         writable && saved && target && object && toggle(object),
       ], [

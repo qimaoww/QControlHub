@@ -33,7 +33,7 @@ func TestCoreLogStoragePolicyNavigationAndVisibility(t *testing.T) {
 		`["settings", "面板设置", "cog", "settings.read"]`,
 		`"settings-engines": "settings"`, `"settings-data": "settings"`,
 		`"settings-certificates": "settings"`, `"settings-api-keys": "api"`,
-		`applyAppearance({ ...bound, ...result })`, `document.documentElement.style.fontSize`,
+		`applyAppearance({ ...bound, ...result })`, `document.documentElement.dataset.fontScale`,
 	} {
 		if !strings.Contains(appContent, required) {
 			t.Errorf("native settings navigation/appearance missing %q", required)

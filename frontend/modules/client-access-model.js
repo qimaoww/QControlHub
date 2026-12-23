@@ -87,6 +87,62 @@ export function clientAccessBatchExport(groups, format) {
     : outputs.map(output => `===== ${output.label} · ${output.format} =====\n${output.value}`).join("\n\n");
   return { value, outputs, errors };
 }
+export function clientAccessProtocolCategory(protocol, engine = "") {
+  const raw = String(protocol || "").trim();
+  const lower = raw.toLowerCase();
+  if (!raw) return String(engine || "其他").trim() || "其他";
+  if (lower.startsWith("vless") || lower.includes("xhttp")) return "VLESS";
+  if (lower.startsWith("shadowsocks") || lower === "ss" || lower === "ss-rust") return "Shadowsocks";
+  if (lower.startsWith("hysteria")) return "Hysteria 2";
+  if (lower.startsWith("tuic")) return "TUIC";
+  if (lower.startsWith("trojan")) return "Trojan";
+  if (lower.startsWith("snell")) return "Snell";
+  if (lower.startsWith("anytls")) return "AnyTLS";
+  if (lower.startsWith("mieru")) return "Mieru";
+  if (lower.startsWith("wireguard")) return "WireGuard";
+  if (lower.startsWith("vmess")) return "VMess";
+  if (lower.startsWith("socks")) return "SOCKS5";
+  return raw;
+}
+
+export function clientAccessCategories(entries) {
+  const counts = new Map();
+  for (const entry of entries || []) {
+    for (const item of entry.profiles || []) {
+      const key = clientAccessProtocolCategory(item.protocol, entry.engine);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+  }
+  const order = ["VLESS", "Shadowsocks", "Hysteria 2", "TUIC", "Trojan", "AnyTLS", "Snell", "Mieru", "WireGuard", "VMess", "SOCKS5"];
+  return [...counts.entries()]
+    .sort((left, right) => {
+      if (right[1] !== left[1]) return right[1] - left[1];
+      const li = order.indexOf(left[0]), ri = order.indexOf(right[0]);
+      if (li !== -1 || ri !== -1) return (li === -1 ? 999 : li) - (ri === -1 ? 999 : ri);
+      return left[0].localeCompare(right[0], "zh-CN");
+    })
+    .map(([key, count]) => ({ key, label: key, count }));
+}
+
+export function clientAccessSelectionExport(records, format) {
+  const outputs = [], errors = [], seen = new Set();
+  for (const record of records || []) {
+    const entry = record?.entry, item = record?.item;
+    if (!entry || !item) continue;
+    const key = clientAccessRecordKey(entry, item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const nodeName = entry.agent_name || entry.agent_id;
+    const label = `${nodeName} [${entry.agent_id}] · ${item.protocol || entry.engine} · ${item.tag} · ${item.port}`;
+    const exported = clientAccessExport(item, format);
+    outputs.push(...exported.outputs.map(output => ({ ...output, label: [label, output.name].filter(Boolean).join(" · ") })));
+    errors.push(...exported.errors.map(error => `${label}：${error}`));
+  }
+  const value = outputs.every(output => output.isURL) ? clientAccessExportText(outputs)
+    : outputs.map(output => `===== ${output.label} · ${output.format} =====\n${output.value}`).join("\n\n");
+  return { value, outputs, errors };
+}
+
 export function normalizeClientAccessFilters(entries, agents, filters = {}) {
   const agentIDs = new Set((agents || []).map((agent) => agent.id));
   let agent = String(filters.agent || "");
@@ -99,11 +155,18 @@ export function normalizeClientAccessFilters(entries, agents, filters = {}) {
   let engine = String(filters.engine || "");
   if (engine && !engineIDs.has(engine)) engine = "";
 
-  return {
+  const normalized = {
     agent,
     engine,
     query: String(filters.query || "").trim(),
   };
+  if ("category" in filters) {
+    const categoryIDs = new Set(clientAccessCategories(scopedEntries).map((item) => item.key));
+    let category = String(filters.category || "");
+    if (category && !categoryIDs.has(category)) category = "";
+    normalized.category = category;
+  }
+  return normalized;
 }
 
 export function sharedClientAccessEntries(entries, target) {
@@ -114,10 +177,16 @@ export function sharedClientAccessEntries(entries, target) {
 
 export function filterClientAccessEntries(entries, filters = {}) {
   const query = String(filters.query || "").trim().toLowerCase();
+  const category = String(filters.category || "").trim();
   return (entries || []).flatMap((entry) => {
     if (filters.agent && entry.agent_id !== filters.agent) return [];
     if (filters.engine && entry.engine !== filters.engine) return [];
-    if (!query) return [entry];
+    let profiles = entry.profiles || [];
+    if (category) {
+      profiles = profiles.filter((profile) => clientAccessProtocolCategory(profile.protocol, entry.engine) === category);
+      if (!profiles.length) return [];
+    }
+    if (!query) return category ? [{ ...entry, profiles }] : [entry];
     const entryMatches = [
       entry.agent_name,
       entry.client_name,
@@ -130,19 +199,21 @@ export function filterClientAccessEntries(entries, filters = {}) {
       .join(" ")
       .toLowerCase()
       .includes(query);
-    if (entryMatches) return [entry];
-    const profiles = (entry.profiles || []).filter((profile) =>
+    if (entryMatches) return category ? [{ ...entry, profiles }] : [entry];
+    const matchedProfiles = profiles.filter((profile) =>
       [
         profile.tag,
         profile.client_name,
         profile.protocol,
+        clientAccessProtocolCategory(profile.protocol, entry.engine),
+        String(profile.port || ""),
         profile.profile?.format,
       ]
         .join(" ")
         .toLowerCase()
         .includes(query),
     );
-    return profiles.length ? [{ ...entry, profiles }] : [];
+    return matchedProfiles.length ? [{ ...entry, profiles: matchedProfiles }] : [];
   });
 }
 

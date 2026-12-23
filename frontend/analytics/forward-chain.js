@@ -299,9 +299,15 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
       item.port = Number(port.querySelector('input').value);
       const message = portError(item);
       const input = port.querySelector('input');
+      const errorId = `a-forward-port-error-${index}`;
       input.setAttribute('aria-invalid', String(Boolean(message)));
       port.querySelector('.a-field-error')?.remove();
-      if (message) port.append(node('span', {className:'a-field-error'},message));
+      if (message) {
+        input.setAttribute('aria-describedby', errorId);
+        port.append(node('span', {id:errorId, role:'alert', className:'a-field-error a-validation'},message));
+      } else {
+        input.removeAttribute('aria-describedby');
+      }
       dirty();
       if (standalone) return;
       if (event.currentTarget === net) {

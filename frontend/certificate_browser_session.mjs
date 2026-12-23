@@ -378,9 +378,9 @@ try {
   assert.deepEqual(await api(a,alice,'GET','/agents/'+fixture.native+'/configs/mihomo'),nativeBefore);
   await openSources();
   const sourceRow = 'dialog[data-certificate-sources] tr[data-refresh-key="'+fixture.owner_source+'"]';
-  await wait(a,"!!document.querySelector("+JSON.stringify(sourceRow+' .a-row-more')+")");
-  await click(a,sourceRow+' .a-row-more');
-  await click(a,'[role=menuitem][data-certificate-detail="'+nativeCert.id+'"]');await wait(a,"document.querySelector('dialog.a-dialog[open]:last-of-type')?.textContent.includes('原有方式续期')");
+  await wait(a,"!!document.querySelector("+JSON.stringify(sourceRow+' [data-certificate-detail="'+nativeCert.id+'"]')+")");
+  assert.equal(await evaluate(a,"!!document.querySelector("+JSON.stringify(sourceRow+' .a-row-more')+")"),true);
+  await click(a,sourceRow+' [data-certificate-detail="'+nativeCert.id+'"]');await wait(a,"document.querySelector('dialog.a-dialog[open]:last-of-type')?.textContent.includes('原有方式续期')");
   assert.equal(await evaluate(a,"document.querySelector('dialog.a-dialog[open]:last-of-type').textContent.includes('Caddy 自动续期')"),false);
   await screenshot(a,'node-certificate-detail');
   await openSources();

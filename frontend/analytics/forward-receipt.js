@@ -1,4 +1,4 @@
-import { button, muted, node, pathID, badge } from './ui.js';
+import { button, muted, node, pathID, statusBadge } from './ui.js';
 import { nodeName } from './node-region.js';
 import { requestID } from './request-id.js';
 import { beginRead } from './loading.js';
@@ -64,7 +64,8 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
     const change = result.changes[index];
     const reference = result.references[index - result.changes.length];
     const next = entries[index + 1];
-    const status = badge(change ? '新增转发' : '仅引用','a-forward-status');
+    const status = statusBadge(change ? '新增转发' : '仅引用', '');
+    status.classList.add('a-forward-status');
     if (change) statuses.push(status);
     const destination = next ? [peer(next), change?.target_port || result.references[index + 1 - result.changes.length].port]
       : change ? [change.target_address,change.target_port] : [join(reference.protocol_name,reference.transport,`对外端口 ${reference.port}`)];
@@ -106,6 +107,7 @@ export function previewForwardChain(ctx, {screen, draft, result, beforeSubmit, p
       status.textContent = states[step.status] || '回执待核实';
       status.classList.toggle('ok', step.status === 'succeeded');
       status.classList.toggle('bad', step.status === 'failed');
+      status.classList.toggle('warn', pending(step));
     }
     summary.textContent = running ? canRead ? `已受理，${succeeded} 台已生效` : '已受理，当前账号无任务读取权限'
       : done ? `${succeeded} 台均已生效` : `${succeeded} 台已生效，${failed} 台失败，${value.steps.length-succeeded-failed} 台未部署`;

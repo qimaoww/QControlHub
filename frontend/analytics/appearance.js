@@ -22,7 +22,7 @@ export function applyAppearance(settings = {}) {
   }
   preferences = settings;
   const scale = panelSettingOptions.ui_font_scale.includes(Number(settings.ui_font_scale)) ? Number(settings.ui_font_scale) : panelDefaults.ui_font_scale;
-  document.documentElement.style.fontSize = `${scale}%`;
+  document.documentElement.dataset.fontScale = String(scale);
 }
 
 let browserOffset;

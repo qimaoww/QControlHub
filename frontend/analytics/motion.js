@@ -323,7 +323,7 @@ export function createAnalyticsMotion(scope) {
     let error = invalid.get(control);
     if (!error) {
       const label = document.createElement('p');
-      label.className = 'a-notice error a-validation'; label.setAttribute('role','alert'); label.id = `a-validation-${++validationID}`;
+      label.className = 'a-field-error a-validation'; label.setAttribute('role','alert'); label.id = `a-validation-${++validationID}`;
       error = { label, attributes: ['aria-invalid','aria-errormessage'].map(name => [name,control.getAttribute(name)]) };
       const field = control.closest('.a-field');
       if (field) field.append(label); else (control.closest('.a-check') || control).after(label);

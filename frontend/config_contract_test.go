@@ -137,8 +137,8 @@ func TestManualConfigRequiresExplicitImportOfNodeSnapshot(t *testing.T) {
 	for _, required := range []string{
 		`agent.can_manage !== false && ctx.can('host.manage', agent)`,
 		`managesHost && (compact || !agent.features?.includes('import-isolation-v1')) && runtime.existing_config_unsupported_reason`,
-		`discoveryIssue && notice(discoveryIssue)`,
-		`managesHost && runtime.imported_resource_update_error && notice(runtime.imported_resource_update_error)`,
+		`discoveryIssue && node('p', { className: 'ns-service-note is-warn' }, discoveryIssue)`,
+		`managesHost && runtime.imported_resource_update_error && node('p', { className: 'ns-service-note is-error', role: 'alert' }, runtime.imported_resource_update_error)`,
 		`runtime.existing_config_available && managesHost`,
 		`link('导入系统配置',`, `&source=import`,
 	} {

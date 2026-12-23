@@ -4,7 +4,7 @@ export const bytes = value => {
   const exponent = amount ? Math.max(0, Math.min(4, Math.floor(Math.log(amount) / Math.log(1024)))) : 0;
   return `${byteFormatters[exponent ? 1 : 0].format(amount / 1024 ** exponent)}\u00a0${["B", "KB", "MB", "GB", "TB"][exponent]}`;
 };
-export const trafficDayColumns = ['日期（UTC）', '接收', '发送', '合计', '接收采样峰值', '发送采样峰值'];
+export const trafficDayColumns = ['日期（UTC）', '接收', '发送', '合计', '接收峰值', '发送峰值'];
 
 export function trafficDayRows(days, formatBytes = bytes) {
   return days.flatMap(day => {

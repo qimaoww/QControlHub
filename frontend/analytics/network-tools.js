@@ -10,6 +10,7 @@ import {
   stack,
   field,
   muted,
+  empty,
   badge,
   icon,
   code,
@@ -146,14 +147,14 @@ export function networkToolsPage(ctx) {
   const protocol = f("协议", "protocol", "icmp", {
     options: [["icmp", "ICMP"]],
   });
-  const n1 = f("来源节点", "node1", "", { options: [["", "选择来源节点"]] }, resourceField),
-    n2 = f("目标节点", "node2", "", { options: [["", "选择目标节点"]] }, resourceField);
-  const addressOptions = { options:[["", "选择地址"]], disabled:true, searchLabel:"搜索地址", "data-resource-kind":"address" };
+  const n1 = f("来源", "node1", "", { options: [["", "未选择"]] }, resourceField),
+    n2 = f("目标", "node2", "", { options: [["", "未选择"]] }, resourceField);
+  const addressOptions = { options:[["", "自动"]], disabled:true, searchLabel:"搜索地址", "data-resource-kind":"address" };
   const a1 = f("来源地址", "address1", "", addressOptions, resourceField),
     a2 = f("目标地址", "address2", "", addressOptions, resourceField);
   const targetMode = f("目标类型", "target_mode", "", {
     options: [
-      ["", "面板节点"],
+      ["", "节点"],
       ["ip", "自定义 IP"],
     ],
   });
@@ -210,7 +211,7 @@ export function networkToolsPage(ctx) {
       disabled: true,
       tone: "primary",
     }),
-    both = button("双向追踪", () => void submit(true), { disabled: true });
+    both = button("双向", () => void submit(true), { disabled: true });
   const swap = button(
     null,
     () => {
@@ -233,8 +234,8 @@ export function networkToolsPage(ctx) {
   const toolbar = node('div',{className:'a-tools-toolbar'},tool,protocol);
   const grant = ctx.can('agents.manage') && button('共享诊断授权',openGrants,{glyph:'shield','data-tools-grants':'','aria-label':'共享诊断授权'});
   const toolsRight = node('div',{className:'a-tools-right'},grant,mask);
-  const targetHeading = node('div',{className:'a-tools-target'},'目标节点',targetMode);
-  const source = node('div',{className:'a-tools-endpoint'},node('div',{},'来源节点'),node('div',{className:'a-tools-addresses'},n1,a1));
+  const targetHeading = node('div',{className:'a-tools-target'},'目标',targetMode);
+  const source = node('div',{className:'a-tools-endpoint'},node('div',{},'来源'),node('div',{className:'a-tools-addresses'},n1,a1));
   const target = node('div',{className:'a-tools-endpoint'},targetHeading,node('div',{className:'a-tools-addresses'},n2,a2,customIP));
   const extra = node('div',{className:'a-tools-extra',id:'diagnostic-extra',hidden:true},hops,provider,interval,timeout,size,bandwidth,reverseTest);
   const advanced = button('',() => {
@@ -283,7 +284,7 @@ export function networkToolsPage(ctx) {
     }
   });
   let displayed, view, details, serverInfo;
-  const toggleParams = button(['测试参数',icon('chevron')],() => {
+  const toggleParams = button(['参数明细',icon('chevron')],() => {
     details.hidden = !details.hidden;
     toggleParams.setAttribute('aria-expanded',String(!details.hidden));
     saveRecordField('parameters',displayed.request.parameters.tool,details.hidden ? '' : displayed.id);
@@ -318,10 +319,10 @@ export function networkToolsPage(ctx) {
     }
     for (const item of tool.querySelectorAll('[data-choice]')) {
       const title = [...controls.get('tool').options].find(o=>o.value===item.dataset.choice).text;
-      item.textContent = wide || narrow.matches ? title.replace('NextTrace ','') : title;
+      item.textContent = title.replace('NextTrace ','');
       item.title = title;
     }
-    advanced.replaceChildren(narrow.matches ? '测试设置' : '高级参数',icon('chevron'));
+    advanced.replaceChildren('高级参数',icon('chevron'));
     update();
   }
   function updateSummary(custom) {
@@ -330,15 +331,15 @@ export function networkToolsPage(ctx) {
     addressesToggle.setAttribute('aria-expanded',String(open));
     const familyLabel = left && addressFamily(left);
     addressesToggle.replaceChildren(...[familyLabel && badge(familyLabel),
-      open ? '收起地址与目标类型' : node('span',{},measurementText(left,maskAddresses) || '来源地址',' → ',
-        custom ? '自定义 IP' : measurementText(right,maskAddresses) || '目标地址'),icon('chevron')].filter(Boolean));
+      open ? '收起 IP 与目标类型' : !left && (!right || custom) && !custom ? '自动匹配 IP' : node('span',{},measurementText(left,maskAddresses) || '来源 IP',' → ',
+        custom ? '自定义 IP' : measurementText(right,maskAddresses) || '目标 IP'),icon('chevron')].filter(Boolean));
     if (!landscape.matches) return;
-    const ep = i => selected(i) ? nodeLabel(selected(i)) : muted(i===1?'来源节点':'目标节点');
+    const ep = i => selected(i) ? nodeLabel(selected(i)) : muted(i===1?'来源':'目标');
     const protocol = value('protocol');
     const values = [familyLabel,protocol.toUpperCase()];
     if (value('tool')==='iperf3') values.push(value('duration')+' s',value('streams')+' 流');
     else values.push(value('count')+(value('tool')==='mtr'?' 轮':' 次'));
-    if (protocol!=='icmp') values.push(':'+value('port'));
+    if (protocol!=='icmp') values.push('端口 ' + value('port'));
     summary.replaceChildren(muted('配置'),ep(1),controls.get('reverse').checked && value('tool')==='iperf3' ? '←' : '→',
       custom ? measurementText(right,maskAddresses) || '自定义 IP' : ep(2),muted(values.filter(Boolean).join(' · ')),
       node('span',{},consoleCard.hidden?'修改配置':'收起配置',icon('chevron')));
@@ -458,7 +459,7 @@ export function networkToolsPage(ctx) {
       ? item.useNodeIP && item.address.includes(":") === old.address.includes(":")
       : item.address === old?.address);
     options(select, [
-      ["", n && !choices.length ? "暂无地址" : "选择地址"],
+      ["", n && !choices.length ? "暂无地址" : "自动"],
       ...choices.map(({ address, manualOnly }) => [address, node("span", { className: "a-tools-ip" },
         badge(address.includes(":") ? "IPv6" : "IPv4"),
         addressText(address),
@@ -554,7 +555,7 @@ export function networkToolsPage(ctx) {
     controls.get("size").max =
       t === "ping" ? 1400 : trace ? 1500 : p === "udp" ? 1400 : 1048576;
     both.hidden = t === "iperf3" || custom;
-    both.textContent = t === "ping" ? "双向 Ping" : t === "mtr" ? "双向 MTR" : "双向追踪";
+    both.textContent = "双向";
     const pair = custom ? [selected(1)] : [selected(1), selected(2)];
     const sourceSupportsReverse = Boolean(pair[0]?.capabilities?.tools?.iperf3?.reverse);
     const reverse = controls.get("reverse");
@@ -692,7 +693,7 @@ export function networkToolsPage(ctx) {
       const select = controls.get(`node${i}`),
         old = preferences.get("node"+i) ?? select.value;
       options(select, [
-        ["", i === 1 ? "选择来源节点" : "选择目标节点"],
+        ["", "未选择"],
         ...orderNodesBySavedOrder(nodes.map(n => ({ id: n.agent_id, diagnostic: n })), ordering.ids()).map(({ diagnostic: n }) => [
           key(n),
           nodeLabel(n),
@@ -830,7 +831,7 @@ export function networkToolsPage(ctx) {
     if (!retry && (terminal(session.state) || session.state === 'cleanup_pending')) return null;
     const id = encodeURIComponent(session.id);
     const stopping = session.state === 'stopping';
-    return button(retry ? '重试' : '停止测量',async event => {
+    return button(retry ? '重试' : '停止',async event => {
       const control = event.currentTarget;
       if (pendingActions.has(session.id)) return;
       pendingActions.add(session.id);
@@ -876,7 +877,7 @@ export function networkToolsPage(ctx) {
       recent.hidden = true;
       if (picker.matches(':popover-open')) picker.hidePopover();
       results.removeAttribute('data-record');
-      results.replaceChildren(historyError ? button('重新读取',refresh) : (historyTool === value('tool') ? muted('暂无测量记录') : loadingTable(['测量记录'],'测量记录')));
+      results.replaceChildren(historyError ? button('重新读取',refresh) : (historyTool === value('tool') ? empty('暂无测量记录') : loadingTable(['测量记录'],'测量记录')));
       return;
     }
     const req = session.request, p = req.parameters, tool = p.tool;
@@ -1262,12 +1263,12 @@ export function networkToolsPage(ctx) {
   poll(ctx, loadRegions, 10000);
   if (requestedID) poll(ctx, loadPinned, 2000);
   function openGrants() {
-    const management = resourceField("授权节点", "grant_node", "", {options:[["","请选择"]]});
+    const management = resourceField("节点", "grant_node", "", {options:[["","请选择"]]});
     const select = management.querySelector("select");
     const list = node("div", {className:"a-tools-grant-list","aria-live":"polite"});
     const box = ctx.dialog("共享诊断授权", stack(management, list,
-      muted("授权使用宿主机网络；iperf3 测速流量上限计入共享额度。"),
-      actions(button("完成", () => box.close(), {tone:"primary"}))), {surface:"ns-dialog a-tools-grants"});
+      muted("允许使用宿主机网络；iperf3 测速流量计入对应额度。"),
+      actions(button("完成", () => box.close(), {tone:"primary"}))), {surface:"a-tools-grants"});
     let dismissGrantError;
     const retry = button("重新读取", () => select.value ? select.dispatchEvent(new Event("change")) : void loadRegions());
     const updateNodes = () => {
@@ -1301,7 +1302,7 @@ export function networkToolsPage(ctx) {
         if (!current()) return;
         const users = shares.shares || [];
         list.replaceChildren(...users.map(user => {
-          const row = field((user.display_name || user.username) + " · 节点网络诊断", "grant", Boolean(grants[user.id]?.enabled), {type:"checkbox",role:"switch"});
+          const row = field(user.display_name || user.username, "grant", Boolean(grants[user.id]?.enabled), {type:"checkbox",role:"switch"});
           const input = row.querySelector("input");
           input.addEventListener("change", async () => {
             const enabled = input.checked, revision = grants[user.id]?.revision || 0;
@@ -1322,7 +1323,7 @@ export function networkToolsPage(ctx) {
           });
           return row;
         }));
-        if (!users.length) list.append(muted("此节点暂无共享用户"));
+        if (!users.length) list.append(empty("此节点暂无共享用户"));
       } catch (e) {
         if (!current()) return;
         if (canceledRead(e)) {

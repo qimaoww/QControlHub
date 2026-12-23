@@ -275,11 +275,11 @@ export function startAnalytics({ app, session }) {
   }
   async function confirm(message, label = "确认", options) {
     return new Promise(resolve => {
-      const inWorkspace = document.body.dataset.page !== "node-settings";
+      const inWorkspace = true;
       const danger = options?.tone === "danger";
       const facts = [...(options?.facts || [])];
       let mirror;
-      if (inWorkspace && options?.subject && !facts.some(([key]) => key === "目标节点")) {
+      if (inWorkspace && options?.subject && !facts.some(([key]) => key === "目标节点" || key === "节点")) {
         const copy = options.subject.cloneNode(true);
         facts.unshift(["目标节点",copy]);
         mirror = new MutationObserver(() => copy.replaceChildren(...[...options.subject.childNodes].map(child => child.cloneNode(true))));
@@ -320,7 +320,7 @@ export function startAnalytics({ app, session }) {
   }
   function showFieldError(control, message) {
     const field = control.closest?.(".a-field");
-    if (!field || !control.id || document.body.dataset.page === "node-settings" || control.hasAttribute("aria-errormessage") && !field.querySelector(".a-field-error")) return false;
+    if (!field || !control.id || control.hasAttribute("aria-errormessage") && !field.querySelector(".a-field-error")) return false;
     let error = field.querySelector(".a-field-error");
     if (!error) {
       error = node("span", {id:control.id+"-error", className:"a-field-error", role:"alert"});

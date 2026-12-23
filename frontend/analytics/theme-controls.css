@@ -4,9 +4,11 @@
 .a-button:hover:not(:disabled) { background: var(--tint); }
 .a-button.primary { background: var(--ink); border-color: var(--ink); color: white; }
 .a-button.primary:hover:not(:disabled) { background: #37373b; }
-.a-button.danger { color: #a41a2b; }
+.a-button.danger:not(.primary) { color: #a41a2b; }
+.a-button.primary.danger { background: var(--ink); border-color: var(--ink); color: #fff; }
+.a-button.primary.danger:hover:not(:disabled) { background: #37373b; border-color: #37373b; }
 .a-button.a-icon-button { width: 36px; min-width: 36px; padding: 7px; }
-.a-badge { display: inline-flex; align-items: center; align-self: center; justify-self: start; max-width: 100%; padding: 2px 8px; border: 1px solid var(--border); border-radius: 20px; background: var(--tint); font-size: var(--text-caption); font-weight: 400; line-height: 18px; white-space: nowrap; }
+.a-badge { display: inline-flex; align-items: center; align-self: center; justify-self: start; max-width: 100%; padding: 1px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--canvas); color: var(--soft-ink); font-size: 11.5px; font-weight: 500; line-height: 18px; white-space: nowrap; }
 .a-badge.ok { color: var(--soft-ink); background: transparent; border-color: transparent; }
 .a-notice.ok { color: #155731; background: #eef9f0; border-color: #c9e8d2; }
 .a-trace-hop { color: #8a5a00; font-weight: 600; }

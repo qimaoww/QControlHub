@@ -70,7 +70,6 @@ export async function themePage(ctx) {
   const sizeCard = section("界面字号缩放", node("div", { className: "a-card-body a-stack" }, sizeControls, sizeRead?.element));
   const toggle = field("开启平滑过渡动效", "motion", true, { type: "checkbox", role: "switch", disabled: true });
   const control = toggle.querySelector("input");
-  control.classList.add("a-event-switch");
   const syncToggle = () => control.setAttribute("aria-checked", String(control.checked));
   let touched = false;
   const restore = () => {

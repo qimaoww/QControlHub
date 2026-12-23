@@ -252,7 +252,7 @@ export function measurementArchive(ctx, options) {
       node('time',{dateTime:entry.created_at},time(entry)),node('span',{className:'mr-status','data-state':entry.status},statuses[entry.status]));
     const details = measurementParameters(session.request,masked(),session.byte_limit);
     details.hidden = true;
-    const params = button(['测试参数',icon('chevron')],() => {
+    const params = button(['参数明细',icon('chevron')],() => {
       details.hidden = !details.hidden;
       params.setAttribute('aria-expanded',String(!details.hidden));
     },{'aria-expanded':'false'});

@@ -12,7 +12,7 @@ export function trafficMonth(ctx) {
   });
   monthField.classList.add('a-traffic-month');
   const input = monthField.querySelector('input');
-  const stats = summaryStrip([['total','月度合计'], ['received','累计接收'], ['sent','累计发送']]);
+  const stats = summaryStrip([['total','本月合计'], ['received','接收'], ['sent','发送']]);
   const retry = button('重新读取', load, {hidden:true});
   const page = stack(filterbar(stats.element, actions(monthField, retry)));
   let read, loaded, selected = '';

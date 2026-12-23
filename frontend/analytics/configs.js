@@ -15,7 +15,7 @@ import { createArchiveDraft, archiveDraftDirty } from "../modules/archive-draft-
 import { bindSourceEditorTools } from "./source-editor.js";
 import { readableConfigSource } from '../modules/code-format.js';
 import { sourcePreview } from './json-editor.js';
-import { filterbar, node, button, actions, stack, grid, section, table, badge, field, code, muted, pathID, list } from "./ui.js";
+import { filterbar, node, button, actions, stack, grid, section, table, badge, statusBadge, empty, field, code, muted, pathID, list } from "./ui.js";
 import { savedAt } from './appearance.js';
 
 const templateColumns = ["模板名称", "内核", "更新时间", "操作"];
@@ -155,6 +155,8 @@ export async function archivePage(ctx) {
       syncDraft, ctx.can("configs.write"));
     syncDraft();
     const editorActions = form.querySelector(":scope > .a-actions");
+    const footerTools = actions();
+    footerTools.classList.add('a-dialog-footer-tools');
     if (!config && ctx.can('configs.write')) {
       const file = node('input',{type:'file',accept:'.json,.yaml,.yml,text/plain',hidden:true,'aria-label':'导入配置文件'});
       const importFile = button('导入文件',()=>file.click());
@@ -172,15 +174,16 @@ export async function archivePage(ctx) {
         } catch (error) { if (box.open) ctx.announce(error.message,'error'); }
         finally { file.value = ''; }
       });
-      editorActions.prepend(importFile,file);
+      footerTools.append(importFile,file);
     }
-    editorActions.append(button("保留草稿并关闭", () => { capture(); ctx.setDirty(false); box.close(); }));
-    if (ctx.can("tasks.execute")) editorActions.append(button("校验与部署已保存配置", () => {
+    if (ctx.can("tasks.execute")) footerTools.append(button("校验与部署已保存配置", () => {
       if (!config) { ctx.announce("请先保存配置。", "error"); return; }
       const changed = ["name", "description", "content"].some(key => String(form.elements[key].value || "") !== String(baseline[key] || ""));
       if (changed) { ctx.announce("存在未保存修改，请先保存后再校验或部署。", "error"); return; }
       deliver(config);
     }));
+    const keepDraft = button("保留草稿并关闭", () => { capture(); ctx.setDirty(false); box.close(); });
+    editorActions.prepend(...(footerTools.childElementCount ? [footerTools] : []), keepDraft);
     const local = config?.agent_id ? nodeDialogContext(ctx,agentFor(config)) : ctx;
     const box = local.dialog(config?.name || "新建配置", form, { wide: true });
     box.onRequestClose = requestClose;
@@ -205,7 +208,7 @@ export async function archivePage(ctx) {
     let previewRead;
     const recordsRead = readRegion(local, '配置历史', signal => local.api(`/configs/${pathID(config.id)}/revisions?limit=100&view=summary`, { signal }), records => {
       recordsView.updateRows(list(records).map(record => [
-        savedAt(record.updated_at), record.name, record.version === config.version ? badge('当前') : muted('历史档案'),
+        savedAt(record.updated_at), record.name, record.version === config.version ? statusBadge('当前', 'ok') : muted('历史档案'),
         button('预览', () => {
           previewRead?.stop(); preview.replaceChildren(node('h3', {}, '配置预览'), code('正在读取配置正文…'));
           previewRead = readRegion(local, '配置预览', signal => local.api(`/configs/${pathID(config.id)}/revisions/${record.version}`, { signal }), selected => {
@@ -286,7 +289,7 @@ export async function archivePage(ctx) {
       intent.value = 'validate'; form.requestSubmit();
     }));
     const owner = config.agent_id ? nodeDialogContext(ctx,agentFor(config)) : ctx;
-    const box = owner.dialog(`${config.name} · 校验与部署`, eligible.length ? form : muted("没有当前账号可用且支持此内核的节点"));
+    const box = owner.dialog(`${config.name} · 校验与部署`, eligible.length ? form : empty("没有当前账号可用且支持此内核的节点"));
     box.classList.add('a-archive-deploy-dialog');
   }
   function drawTemplates() {
@@ -303,7 +306,7 @@ export async function archivePage(ctx) {
             box.close();
             ctx.announce("模板已应用到节点配置");
           });
-          const box = ctx.dialog("应用模板", eligible.length ? form : muted("没有可用节点"));
+          const box = ctx.dialog("应用模板", eligible.length ? form : empty("没有可用节点"));
         }, { disabled: !agentsReady }),
         ctx.can("templates.delete") && actionMenu(`${template.name} 的模板操作`, [button("删除", async event => {
           const control = event.currentTarget;
@@ -351,7 +354,7 @@ export async function archivePage(ctx) {
     form.addEventListener("input", () => { capture(); ctx.setDirty(archiveDraftDirty(draft)); });
     bindSourceEditorTools(ctx, form, () => activeEngine, () => draft.sources.get(activeEngine).original,
       () => { capture(); ctx.setDirty(archiveDraftDirty(draft)); }, true, contentField.querySelector("label"));
-    form.querySelector(":scope > .a-actions").append(button("保留草稿并关闭", () => { capture(); ctx.setDirty(false); box.close(); }));
+    form.querySelector(":scope > .a-actions").prepend(button("保留草稿并关闭", () => { capture(); ctx.setDirty(false); box.close(); }));
     const box = ctx.dialog("新建模板", form, { wide: true, surface: "a-template-dialog" });
     box.onRequestClose = async () => {
       capture();

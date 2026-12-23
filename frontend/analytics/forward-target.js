@@ -17,6 +17,7 @@ export function bindForwardTarget(ctx, form, plan, { configID, originalTag, sync
   const modeField = field('目标来源', 'forward_mode', initial ? modeFor(initial) : 'manual', {
     options: [['manual','手动填写'], ['node','节点协议'], ['relay','继续转发']],
   });
+  modeField.classList.add('a-forward-target-mode');
   segmentedField(modeField, '目标来源');
   const agentField = resourceField('目标节点', 'forward_agent', '', {options: []});
   const inboundField = resourceField('目标入站', 'forward_inbound', '', {options: [], searchLabel:'搜索协议、标签或端口'});

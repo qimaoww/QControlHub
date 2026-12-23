@@ -98,16 +98,15 @@ export async function testPortNamesAndRuntimeRefresh({ testAPI }) {
 
 export async function testClientNodeOrderRuntime({ testAPI }) {
   await startNativeClients();
-  const cards=()=>[...document.querySelectorAll('[data-client-agent]')];
-  const cardNodes=()=>[...new Set(cards().map(card=>card.dataset.clientAgent))].join(',');
+  const rows=()=>[...document.querySelectorAll('tbody tr.a-access-row[data-client-agent]')];
+  const cardNodes=()=>[...new Set([...document.querySelectorAll('[data-client-agent]')].map(el=>el.dataset.clientAgent))].join(',');
   const pickerNodes=()=>[...document.querySelector('.a-main select[name=agent]').options].slice(1).map(option=>option.value).join(',');
   const select=(name,value)=>{const control=document.querySelector(`.a-main select[name="${name}"]`);control.value=value;control.dispatchEvent(new Event('change',{bubbles:true}));};
   assert.equal(cardNodes(),'alpha,bravo,charlie','clients must follow API node list');
   assert.equal(cardNodes(),pickerNodes(),'client/picker order disagree');
   assert.equal(testAPI.nodeOrder.revision,1,'opening clients only reads preference');
-  const alpha=cards().filter(card=>card.dataset.clientAgent==='alpha');
-  assert.equal(alpha.length,1,'one node still has engine cards');
-  assert.equal(alpha.flatMap(card=>[...card.querySelectorAll('tbody tr')].map(row=>row.cells[0].firstElementChild.firstChild.textContent)).join(','),'alpha-20002,alpha-20001,alpha-20002,alpha-20001','sorting nodes changed profile order');
+  const alphaRows=rows().filter(row=>row.dataset.clientAgent==='alpha');
+  assert.equal(alphaRows.map(row=>row.querySelector('.a-access-entry strong').textContent).join(','),'alpha-20002,alpha-20001,alpha-20002,alpha-20001','sorting nodes changed profile order');
   const saved=JSON.stringify(['charlie','delta','bravo','alpha']);
   testAPI.nodeOrder={ids:JSON.parse(saved),revision:2};
   location.hash='#node-settings';
@@ -120,7 +119,7 @@ export async function testClientNodeOrderRuntime({ testAPI }) {
   select('agent','');assert.equal(cardNodes(),'charlie,bravo,alpha','clearing node filter lost order');
   const search=document.querySelector('input[name=search]');search.value='20001';search.dispatchEvent(new Event('input',{bubbles:true}));
   assert.equal(cardNodes(),'charlie,bravo,alpha','profile search lost node order');
-  assert.equal(document.querySelectorAll('[data-client-agent] tbody tr').length,4,'profile search did not narrow results');
+  assert.equal(rows().length,4,'profile search did not narrow results');
   [...document.querySelectorAll('button')].find(control=>control.textContent==='重置').click();
   assert.equal(cardNodes(),'charlie,bravo,alpha','clearing filters lost order');
   assert.equal(accountStorage.getItem('qcontrolhub:node-card-order'),saved,'filters rewrote node order');
@@ -150,7 +149,7 @@ export async function testClientNodeOrderRuntime({ testAPI }) {
     const added={...structuredClone(testAPI.clientAccessEntries.find(entry=>entry.agent_id==='alpha')),engine:'ss-rust'};
     testAPI.clientAccessEntries.push(added);
     const refresh=()=>[...document.querySelectorAll('button')].find(control=>control.textContent==='刷新');
-    const alphaRows=()=>document.querySelector('[data-client-agent=alpha]').querySelectorAll('tbody tr').length;
+    const alphaRows=()=>document.querySelectorAll('tbody tr.a-access-row[data-client-agent=alpha]').length;
     refresh().click();await waitFor(()=>alphaRows()===6,'new engine profiles not merged into node');
     testAPI.clientAccessEntries=testAPI.clientAccessEntries.filter(entry=>entry!==added);
     await waitFor(()=>!refresh().disabled,'新增内核刷新没有结束');refresh().click();

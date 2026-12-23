@@ -1,5 +1,5 @@
-import { actions, badge, button, muted, node, section } from './ui.js';
-import { formatDate as date } from "./appearance.js";
+import { actions, button, muted, node, section, statusBadge } from './ui.js';
+import { compactDate, formatDate as date } from "./appearance.js";
 import { patch } from './live-dom.js';
 
 const states = { activating: '启动中', deactivating: '停止中', reloading: '重载中', missing: '未安装', unmanaged: '未托管', inactive: '已停止', failed: '服务失败', pending: '待切换', active: '运行中' };
@@ -136,24 +136,40 @@ export function nodeProxyManager(ctx, agent, current, close) {
     ].filter(Boolean);
     const source = nginx ? 'nginx.org 主线' : 'Caddy 官方稳定版';
     const managed = row?.managed ? '已托管' : row?.state && row.state !== 'unknown' ? '未托管' : '';
-    const versions = [['运行版本', row?.running], ['磁盘版本', row?.installed], ['官方最新版', row?.latest]];
-    const checked = row?.checked_at ? date(row.checked_at) : '尚无记录';
+    const hasDiff = row?.running && row?.latest && row.running !== row.latest;
+    const diskExtra = row?.installed && row.installed !== row.running && row.installed !== row.latest ? `磁盘 ${row.installed}` : '';
+    const versionNode = hasDiff
+      ? node('span', { className: 'a-proxy-ver' },
+          node('strong', {}, row.running),
+          node('span', { className: 'a-proxy-arrow', 'aria-hidden': 'true' }, '→'),
+          node('strong', { className: 'a-proxy-ver-next' }, row.latest),
+          diskExtra && node('span', {}, `· ${diskExtra}`))
+      : node('span', { className: 'a-proxy-ver' },
+          node('strong', (row?.running || row?.latest) ? {} : { className: 'a-muted', 'aria-label': '未知' }, row?.running || row?.latest || '—'),
+          diskExtra && node('span', {}, `· ${diskExtra}`));
+    const checkedLabel = row?.checked_at
+      ? `${checkFailed ? '已过期 · ' : ''}${compactDate(row.checked_at)}`
+      : '未检查';
     const enabled = online() && !operation && !readError && snapshot;
+    const offlineAt = agent.status !== 'online' ? row?.observed_at || agent.last_seen : '';
+    const nameTitle = [source, managed].filter(Boolean).join(' · ');
     return node('article', { className: 'a-proxy-row', 'data-refresh-key': mode, 'aria-label': label },
-      node('div', { className: 'a-proxy-identity' },
-        node('div', { className: 'a-proxy-title' }, node('strong', {}, label),
-          row?.state && states[row.state] && states[row.state] !== status && badge(states[row.state]),
-          badge(status, ['待切换', '可更新', '有新版'].includes(status) ? 'warn' : '')),
-        muted([source, managed].filter(Boolean).join(' · ')),
-        agent.status !== 'online' && muted(`离线 · ${date(row?.observed_at || agent.last_seen)}`)),
-      node('dl', { className: 'a-proxy-versions' }, versions.map(([title, value]) =>
-        node('div', {}, node('dt', {}, title), node('dd', value ? {} : { className: 'a-muted', 'aria-label': '未知' }, value || '—')))),
-      node('div', { className: 'a-proxy-checked' }, muted(`${checkFailed && row.checked_at ? '上次成功检查（已过期）' : '上次成功检查'} · ${checked}`)),
-      node('div', { className: 'a-proxy-controls' }, actions(
-        ctx.can('agents.read') && button('检查更新', () => act(mode, label, false), { disabled: !enabled, 'aria-label': `检查 ${label} 更新` }),
-        canUpdate() && button(updateLabel ? '重试更新' : '更新', () => act(mode, label, true), { disabled: !enabled || !updatable(row), 'aria-label': `更新 ${label}` }))),
+      node('div', { className: 'a-proxy-head' },
+        node('div', { className: 'a-proxy-title' },
+          node('strong', { className: 'a-proxy-name', title: nameTitle }, label),
+          row?.state && states[row.state] && states[row.state] !== status && statusBadge(states[row.state], row.state === 'active' ? 'ok' : ['failed'].includes(row.state) ? 'bad' : ['activating','deactivating','reloading','pending'].includes(row.state) ? 'warn' : ''),
+          statusBadge(status, ['运行中', '已最新'].includes(status) ? 'ok' : ['待切换', '可更新', '有新版'].includes(status) ? 'warn' : ['服务失败', '已停止'].includes(status) ? 'bad' : '')),
+        versionNode),
+      node('div', { className: 'a-proxy-foot' },
+        node('div', { className: 'a-proxy-meta' },
+          offlineAt && node('span', { title: date(offlineAt) }, `离线 · ${compactDate(offlineAt)}`),
+          managed === '未托管' && node('span', {}, '未托管'),
+          node('span', { title: row?.checked_at ? `上次检查：${date(row.checked_at)}` : undefined }, checkedLabel)),
+        node('div', { className: 'a-proxy-controls' }, actions(
+          ctx.can('agents.read') && button('检查更新', () => act(mode, label, false), { disabled: !enabled, 'aria-label': `检查 ${label} 更新` }),
+          canUpdate() && button(updateLabel ? '重试更新' : '更新', () => act(mode, label, true), { disabled: !enabled || !updatable(row), 'aria-label': `更新 ${label}` })))),
       (operation || diagnostics.length > 0) && node('div', { className: 'a-proxy-feedback', role: 'status' },
-        operation && badge(operation, 'warn'), diagnostics.map(text => node('div', {}, text))));
+        operation && statusBadge(operation, 'warn'), diagnostics.map(text => node('span', {}, text))));
   }
   function content() {
     return node('div', { className: 'a-proxy-list' }, unsupported && muted('当前面板未提供代理管理接口'), component('nginx'), component('caddy'));

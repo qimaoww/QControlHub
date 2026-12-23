@@ -106,7 +106,7 @@ async function testNativeAccountReplacement(testAPI,originalFetch){
       assert.equal(document.querySelector('#panel-settings-form'),form,'旧账号结果替换新账号页面或触发退出');
       assert.equal(input.value,`新账号草稿-${phase}`,'旧账号结果覆盖新账号草稿');
       assert.equal(document.activeElement,input);assert.equal(input.selectionStart,1);assert.equal(input.selectionEnd,4);
-      assert.equal(document.documentElement.style.fontSize,'100%','旧账号设置污染新账号外观');
+      assert.equal(document.documentElement.dataset.fontScale,'100','旧账号设置污染新账号外观');
       assert.ok(document.querySelector('.a-user').textContent.includes(`replacement-${sequence}`),'新账号被旧响应替换');
       input.value=testAPI.settings.panel_name;emit(input);
     }

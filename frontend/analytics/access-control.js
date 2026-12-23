@@ -1,4 +1,4 @@
-import { actions, badge, field, muted, notice, node } from "./ui.js";
+import { field, muted, notice, node } from "./ui.js";
 
 export function inboundAccessState({ agent, engine, entry, siblings, can }) {
   const shared = Boolean(agent.shared_allocation);
@@ -12,13 +12,27 @@ export function inboundAccessState({ agent, engine, entry, siblings, can }) {
 // workspace before opening; never derive a resource from labels or drafts.
 export function editInboundAccess(ctx, { agent, engine, entry, siblings, beforeDeploy, onSaved }) {
   const { shared, editable, multiRust, destinationEditable, sourceEditable } = inboundAccessState({ agent, engine, entry, siblings, can: ctx.can });
+  const summary = node("div", { className: "a-policy-summary" },
+    node("span", { className: "a-policy-target" }, node("span", { className: "a-policy-key" }, "入站"), node("strong", {}, entry.tag)),
+    node("span", { className: "a-policy-sep", "aria-hidden": "true" }),
+    node("span", { className: "a-policy-item" }, engine),
+    node("span", { className: "a-policy-sep", "aria-hidden": "true" }),
+    node("span", { className: "a-policy-item" }, shared ? "共享实例" : "主实例"),
+    node("span", { className: "a-policy-sep", "aria-hidden": "true" }),
+    node("span", { className: "a-policy-item" }, node("span", { className: "a-policy-key" }, "端口"), node("strong", { className: "a-policy-port" }, String(entry.port))));
+  const switches = node("div", { className: "a-policy-switches" },
+    field("禁止访问大陆目标", "block_mainland_destination", entry.block_mainland_destination, {
+      type: "checkbox", role: "switch", disabled: !destinationEditable,
+    }),
+    field("禁止大陆来源连接", "block_mainland_source", entry.block_mainland_source, {
+      type: "checkbox", role: "switch", disabled: !sourceEditable,
+    }));
   const form = ctx.form([
-    actions(badge(engine), badge(shared ? "共享实例" : "主实例"), badge(`端口 ${entry.port}`)),
+    summary,
     engine === "ss-rust" && muted("大陆来源限制通过节点防火墙按端口生效；目标限制由同一 ssserver 进程统一加载。"),
     shared && engine === "ss-rust" && notice("Shadowsocks Rust 共享实例不支持节点范围的大陆访问策略，请由节点所有者管理。"),
     multiRust && notice("Shadowsocks Rust 多端口配置不能启用大陆目标限制；需拆分为单独进程。"),
-    field("禁止访问大陆目标", "block_mainland_destination", entry.block_mainland_destination, { type: "checkbox", role:"switch", disabled: !destinationEditable }),
-    field("禁止大陆来源连接", "block_mainland_source", entry.block_mainland_source, { type: "checkbox", role:"switch", disabled: !sourceEditable }),
+    switches,
     entry.kind === "wireguard" && notice("WireGuard 仅能识别隧道内来源地址，已有来源限制请关闭；公网来源限制须在节点防火墙配置。", "warn"),
     node("input", {type:"hidden", name:"intent", value:"deploy"}),
   ], "保存并部署", async (values, element) => {
@@ -38,7 +52,7 @@ export function editInboundAccess(ctx, { agent, engine, entry, siblings, beforeD
   });
   if (!editable) form.querySelector('button[type="submit"]').remove();
   form.addEventListener("input", () => ctx.setDirty(true));
-  const box = ctx.dialog(`入站访问限制 · ${entry.tag}`, form);
+  const box = ctx.dialog("入站访问限制", form);
   box.classList.add("a-inbound-policy-dialog");
   box.onRequestClose = async () => {
     if (form.getAttribute("aria-busy") === "true") return;
