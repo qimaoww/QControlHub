@@ -294,8 +294,8 @@ function ping(results) {
   const direction = result => result.label;
   const short = text => node('span',{className:'mr-mobile'},text);
   const full = text => node('span',{className:'mr-desktop'},text);
-  const header = box('mr-ping-head', muted('方向'),muted(['平均',full('延迟')]),distributionHeading('延迟分布（ms）'),
-    muted('最小 (ms)'),muted('最大 (ms)'),muted(['标准差',full(' (ms)')]),muted('丢包'),muted('发 / 收'),short('最小–最大'));
+  const header = box('mr-ping-head', muted('方向'),muted('均值'),distributionHeading('分布（ms）'),
+    muted('最低'),muted('峰值'),muted('标准差'),muted('丢包'),muted('发 / 收'),short('区间'));
   const rows = results.map(result => {
     const out = result.output || {};
     const latency = key => out.received ? fmt(out[key],3) : '—';
@@ -306,7 +306,7 @@ function ping(results) {
       node('span',{},`${out.sent ?? '—'} / ${out.received ?? '—'}`),
       short(out.received ? `${latency('min_ms')}–${latency('max_ms')}` : '—'));
   });
-  const mobile = box('mr-tracks',distributionHeading(`${results.length > 1 && results[0].label === '去程' ? '双向' : ''}延迟分布（ms）`),
+  const mobile = box('mr-tracks',distributionHeading('延迟分布（ms）'),
     results.map(result => box('mr-track',muted(direction(result)),track(result.waiting ? null : result.output || {}))),latencyAxis(ceiling));
   return box('mr-pings',header,rows,box('mr-ping-axis',latencyAxis(ceiling)),mobile);
 }
@@ -344,7 +344,7 @@ function trace(out, request, masked, directions) {
   const slots = Math.max(p.count,...rows.flatMap(row => row.paths.map(path => path.times.length)));
   const samples = path => Array.from({length:slots},(_,i) => node('span',{},path.times[i] ?? '—'));
   return [band(['路径跳数',rows.at(-1)?.ttl ?? '—','跳'],
-    ['协议端口',p.protocol === 'icmp' ? protocol : `${protocol} :${p.port}`],['终止原因',stop,'',reached ? 'mr-good' : ''],['方向',request.bidirectional ? '双向' : '单向']),
+    ['协议端口',p.protocol === 'icmp' ? protocol : `${protocol} ${p.port}`],['终止原因',stop,'',reached ? 'mr-good' : ''],['方向',request.bidirectional ? '双向' : '单向']),
     box('mr-section',node('b',{},`跳点路径（每跳 ${p.count} 次探测）`),directions),
     box('mr-trace', muted('各次 RTT（ms）'),rows.map(row => box('mr-hop' + (row === rows.at(-1) && reached ? ' target' : ''),node('b',{},row.ttl),
       box('mr-paths',row.paths.map(path => box('mr-path',box('mr-host',node('b',{},measurementText(path.ip,masked)),

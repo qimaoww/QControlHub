@@ -65,24 +65,24 @@ const originals = new Map(["document", "window", "navigator", "localStorage", "m
 ]));
 const setGlobal = (key, value) => Object.defineProperty(globalThis, key, { configurable: true, value });
 try {
-  const root = { style: {} };
+  const root = { dataset: {} };
   setGlobal("document", { documentElement: root });
-  for (const [value, expected] of [[90, "90%"], [100, "100%"], ["110", "110%"], [200, "100%"], [null, "100%"]]) {
+  for (const [value, expected] of [[90, "90"], [100, "100"], ["110", "110"], [200, "100"], [null, "100"]]) {
     applyAppearance({ ui_font_scale: value });
-    assert.equal(root.style.fontSize, expected);
+    assert.equal(root.dataset.fontScale, expected);
   }
   const timestamp = "2026-01-02T04:05:06Z";
   const absolute = zone => new Date(timestamp).toLocaleString("zh-CN", { hour12: false, timeZone: zone });
   applyAppearance({ ui_font_scale: 90, time_zone: "Asia/Shanghai" });
   assert.equal(formatDate(timestamp), absolute("Asia/Shanghai"));
   applyAppearance({ ui_font_scale: 110, time_zone: "UTC", time_display: "absolute-relative" });
-  assert.equal(root.style.fontSize, "110%", "appearance must use the current account settings");
+  assert.equal(root.dataset.fontScale, "110", "appearance must use the current account settings");
   assert.ok(formatDate(timestamp).startsWith(absolute("UTC") + " · "));
   assert.ok(formatDate(new Date(Date.now() + 3600000).toISOString()).includes(" · "), "future relative date was lost");
   applyAppearance({ time_zone: "invalid/timezone" });
   assert.equal(formatDate(timestamp), new Date(timestamp).toLocaleString("zh-CN", { hour12: false }), "invalid zone must remain readable");
   applyAppearance();
-  assert.equal(root.style.fontSize, "100%", "logout/account reset retained the previous font scale");
+  assert.equal(root.dataset.fontScale, "100", "logout/account reset retained the previous font scale");
   assert.equal(formatDate(timestamp), new Date(timestamp).toLocaleString("zh-CN", { hour12: false }), "account reset retained the previous time settings");
   for (const value of [undefined, null, "", "invalid", "1960-01-01T00:00:00Z"]) assert.equal(formatDate(value), "—");
   // Real native confirmation acceptance, cancellation, Escape, default focus,

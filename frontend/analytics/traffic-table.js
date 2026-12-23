@@ -7,7 +7,7 @@ import { retryRegionFlag } from './node-region.js';
 export function trafficTable(columns, { describe, view = 'cards', onViewChange = () => {}, canSwitch = () => true }) {
   const body = node('tbody');
   const scroll = node('div', { className: 'a-table-scroll a-traffic-list', tabindex: '0', role: 'region', 'aria-label': '端口流量' },
-    node('table', {}, node('thead', {}, node('tr', {}, columns.map(name => node('th', { scope: 'col' }, name)))), body));
+    node('table', {}, node('thead', {}, node('tr', {}, columns.map(name => node('th', { scope: 'col', 'data-column': name }, name)))), body));
   const cards = node('div', { className: 'a-probe-grid' });
   const listSection = node('section', { className: 'a-card' }, scroll);
   const records = muted('');
@@ -75,7 +75,7 @@ export function trafficTable(columns, { describe, view = 'cards', onViewChange =
     });
     listSection.toggleAttribute('hidden', view !== 'list' || !items.length);
     cards.toggleAttribute('hidden', view !== 'cards' || !items.length);
-    const summary = `${items.length} 个端口 · 当前周期`;
+    const summary = `${items.length} 个端口`;
     if (records.textContent !== summary) records.textContent = summary;
     scroll.toggleAttribute('hidden', !items.length);
     empty.toggleAttribute('hidden', !!items.length);

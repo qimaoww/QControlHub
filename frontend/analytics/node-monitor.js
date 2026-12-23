@@ -75,6 +75,8 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
     return [seen, a.can_manage === false ? '共享实例' : arch].filter(Boolean).join(' · ');
   }
   function syncSeen(row, a) {
+    const statusValue = a.status || 'unknown';
+    if (row.dataset.status !== statusValue) row.dataset.status = statusValue;
     const label = row.querySelector('.nm-seen');
     const title = date(a.last_seen), text = seenText(a);
     if (label.title !== title) label.title = title;
@@ -84,7 +86,7 @@ export function nodeMonitor(ctx,{regionFlag,addresses,dragControl,settings,histo
     const p=snapshot(a);
     const reading=(key,label)=>node('div',{},muted(label),dataValue(key),node('small',{},'MiB/s'));
 
-    const article=node('article',{className:'a-node-card','data-agent-id':a.id},
+    const article=node('article',{className:'a-node-card','data-agent-id':a.id,'data-status':a.status||'unknown'},
       node('header',{},identity(a,''),state(a),dragControl(a)),
       addresses(a),
       node('div',{className:'nm-stage'},node('div',{className:'nm-readings'},reading('rx','接收'),reading('tx','发送'),

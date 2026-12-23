@@ -219,7 +219,8 @@ export function table(columns, rows, { emptyText, paginate = 12, label = "记录
         if (!inlineActions && columns[column] === "操作" && controls?.matches(".a-actions") && controls.children.length > 2 &&
             document.body.dataset.page !== "node-settings" && [...controls.children].every(el => el.matches("button,a")) &&
             !controls.querySelector(".a-row-more")) {
-          controls.replaceChildren(actionMenu(label+"操作", [...controls.children]));
+          const [primary, ...rest] = [...controls.children];
+          controls.replaceChildren(primary, actionMenu(label+"操作", rest));
         }
         if (portList) { td.setAttribute("role","cell"); td.dataset.label = columns[column]; }
         column += td.colSpan;
@@ -313,6 +314,15 @@ export function field(label, name, value = "", attrs = {}) {
   const helper = hint && node("span", { className: "a-field-hint", id: `${input.id}-hint` }, hint);
   if (helper) input.setAttribute("aria-describedby", helper.id);
   return node("div", { className: "a-field" }, node("label", { className: "a-field-label", for: input.id }, label), input, helper, choices);
+}
+
+export function setSelectOptions(select, items) {
+  const button = select.querySelector(":scope > button");
+  const options = items.map(item => {
+    const [id, text] = Array.isArray(item) ? item : [item, item];
+    return node("option", { value: id }, text);
+  });
+  select.replaceChildren(...(button ? [button] : []), ...options);
 }
 
 export const formData = form => Object.fromEntries(new FormData(form));

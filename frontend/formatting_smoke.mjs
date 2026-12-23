@@ -13,7 +13,7 @@ for (const value of [undefined, NaN, Infinity, -Infinity, 0.49, 999.9, 1023.99, 
   assert.equal(bytes(value), `${(amount / 1024 ** exponent).toLocaleString("zh-CN", { maximumFractionDigits: exponent ? 1 : 0 })}\u00a0${["B", "KB", "MB", "GB", "TB"][exponent]}`);
 }
 const previousDocument = globalThis.document;
-globalThis.document = { documentElement: { style: {} } };
+globalThis.document = { documentElement: { dataset: {} } };
 const previousTZ = process.env.TZ;
 try {
   const dates = ["2026-01-01T00:00:00Z", "2026-07-01T12:34:56Z", "2026-11-07T01:02:03Z"];

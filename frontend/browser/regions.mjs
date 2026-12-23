@@ -68,8 +68,8 @@ export async function testRegionRuntime({ testAPI }) {
   modeTo('auto'); await close(true); assert.ok(flag(cardFlag(), 'jp'), '取消仍保存自动模式');
   await navigate('#client-access');
   await waitFor(() => flag(document.querySelector('[data-client-agent]'), 'jp'), '客户端未使用手动旗帜');
-  const header = document.querySelector('[data-client-agent] h2');
-  assert.ok(header.contains(flag(header, 'jp')), '旗帜未放入卡片标题');
+  const nodeCell = document.querySelector('[data-client-agent] .a-probe-name');
+  assert.ok(nodeCell && nodeCell.contains(flag(nodeCell, 'jp')), '旗帜未放入节点名称');
   const reads = testAPI.calls.filter(call => call.path === '/client-access').length;
   button('刷新', document.querySelector('.a-top')).click();
   await waitFor(() => testAPI.calls.filter(call => call.path === '/client-access').length > reads && flag(document.querySelector('[data-client-agent]'), 'jp'), '刷新丢失手动旗帜');

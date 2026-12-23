@@ -334,7 +334,7 @@ export function openNodeBatch(ctx, getAgents) {
   const submit = form.querySelector('[type=submit]');
   const back = button('返回选择', () => showPhase(false), {hidden:true});
   const dismiss = button('取消', () => box.querySelector('[aria-label=关闭]').click());
-  footer.prepend(dismiss,back);
+  footer.prepend(back, dismiss);
   targetsHead.append(stack(node('h3',{},'选择目标节点'),selection),all);
   all.title = '选择全部授权节点中的可执行项，包含其他分页';
   form.querySelector('fieldset').append(summary,restriction,listRegion);

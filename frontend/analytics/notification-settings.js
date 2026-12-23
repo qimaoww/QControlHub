@@ -5,7 +5,7 @@ import { summaryStrip } from './summary-strip.js';
 import { nodeName } from './node-region.js';
 import { patch } from './live-dom.js';
 import { readRegion, loadingTable, skeletonBlock } from "./loading.js";
-import { node, button, actions, stack, grid, section, table, badge, field, muted } from "./ui.js";
+import { node, button, actions, stack, grid, section, table, badge, field, setSelectOptions, muted } from "./ui.js";
 import { formatDate as date } from "./appearance.js";
 import { requestID as id } from "./request-id.js";
 
@@ -259,7 +259,7 @@ export function notificationsPage(ctx) {
     const choices = config.channels.filter(ch => ch.enabled);
     const signature = JSON.stringify(choices.map(ch => [ch.id, ch.name]));
     if (testChannel.dataset.options !== signature) {
-      testChannel.replaceChildren(node("option", { value: "" }, choices.length ? "选择测试渠道" : "没有启用的渠道"), ...choices.map(ch => node("option", { value: ch.id }, ch.name)));
+      setSelectOptions(testChannel, [["", choices.length ? "选择测试渠道" : "没有启用的渠道"], ...choices.map(ch => [ch.id, ch.name])]);
       testChannel.dataset.options = signature;
     }
     testChannel.disabled = !choices.length;

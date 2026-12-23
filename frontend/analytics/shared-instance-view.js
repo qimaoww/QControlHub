@@ -1,18 +1,18 @@
 import { sharedConfigPresentation } from '../modules/shared-instance-model.js';
 import { compactDate } from './appearance.js';
-import { readRegion } from './loading.js';
-import { actions, badge, button, code, copyText, link, list, muted, node, section, table } from './ui.js';
+import { loadingTable, readRegion } from './loading.js';
+import { actions, badge, button, code, copyText, link, list, muted, node, section, statusBadge, table } from './ui.js';
 
 export function sharedInboundTable(ctx, agent, engine, record) {
   const collection = record?.inbounds;
-  if (!collection) return record?.error ? muted('入站不可用') : muted('正在读取入站…');
+  if (!collection) return record?.error ? muted('入站不可用') : loadingTable(['入站标签','协议预设','监听端口','配置状态','操作'], engine + ' 授权入站');
   const config = sharedConfigPresentation(agent, engine);
   const sharedID = agent.shared_allocation.id;
   const rows = collection.map(item => {
     const query = new URLSearchParams({agent:agent.id, engine, instance:sharedID, inbound:item.tag, port:item.port || ''});
     const target = item.tag && Number.isInteger(item.port) && item.port > 0;
     return [item.tag || '—', badge(item.protocol || '自定义'), [item.port || item.port_spec || '无固定端口', item.network].filter(Boolean).join(' / '),
-      item.disabled ? badge('已停用') : badge(config.label, config.tone === 'running' ? 'ok' : config.tone === 'pending' ? 'warn' : ''),
+      item.disabled ? statusBadge('已停用') : statusBadge(config.label, config.tone === 'running' ? 'ok' : config.tone === 'pending' ? 'warn' : ''),
       actions(target && sharedID && item.client_export && ctx.can('client-access.read') && link('客户端接入', '#client-access?' + query),
         target && sharedID && item.editable && ctx.can('agent-config.write') && link('编辑', '#live-config?' + query))];
   });

@@ -81,7 +81,8 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   changed('ui_font_scale', '110');
   changed('acme_email', ''); form.requestSubmit(); await waitFor(() => testAPI.settings.revision === 3, '邮箱清空未保存'); await settled(); assert.equal(testAPI.settings.acme_email, '');
   assert.equal(testAPI.settings.ui_font_scale, 110, '文字大小未按数字保存');
-  assert.equal(document.documentElement.style.fontSize, '110%', '已保存文字大小没有应用到原生界面');
+  assert.equal(document.documentElement.dataset.fontScale, '110', '已保存文字大小没有应用到原生界面');
+  assert.equal(getComputedStyle(document.documentElement).fontSize, '17.6px', '已保存文字大小计算字号不符');
   assert.equal([...form.elements.ui_font_scale.options].map(option => Number(option.value)).join(','), '90,100,110', '文字大小选项缺失');
   const beforePending = writes(); let release;
   testAPI.settingsGate = new Promise(resolve => { release = resolve; });
@@ -139,7 +140,7 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
     return target && !target.disabled && target;
   }, '字号选择未就绪');
   size.click();
-  await waitFor(() => testAPI.settings.ui_font_scale === 90 && document.documentElement.style.fontSize === '90%', '主题页没有保存并应用字号');
+  await waitFor(() => testAPI.settings.ui_font_scale === 90 && document.documentElement.dataset.fontScale === '90' && getComputedStyle(document.documentElement).fontSize === '14.4px', '主题页没有保存并应用字号');
   const motion = document.querySelector('[name=motion]');
   assert.ok(motion.checked, '无偏好时动效应默认开启');
   motion.click();

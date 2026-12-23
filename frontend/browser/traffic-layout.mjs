@@ -383,8 +383,8 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   const inspectQuotas = () => {
     for (const [index, expected] of [[0, 88.8], [1, 20.8], [2, 157.7], [5, 0], [6, 75]]) quota(index, expected);
     assert.ok(item(2).querySelector('[role=meter] .bad'), 'over-quota state lost warning color');
-    assert.ok(!item(4).querySelector('[role=meter]') && item(4).textContent.includes('未设置配额'), 'monitor-only port fabricates a quota');
-    assert.ok(item(6).textContent.includes('共享配额') && item(6).textContent.includes('共享已用75%'), 'shared pool usage confused with port usage');
+    assert.ok(!item(4).querySelector('[role=meter]') && item(4).textContent.includes('无上限'), 'monitor-only port fabricates a quota');
+    assert.ok(item(6).querySelector('[role=meter]')?.getAttribute('aria-label')?.includes('共享上限') && item(6).textContent.includes('75%'), 'shared pool usage confused with port usage');
   };
   const refresh = async () => {
     const button = [...document.querySelectorAll('button')].find(control => control.textContent === '刷新' && control.checkVisibility());
@@ -422,7 +422,7 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
     assert.ok(list.scrollWidth <= list.clientWidth + 1, 'traffic list requires horizontal scrolling');
     const values = document.querySelectorAll(`
       .a-traffic-page .a-summary-strip, .a-traffic-page .nm-stat strong,
-      .a-traffic-list [data-column="累计流量"] strong, .a-traffic-quota-caption .a-muted
+      .a-traffic-list [data-column="总流量"] strong, .a-traffic-quota-caption .a-muted
     `);
     for (const value of values) {
       if (!value.textContent) continue;
@@ -454,7 +454,7 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   assert.equal(rows().length,1,'61st traffic record missing');
   assert.ok(!all.includes(rows()[0].dataset.trafficKey),'traffic final page repeats records');
   trafficPageButton('上一页').click();
-  const records = [...rows()].map(row => ({ key: row.dataset.trafficKey, total: row.querySelector('[data-column="累计流量"] strong').textContent, receive: row.querySelector('[data-column="累计接收"] .a-record-line').textContent, send: row.querySelector('[data-column="累计发送"] .a-record-line').textContent }));
+  const records = [...rows()].map(row => ({ key: row.dataset.trafficKey, total: row.querySelector('[data-column="总流量"] strong').textContent, receive: row.querySelector('[data-column="接收"] .a-record-line').textContent, send: row.querySelector('[data-column="发送"] .a-record-line').textContent }));
   const view = name => [...document.querySelectorAll('.a-main button')].find(button => button.textContent === name);
   view('卡片').click();
   const cards = [...document.querySelectorAll('article[data-traffic-key]')];
@@ -467,7 +467,7 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
     const values = [...card.querySelectorAll('.a-probe-network b')].map(value=>value.textContent);
     assert.equal(values[0],records[index].receive,'card missing cumulative receive');
     assert.equal(values[1],records[index].send,'card missing cumulative send');
-    assert.ok(card.textContent.includes('累计流量') && card.textContent.includes('累计接收') && card.textContent.includes('累计发送'),'card cumulative labels missing');
+    assert.ok(card.textContent.includes('总流量') && card.textContent.includes('接收') && card.textContent.includes('发送'),'card cumulative labels missing');
   });
   view('列表').click();
   assert.equal(rows().length,30,'switching views reset pagination');
@@ -490,12 +490,12 @@ export async function testDenseTrafficLayoutRuntime({ testAPI }) {
   inspectNarrowValues();
   testAPI.trafficPolicies[0].used_bytes = undefined;
   await waitFor(() => !first.querySelector('[role=meter]') && first.textContent.includes('用量待同步'), 'unknown usage fabricated a percentage');
-  assert.equal(first.querySelector('[data-column="累计流量"] strong').textContent, '—', 'unknown usage became zero');
+  assert.equal(first.querySelector('[data-column="总流量"] strong').textContent, '—', 'unknown usage became zero');
   Object.assign(testAPI.trafficPolicies[0], original);
   await waitFor(() => first.querySelector('[role=meter]')?.getAttribute('aria-valuenow') === '88.8', 'quota fixture did not restore');
   const policy = testAPI.trafficPolicies[1], shared = testAPI.trafficPolicies[6].shared_quota;
   const sample = policy.last_collected_at;
-  const receive = () => item(1).querySelector('[data-column="累计接收"] [title]').title;
+  const receive = () => item(1).querySelector('[data-column="接收"] [title]').title;
   policy.last_collected_at = new Date(Date.now() - 60_000).toISOString();
   shared.revoked = true;
   await refresh();

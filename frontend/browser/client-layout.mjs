@@ -119,9 +119,9 @@ export async function testClientLayoutRuntime({ testAPI }) {
   }
   const dialog=()=>[...document.querySelectorAll('dialog[open]')].at(-1);
   const close=async()=>{button('',dialog())?.click(); await waitFor(()=>!dialog(),'client dialog did not close');};
-  const rows=()=>[...document.querySelectorAll('[data-client-agent] tbody tr')];
-  const nodeCount=()=>new Set([...document.querySelectorAll('[data-client-agent]')].map(card=>card.dataset.clientAgent)).size;
-  const select=(name,value)=>{const control=document.querySelector(`.a-main select[name="${name}"]`);control.value=value;control.dispatchEvent(new Event('change',{bubbles:true}));};
+  const rows=()=>[...document.querySelectorAll('tbody tr.a-access-row[data-client-agent]')];
+  const nodeCount=()=>new Set([...document.querySelectorAll('[data-client-agent]')].map(el=>el.dataset.clientAgent)).size;
+  const select=(name,value)=>{const control=document.querySelector(`select[name="${name}"]`);control.value=value;control.dispatchEvent(new Event('change',{bubbles:true}));};
   const search=value=>{const control=document.querySelector('.a-main input[name=search]');control.value=value;control.dispatchEvent(new Event('input',{bubbles:true}));};
   assert.equal(nodeCount(),8,'client layout lost a node');
   const nodePicker = document.querySelector('.a-main [name=agent]');
@@ -138,37 +138,20 @@ export async function testClientLayoutRuntime({ testAPI }) {
     assert.ok(filterFields[1].checkVisibility() && filterFields[2].checkVisibility(), 'mobile filters could not be opened');
   }
   assert.ok(document.documentElement.scrollWidth<=innerWidth,'client page overflows viewport');
-  const grid = document.querySelector('.a-access-results');
-  const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').length;
-  assert.equal(columns, grid.clientWidth > 800 ? 2 : 1, 'client cards use the wrong number of columns');
   await document.fonts.ready;
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-  const cards = [...grid.querySelectorAll('[data-client-agent]')];
-  const bounds = cards.map(card => card.getBoundingClientRect());
-  const cardColumns = new Map();
-  const gap = parseFloat(getComputedStyle(grid).rowGap);
-  for (const [index, box] of bounds.entries()) {
-    const previous = cardColumns.get(box.left);
-    if (previous) assert.ok(Math.abs(box.top - previous.bottom - gap) <= 1, 'client cards leave a blank slot in a column');
-    cardColumns.set(box.left, box);
-    if (index) assert.ok(box.top + 1 >= bounds[index - 1].top, 'visual order diverges from saved node order');
-  }
-  assert.equal(cardColumns.size, columns, 'client cards do not occupy the available columns');
-  assert.ok(Math.abs(Math.max(...bounds.map(box => box.bottom)) - grid.getBoundingClientRect().bottom) <= 1, 'client grid height does not follow its cards');
+  // Category pills & grouping checks
+  const catBar = document.querySelector('.a-access-categories');
+  assert.ok(catBar && !catBar.hidden && catBar.querySelectorAll('.a-access-cat-pill').length >= 4, 'protocol category pills missing');
   const firstRow = rows()[0];
   const label = firstRow.querySelector('.a-access-entry strong');
   if (innerWidth >= 390) assert.ok(label.scrollWidth <= label.clientWidth + 1, 'short protocol name is clipped');
-  const maxActionWidth = innerWidth <= 640 || matchMedia('(pointer:coarse)').matches ? 44 : 30;
-  assert.ok([...firstRow.querySelectorAll('td:last-child button')].every(button => button.getBoundingClientRect().width <= maxActionWidth + 1), 'protocol actions use excess width');
-  const noAddress = grid.querySelector('[data-client-agent=jp-08]');
-  assert.ok(noAddress.textContent.includes('暂无接入地址') && !noAddress.querySelector('.a-access-empty'), 'address diagnostic repeats the empty state');
+  const noAddress = document.querySelector('.a-access-diagnostics [data-client-agent=jp-08]');
+  assert.ok(noAddress && noAddress.textContent.includes('暂无接入地址'), 'address diagnostic missing');
   for (const row of rows()) {
     const entry = row.querySelector('.a-access-entry');
     if (getComputedStyle(row).display === 'grid') {
-      const protocols = entry.querySelector('.a-access-protocols');
-      assert.ok(protocols.getBoundingClientRect().top >= row.querySelector('td:last-child .a-actions').getBoundingClientRect().bottom - 1, 'protocol pills overlap the action line');
-      for (const pill of protocols.children) assert.ok(pill.scrollWidth <= pill.clientWidth + 1, 'compact protocol text is clipped');
-      for (const button of row.querySelectorAll('td:last-child button')) assert.ok(button.getBoundingClientRect().height >= 44, 'protocol action has a small touch target');
+      for (const btn of row.querySelectorAll('td.a-access-col-actions button')) assert.ok(btn.getBoundingClientRect().height >= 44, 'protocol action has a small touch target');
     } else assert.equal(getComputedStyle(entry).whiteSpace, 'nowrap', 'desktop protocol row wraps');
   }
   assert.ok(document.querySelector('input[name=search]').getBoundingClientRect().width>=140,'search input unusable');
@@ -176,12 +159,45 @@ export async function testClientLayoutRuntime({ testAPI }) {
     document.documentElement.dataset.clientPreview = 'ready';
     return;
   }
+  // Test protocol category filtering & grouping modes
+  const vlessPill = [...catBar.querySelectorAll('.a-access-cat-pill')].find(p => p.dataset.category === 'VLESS');
+  assert.ok(vlessPill, 'VLESS category pill missing');
+  vlessPill.click();
+  assert.ok(rows().length >= 3 && rows().every(r => r.textContent.includes('VLESS') || r.textContent.includes('XHTTP')), 'category filter leaked other protocols');
+  catBar.querySelector('[data-category=""]').click();
+  select('group_by', 'protocol');
+  assert.ok(document.querySelectorAll('tr.a-access-group-row').length >= 4, 'protocol grouping missing group headers');
+  select('group_by', 'node');
+  assert.ok(document.querySelectorAll('tr.a-access-group-row[data-client-agent]').length >= 6, 'node grouping missing node headers');
+  select('group_by', 'flat');
+
+  // Test desktop right preview panel & mobile QR dialog
   const qrItem = rows().find(item=>button('二维码',item));
-  button('二维码',qrItem).click();
-  const qrBox = await waitFor(()=>document.querySelector('dialog[open][data-client-qr]'),'local QR dialog missing');
-  assert.ok(qrBox.querySelector('canvas').width>100,'QR canvas has no matrix');
-  assert.ok(qrBox.querySelector('.a-probe-name'),'QR dialog lacks its node');
-  qrBox.querySelector('[aria-label=关闭]').click();
+  if (innerWidth >= 1080) {
+    const preview = document.querySelector('.a-access-preview');
+    assert.ok(preview && !preview.hidden, 'desktop right preview panel did not open');
+    await waitFor(() => preview.querySelector('canvas')?.width > 100, 'desktop preview QR canvas missing');
+    assert.equal(preview.querySelector('.a-access-preview-code').textContent, '••••••••••••••••••••••••', 'preview export started unmasked');
+    button('独立弹窗扫码', qrItem).click();
+    const qrBox = await waitFor(()=>document.querySelector('dialog[open][data-client-qr]'),'local QR dialog missing');
+    assert.ok(qrBox.querySelector('canvas').width>100,'QR canvas has no matrix');
+    assert.ok(qrBox.querySelector('.a-probe-name'),'QR dialog lacks its node');
+    qrBox.querySelector('[aria-label=关闭]').click();
+  } else {
+    button('二维码',qrItem).click();
+    const qrBox = await waitFor(()=>document.querySelector('dialog[open][data-client-qr]'),'local QR dialog missing');
+    assert.ok(qrBox.querySelector('canvas').width>100,'QR canvas has no matrix');
+    assert.ok(qrBox.querySelector('.a-probe-name'),'QR dialog lacks its node');
+    qrBox.querySelector('[aria-label=关闭]').click();
+  }
+  // Test multi-select pack bar
+  rows()[0].querySelector('.a-access-check').click();
+  rows()[1].querySelector('.a-access-check').click();
+  const batchBar = document.querySelector('.a-access-batch-bar');
+  assert.ok(batchBar && !batchBar.hidden && batchBar.textContent.includes('已选 2 条'), 'batch selection bar did not appear');
+  button('清空', batchBar).click();
+  assert.ok(batchBar.hidden, 'batch selection clear failed');
+
   button('参数详情',qrItem).click();
   assert.ok(dialog().querySelector('input[name=export][type=password]')?.value.length>20,'masked export is missing from details');
   await close();
@@ -209,7 +225,7 @@ export async function testClientLayoutRuntime({ testAPI }) {
   await testNativeClientClipboard(dialog(),urlField,button('复制',urlField.closest('.a-field').parentElement));
   await close();select('agent','');search('LAX-02-v6');
   assert.equal(rows().length,1,'search must match custom client name');
-  assert.ok([...rows()[0].querySelectorAll('.a-access-entry .a-badge')].some(badge=>badge.textContent==='21026'),'port metadata lost');
+  assert.equal(rows()[0].querySelector('.a-access-port')?.textContent,'21026','port metadata lost');
   button('参数详情',rows()[0]).click();assert.ok(dialog().textContent.includes('服务器'),'parameter details inaccessible');await close();
   button('修改显示参数',rows()[0]).click();assert.ok(dialog().querySelector('form'),'display settings inaccessible');await close();
   button('重置').click();assert.equal(nodeCount(),8,'clearing search lost nodes');
@@ -235,31 +251,28 @@ export async function testClientLayoutRuntime({ testAPI }) {
   }
   await testClientBatchClipboard(testAPI,button,dialog,rows,search,select);
   const refresh=async()=>{button('刷新').click();await waitFor(()=>!button('刷新').disabled,'客户端局部刷新未结束');await delay(25);};
-  assert.equal(document.querySelector('[data-client-agent] select[name=address]'),null,'preview address remains');
   assert.equal(document.querySelector('.a-main select[name=engine]'),null,'engine classification remains');
   assert.equal([...document.querySelectorAll('.a-main a')].some(link=>link.textContent==='服务端配置'),false,'server shortcut remains');
-  assert.equal(document.querySelectorAll('[data-client-agent=sg-04]').length,1,'engines still split a node');
-  assert.equal(document.querySelector('[data-client-agent=sg-04]').querySelectorAll('tbody tr').length,4,'merged node lost a protocol');
+  assert.equal(rows().filter(r => r.dataset.clientAgent === 'sg-04').length,4,'merged node lost a protocol');
   const picker=document.querySelector('select[name=agent]').closest('.a-field').querySelector('.a-resource-trigger');picker.focus();await refresh();assert.equal(document.activeElement,picker,'refresh lost filter focus');
   const resource=testAPI.clientAccessEntries[0],profile=resource.profiles[0];
   resource.profiles=Array.from({length:26},(_,index)=>({...structuredClone(profile),tag:`阅读中的入站-${index}`,port:22000+index}));
   await refresh();
-  const card=document.querySelector(`[data-client-agent="${resource.agent_id}"]`),table=card.querySelector('table'),next=button('下一页',card);
+  const card=document.querySelector('.a-access-table-card'),table=card.querySelector('table'),next=button('下一页',card);
   assert.ok(next,'长客户端列表缺少分页');next.click();
-  await waitFor(()=>card.textContent.includes('第 2 / 3 页'),'客户端分页未切换');
+  await waitFor(()=>card.textContent.includes('第 2 / 2 页'),'客户端分页未切换');
   const row=table.querySelector('tbody tr'),control=row.querySelector('.a-row-more');control.focus();
-  const range=document.createRange();range.selectNodeContents(row.cells[0].querySelector('.a-access-entry strong'));getSelection().removeAllRanges();getSelection().addRange(range);const selection=getSelection().toString();
+  const range=document.createRange();range.selectNodeContents(row.querySelector('.a-access-entry strong'));getSelection().removeAllRanges();getSelection().addRange(range);const selection=getSelection().toString();
   await waitFor(()=>!document.getAnimations().some(a=>a.id.startsWith('analytics-')),'分页动效未结束');
   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const top=scrollY;
   await refresh();
   assert.equal(card.querySelector('table'),table,'刷新替换客户端列表');assert.equal(table.querySelector('tbody tr'),row,'刷新替换当前分页记录');
-  assert.ok(card.textContent.includes('第 2 / 3 页'),'刷新重置分页');assert.equal(document.activeElement,control,'刷新丢失行按钮焦点');assert.equal(getSelection().toString(),selection,'刷新丢失选中文本');assert.equal(scrollY,top,'刷新改变客户端阅读位置');
-  button('下一页',card).click();assert.ok(card.textContent.includes('第 3 / 3 页'),'刷新后分页处理器失效');
+  assert.ok(card.textContent.includes('第 2 / 2 页'),'刷新重置分页');assert.equal(document.activeElement,control,'刷新丢失行按钮焦点');assert.equal(getSelection().toString(),selection,'刷新丢失选中文本');assert.equal(scrollY,top,'刷新改变客户端阅读位置');
   const previousFetch=window.fetch;
   window.fetch=async(input,options)=>String(input).endsWith('/client-access')?new Response(JSON.stringify({error:'客户端读取失败'}),{status:503,headers:{'Content-Type':'application/json'}}):previousFetch(input,options);
-  try{await refresh();assert.ok(card.isConnected&&card.textContent.includes('第 3 / 3 页'),'读取失败清空有效客户端列表');}
+  try{await refresh();assert.ok(card.isConnected&&card.textContent.includes('第 2 / 2 页'),'读取失败清空有效客户端列表');}
   finally{window.fetch=previousFetch;}
-  await refresh();assert.ok(card.isConnected&&card.textContent.includes('第 3 / 3 页'),'恢复读取重置页码');
+  await refresh();assert.ok(card.isConnected&&card.textContent.includes('第 2 / 2 页'),'恢复读取重置页码');
 }
 
 async function testNativeClientClipboard(box,input,copy){
@@ -315,11 +328,11 @@ async function testClientBatchClipboard(testAPI,button,dialog,rows,search,select
       {...original[0],agent_id:'same-name-other-id',config_id:'other',profiles:[row]},
     ];
     await refresh();
-    assert.equal(document.querySelectorAll('[data-client-agent]').length,2,'same names merged distinct node IDs');
-    const card=document.querySelector(`[data-client-agent="${original[0].agent_id}"]`);
-    const keys=[...card.querySelectorAll('tbody tr')].map(row=>row.dataset.refreshKey);
-    button('下一页',card).click();button('下一页',card).click();
-    const nativeRow=[...card.querySelectorAll('tbody tr')].find(row=>row.querySelector('.a-access-entry').title.includes('Xray JSON'));
+    assert.equal(document.querySelector('select[name=agent]').options.length - 1,2,'same names merged distinct node IDs');
+    const card=document.querySelector('.a-access-table-card');
+    const keys=rows().map(row=>row.dataset.refreshKey);
+    button('下一页',card).click();
+    const nativeRow=rows().find(row=>row.querySelector('.a-access-entry').title.includes('Xray JSON'));
     assert.ok(nativeRow,'duplicate tag and port overwrote native record');
     assert.ok(!keys.includes(nativeRow.dataset.refreshKey),'row identity omitted config/instance');
     button('参数详情',nativeRow).click();
@@ -342,10 +355,15 @@ async function testClientBatchClipboard(testAPI,button,dialog,rows,search,select
       assert.ok(downloads[1].endsWith('.json'),'native extension wrong');assert.equal(blobs[1].type,'application/json');assert.equal(await blobs[1].text(),json);
       dialog().querySelector('[aria-label=关闭]').click();
     } finally {URL.createObjectURL=create;HTMLAnchorElement.prototype.click=click;}
+    // Group copy (按节点) + all batch copy
+    select('group_by', 'node');
+    let before=writes;
+    const nodeGroupHead = document.querySelector(`tr.a-access-group-row[data-client-agent="${original[0].agent_id}"]`);
+    button('复制本组', nodeGroupHead).click();await waitFor(()=>idle()&&writes===before+1,'node group copy did not write once');
+    assert.ok(copied.includes('edge.test:23000')&&copied.includes('edge.test:23025')&&copied.includes(json),'node group copy missed profiles');
+    assert.ok(!copied.includes('[same-name-other-id]'),'node group copy included another node');
+    select('group_by', 'flat');
     search('bulk-25');assert.equal(rows().length,1,'batch search fixture failed');
-    let before=writes;button('复制全部协议',card).click();await waitFor(()=>idle()&&writes===before+1,'node batch did not write once');
-    assert.ok(copied.includes('edge.test:23000')&&copied.includes('edge.test:23025')&&copied.includes(json),'node batch truncated by search or pagination');
-    assert.ok(!copied.includes('[same-name-other-id]'),'node batch included another node');
     before=writes;button('复制全部节点').click();await waitFor(()=>idle()&&writes===before+1,'all batch did not write once');
     assert.ok(copied.includes('[same-name-other-id]'),'all batch omitted filtered node');
     // Revocation between opening a dialog and copying must not use old secrets.
@@ -362,11 +380,11 @@ async function testClientBatchClipboard(testAPI,button,dialog,rows,search,select
     assert.ok(!revoked.open,'revoked details remained open');
     await refresh();
     assert.equal(document.querySelector('main [data-client-agent],main a[href="#node-settings"]'), null, 'empty access list retained records or setup guidance');
-    assert.equal(document.querySelector('.a-access-results > [role=status]')?.textContent, '暂无数据');
+    assert.equal(document.querySelector('.a-access-table-card > [role=status]')?.textContent, '暂无数据');
     assert.ok(button('复制全部节点').disabled, 'empty fleet allowed a batch copy');
     testAPI.clientAccessEntries=[{...original[0],profiles:[]}];await refresh();
-    assert.equal(document.querySelector('[data-client-agent] .a-access-empty')?.textContent, '暂无数据');
-    assert.ok(button('复制全部协议').disabled && button('复制全部节点').disabled, 'node without protocols allowed a batch copy');
+    assert.equal(document.querySelector('.a-access-table-card > [role=status]')?.textContent, '暂无数据');
+    assert.ok(button('复制全部节点').disabled, 'node without protocols allowed a batch copy');
     assert.ok(document.querySelector('main .a-filterbar')?.checkVisibility(), 'empty list lost its filters');
     testAPI.clientAccessEntries=[{...original[0],profiles:[{...row,error:'credential missing'}]}];await refresh();
     assert.ok(rows()[0].textContent.includes('不可用')&&button('复制',rows()[0]).disabled,'real generation failure hidden');

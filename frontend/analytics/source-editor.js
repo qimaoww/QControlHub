@@ -46,9 +46,10 @@ export function bindSourceEditorTools(ctx, form, engine, original, changed, writ
     }
     check.hidden = !json; check.disabled = busy();
   }
-  const toolbar = heading
-    ? node("div", {className:"a-source-toolbar"}, actions(heading, language), actions(reset, format, check))
-    : actions(language, reset, format, check);
+  const title = heading || input.closest('.a-field')?.querySelector(':scope > label');
+  const toolbar = node("div", { className: "a-source-toolbar" },
+    actions(...(title ? [title] : []), language),
+    actions(reset, format, check));
   input.closest(".a-editor").prepend(toolbar);
   input.closest('.a-field').append(feedback);
   form.addEventListener("input", update);

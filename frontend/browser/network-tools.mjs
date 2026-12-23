@@ -81,9 +81,9 @@ async function checkHistoryRaces(ctx, host, refresh, records) {
     assert.equal(selected(), previous, '无替代请求时清空了记录');
     await waitFor(() => historyReads > before && selected() === previous, '取消后轮询未恢复');
     for (const [label, path, expected] of [
-      ['开始测试', '/network-diagnostics', '停止测量'],
-      ['停止测量', '/network-diagnostics/ndg_new/stop', '重试'],
-      ['重试', '/tasks/ndg_new/retry', '停止测量'],
+      ['开始测试', '/network-diagnostics', '停止'],
+      ['停止', '/network-diagnostics/ndg_new/stop', '重试'],
+      ['重试', '/tasks/ndg_new/retry', '停止'],
     ]) {
       hold = true;
       document.dispatchEvent(new Event('visibilitychange'));
@@ -969,7 +969,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
       assert.ok(host.querySelector('.a-tools-result-head').textContent.includes(label),'缺少状态 '+label);
       assert.equal(checkBadges()[0].textContent, label);
       const buttons = [...host.querySelectorAll('.a-tools-result-head button')];
-      if (state==='stopping') assert.ok(buttons.find(b=>b.textContent==='停止测量')?.disabled);
+      if (state==='stopping') assert.ok(buttons.find(b=>b.textContent==='停止')?.disabled);
       if (state==='failed'||state==='canceled') assert.ok(buttons.some(b=>b.textContent==='重试'));
       if (state==='canceled') assert.ok(!host.querySelector('.a-tools-results .a-notice-error'));
     }

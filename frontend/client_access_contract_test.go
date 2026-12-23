@@ -20,8 +20,8 @@ func TestClientAccessUsesOneScopedNodeFilter(t *testing.T) {
 		`客户端地址协议栈`, `disabled: Boolean(item.address_overridden)`, `恢复自动识别`,
 		`config_id: entry.config_id, config_version: entry.config_version`,
 		`/agents/${pathID(entry.agent_id)}/client-address`, `address: '', profile: selector`,
-		`clientAccessRecordKey(entry, item)`, `clientAccessBatchExport(groups, requestedFormat)`, `button('复制全部节点'`, `button('复制全部协议'`,
-		`if (!ctx.current() || signal?.aborted || sequence !== readSequence) return`, `patch(result, node('div', {className:'a-access-results'}, cards))`,
+		`clientAccessRecordKey(entry, item)`, `clientAccessBatchExport(groups, requestedFormat)`, `button('复制全部节点'`, `button("复制本组"`,
+		`if (!ctx.current() || signal?.aborted || sequence !== readSequence) return`, `patch(tableCard, node('section', { className: 'a-card a-access-table-card' }`,
 		`ctx.can('agents.manage', agent)`, `ctx.signal.addEventListener('abort'`,
 	} {
 		if !strings.Contains(content, required) {

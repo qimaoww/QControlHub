@@ -15,7 +15,7 @@ import { createNodeOrderSync, orderNodesBySavedOrder } from '../modules/node-ord
 import { accountStorage } from '../modules/account-storage.js';
 import { sameReadValue } from '../modules/read-coordinator.js';
 import { createPoller, createMetadataReader } from '../modules/poller.js';
-import { filterbar, node, button, dragHandle, actions, stack, section, statusBadge, field, muted, list, pathID } from './ui.js';
+import { filterbar, node, button, dragHandle, actions, stack, section, statusBadge, field, setSelectOptions, muted, list, pathID } from './ui.js';
 import { bytes } from './traffic-format.js';
 
 const quotaPercent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
@@ -41,7 +41,7 @@ export async function trafficPage(ctx) {
   });
   const savedTrafficCardOrder = () => portOrdering.ids();
   const savedView = ctx.preferences?.get('traffic').view || 'cards';
-  const policies = [], results = trafficTable(['节点 / 归属', '端口 / 协议', '状态', '累计流量', '累计接收', '累计发送', '操作'], {
+  const policies = [], results = trafficTable(['节点 / 归属', '端口 / 协议', '状态', '总流量', '接收', '发送', '操作'], {
     view: savedView, describe: describePort, canSwitch: () => !dragging.active(), onViewChange: (view, restoring) => {
       pageSize.element.hidden = view !== 'list';
       if (firstRegion.isConnected) showPlaceholder(view);
@@ -53,7 +53,7 @@ export async function trafficPage(ctx) {
   results.tools.prepend(pageSize.element);
   const initial = ctx.state.data.analyticsTrafficFilters || {};
   const route = new URLSearchParams(location.hash.split('?')[1] || '');
-  const search = field('搜索端口', 'search', initial.search || '', { type: 'search', 'aria-label': '搜索端口', placeholder: '节点、名称、内核或端口' });
+  const search = field('搜索端口', 'search', initial.search || '', { type: 'search', 'aria-label': '搜索端口', placeholder: '名称、内核或端口' });
   const scope = field('用户范围', 'scope', initial.scope || 'current', { options: [['current', '当前用户'], ['all', '全部获授权资源']] });
   let firstAgent = route.get('agent') || initial.agent || '';
   const agentFilter = resourceField('节点', 'agent', '', { options: [['', '全部节点']] });
@@ -307,21 +307,21 @@ export async function trafficPage(ctx) {
     function engines() {
       const input = engineSelect.querySelector('select'), selected = input.value || target?.engine;
       const agent = byID.get(agentSelect.querySelector('select').value);
-      input.replaceChildren(input.querySelector('button'), ...(agent?.capabilities || []).map(engine => node('option', { value: engine }, engine)));
+      setSelectOptions(input, agent?.capabilities || []);
       input.value = (agent?.capabilities || []).includes(selected) ? selected : agent?.capabilities?.[0] || '';
     }
     agentSelect.addEventListener('change', engines); engines();
     let changed = false;
     const form = ctx.form([
       node('div', { className: 'a-form-grid' }, agentSelect, engineSelect,
-        field('监听端口', 'port', target?.port || '', { type: 'number', min: 1, max: 65535, required: true }),
+        field('端口', 'port', target?.port || '', { type: 'number', min: 1, max: 65535, required: true }),
         field('名称', 'name', target?.name || '', { required: true, maxlength: 100 }),
         field('协议', 'protocol', target?.protocol || 'both', { options: [['both', 'TCP + UDP'], ['tcp', 'TCP'], ['udp', 'UDP']] }),
         field('周期', 'cycle', policy?.cycle || 'monthly', { options: [['monthly', '每月'], ['yearly', '每年']] }),
-        field('周期起始日', 'cycle_anchor', dateInputValue(policy?.cycle_anchor || new Date()), { type: 'date', required: true, max: dateInputValue() }),
+        field('起始日', 'cycle_anchor', dateInputValue(policy?.cycle_anchor || new Date()), { type: 'date', required: true, max: dateInputValue() }),
         field('配额（GiB）', 'limit_gb', policy?.quota_enabled === false ? 0 : (policy?.limit_bytes || 0) / 1024 ** 3, { type: 'number', min: 0, max: 8388607, step: 'any', hint: '填 0 则仅统计流量' })),
       field('超额自动封禁', 'auto_block', policy?.auto_block ?? true, { type:'checkbox', role:'switch' }),
-    ], '保存配额', async (values, element) => {
+    ], '保存', async (values, element) => {
       const limit = Math.round(Number(values.limit_gb) * 1024 ** 3);
       if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('请输入有效配额。');
       const saved = await ctx.api(policy ? `/traffic-policies/${pathID(policy.id)}` : '/traffic-policies', { method: policy ? 'PUT' : 'POST', body: {
@@ -335,6 +335,7 @@ export async function trafficPage(ctx) {
       // Only the subsequent authorized collection read updates the table.
       if (ctx.current() && saved.id && !policies.some(value => value.id === saved.id)) ctx.announce('配额已保存，端口成功部署后显示。');
     });
+    form.classList.add('a-traffic-edit-form');
     form.addEventListener('input', () => { changed = true; ctx.setDirty(true); });
     form.addEventListener('change', () => { changed = true; ctx.setDirty(true); });
     const box = ctx.dialog(policy ? '编辑端口配额' : '添加端口配额', form);
@@ -393,7 +394,7 @@ export async function trafficPage(ctx) {
       const percent = available ? used / limit * 100 : 0;
       const formatter = percent >= 10000 ? largeQuotaPercent : quotaPercent;
       const formatted = percent > 0 && percent < 0.1 ? '不足0.1%' : `${formatter.format(percent)}%`;
-      const label = shared ? '共享配额' : '配额', usage = shared ? '共享已用' : '已用';
+      const label = shared ? '共享上限' : '上限', usage = '已用';
       const track = metricTrack(percent, available);
       if (available) {
         track.removeAttribute('aria-hidden');
@@ -402,18 +403,24 @@ export async function trafficPage(ctx) {
         track.setAttribute('aria-valuenow', String(Math.min(100, percent)));
         track.setAttribute('aria-valuetext', `${usage}${formatted}，${bytes(used)} / ${bytes(limit)}`);
       }
-      const caption = limited ? `${label} ${bytes(limit)}` : shared ? '共享配额不限量' : item.policy ? '未设置配额' : '等待同步';
+      const caption = limited ? `${label} ${bytes(limit)}` : shared ? '共享不限量' : item.policy ? '无上限' : '等待同步';
       const usedText = available ? `${usage}${formatted}` : limited ? '用量待同步' : '';
-      const captions = node('span', {className:compact ? 'a-traffic-quota-caption' : 'a-stat-heading', title:[caption, usedText].filter(Boolean).join(' · ')}, muted(caption), muted(usedText));
-      return compact ? node('span', {className:'a-traffic-quota-line'}, captions, available && track) : stack(captions, track);
+      const tooltip = [caption, usedText].filter(Boolean).join(' · ');
+      if (compact) {
+        const compactCaption = node('span', { className: 'a-traffic-quota-caption', title: tooltip },
+          muted(available ? formatted : (limited ? '用量待同步' : caption)));
+        return node('span', { className: 'a-traffic-quota-line', title: tooltip }, available && track, compactCaption);
+      }
+      const captions = node('span', { className: 'a-stat-heading', title: tooltip }, muted(caption), muted(usedText));
+      return stack(captions, track);
     };
-    const transfer = (label, counter, speed) => stack(muted(label), node('b', {}, item.policy ? bytes(value[counter]) : '—'), muted(item.policy ? `当前 ${bytes(speed)}/s` : '等待采样'));
+    const transfer = (label, counter, speed) => stack(muted(label), node('b', {}, item.policy ? bytes(value[counter]) : '—'), muted(item.policy ? `${bytes(speed)}/s` : '等待采样'));
     function cardMetrics() {
       const [amount, unit = ''] = cumulative().split('\u00a0');
       return node('div', { className: 'a-stat' },
-        muted('累计流量'), actions(node('strong', {}, amount), muted(unit)),
+        muted('总流量'), actions(node('strong', {}, amount), muted(unit)),
         quota(),
-        node('div', { className: 'a-probe-network' }, transfer('累计接收', 'received_bytes', receive), transfer('累计发送', 'sent_bytes', send)));
+        node('div', { className: 'a-probe-network' }, transfer('接收', 'received_bytes', receive), transfer('发送', 'sent_bytes', send)));
     }
     const metricCells = () => [
       node('span', {className:'a-record-line'}, node('strong', {}, cumulative()), quota(true)),
@@ -487,7 +494,7 @@ export async function trafficPage(ctx) {
     const finish = beginRead(ctx, '端口流量', results.root);
     return Promise.all([reload({quiet:true}).finally(finish), monthly.load()]);
   });
-  const firstTable = loadingTable(['节点 / 归属', '端口 / 协议', '状态', '累计流量', '累计接收', '累计发送', '操作'], '端口流量');
+  const firstTable = loadingTable(['节点 / 归属', '端口 / 协议', '状态', '总流量', '接收', '发送', '操作'], '端口流量');
   const firstRegion = node('div', {className:'a-traffic-results'});
   function showPlaceholder(view) {
     if (view === 'list') firstRegion.replaceChildren(section(null, firstTable));

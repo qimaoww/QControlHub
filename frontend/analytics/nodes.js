@@ -25,7 +25,7 @@ import { createServiceActionGuard } from '../modules/agent-service-state.js';
 import { enrollmentInstallCommand } from '../modules/enrollment-command.js';
 import { formatSharedPorts } from '../modules/user-model.js';
 import { sharedInstancePresentation } from '../modules/shared-instance-model.js';
-import { copyText, node, icon, button, dragHandle, actions, stack, grid, section, table, field, code, badge, muted, notice, link, pathID, list } from './ui.js';
+import { copyText, node, icon, button, dragHandle, actions, stack, grid, section, table, field, code, badge, statusBadge, muted, notice, link, pathID, list } from './ui.js';
 import { date, status, actionName, taskDetail } from './operations.js';
 
 const engineIDs = ['mihomo', 'xray', 'sing-box', 'ss-rust'];
@@ -422,7 +422,7 @@ export async function nodesPage(context) {
     ctx.dialog('QAgent 安装命令',commandContent(created),{surface:'a-node-sheet a-command-sheet',glyph:'terminal'});
   }
   async function enrollment() {
-    const records = node('div', { className: 'a-traffic-list' }, muted('正在读取添加记录…'));
+    const records = node('div', {}, loadingTable(['节点', '添加时间', '状态', '操作'], '节点添加记录'));
     const historyTitle = node('summary', {}, '添加记录');
     const history = node('details', { className: 'a-disclosure' }, historyTitle, node('div', { className: 'a-disclosure-body' }, records));
     let changed = false;
@@ -430,7 +430,7 @@ export async function nodesPage(context) {
       const tokens = list(await ctx.api('/enrollment-tokens'));
       if (!ctx.current() || !box.isConnected) return;
       historyTitle.textContent = `添加记录 · ${tokens.length}`;
-      records.replaceChildren(table(['节点', '添加时间', '状态', '操作'], tokens.map(token => [nodeName(ctx, {...(agents.find(item => item.id === token.agent_id) || {region_code:''}),name:token.name}), date(token.created_at), badge(token.revoked_at ? '已撤销' : token.used_count ? '已接入' : '等待接入', token.revoked_at ? '' : token.used_count ? 'ok' : 'warn'), actions(
+      records.replaceChildren(table(['节点', '添加时间', '状态', '操作'], tokens.map(token => [nodeName(ctx, {...(agents.find(item => item.id === token.agent_id) || {region_code:''}),name:token.name}), date(token.created_at), statusBadge(token.revoked_at ? '已撤销' : token.used_count ? '已接入' : '等待接入', token.revoked_at ? '' : token.used_count ? 'ok' : 'warn'), actions(
         token.command_available && button('安装命令', event => void ctx.mutate(event.currentTarget, async () => {
           const created = await ctx.api(`/enrollment-tokens/${pathID(token.id)}/command`, { method: 'POST' });
           if (!ctx.current() || !box.open) return;
@@ -438,7 +438,7 @@ export async function nodesPage(context) {
         })),
         button('删除记录', async event => {
           const control = event.currentTarget;
-          if (!await ctx.confirm('删除此添加记录？已接入的节点不会被卸载。', '删除记录') || !ctx.current()) return;
+          if (!await ctx.confirm('删除此添加记录？已接入的节点不会被卸载。', '删除记录', { tone: 'danger', facts: [['节点', token.name]] }) || !ctx.current()) return;
           await ctx.mutate(control, async () => { await ctx.api(`/enrollment-tokens/${pathID(token.id)}`, { method: 'DELETE' }); await reload(); });
         }, { tone: 'danger' }),
       )]), { label: '节点添加记录' }));
@@ -629,7 +629,7 @@ export async function nodesPage(context) {
             if (actionBusy.has(key) || uninstallReason()) return;
             actionBusy.add(key); control.disabled = true;
             try {
-              if (!await ctx.confirm(`卸载 ${engine}？目标服务会停止，内核文件将删除，已保存配置保留。`, '卸载内核') || !ctx.current()) return;
+              if (!await ctx.confirm(`卸载 ${engine}？目标服务会停止，内核文件将删除，已保存配置保留。`, '卸载内核', { tone: 'danger', facts: [['内核', engine]] }) || !ctx.current()) return;
               await ctx.mutate(null, async () => { await load(); if (ctx.current() && !uninstallReason()) await submit(agent, engine, 'uninstall'); });
             } finally { actionBusy.delete(key); if (ctx.current()) dialogUpdates.forEach(update => update()); }
           }, { tone: 'danger', disabled: busy || uninstallReason() });
@@ -640,7 +640,7 @@ export async function nodesPage(context) {
           const versionTitle = !instance && rawVersion !== version && rawVersion.trim() && rawVersion.trim().toLowerCase() !== 'unknown' ? rawVersion : undefined;
           const discoveryIssue = managesHost && (compact || !agent.features?.includes('import-isolation-v1')) && runtime.existing_config_unsupported_reason;
           const serviceState = runtime.service_status === 'running' ? 'active' : runtime.service_status;
-          const stateBadge = instance ? badge(instance.label,instance.tone) : compact ? badge(runtime.installed === false ? '未安装' : '未上报') : status(serviceState);
+          const stateBadge = instance ? statusBadge(instance.label,instance.tone) : compact ? statusBadge(runtime.installed === false ? '未安装' : '未上报') : status(serviceState);
           const edit = enabled && ctx.can('agent-config.read') && link('编辑配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}`, serviceState==='active' ? 'primary' : '');
           const imported = runtime.existing_config_available && managesHost && link('导入系统配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}&source=import`);
           return node('div',{className:'ns-service'},
@@ -650,9 +650,9 @@ export async function nodesPage(context) {
               actions(...['status','start','stop','restart'].map(serviceButton)),actions(install,edit,agent.can_manage!==false && uninstall)),
             compact && edit && node('div',{className:'ns-compact-config'},edit),
             imported && actions(imported),
-            instance?.reason && notice(instance.reason),
-            discoveryIssue && notice(discoveryIssue),
-            managesHost && runtime.imported_resource_update_error && notice(runtime.imported_resource_update_error));
+            instance?.reason && node('p', { className: 'ns-service-note' }, instance.reason),
+            discoveryIssue && node('p', { className: 'ns-service-note is-warn' }, discoveryIssue),
+            managesHost && runtime.imported_resource_update_error && node('p', { className: 'ns-service-note is-error', role: 'alert' }, runtime.imported_resource_update_error));
         };
         let view = coreViews.get(engine);
         if (!view) {
@@ -737,7 +737,7 @@ export async function nodesPage(context) {
     if (proxies) settingsUpdates.push(proxies.render);
     let occupancy;
     if (ctx.can('agent-config.read')) {
-      const portField = field('公网 TCP 端口', 'tls_public_port', '443', { type: 'number', min: 1, max: 65535, required: true });
+      const portField = field('TCP 端口', 'tls_public_port', '443', { type: 'number', min: 1, max: 65535, required: true });
       const result = node('div', { role: 'status', 'aria-live': 'polite' });
       const input = portField.querySelector('input');
       input.addEventListener('input', () => { result.textContent = ''; });

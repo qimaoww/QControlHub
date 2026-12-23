@@ -352,8 +352,8 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
     const left=Math.max(6,stage ? stage.left : 0);
     const right=Math.min(innerWidth-6,stage ? stage.right : innerWidth);
     const tipX=px+w+10<=right ? px+10 : px-w-10;
-    tip.style.left=Math.min(innerWidth-w-6,Math.max(left,Math.min(right-w,tipX)))+'px';
-    tip.style.top=Math.max(6,Math.min(innerHeight-h-6,rect.top-h>10?rect.top-h-4:rect.bottom+4))+'px';
+    tip.dataset.left=Math.min(innerWidth-w-6,Math.max(left,Math.min(right-w,tipX)))+'px';
+    tip.dataset.top=Math.max(6,Math.min(innerHeight-h-6,rect.top-h>10?rect.top-h-4:rect.bottom+4))+'px';
     this.model.preview?.(p);
   }
   clear(){

@@ -11,7 +11,7 @@ import { binaryBytes as bytes } from './node-telemetry.js';
 import { status, actionName, taskDetail } from './operations.js';
 import { readRegion, skeletonBlock } from './loading.js';
 import { patch, poll } from './live-dom.js';
-import { actions, badge, button, icon, link, list, muted, node, notice, pathID, section, stack } from './ui.js';
+import { actions, button, empty, icon, link, list, muted, node, pathID, section, stack, statusBadge } from './ui.js';
 
 export function sharedInstancePage(ctx, id) {
   const overview = section('本人共享实例', node('div', {className:'a-card-body a-instance-facts'},
@@ -40,17 +40,17 @@ export function sharedInstancePage(ctx, id) {
     const state = singleEngine && sharedInstancePresentation(agent,singleEngine);
     return node('header', {className:'a-card a-shared-instance-overview'},
       node('div', {className:'a-card-head'}, actions(node('h2', {}, nodeName(ctx,agent), ' · 共享实例'),
-        state && badge(state.label + ' · ' + singleEngine, state.tone)),
+        state && statusBadge(state.label + ' · ' + singleEngine, state.tone)),
         singleEngine ? engineControls(agent,singleEngine) : detail()),
       node('div', {className:'a-card-body a-instance-facts'},
         sharedAddresses(agent),
         node('div', {className:'a-stack'}, fact('本人端口', sharedPortsLabel(grant.ports)),
           fact('托管入口', proxyIngressLabel(grant)),
-          fact('所有者', grant.owner_username || (owner && owner.grant === grant.id && owner.name) || '—'),
-          singleEngine && detail()),
+          fact('所有者', grant.owner_username || (owner && owner.grant === grant.id && owner.name) || '—')),
         node('div', {className:'a-stack'}, muted('已用 / 总额度'),
           node('strong', {}, (Number.isFinite(used) ? bytes(used) : '—') + ' / ' + (limit ? bytes(limit) : '不限量') + (percentage == null ? '' : `（${percentage}%）`)),
-          percentage != null && node('progress', {value:Math.min(used,limit), max:limit, 'aria-label':'共享流量用量'}))));
+          percentage != null && node('progress', {value:Math.min(used,limit), max:limit, 'aria-label':'共享流量用量'}),
+          singleEngine && detail())));
   }
   function isBlocked(agent, engine, action) {
     if (!engines(agent).includes(engine)) return true;
@@ -80,8 +80,9 @@ export function sharedInstancePage(ctx, id) {
       if (
         action !== 'status' &&
         !(await ctx.confirm(
-          stack(nodeName(ctx, current), muted(engine + ' · 仅本人共享实例'), notice(consequence)),
+          consequence,
           label,
+          { tone: action === 'stop' ? 'danger' : undefined, facts: [['节点', nodeName(ctx, current)], ['内核', engine + ' · 仅本人共享实例']] },
         ))
       )
         return;
@@ -163,12 +164,12 @@ export function sharedInstancePage(ctx, id) {
                   : '待核实',
             ),
           ),
-        runtime.installed !== false &&
-          notice(state.reason || state.version, config.tone === 'pending' ? 'warn' : ''),
+        runtime.installed !== false && (state.reason || state.version) &&
+          node('p', { className: 'a-instance-note' + (config.tone === 'pending' ? ' is-warn' : '') }, state.reason || state.version),
         ctx.can('agent-config.read') && sharedInboundTable(ctx, agent, engine, record),
         engines(agent).length > 1 && engineControls(agent, engine),
       ),
-      engines(agent).length > 1 && badge(state.label, state.tone),
+      engines(agent).length > 1 && statusBadge(state.label, state.tone),
     );
     card.dataset.refreshKey = engine;
     return card;
@@ -181,7 +182,7 @@ export function sharedInstancePage(ctx, id) {
     const recent = cores.map((engine) => a.runtime?.[engine]?.instance?.operation).filter(Boolean);
     const result = stack(
       node('div', {className:'a-instance-layout a-instance-workspace'}, allocation(a),
-        node('div', {className:'a-stack a-instance-engines'}, cores.length ? cores.map(engine => engineCard(a,engine)) : notice('暂无可用内核'))),
+        node('div', {className:'a-stack a-instance-engines'}, cores.length ? cores.map(engine => engineCard(a,engine)) : empty('暂无可用内核'))),
       recent.length > 0 &&
         section(
           '最近操作',
