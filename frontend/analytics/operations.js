@@ -375,8 +375,9 @@ export async function topologyPage(ctx) {
   });
 
   if (probeController.canView && probeController.canExecute) {
-    ctx.pageActions(button("+ 新建监测组", () => probeController.openCreate(), {
+    ctx.pageActions(button("新建监测组", () => probeController.openCreate(), {
       tone: "primary",
+      glyph: "plus",
       className: "a-topo-create",
       "aria-haspopup": "dialog",
       "data-refresh-key": "add-probe-group",
