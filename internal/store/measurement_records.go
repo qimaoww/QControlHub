@@ -78,15 +78,25 @@ const diagnosticPickerDocument = `(document - 'results' - 'bind_addresses') ||
         CROSS JOIN LATERAL (SELECT jsonb_path_query_array(outp,'$.stats[*] ? (@.type() == "object")')-> -1 AS last_stat) stat
     ),'{}'::jsonb))`
 
+func (s *Store) MeasurementRecords(ctx context.Context, q MeasurementQuery) (core.MeasurementPage, error) {
+	var page core.MeasurementPage
+	err := s.withReadOnlyNoJIT(ctx, "", func(reader requestExecutor) error {
+		var err error
+		page, err = s.readMeasurementRecords(ctx, reader, q)
+		return err
+	})
+	return page, err
+}
+
 // The date rail and the page must see the same grants and same snapshot.
 // Materialize only keys; project picker metrics for the page alone.
-func (s *Store) MeasurementRecords(ctx context.Context, q MeasurementQuery) (core.MeasurementPage, error) {
+func (s *Store) readMeasurementRecords(ctx context.Context, reader requestExecutor, q MeasurementQuery) (core.MeasurementPage, error) {
 	page := core.MeasurementPage{Page: q.Page, Limit: q.Limit, Dates: []core.MeasurementDay{}, Records: []core.MeasurementRecord{}}
 	boundary, id, err := measurementBoundary(q)
 	if err != nil {
 		return page, err
 	}
-	settings, err := s.PanelSettings(ctx)
+	settings, err := s.panelSettingsForOwner(ctx, reader, scopeForConfig(ctx).OwnerID)
 	if err != nil {
 		return page, err
 	}
@@ -117,7 +127,7 @@ func (s *Store) MeasurementRecords(ctx context.Context, q MeasurementQuery) (cor
 		}
 	}
 	access := diagnosticSessionAccessClause(ctx, &args)
-	rows, err := s.pool.Query(ctx, `WITH visible AS (
+	rows, err := reader.Query(ctx, `WITH visible AS (
         SELECT ds.id,ds.created_at,to_char(ds.created_at AT TIME ZONE $1,'YYYY-MM-DD') AS day,
         ds.measurement_status AS status
         FROM network_diagnostic_sessions ds WHERE ds.state IN ('succeeded','failed','canceled')

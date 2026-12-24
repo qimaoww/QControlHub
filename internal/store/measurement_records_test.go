@@ -138,6 +138,75 @@ func TestDiagnosticListKeepsActiveAndFiltersUnreached(t *testing.T) {
 	}
 }
 
+// The tools page polls even when the selected tool has little history. A
+// single manual run must not require visiting every newer topology report.
+func TestMeasurementReadsSkipTopologyHistory(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	// Upgrade a populated v120 store, not just a fresh schema.
+	if _, err := db.pool.Exec(ctx, `DROP INDEX network_diagnostic_manual_idx;
+		DELETE FROM qcontrolhub_schema_migrations WHERE version>120;
+		INSERT INTO qcontrolhub_schema_migrations(version) VALUES(120) ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	user, scope := sharedTestUser(t, db, ctx, "tools-reader")
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	if _, err := db.pool.Exec(ctx, `UPDATE agents SET owner_id=$1 WHERE id=$2`, user.ID, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO network_diagnostic_sessions
+		(id,owner_id,owner_admin,request_id,node1,node2,document,state,deadline,created_at)
+		SELECT 'ndg_'||i,$1,false,'run-'||i,$2,'',jsonb_build_object(
+			'id','ndg_'||i,'state','succeeded','topology_probe',i>64,
+			'request',jsonb_build_object('target_mode','ip','node1',jsonb_build_object('agent_id',$2::text),
+				'parameters',jsonb_build_object('tool',CASE WHEN i=1 THEN 'traceroute' ELSE 'ping' END))),
+			'succeeded',now(),now()-(4000-i)*interval '1 second' FROM generate_series(1,4000) i`, user.ID, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `ANALYZE network_diagnostic_sessions; ANALYZE agents`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SET LOCAL jit = on; SET LOCAL plan_cache_mode = force_generic_plan`); err != nil {
+		t.Fatal(err)
+	}
+	// Measure the delta: building the index can itself visit every session.
+	visits := func() int64 {
+		t.Helper()
+		var n int64
+		if err := tx.QueryRow(ctx, `SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables
+			WHERE relid='network_diagnostic_sessions'::regclass`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := visits()
+	request := context.WithValue(scope, requestTransactionKey{}, tx)
+	list, err := db.QueryDiagnostics(request, DiagnosticFilter{Tool: "traceroute", Summary: true, ExcludeTopologyProbes: true})
+	if err != nil || len(list) != 1 || list[0].ID != "ndg_1" || !list[0].SummaryOnly {
+		t.Fatalf("recent diagnostics: %d rows, %v", len(list), err)
+	}
+	page, err := db.MeasurementRecords(request, MeasurementQuery{Page: 1, Limit: 10})
+	if err != nil || page.Total != 64 || len(page.Records) != 10 || page.Records[0].ID != "ndg_64" {
+		t.Fatalf("measurement archive: %d rows, %v", page.Total, err)
+	}
+	// One traceroute, 64 calendar entries and ten report projections. Even
+	// a generic plan should skip the 63 Ping reports on the live read.
+	if n := visits() - before; n < 64 || n > 100 {
+		t.Fatalf("tools reads visited %d sessions", n)
+	}
+	var jit string
+	if err := tx.QueryRow(ctx, "SHOW jit").Scan(&jit); err != nil || jit != "on" {
+		t.Fatalf("caller jit=%s, want on: %v", jit, err)
+	}
+}
+
 func TestPurgeDiagnosticHistoryDoesNotTransferWorkOrReplayKeys(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
 	admin := WithUserManagementAuth(WithConfigScope(ctx, "", true), "", 0, true)
