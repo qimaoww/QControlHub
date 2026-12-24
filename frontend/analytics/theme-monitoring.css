@@ -165,8 +165,8 @@ body.analytics[data-page=core-logs] .a-log-detail-dialog .a-log-full[data-tone=b
   .a-log-toolbar .a-field :is(input,select,.a-resource-trigger),.a-log-toolbar > .a-button { height:44px; }
   .a-log-overview { gap:12px; margin-bottom:0; }
   body.analytics .a-log-overview .a-summary-strip > .nm-stat { gap:4px; padding-inline:4px; }
-  .a-log-overview > .a-actions { display:grid; width:100%; grid-template-columns:minmax(0,1fr) auto auto; gap:4px; }
-  .a-log-overview > .a-actions .a-button { min-width:0; padding-inline:6px; font-size:.75rem; white-space:normal; }
+  .a-log-overview > .a-actions { display:grid; width:100%; grid-template-columns:minmax(0,1fr) auto auto; align-items:stretch; gap:4px; }
+  .a-log-overview > .a-actions .a-button { min-width:0; gap:4px; padding-inline:8px; font-size:.75rem; white-space:nowrap; }
   .a-log-pagination { align-items:flex-start; padding:8px 12px; }
   .a-log-pagination > .a-actions { margin-inline-start:auto; }
   .a-log-list.nm-list :is(table,tbody) { display:block; }
@@ -631,7 +631,7 @@ body.analytics[data-page="system-bbr"] .a-tcp-editor > .a-dialog-body > form > .
   .a-certificate-inventory [aria-label="证书"] > table td[data-column="操作"] > .a-actions > .a-button { min-width:0; }
 }
 @container record-list (width > 56rem) {
-  .a-users-page .a-table-scroll > table { --user-actions-width:calc(184px + 12px + var(--card-gutter)); table-layout:fixed; min-width:0; }
+  .a-users-page .a-table-scroll > table { --user-actions-width:calc(188px + 12px + var(--card-gutter)); table-layout:fixed; min-width:0; }
   .a-users-page .a-table-scroll :is(th,td) { min-width:0; padding-inline:12px; white-space:normal; overflow-wrap:anywhere; }
   .a-users-page .a-table-scroll :is(th,td):first-child { padding-inline-start:var(--card-gutter); }
   .a-users-page .a-table-scroll :is(th,td):last-child { padding-inline-end:var(--card-gutter); }

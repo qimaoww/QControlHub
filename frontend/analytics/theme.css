@@ -143,7 +143,7 @@ strong, b { font-weight: 600; }
 .a-button.danger:not(.primary) { color: #a41a2b; }
 .a-button.primary.danger { background: var(--ink); border-color: var(--ink); color: #fff; }
 .a-button.primary.danger:hover:not(:disabled) { background: #37373b; border-color: #37373b; }
-.a-button.a-icon-button { width: 36px; min-width: 36px; padding: 7px; }
+.a-button.a-icon-button { width: 36px; min-width: 36px; padding: 7px; gap: 0; }
 .a-badge { display: inline-flex; align-items: center; align-self: center; justify-self: start; max-width: 100%; padding: 1px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--canvas); color: var(--soft-ink); font-size: 11.5px; font-weight: 500; line-height: 18px; white-space: nowrap; }
 .a-badge.ok { color: var(--soft-ink); background: transparent; border-color: transparent; }
 .a-notice.ok { color: #155731; background: #eef9f0; border-color: #c9e8d2; }
@@ -175,7 +175,7 @@ body.analytics th[data-column="操作"] { text-align: right; }
 .a-record-line > :is(strong,.a-muted, time) { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .a-table-scroll td[data-column="操作"] > .a-actions { justify-content: flex-end; flex-wrap: nowrap; }
 .a-table-scroll td[data-column="操作"] > .a-actions > .a-button:not(.a-row-more) { min-width: 88px; white-space: nowrap; }
-.a-table-scroll td[data-column="操作"] > .a-actions > .a-row-more { flex: none; width: 36px; min-width: 36px; }
+.a-table-scroll td[data-column="操作"] > .a-actions > .a-row-more { flex: none; width: 36px; min-width: 36px; padding: 0; gap: 0; }
 .a-table-scroll td[data-column="操作"] .a-button.primary { border-color: var(--border); background: var(--paper); color: var(--ink); }
 .a-pagination { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px var(--card-gutter); }
 .a-empty { text-align: start; color: var(--soft-ink); padding: 16px var(--card-gutter); font-size: var(--text-body); line-height: 1.6; }
@@ -609,7 +609,8 @@ body:has(.a-top) > .a-toast-region {
 .a-table-scroll :is(th,td)[data-column*="发现"],
 .a-table-scroll :is(th,td)[data-column*="心跳"],
 .a-table-scroll :is(th,td)[data-column*="登录"] { white-space: nowrap; }
-.a-table-scroll td > .a-actions > .a-button { min-height: 32px; padding: 5px 8px; border-color: transparent; background: transparent; }
+.a-table-scroll td > .a-actions > .a-button:not(.a-row-more) { min-height: 32px; padding: 5px 8px; border-color: transparent; background: transparent; }
+.a-table-scroll td > .a-actions > .a-row-more.a-button { min-height: 32px; padding: 0; gap: 0; border-color: transparent; background: transparent; }
 .a-table-scroll td > .a-actions > .a-button:hover:not(:disabled) { background: var(--tint); border-color: var(--border); }
 :is(.a-archive-table,.a-template-inventory,.a-task-table) .a-table-scroll table { min-width:0; table-layout:fixed; }
 :is(.a-archive-table,.a-template-inventory) {
@@ -675,7 +676,7 @@ body:has(.a-top) > .a-toast-region {
 .a-archive-filters .a-field-label,.a-task-filters .a-field-label,.a-users-page .a-user-search .a-field-label {
   position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0;
 }
-.a-users-page .a-table-scroll td:last-child > .a-actions { display:grid; grid-template-columns:56px 88px 32px; align-items:center; justify-content:end; gap:4px; }
+.a-users-page .a-table-scroll td:last-child > .a-actions { display:grid; grid-template-columns:56px 88px 36px; align-items:center; justify-content:end; gap:4px; }
 .a-users-page .a-table-scroll td:last-child > .a-actions > :first-child,
 .a-users-page .a-table-scroll td:last-child > .a-actions > :nth-child(2) { min-width:0; white-space:nowrap; }
 .a-users-page .a-user-action-spacer { display:block; width:88px; }
@@ -977,7 +978,7 @@ body:has(.a-live-page) .a-dialog:not(.a-drawer) .a-dialog-head > .a-icon-button 
 }
 .a-config-row-menu { align-items:stretch; }
 .a-config-row-menu > .a-button { justify-content:flex-start; }
-.a-row-more.a-button { padding:4px 8px; border-color:transparent; font-size:0; min-width:32px; }
+.a-row-more.a-button { padding:0; gap:0; justify-content:center; align-items:center; border-color:transparent; font-size:0; min-width:32px; }
 .a-row-more.a-button::before { content:"⋯"; font:600 18px/1 var(--font-ui); }
 .a-live-page .a-port-list td:first-child { white-space:nowrap; font-size:1rem; font-weight:600; }
 .a-live-page .a-card-head { min-height:52px; }
@@ -1471,7 +1472,7 @@ details.a-batch-receipt > p { margin:.25rem 0; padding:.625rem .75rem; border-in
 .nm-track { height:4px; border-radius:999px; overflow:hidden; }
 .nm-split { background:#d4d4d8; }
 .a-tooltip[popover][data-overflow-tip] { background:#fff; color:#18181b; border:1px solid #e4e4e7; box-shadow:0 2px 8px rgb(24 24 27 / .08); overflow-wrap:anywhere; }
-.a-nodes-page .a-probe-toolbar .nm-ip-visibility,.a-top-inner .nm-ip-visibility { display:inline-flex; align-items:center; justify-content:center; width:36px; min-height:36px; padding:0; flex:none; }
+.a-nodes-page .a-probe-toolbar .nm-ip-visibility,.a-top-inner .nm-ip-visibility { display:inline-flex; align-items:center; justify-content:center; gap:0; width:36px; min-height:36px; padding:0; flex:none; }
 .a-nodes-page .a-probe-toolbar .nm-ip-visibility[aria-pressed=true],.a-top-inner .nm-ip-visibility[aria-pressed=true] { background:#f4f4f5; color:#18181b; border-color:#d4d4d8; }
 .a-node-card[data-status="offline"] qch-telemetry { opacity:.35; }
 @media(min-width:1280px) and (max-width:1799px){ .nm-list table .nm-identity { width:calc(24% + 5vw); }}
@@ -2800,8 +2801,8 @@ body.analytics .a-substore-nodes td .a-field :is(input,select) {
 }
 .a-access-table thead th.a-access-col-actions { text-align:right; padding-right:14px; }
 .a-access-table .a-access-col-check { width:36px; padding-left:14px; padding-right:4px; }
-.a-access-table .a-access-col-node { width:21%; }
-.a-access-table .a-access-col-name { width:25%; }
+.a-access-table .a-access-col-node { width:19%; }
+.a-access-table .a-access-col-name { width:22%; }
 .a-access-table .a-access-col-port { width:64px; }
 .a-access-table .a-access-col-proto { width:auto; }
 .a-access-table .a-access-col-actions { width:132px; text-align:right; padding-right:12px; }
@@ -2821,7 +2822,7 @@ body.analytics .a-substore-nodes td .a-field :is(input,select) {
 .a-access-port { font-size:12.5px; font-weight:600; color:var(--ink); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .a-access-protocols { display:flex; align-items:center; gap:6px; min-width:0; overflow:hidden; }
 .a-access-protocols > .a-badge:not(.a-status-badge) {
-  min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  display:inline-block; min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle;
   background:var(--canvas); color:var(--soft-ink); border-color:var(--line); font-size:11.5px;
 }
 .a-access-records .a-table-scroll td[data-column="操作"] > .a-actions { gap:4px; flex-wrap:nowrap; justify-content:flex-end; }
@@ -2834,7 +2835,7 @@ body.analytics .a-substore-nodes td .a-field :is(input,select) {
 }
 .a-access-records .a-table-scroll td[data-column="操作"] > .a-actions > .a-button.a-access-icon,
 .a-access-records .a-table-scroll td[data-column="操作"] > .a-actions > .a-button.a-row-more {
-  width:28px; min-width:28px; min-height:28px; padding:0; background:var(--paper); border:1px solid var(--border);
+  width:28px; min-width:28px; min-height:28px; padding:0; gap:0; background:var(--paper); border:1px solid var(--border);
 }
 
 .a-access-group-row td { height:38px; padding:0 12px; background:#fafafa; border-bottom:1px solid var(--line); }
@@ -3271,8 +3272,8 @@ body.analytics[data-page=core-logs] .a-log-detail-dialog .a-log-full[data-tone=b
   .a-log-toolbar .a-field :is(input,select,.a-resource-trigger),.a-log-toolbar > .a-button { height:44px; }
   .a-log-overview { gap:12px; margin-bottom:0; }
   body.analytics .a-log-overview .a-summary-strip > .nm-stat { gap:4px; padding-inline:4px; }
-  .a-log-overview > .a-actions { display:grid; width:100%; grid-template-columns:minmax(0,1fr) auto auto; gap:4px; }
-  .a-log-overview > .a-actions .a-button { min-width:0; padding-inline:6px; font-size:.75rem; white-space:normal; }
+  .a-log-overview > .a-actions { display:grid; width:100%; grid-template-columns:minmax(0,1fr) auto auto; align-items:stretch; gap:4px; }
+  .a-log-overview > .a-actions .a-button { min-width:0; gap:4px; padding-inline:8px; font-size:.75rem; white-space:nowrap; }
   .a-log-pagination { align-items:flex-start; padding:8px 12px; }
   .a-log-pagination > .a-actions { margin-inline-start:auto; }
   .a-log-list.nm-list :is(table,tbody) { display:block; }
@@ -3737,7 +3738,7 @@ body.analytics[data-page="system-bbr"] .a-tcp-editor > .a-dialog-body > form > .
   .a-certificate-inventory [aria-label="证书"] > table td[data-column="操作"] > .a-actions > .a-button { min-width:0; }
 }
 @container record-list (width > 56rem) {
-  .a-users-page .a-table-scroll > table { --user-actions-width:calc(184px + 12px + var(--card-gutter)); table-layout:fixed; min-width:0; }
+  .a-users-page .a-table-scroll > table { --user-actions-width:calc(188px + 12px + var(--card-gutter)); table-layout:fixed; min-width:0; }
   .a-users-page .a-table-scroll :is(th,td) { min-width:0; padding-inline:12px; white-space:normal; overflow-wrap:anywhere; }
   .a-users-page .a-table-scroll :is(th,td):first-child { padding-inline-start:var(--card-gutter); }
   .a-users-page .a-table-scroll :is(th,td):last-child { padding-inline-end:var(--card-gutter); }

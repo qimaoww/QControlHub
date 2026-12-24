@@ -784,8 +784,8 @@ body.analytics .a-substore-nodes td .a-field :is(input,select) {
 }
 .a-access-table thead th.a-access-col-actions { text-align:right; padding-right:14px; }
 .a-access-table .a-access-col-check { width:36px; padding-left:14px; padding-right:4px; }
-.a-access-table .a-access-col-node { width:21%; }
-.a-access-table .a-access-col-name { width:25%; }
+.a-access-table .a-access-col-node { width:19%; }
+.a-access-table .a-access-col-name { width:22%; }
 .a-access-table .a-access-col-port { width:64px; }
 .a-access-table .a-access-col-proto { width:auto; }
 .a-access-table .a-access-col-actions { width:132px; text-align:right; padding-right:12px; }
@@ -805,7 +805,7 @@ body.analytics .a-substore-nodes td .a-field :is(input,select) {
 .a-access-port { font-size:12.5px; font-weight:600; color:var(--ink); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .a-access-protocols { display:flex; align-items:center; gap:6px; min-width:0; overflow:hidden; }
 .a-access-protocols > .a-badge:not(.a-status-badge) {
-  min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  display:inline-block; min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle;
   background:var(--canvas); color:var(--soft-ink); border-color:var(--line); font-size:11.5px;
 }
 .a-access-records .a-table-scroll td[data-column="操作"] > .a-actions { gap:4px; flex-wrap:nowrap; justify-content:flex-end; }
@@ -818,7 +818,7 @@ body.analytics .a-substore-nodes td .a-field :is(input,select) {
 }
 .a-access-records .a-table-scroll td[data-column="操作"] > .a-actions > .a-button.a-access-icon,
 .a-access-records .a-table-scroll td[data-column="操作"] > .a-actions > .a-button.a-row-more {
-  width:28px; min-width:28px; min-height:28px; padding:0; background:var(--paper); border:1px solid var(--border);
+  width:28px; min-width:28px; min-height:28px; padding:0; gap:0; background:var(--paper); border:1px solid var(--border);
 }
 
 .a-access-group-row td { height:38px; padding:0 12px; background:#fafafa; border-bottom:1px solid var(--line); }
