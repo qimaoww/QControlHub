@@ -394,7 +394,8 @@ body:has(.a-top) > .a-toast-region {
 .a-table-scroll :is(th,td)[data-column*="发现"],
 .a-table-scroll :is(th,td)[data-column*="心跳"],
 .a-table-scroll :is(th,td)[data-column*="登录"] { white-space: nowrap; }
-.a-table-scroll td > .a-actions > .a-button { min-height: 32px; padding: 5px 8px; border-color: transparent; background: transparent; }
+.a-table-scroll td > .a-actions > .a-button:not(.a-row-more) { min-height: 32px; padding: 5px 8px; border-color: transparent; background: transparent; }
+.a-table-scroll td > .a-actions > .a-row-more.a-button { min-height: 32px; padding: 0; gap: 0; border-color: transparent; background: transparent; }
 .a-table-scroll td > .a-actions > .a-button:hover:not(:disabled) { background: var(--tint); border-color: var(--border); }
 :is(.a-archive-table,.a-template-inventory,.a-task-table) .a-table-scroll table { min-width:0; table-layout:fixed; }
 :is(.a-archive-table,.a-template-inventory) {
@@ -460,7 +461,7 @@ body:has(.a-top) > .a-toast-region {
 .a-archive-filters .a-field-label,.a-task-filters .a-field-label,.a-users-page .a-user-search .a-field-label {
   position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0;
 }
-.a-users-page .a-table-scroll td:last-child > .a-actions { display:grid; grid-template-columns:56px 88px 32px; align-items:center; justify-content:end; gap:4px; }
+.a-users-page .a-table-scroll td:last-child > .a-actions { display:grid; grid-template-columns:56px 88px 36px; align-items:center; justify-content:end; gap:4px; }
 .a-users-page .a-table-scroll td:last-child > .a-actions > :first-child,
 .a-users-page .a-table-scroll td:last-child > .a-actions > :nth-child(2) { min-width:0; white-space:nowrap; }
 .a-users-page .a-user-action-spacer { display:block; width:88px; }
