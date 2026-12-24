@@ -290,7 +290,7 @@ export async function tcpPage(ctx) {
         .map(value => node('td', {className:tcpDrift(metrics,key) ? 'a-tcp-drift' : ''}, value)));
       patch(body,stack(metrics.error && notice(diagnosticError(metrics.error)),
         actions(node('strong',{},'已加载算法'), list(metrics.available_algorithms).length ? metrics.available_algorithms.map(v=>badge(v)) : muted('未上报')),
-        section('网卡实际队列',table(['网卡','队列','层级'],list(metrics.qdiscs).map(v=>[v.device,v.kind,[v.root ? '根队列' : v.parent,v.handle].filter(Boolean).join(' · ') || '—']),{label:'网卡实际队列',paginate:0})),
+        node('div', { className: 'a-dialog-section a-stack' }, node('div', { className: 'a-dialog-section-head' }, node('h3', {}, '网卡实际队列')), table(['网卡','队列','层级'],list(metrics.qdiscs).map(v=>[v.device,v.kind,[v.root ? '根队列' : v.parent,v.handle].filter(Boolean).join(' · ') || '—']),{label:'网卡实际队列',paginate:0})),
         metrics.qdisc_error && notice(diagnosticError(metrics.qdisc_error)),
         table(['内核参数','当前运行值','面板保存值'],rows,{label:'内核当前参数',paginate:0})));
       collected.textContent = '参数采集 · ' + date(metrics.collected_at);
@@ -304,14 +304,14 @@ export async function tcpPage(ctx) {
       const matches = Object.entries(preset.settings).every(([key,value]) => normalizeTCPValue(current[key]) === value);
       let reason = '';
       try { prepareTCPPreset(preset.id,rules,current); } catch (error) { reason = error.message; }
-      return node('div', {className:'a-tcp-preset'}, actions(node('strong',{},preset.name), matches && badge('当前生效','ok')),
+      return node('div', {className:'a-tcp-preset'}, actions(node('strong',{},preset.name), matches && statusBadge('当前生效','ok')),
         node('code',{},tcpPersistencePath), actions(owned(agent) && ctx.can('tasks.execute') && button('应用预设',()=>editor(agent.id,preset),
           {disabled:!editable(agent) || !rulesReady || Boolean(reason), title:reason}),
           button('查看系统参数',()=>parameters(agent.id),{'data-tcp-inspect':''})));
     });
     const keys = [...new Set(systemTCPPresets.flatMap(p=>Object.keys(p.settings)))].filter(key => !rules.find(rule => rule.key === key)?.tuple);
-    const snapshot = node('div',{className:'a-tcp-snapshot'}, node('strong',{},'核心参数 · 当前值 / 保存值'),
-      muted(persistence),
+    const snapshot = node('div',{className:'a-tcp-snapshot'},
+      node('div',{className:'a-tcp-snapshot-head'}, node('strong',{},'核心参数'), muted(`当前 / 保存 · ${persistence}`)),
       node('dl',{}, keys.map(key=>node('div',{},node('dt',{},key),node('dd',{className:tcpDrift(metrics,key)?'a-tcp-drift':''},normalizeTCPValue(current[key]) || '—', ' / ', normalizeTCPValue(metrics.configured_parameters?.[key]) || '—')))));
     return node('tr',{className:'a-expanded-detail','data-refresh-key':'quick-'+agent.id},node('td',{colspan:6},node('div',{className:'a-tcp-quick'},cards,snapshot)));
   }

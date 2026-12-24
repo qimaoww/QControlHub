@@ -937,7 +937,6 @@ body.analytics :is(.a-topo-strip-bar .a-view-control,.a-probe-form-mode .a-field
 .a-con-link-item.is-peer-hover:not(.is-active) {
   background: var(--dash-quiet);
   color: var(--dash-ink);
-  box-shadow: inset 2px 0 0 var(--dash-border);
 }
 .a-con-link-item:focus-visible { outline: 2px solid var(--dash-ink); outline-offset: -2px; }
 .a-con-link-item.is-active,
@@ -945,7 +944,6 @@ body.analytics :is(.a-topo-strip-bar .a-view-control,.a-probe-form-mode .a-field
   background: var(--dash-quiet);
   color: var(--dash-ink);
   font-weight: 600;
-  box-shadow: inset 3px 0 0 var(--dash-ink);
 }
 .a-con-link-item.is-overview {
   position: sticky;
@@ -1873,7 +1871,6 @@ body.analytics:is([data-page="users"],[data-page="certificates"],[data-page="my-
     :is(.a-panel-segments,.a-summary-strip,.a-panel-nav,.a-connection-toolbar .a-view-control,.a-ipq-nodes,.a-ipq-detail > .a-view-control) > button[aria-pressed=true] {
     box-shadow: inset 0 -2px var(--ink);
   }
-  body.analytics :is(.a-panel-nav,.a-ipq-nodes) > button[aria-pressed=true]::before { content: none; }
 }
 @media (max-width: 640px), (pointer: coarse) {
   body.analytics :is(.a-button,.a-nav-link,.a-check,.a-disclosure,.a-resource-trigger,.a-topo-ext-chip,.a-con-link-item,

@@ -139,7 +139,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
           node("strong", {}, "链路节点顺序"),
           chainCountBadge,
         ),
-        addHopBtn = button("+ 添加节点", () => {
+        addHopBtn = button("添加节点", () => {
           if (addHopBtn.disabled) return;
           const usedAgents = new Set(hopsState.map((h) => nodeByKey.get(h.key)?.agent_id || String(h.key || "").split("/")[0]).filter(Boolean));
           const candidate = orderedNodes.find((item) => !usedAgents.has(item.agent_id)) || null;
@@ -149,7 +149,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
             address: "",
           });
           renderChainRows();
-        }, { "data-refresh-key": "add-hop" }),
+        }, { glyph: "plus", "data-refresh-key": "add-hop" }),
       ),
       hopListHost,
     );
@@ -581,7 +581,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     if (!canExecute() || !pair?.id || inFlightOps.has(pair.id)) return;
     const label = pair.group_name || pair.name || pair.id;
     if (action === "delete") {
-      if (!await ctx.confirm(`确认删除监测分组“${label}”及其全部历史采样记录？`, "删除监测分组")) return;
+      if (!await ctx.confirm(`确认删除监测分组“${label}”及其全部历史采样记录？`, "删除监测分组", { tone: "danger", facts: [["监测分组", label]] })) return;
     }
     inFlightOps.add(pair.id);
     try {

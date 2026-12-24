@@ -7,7 +7,7 @@ import { nodeName, nodeDialogContext } from "./node-region.js";
 import { createIPQualityController } from "../modules/ip-quality-controller.js";
 import { ipQualityLatest, ipQualityToday, ipQualityReportRecord, ipQualityBlockReason, ipQualityFeature, ipQualityNodeList, ipQualityTiming, ipQualityStatusName } from "../modules/ip-quality-model.js";
 import { orderNodesBySavedOrder, savedNodeOrder } from "../modules/node-order.js";
-import { node, button, actions, stack, grid, section, badge, field, muted, list, pathID, notice, code } from "./ui.js";
+import { node, button, actions, stack, grid, section, badge, statusBadge, field, muted, list, pathID, notice, code } from "./ui.js";
 import { date, status, taskDetail } from "./operations.js";
 
 export function ipQualityPage(ctx) {
@@ -183,7 +183,7 @@ export function ipQualityPage(ctx) {
     }, {disabled:mask.checked, title:mask.checked ? '关闭报告 IP 脱敏后可查看原始 JSON' : ''}));
     const summary = section(nodeName(ctx, subject),
       node("div", { className: "a-card-body" }, stack(
-        actions(canOperate && status(agent.status), record ? status(record.status) : badge(!history ? "正在读取" : "尚未检测"), canOperate && badge(schedules.get(agent.id)?.enabled ? "定时检测已启用" : "定时检测已关闭")),
+        actions(canOperate && status(agent.status), record ? status(record.status) : statusBadge(!history ? "正在读取" : "尚未检测"), canOperate && statusBadge(schedules.get(agent.id)?.enabled ? "定时检测已启用" : "定时检测已关闭", schedules.get(agent.id)?.enabled ? "ok" : "")),
         record && muted(lifecycle),
         ["pending", "running"].includes(record?.status) && muted("检测可能需要数分钟，耗时受节点网络和探测源影响。"),
         (report || record) && actions(muted(report && report !== record ? "上次成功检测" : "检测时间"), node("time", { datetime: reportDate }, date(reportDate, {now:observedAt}))),

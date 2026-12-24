@@ -67,16 +67,8 @@ export async function substorePage(ctx) {
   const create = writable && button("新建同步组", () => targetForm(), { glyph: "plus", tone: "primary", disabled: true });
   const disconnect = writable && button("移除关联", removeTarget, { tone: "danger", disabled: true });
   if (writable) {
-    const phone = matchMedia("(max-width: 767px)");
-    const placeActions = () => {
-      if (phone.matches) {
-        scopeActions.prepend(connect, remote);
-        ctx.pageActions(create);
-      } else ctx.pageActions(connect, remote, create);
-    };
-    scopeActions.append(disconnect);
-    placeActions();
-    phone.addEventListener("change", placeActions, { signal: ctx.signal });
+    scopeActions.append(connect, remote, disconnect);
+    ctx.pageActions(create);
   }
 
   const scopes = loadingTable(groupColumns, "同步组", { rowKey: row => row.id, paginate: 0, motion: false, emptyText: "没有匹配的同步组" });
@@ -109,7 +101,7 @@ export async function substorePage(ctx) {
     rename();
     compact.addEventListener("change", rename, { signal: ctx.signal });
   }
-  const sync = writable && button("立即同步", event => void runSync(event.currentTarget), { tone: "primary", disabled: true });
+  const sync = writable && button("立即同步", event => void runSync(event.currentTarget), { disabled: true });
   const selectedCount = node("span", { className: "a-muted", "aria-live": "polite" });
   const nodeActions = node("div", { className: "a-actions a-substore-node-actions" }, save, sync);
   const nodes = loadingTable(nodeColumns, "同步节点", {

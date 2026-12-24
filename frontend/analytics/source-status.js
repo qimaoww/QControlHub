@@ -4,7 +4,7 @@ import { observationTable } from "./observability-table.js";
 import { connectionSourceLabel, connectionSourceDetail } from "../modules/client-connection-model.js";
 import { redactDiagnostic } from "../modules/errors.js";
 import { formatDate } from "./appearance.js";
-import { node, button, actions, stack, badge, muted } from "./ui.js";
+import { node, button, actions, stack, badge, statusBadge, muted } from "./ui.js";
 
 // The directory reports one source per node, instance and core. The trigger
 // counts instances, while the dialog keeps every core's delivery state visible.
@@ -13,7 +13,7 @@ export function sourceStatus(ctx) {
   const view = observationTable(["节点 / 实例", "采集状态", "最近日志", "采集通道 / 说明"], "日志采集来源", "data-log-source", { keepHeader: true });
   view.root.classList.add("nm-list", "a-log-source-list");
   const trigger = button("来源采集状态", open, { "aria-haspopup": "dialog", "data-source-status": "", "data-log-source-status": "" });
-  const content = stack(node("div", {className:"a-log-dialog-content"}, view.root), actions(policy, button("关闭", () => dialog.close(), {tone:"primary"})));
+  const content = stack(node("div", {className:"a-log-dialog-content"}, view.root), actions(policy, button("关闭", () => dialog.close())));
   let dialog, rows = [], placeholder = "", signature, finish;
   function updateContext(context) {
     if (scope.textContent !== context.scope) scope.textContent = context.scope;
@@ -22,7 +22,7 @@ export function sourceStatus(ctx) {
   function render() {
     view.update(rows, row => [
       stack(nodeName(ctx, {id:row.agentID, name:row.agentName}), muted(row.engine + " · " + row.instance)),
-      badge(row.state, row.tone), row.lastSeen === "—" ? "尚无日志" : row.lastSeen,
+      statusBadge(row.state, row.tone), row.lastSeen === "—" ? "尚无日志" : row.lastSeen,
       stack(row.transport || (!row.detail && "—"), row.detail && muted(row.detail)),
     ], placeholder, row => JSON.stringify([row.agentID, row.instanceID, row.engine]), undefined, false, !placeholder);
   }
@@ -83,7 +83,7 @@ export function connectionSources(ctx) {
   const content = stack(view.root, actions(counts, button("关闭", () => dialog.close())));
   let dialog, rows = [];
   function render() {
-    view.update(rows, row => [nodeName(ctx, row.agent), badge(row.state, row.tone),
+    view.update(rows, row => [nodeName(ctx, row.agent), statusBadge(row.state, row.tone),
       row.updatedAt ? formatDate(row.updatedAt) : "尚无记录", row.detail], "当前范围没有获授权的采集节点", row => row.agent.id);
   }
   function open() {

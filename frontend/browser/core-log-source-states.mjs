@@ -59,7 +59,8 @@ export async function testLogSourceStates() {
     const details = document.querySelector('.a-log-detail-dialog[open]');
     assert.ok(details.querySelector('.a-dialog-head .a-probe-flag') && details.querySelector('.a-dialog-head .a-badge.bad'));
     assert.ok(details.querySelector('.a-log-full').textContent.includes('[redacted]') && !details.textContent.includes(privateToken));
-    assert.equal(getComputedStyle(details.querySelector('.a-log-full')).borderLeftWidth, '3px');
+    assert.equal(details.querySelector('.a-log-full').dataset.tone, 'bad');
+    assert.equal(getComputedStyle(details.querySelector('.a-log-full')).borderColor, 'rgb(254, 202, 202)');
     details.close(); kpis[0].click();
     sources = [source('ss-rust', {status:'offline', last_log_at:''})];
     await refresh(); open();
