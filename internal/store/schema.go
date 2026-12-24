@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 120
+const currentSchemaVersion = 121
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -1503,6 +1503,11 @@ CREATE INDEX IF NOT EXISTS network_diagnostic_probe_expiry_idx ON network_diagno
  WHERE dependent_task_id IS NULL AND state IN ('succeeded','failed','canceled') AND ` + diagnosticIsTopologyProbe + `;
 CREATE INDEX IF NOT EXISTS network_diagnostic_archive_idx ON network_diagnostic_sessions(owner_id,created_at DESC,id DESC)
  WHERE state IN ('succeeded','failed','canceled');
+-- Keep the tools picker and archive off the much larger topology history.
+-- Authorization-only receipts have no document ID and are not reports.
+CREATE INDEX IF NOT EXISTS network_diagnostic_manual_idx ON network_diagnostic_sessions
+ (owner_id,(document#>>'{request,parameters,tool}'),created_at DESC,id DESC)
+ WHERE state IN ('succeeded','failed','canceled') AND document ? 'id' AND NOT ` + diagnosticIsTopologyProbe + `;
 CREATE INDEX IF NOT EXISTS network_diagnostic_active_idx ON network_diagnostic_sessions(deadline)
  WHERE state IN ('preparing','running','stopping','cleanup_pending');
 

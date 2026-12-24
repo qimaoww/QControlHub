@@ -668,28 +668,44 @@ type DiagnosticFilter struct {
 	KnownTerminalIDs      []string
 }
 
+func (s *Store) QueryDiagnostics(ctx context.Context, filter DiagnosticFilter) ([]core.DiagnosticSession, error) {
+	var sessions []core.DiagnosticSession
+	err := s.withReadOnlyNoJIT(ctx, "", func(reader requestExecutor) error {
+		var err error
+		sessions, err = readDiagnostics(ctx, reader, filter)
+		return err
+	})
+	return sessions, err
+}
+
 // Completed diagnostic results are immutable. Omit only the known result maps,
 // never the grants, membership or state checks that determine the current list.
-func (s *Store) QueryDiagnostics(ctx context.Context, filter DiagnosticFilter) ([]core.DiagnosticSession, error) {
-	if err := requireTaskPermission(ctx, s.pool, core.ActionStatus, false); err != nil {
+func readDiagnostics(ctx context.Context, reader requestExecutor, filter DiagnosticFilter) ([]core.DiagnosticSession, error) {
+	if err := requireTaskPermission(ctx, reader, core.ActionStatus, false); err != nil {
 		return nil, err
 	}
-	args := []any{filter.Tool, filter.ActivityOnly, filter.KnownTerminalIDs, filter.Summary}
-	where := `ds.document ? 'id' AND ($1='' OR ds.document#>>'{request,parameters,tool}'=$1) AND ` + diagnosticSessionAccessClause(ctx, &args)
+	args := []any{filter.ActivityOnly, filter.KnownTerminalIDs, filter.Summary}
+	where := `ds.document ? 'id'`
+	// A generic plan cannot use the tool index key through an optional OR.
+	if filter.Tool != "" {
+		args = append(args, filter.Tool)
+		where += ` AND ds.document#>>'{request,parameters,tool}'=$4`
+	}
+	where += " AND " + diagnosticSessionAccessClause(ctx, &args)
 	if filter.ExcludeTopologyProbes {
 		where += " AND NOT " + diagnosticIsTopologyProbe
 	}
 	// Apply grants before the history limit. Active reservations must never
 	// disappear behind a burst of newer, already completed measurements.
-	rows, err := s.pool.Query(ctx, `WITH visible AS NOT MATERIALIZED (
+	rows, err := reader.Query(ctx, `WITH visible AS NOT MATERIALIZED (
 		SELECT id, created_at, state, document FROM network_diagnostic_sessions ds WHERE `+where+`
 	), recent AS (
-		SELECT * FROM visible WHERE NOT $2::boolean AND state IN ('succeeded','failed','canceled') AND created_at>now()-interval '7 days'
+		SELECT * FROM visible WHERE NOT $1::boolean AND state IN ('succeeded','failed','canceled') AND created_at>now()-interval '7 days'
 		ORDER BY created_at DESC, id DESC LIMIT 30
 	)
-	SELECT CASE WHEN $2 OR (state IN ('succeeded','failed','canceled') AND id=ANY($3::text[]))
+	SELECT CASE WHEN $1 OR (state IN ('succeeded','failed','canceled') AND id=ANY($2::text[]))
 		THEN jsonb_set(document, '{results}', '{}'::jsonb)
-		WHEN $4::boolean AND state IN ('succeeded','failed','canceled') THEN `+diagnosticPickerDocument+`
+		WHEN $3::boolean AND state IN ('succeeded','failed','canceled') THEN `+diagnosticPickerDocument+`
 		ELSE document END FROM (
 		SELECT * FROM visible WHERE state IN ('preparing','running','stopping','cleanup_pending')
 		UNION ALL SELECT * FROM recent
