@@ -38,6 +38,7 @@ PROBE_OUTCOMES = {"reachable", "unreachable", "inconclusive"}
 SAFE_PREFERENCE_PATTERNS = {
     r"^\d{4}-\d{2}$", r"^\d{4}-\d{2}-\d{2}$", r"^(?:\d{4}-\d{2}-\d{2}|)$",
     r"^(?:agt_[0-9a-f]{16}|)$", r"^(?:ndg_[0-9a-f]{16}|)$",
+    r"^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$", r"^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*/(?:shr_[0-9a-f]{16})?|)$",
     r"^(?:agt_[0-9a-f]{16}/(?:shr_[0-9a-f]{16})?|)$", r"^(?:main|shr_[0-9a-f]{16}|)$",
 }
 TASK_PATH = re.compile(r"(?:/tasks|/agents/agt_[0-9a-f]{16}/tls-migrations)/(tsk_[a-f0-9]{16})")
@@ -599,7 +600,7 @@ def project(path, value, contract):
                 if (type(v) is bool and rule.get("type") == "boolean"
                         or allowed(v, rule.get("enum", []))
                         or (rule.get("type") == "string" and allowed(pattern, SAFE_PREFERENCE_PATTERNS)
-                            and matches(v, pattern))):
+                            and matches(v, pattern) and len(v) <= rule["maxLength"])):
                     pages.setdefault(page, {})[field] = v
         result["values"] = pages
         return result

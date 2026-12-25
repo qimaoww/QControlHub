@@ -19,7 +19,9 @@ type NodeOrder struct {
 
 // The stored IDs can predate the current enrollment format. Both order APIs
 // validate their exact membership in the account's visible fleet before writing.
-var nodeOrderID = regexp.MustCompile(`^agt_[a-z0-9]+(?:_[a-z0-9]+)*$`)
+const storedAgentIDPattern = `agt_[a-z0-9]+(?:_[a-z0-9]+)*`
+
+var nodeOrderID = regexp.MustCompile(`^` + storedAgentIDPattern + `$`)
 
 var ErrNodeOrderConflict = errors.New("node order revision changed")
 
