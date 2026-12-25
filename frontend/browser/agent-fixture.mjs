@@ -175,10 +175,10 @@ if (mode === "shared-node" || mode === "shared-node-mobile") {
   testAPI.agents = [
     { ...populatedAgents[0], can_manage: false, capabilities: ["mihomo"], supported_capabilities: ["mihomo"], shared_engines: ["mihomo"], labels: {}, enrollment_command_available: false,
       features:[...(populatedAgents[0].features || []), "shared-core-lifecycle-v1"],
-      shared_allocation:{enabled:true, status:"accepted", ports:[21001,21002], used_bytes:0, limit_bytes:0},
+      shared_allocation:{id:"shr_alpha", enabled:true, status:"accepted", owner_username:"admin", ports:[21001,21002], used_bytes:1288490189, limit_bytes:10 * 1024 ** 3},
       runtime:{mihomo:{installed:true, service_status:"active", existing_config_unsupported_reason:"host-only discovery",
         imported_resource_update_error:"host-only resource", instance:{id:"instance-alpha-recipient", created:true,
-        saved_config_id:"cfg-recipient", saved_version:2, deployed_config_id:"cfg-recipient", deployed_version:1}}} },
+        deployed_at:"2026-12-25T10:30:00Z", saved_config_id:"cfg-recipient", saved_version:2, deployed_config_id:"cfg-recipient", deployed_version:1}}} },
     populatedAgents[1],
   ];
 }
@@ -460,6 +460,9 @@ window.fetch = async (input, options = {}) => {
       });
       return json({ changed_agents: [...new Set(body.selections.map(item => item.agent_id))] });
     }
+  }
+  if (method === "GET" && mode.startsWith("shared-node") && path === "/agents/alpha/configs/mihomo/workspace") {
+    return json({ agent: testAPI.agents.find(agent => agent.id === "alpha"), config: { updated_at: "2026-12-25T11:05:00Z" }, inbound_rows: [] });
   }
   if (method === "GET" && mode.startsWith("node-task-lifecycle") && path === "/agents/runtime-parity/configs/sing-box/workspace") {
     return json({ agent: testAPI.agents.find(agent => agent.id === "runtime-parity") });

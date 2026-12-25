@@ -153,6 +153,14 @@ function checkCardAlignment(cards) {
     const speed = getComputedStyle(card.querySelector('.nm-readings b'));
     assert.equal(speed.fontSize, '15px');
     assert.equal(speed.fontWeight, '600');
+    if (touchTargets) {
+      const grip = card.querySelector('header [data-node-drag]');
+      const state = card.querySelector('header .nm-state');
+      const header = card.querySelector('header');
+      assert.equal(getComputedStyle(grip).position, 'static', '移动端拖拽手柄未归位标题流');
+      assert.ok(box(grip).left >= box(state).right - 2, '移动端拖拽手柄悬停在名称与状态中间空白区');
+      assert.ok(box(grip).right <= box(header).right + 1, '移动端拖拽手柄超出卡片标题栏右边缘');
+    }
   }
 }
 

@@ -1,5 +1,5 @@
 import { agentTimeZoneStatus, agentTimeZoneEffective, agentClockSyncPresentation } from '../modules/agent-time-zone-model.js';
-import { node, section, field, actions, button, muted, pathID } from './ui.js';
+import { node, field, actions, button, muted, pathID } from './ui.js';
 
 // Keep the draft's compare-and-swap revision separate from live acknowledgments.
 export function nodeTimeZone(ctx, agent, canManage, form, canRetry = () => true) {
@@ -49,7 +49,8 @@ export function nodeTimeZone(ctx, agent, canManage, form, canRetry = () => true)
   form.dataset.agentTimezoneForm = agent.id;
   const submit = form.querySelector('button[type=submit]');
   submit.dataset.timezoneSubmit = '';
-  const view = section('Agent 进程时区', node('div', { className: 'a-card-body a-stack' }, fields));
+  const view = node('section', { className: 'ns-section a-stack' },
+    node('div', { className: 'ns-section-head' }, node('h2', {}, 'Agent 进程时区')), ...fields);
   view.dataset.agentTimezone = agent.id;
   function sync() {
     const mode = form.elements.mode, input = form.elements.time_zone, allowed = canManage();

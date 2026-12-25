@@ -1,11 +1,13 @@
 import { sharedConfigPresentation } from '../modules/shared-instance-model.js';
 import { compactDate } from './appearance.js';
 import { loadingTable, readRegion } from './loading.js';
-import { actions, badge, button, code, copyText, link, list, muted, node, section, statusBadge, table } from './ui.js';
+import { actions, badge, button, code, copyText, empty, link, list, muted, node, section, statusBadge, table } from './ui.js';
 
 export function sharedInboundTable(ctx, agent, engine, record) {
-  const collection = record?.inbounds;
-  if (!collection) return record?.error ? muted('入站不可用') : loadingTable(['入站标签','协议预设','监听端口','配置状态','操作'], engine + ' 授权入站');
+  if (!record || record.loading) return loadingTable(['入站标签','协议预设','监听端口','配置状态','操作'], engine + ' 授权入站', { emptyText:'尚未配置入站', skeletonRows:3 });
+  const collection = record.inbounds;
+  if (!collection) return empty(record.error ? '入站不可用' : '尚未配置入站');
+  if (!collection.length) return empty('尚未配置入站');
   const config = sharedConfigPresentation(agent, engine);
   const sharedID = agent.shared_allocation.id;
   const rows = collection.map(item => {

@@ -46,6 +46,15 @@ export async function testSharedNodeRuntime({ mode, testAPI, populatedAgents }) 
   assert.ok(page.innerText.includes('正在运行') && page.innerText.includes('有修改待部署'), '运行状态遮住待部署的配置');
   assert.ok(!page.querySelector('input[name=name],[data-engine-capability]') && !button('卸载内核',page), '本人实例暴露宿主设置');
   assert.ok(!button('重启服务',page).disabled && !button('停止服务',page).disabled, '本人实例动作与权限不符');
+  const overview = page.querySelector('.a-shared-instance-overview');
+  const sharedAddr = overview.querySelector('.a-shared-addresses');
+  assert.equal(getComputedStyle(sharedAddr).borderTopWidth, '0px', '共享实例顶卡仍保留 IPv4/IPv6 带框子盒');
+  assert.equal(overview.querySelectorAll('.a-instance-controls .primary').length, 1, '共享实例顶卡主按钮数量不唯一');
+  assert.ok(overview.querySelector('.a-instance-service-group'), '共享实例服务操作未收纳为紧凑次级操作组');
+  const driftBadge = page.querySelector('.a-instance-meta .a-status-badge.warn');
+  assert.ok(driftBadge?.textContent.includes('有修改待部署'), '运行 · 有修改待部署未升级为标准状态胶囊');
+  await waitFor(() => page.querySelector('.a-instance-engines .a-empty')?.textContent.includes('尚未配置入站'), '空态入站表未呈现标准空态提示');
+  assert.equal(page.querySelectorAll('.a-instance-engines .a-skeleton-row').length, 0, '空态入站表残留空白分割线伪行');
   fits(page);
   location.hash = '#node-settings?instance=bravo';
   await waitFor(() => toast('无法查看此共享实例') && !document.querySelector('.a-instance-layout'), '自有节点错误进入接收方界面');
@@ -57,7 +66,8 @@ export async function testSharedNodeRuntime({ mode, testAPI, populatedAgents }) 
   const core = box.querySelector('[data-refresh-key=mihomo]');
   assert.ok(core.querySelector('a[href*="live-config"]'), '共享内核缺少独立配置入口');
   assert.ok(!button('重启', core).disabled && !button('停止', core).disabled, '共享接收者不能操作本人实例');
-  assert.ok(core.textContent.includes('运行 · 有修改待部署'), '共享详情丢失保存与运行配置差异');
+  assert.ok(core.textContent.includes('正在运行') && core.textContent.includes('有修改待部署') && !core.textContent.includes('运行 · 有修改待部署'), '共享详情未去重或丢失保存与运行配置差异');
+  assert.equal(box.querySelectorAll('[data-settings-panel=node] .a-card').length, 0, '共享详情基本资料残留嵌套卡片');
   assert.ok(!box.textContent.includes('host-only') && !box.querySelector('[title*="host-only"]'), '共享详情暴露宿主导入或资源更新错误');
   assert.ok(!box.querySelector('[data-engine-capability],input[name=name],[data-agent-timezone]'), '共享详情暴露宿主设置');
   for (const label of ['国家／地区', '卸载内核', '升级 Agent', '删除节点', '查看安装命令', '保存名称']) assert.ok(!button(label, box), `共享详情暴露宿主管理：${label}`);

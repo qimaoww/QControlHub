@@ -411,15 +411,29 @@ export async function nodesPage(context) {
     syncPlots();
   }
 
-  function commandContent(created) {
+  function copyCommandButton(value, { primary = false } = {}) {
+    const copy = button('复制命令', event => void ctx.mutate(event.currentTarget, async () => {
+      await copyText(value); copy.replaceChildren(icon('check'), '已复制'); ctx.announce('安装命令已复制');
+    }), { glyph: 'copy', tone: primary ? 'primary' : '' });
+    return copy;
+  }
+  function commandContent(created, { onCollapse } = {}) {
     const value = enrollmentInstallCommand(created);
-    const copy = button('复制命令',event=>void ctx.mutate(event.currentTarget,async()=>{
-      await copyText(value);copy.replaceChildren(icon('check'),'已复制');ctx.announce('安装命令已复制');
-    }),{glyph:'copy'});
-    return stack(muted('在目标节点的终端执行以下命令。'),node('div',{className:'nm-install'},code(value),copy));
+    return node('div', { className: 'nm-install nm-install-inline a-stack' },
+      node('div', { className: 'nm-install-head' },
+        muted('在目标节点的终端执行以下命令。'),
+        actions(copyCommandButton(value), onCollapse && button('收起命令', onCollapse))),
+      code(value));
   }
   function command(created) {
-    ctx.dialog('QAgent 安装命令',commandContent(created),{surface:'a-node-sheet a-command-sheet',glyph:'terminal'});
+    const value = enrollmentInstallCommand(created);
+    const body = stack(muted('在目标节点的终端执行以下命令。'), node('div', { className: 'nm-install' }, code(value)));
+    const box = ctx.dialog('QAgent 安装命令', body, { surface: 'a-node-sheet a-command-sheet', glyph: 'terminal' });
+    box.querySelector('.a-dialog-body').append(
+      node('div', { className: 'a-actions a-command-footer' },
+        button('关闭', () => box.close()),
+        copyCommandButton(value, { primary: true })),
+    );
   }
   async function enrollment() {
     const records = node('div', {}, loadingTable(['节点', '添加时间', '状态', '操作'], '节点添加记录'));
@@ -487,11 +501,13 @@ export async function nodesPage(context) {
     const settingsScope = () => JSON.stringify([agent.can_manage !== false, agent.owner_id || '', agent.shared_allocation?.owner_id || '',
       engineIDs.map(engine => agent.runtime?.[engine]?.instance?.id || '')]);
     const openedScope = settingsScope();
-    const renderAllocation = () => agent.shared_allocation && section('共享范围', node('div', { className: 'a-card-body' }, stack(
+    const settingsSection = (title, ...body) => node('section', { className: 'ns-section a-stack' },
+      node('div', { className: 'ns-section-head' }, node('h2', {}, title)), ...body);
+    const renderAllocation = () => agent.shared_allocation && settingsSection('共享范围',
       node('p', {}, muted(`所有者 · ${agent.shared_allocation.owner_username || '—'}`)),
       node('p', {}, muted(`端口 · ${formatSharedPorts(agent.shared_allocation.ports) || '未分配'}`)),
       muted(`流量 · ${bytes(agent.shared_allocation.used_bytes)} / ${agent.shared_allocation.limit_bytes ? bytes(agent.shared_allocation.limit_bytes) : '不限量'}`),
-    )));
+    );
     const allocation = renderAllocation();
     const sections = [], settingsUpdates = [], capabilities = new Map();
     const lifetime = new AbortController();
@@ -548,7 +564,7 @@ export async function nodesPage(context) {
       const visibilityField = agent.can_hide && field('对管理员隐藏', 'admin_hidden', agent.admin_hidden, { type: 'checkbox' });
       region=nodeRegionFields(ctx,agent,available,AbortSignal.any([ctx.signal,lifetime.signal]));
       settingsUpdates.push(region.update);
-      sections.push(nameField,region.view,section('默认连接地址',address.view));
+      sections.push(nameField, region.view, settingsSection('默认连接地址', address.view));
       if (visibilityField) sections.push(visibilityField);
       settingsUpdates.push(() => {
         const name = nameField.querySelector('input');
@@ -636,12 +652,19 @@ export async function nodesPage(context) {
           const compact = runtime.installed !== true;
           const managesHost = agent.can_manage !== false && ctx.can('host.manage', agent);
           const rawVersion = runtime.version || '';
-          const version = instance ? instance.version : formatCoreVersion(rawVersion, engine);
+          const version = instance
+            ? (instance.label === '正在运行' && instance.version === '运行'
+                ? '已部署'
+                : instance.label === '正在运行' && instance.version.startsWith('运行 · ')
+                  ? instance.version.slice('运行 · '.length)
+                  : instance.version)
+            : formatCoreVersion(rawVersion, engine);
           const versionTitle = !instance && rawVersion !== version && rawVersion.trim() && rawVersion.trim().toLowerCase() !== 'unknown' ? rawVersion : undefined;
           const discoveryIssue = managesHost && (compact || !agent.features?.includes('import-isolation-v1')) && runtime.existing_config_unsupported_reason;
           const serviceState = runtime.service_status === 'running' ? 'active' : runtime.service_status;
           const stateBadge = instance ? statusBadge(instance.label,instance.tone) : compact ? statusBadge(runtime.installed === false ? '未安装' : '未上报') : status(serviceState);
-          const edit = enabled && ctx.can('agent-config.read') && link('编辑配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}`, serviceState==='active' ? 'primary' : '');
+          const editTone = !manage && engines.length === 1 && serviceState === 'active' ? 'primary' : '';
+          const edit = enabled && ctx.can('agent-config.read') && link('编辑配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}`, editTone);
           const imported = runtime.existing_config_available && managesHost && link('导入系统配置', `#live-config?agent=${pathID(agent.id)}&engine=${engine}&source=import`);
           return node('div',{className:'ns-service'},
             node('div',{className:'ns-engine-top'},node('h3',{},engine),stateBadge,
@@ -714,14 +737,14 @@ export async function nodesPage(context) {
     const renderMaintenance = () => actions(
       manage && agent.enrollment_command_available && button('查看安装命令', event=>void ctx.mutate(event.currentTarget,async()=>{
         const created=await ctx.api(`${base}/enrollment-command`,{method:'POST',signal:lifetime.signal});
-        if(available() && activePanel==='maintenance')commandArea.replaceChildren(commandContent(created),button('收起命令',()=>commandArea.replaceChildren()));
-      })),
+        if(available() && activePanel==='maintenance')commandArea.replaceChildren(commandContent(created,{onCollapse:()=>commandArea.replaceChildren()}));
+      }),{'data-ns-action':'command'}),
       ctx.can('host.manage',agent) && button('升级 QAgent',async event=>{
         const control=event.currentTarget;
         if(!await ctx.confirm('升级此节点的 QAgent？替换后自动重连，期间节点会短暂离线。','升级 Agent')||!ctx.current())return;
         await ctx.mutate(control,()=>submit(agent,undefined,'upgrade-agent'));
       },{disabled:agent.status!=='online'||!agent.features?.includes('agent-self-upgrade-v1')}),
-      ctx.can('metrics.read') && button('查看指标历史',()=>nodeMetrics(ctx,agent)),
+      ctx.can('metrics.read') && button('查看指标历史',()=>nodeMetrics(ctx,agent),{'data-ns-action':'metrics'}),
     );
     const maintenanceTools=renderMaintenance();
     const capabilityHint=muted('');
@@ -733,7 +756,7 @@ export async function nodesPage(context) {
         agents=agents.filter(value=>value.id!==agent.id);box.close();draw(true);
       },refresh:load}));
     const proxies = agent.can_manage !== false && nodeProxyManager(ctx, agent,
-      () => ctx.current() && box.open && settingsScope() === openedScope && agents.includes(agent), () => box.close());
+      () => ctx.current() && box.open && settingsScope() === openedScope && agents.includes(agent), () => box.close(), { framed: false });
     if (proxies) settingsUpdates.push(proxies.render);
     let occupancy;
     if (ctx.can('agent-config.read')) {
@@ -758,13 +781,13 @@ export async function nodesPage(context) {
           query.disabled = false;
         }
       });
-      occupancy = section('TLS 公网端口占用', stack(node('div',{className:'ns-port-query'},portField,query),result));
+      occupancy = settingsSection('TLS 公网端口占用', node('div',{className:'ns-port-query'},portField,query), result);
     }
     const panels=[
       ['node','基本资料',stack(allocation,nodeForm || sections)],
       ['core','内核与服务',stack(runtimes,capabilityForm)],
       ['ports','代理与端口',stack(proxies?.element,occupancy)],
-      ['maintenance','维护与删除',stack(section('节点维护',stack(ctx.can('host.manage',agent) && capabilityHint,maintenanceTools,commandArea)),danger)],
+      ['maintenance','维护与删除',stack(ctx.can('host.manage',agent) && capabilityHint,maintenanceTools,commandArea,danger)],
     ].filter(([id,,panel])=>id==='maintenance'?maintenanceTools.childElementCount || danger:panel.childElementCount);
     const nodeDirty = () => Boolean(address?.dirty() || zone?.dirty() || region?.dirty() ||
       nodeForm?.elements.name && nodeForm.elements.name.value!==savedName ||
