@@ -32,10 +32,14 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
       return response(uiPreferences);
     }
     if (path === '/openapi.json') return response({openapi:'3.1.0', paths:{
+      '/api/v1/api-key': {get:{summary:'查看当前密钥授权', 'x-authentication':'session_or_api_key', responses:{200:{description:'密钥信息', content:{'application/json':{example:{mode:'read_only', permissions:['agents.read']}}}}}}},
       '/api/v1/agents': {get:{summary:'列出节点', 'x-authentication':'session_or_api_key', responses:{200:{description:'节点列表'}}}},
       '/api/v1/templates': {get:{summary:'列出模板', 'x-authentication':'session_or_api_key', responses:{200:{description:'模板列表'}}}},
       '/api/v1/templates/{id}/apply': {post:{summary:'应用模板', 'x-effect':'write', 'x-authentication':'session_or_api_key',
         responses:{200:{description:'已应用'},404:{description:'模板不存在'}}}},
+      '/api/v1/configs/{id}': {put:{summary:'更新配置', 'x-effect':'write', 'x-authentication':'session_or_api_key', responses:{200:{description:'已更新'}}}},
+      '/api/v1/preferences/ui': {patch:{summary:'更新偏好', 'x-effect':'write', 'x-authentication':'session_or_api_key', responses:{200:{description:'已保存'}}}},
+      '/api/v1/settings/api-keys/{id}': {delete:{summary:'撤销密钥', 'x-effect':'write', 'x-authentication':'session', responses:{200:{description:'已撤销'}}}},
     }});
     if (path === '/settings/check-update') {
       assert.equal(method, 'POST');
@@ -134,6 +138,13 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     readError = 0; button('重新读取', section()).click(); await waitFor(() => row('first'), 'API Key retry failed'); await settled();
     assert.equal(document.querySelector('#panel-settings-form'), null, 'API page duplicated panel settings');
     assert.equal(document.querySelector('.a-top-title')?.textContent, 'API', 'API page title missing from the shell');
+    const titleNode = document.querySelector('.a-top-title');
+    assert.ok(titleNode.scrollWidth <= titleNode.clientWidth + 1, 'API topbar title must not truncate');
+    const topActionControls = [...document.querySelectorAll('.a-top-inner > .a-actions a, .a-top-inner > .a-actions button')].filter(el => el.checkVisibility());
+    assert.ok(topActionControls.length <= 2, `API topbar must have at most 2 action controls, got ${topActionControls.length}`);
+    const skillLink = section().querySelector('.a-summary-toolbar a[href="/api/v1/management-skill"]');
+    assert.ok(skillLink && skillLink.textContent === '下载管理 Skill', 'management skill download must live in the API keys toolbar');
+    assert.equal(document.querySelector('.a-top-inner a[href="/api/v1/management-skill"]'), null, 'management skill download must not crowd the topbar');
     const compactHeader = matchMedia('(max-width: 768px)').matches;
     const tabSlot = compactHeader ? '.a-api-workspace > .a-api-tabs' : '.a-top-title-extras > .a-api-tabs';
     assert.ok(document.querySelector(tabSlot), 'API tabs are missing from their responsive toolbar');
@@ -154,6 +165,11 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     button('接口规范').click();
     const docs = await waitFor(() => document.querySelector('.a-api-document .a-api-operations'), '接口规范未加载');
     const split = docs.closest('.a-panel-split'), groups = split.querySelector('.a-panel-nav');
+    assert.equal(split.querySelectorAll('.a-card').length, 0, 'API docs must flatten nested .a-card wrappers inside split pane');
+    assert.equal(parseFloat(getComputedStyle(docs).borderTopWidth), 0, 'API docs table container must not draw an inner card border inside split pane');
+    const getMethod = split.querySelector('.a-api-method.is-get');
+    assert.ok(getMethod && getMethod.textContent === 'GET' && !getMethod.classList.contains('ok'), 'GET method must use unified method micro-badge without legacy dot');
+    assert.equal(getComputedStyle(getMethod, '::before').content, 'none', 'HTTP method micro-badge must not render bare dot');
     const horizontal = document.querySelector('.a-main').clientWidth < 900;
     assert.equal(getComputedStyle(groups).flexDirection, horizontal ? 'row' : 'column');
     if (horizontal) {
@@ -167,8 +183,13 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     const filter = split.querySelector('input[name=api-filter]');
     filter.value = 'post'; filter.dispatchEvent(new Event('input', {bubbles:true}));
     assert.equal(split.querySelectorAll('[data-operation]').length,1);
+    const postMethod = split.querySelector('.a-api-method.is-post');
+    assert.ok(postMethod && postMethod.textContent === 'POST' && !postMethod.classList.contains('warn'), 'POST method must use unified method micro-badge');
     button('/api/v1/templates/{id}/apply',split).click();
-    assert.ok(split.querySelector('.a-api-operation-detail:not([hidden])').textContent.includes('模板不存在'));
+    const expandedDetail = split.querySelector('.a-api-operation-detail:not([hidden])');
+    assert.ok(expandedDetail.textContent.includes('模板不存在'));
+    const detailDisclosure = expandedDetail.querySelector('details.a-disclosure');
+    assert.ok(detailDisclosure && parseFloat(getComputedStyle(detailDisclosure).borderLeftWidth) === 0, 'expanded endpoint disclosures must be flattened without card side borders');
     assert.equal(document.querySelector('a[download="openapi.json"]').getAttribute('href'),'/api/v1/openapi.json');
     button('密钥').click();
     assert.ok(split.hidden && !groups.checkVisibility() && section().checkVisibility());
@@ -191,12 +212,22 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
         `key metadata overlaps adjacent columns: ${id} ${cell.dataset.column} ${cell.scrollWidth}/${cell.clientWidth}`);
     }
     assert.equal(row('revoked').cells[6].querySelector('button'), null, 'revoked key retains mutation controls');
+    const firstMore = row('first').cells[6].querySelector('.a-row-more');
+    assert.ok(firstMore && parseFloat(getComputedStyle(firstMore).borderTopWidth) >= 1 && getComputedStyle(firstMore).borderTopColor !== 'rgba(0, 0, 0, 0)', 'API list row more button must keep white background and gray border');
     const scopeButton = button('18 项权限', row('first')), tableScroll = scopeButton.closest('.a-table-scroll');
     tableScroll.scrollLeft = 110; scopeButton.focus();
     // A refresh already in flight must preserve the open scope and its trigger.
     gate = new Promise(resolve => { release = resolve; });
     const initialReads = reads; button('刷新').click(); await waitFor(() => reads > initialReads, 'scope refresh did not start');
     scopeButton.click(); await waitFor(() => dialog()?.textContent.includes('future.scope.read'), 'scope details missing permissions');
+    assert.equal(dialog().querySelectorAll('.a-card').length, 0, 'scope dialog must not nest .a-card wrappers');
+    for (const label of ['预设查看', '档案查看', '主机指标', '主机日志']) {
+      assert.ok(dialog().textContent.includes(label), `scope dialog missing localized permission: ${label}`);
+    }
+    for (const raw of ['presets.read', 'archives.read', 'host-metrics.read', 'host-logs.read']) {
+      assert.ok(!dialog().textContent.includes(raw), `scope dialog leaked unlocalized key: ${raw}`);
+    }
+    assert.equal(dialog().querySelectorAll('.a-api-perm-badges > .a-badge').length, 18, 'all scope permissions must render as unified micro-badges');
     assert.ok(dialog().textContent.includes('192.0.2.10') && dialog().textContent.includes('2001:db8:1234::/48'), 'scope details omit sources');
     assert.ok(dialog().textContent.includes('创建时间') && dialog().textContent.includes('到期时间'), 'scope details lost date information');
     const scopeDialog = dialog(), scopeScroll = tableScroll.scrollLeft;
@@ -204,7 +235,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     release(); gate = null; await waitFor(() => scopeButton.textContent === '17 项权限 ↗', 'scope refresh did not complete'); await settled();
     assert.equal(dialog(), scopeDialog, 'refresh replaced scope dialog');
     assert.equal(button('17 项权限', row('first')), scopeButton, 'refresh replaced scope trigger');
-    assert.equal(dialog().querySelector('.a-card-body .a-actions').children.length, 17, 'open scope retained stale permissions');
+    assert.equal(dialog().querySelector('.a-dialog-section .a-api-perm-badges').children.length, 17, 'open scope retained stale permissions');
     assert.equal(tableScroll.scrollLeft, scopeScroll, 'refresh reset key table scroll');
     dialog().close(); await waitFor(() => !dialog(), 'scope details did not close');
     assert.equal(document.activeElement, scopeButton, 'scope close lost keyboard focus');
@@ -216,6 +247,12 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     button('18 项权限', row('revoked')).click(); await waitFor(() => dialog()?.textContent.includes('不限制'), 'revoked scope not readable');
     dialog().querySelector('[aria-label=关闭]').click(); await waitFor(() => !dialog(), 'revoked scope did not close');
     button('创建密钥').click(); await waitFor(() => form(), 'API Key create form missing');
+    assert.equal(dialog().querySelectorAll('.a-card').length, 0, 'create API key dialog must not nest .a-card wrappers');
+    const fieldCols = getComputedStyle(form().querySelector('.a-api-key-fields')).gridTemplateColumns.split(' ').length;
+    assert.equal(fieldCols, matchMedia('(max-width: 40rem)').matches ? 1 : 2, 'create API key basic fields grid column count mismatch');
+    for (const label of ['预设查看', '档案查看', '主机指标', '主机日志']) {
+      assert.ok(form().textContent.includes(label), `create dialog missing localized permission: ${label}`);
+    }
     input('expires_at', '2027-01-02T01:14');
     input('name', '新建密钥'); input('ip_allowlist', '192.0.2.11\n2001:db8::/32');
     form().elements.namedItem('permission:tasks.read').checked = false;

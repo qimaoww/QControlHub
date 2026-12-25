@@ -39,7 +39,13 @@ function apiKeysPanel(ctx) {
     'agents.grant': '节点转授权', 'certificates.read': '证书查看', 'certificates.manage': '证书管理',
     'certificates.grant': '证书转授权', 'preferences.read': '个人偏好查看', 'preferences.write': '个人偏好编辑',
     'agent-access.read': '共享授权查看', 'agent-access.write': '共享邀请回应', 'secrets.read': '敏感数据读取（含凭据）',
+    'presets.read': '预设查看', 'archives.read': '档案查看', 'host-metrics.read': '主机指标', 'host-logs.read': '主机日志',
+    'users.manage': '用户管理',
   };
+  const dialogSection = (title, content) => node("div", { className: "a-dialog-section a-stack" },
+    node("div", { className: "a-dialog-section-head" }, node("h3", {}, title)), content);
+  const permissionBadges = items => node("div", { className: "a-actions a-api-perm-badges" },
+    items.map(permission => badge(labels[permission] || permission)));
   async function load() {
     const request = ++sequence;
     recovery.hidden = true;
@@ -68,9 +74,9 @@ function apiKeysPanel(ctx) {
       node("dl", { className: "a-panel-facts" }, [
         ["创建时间", date(key.created_at)], ["到期时间", key.expires_at ? date(key.expires_at) : "永不过期"],
       ].map(([label, value]) => node("div", {}, node("dt", {}, label), node("dd", {}, value)))),
-      section("业务权限", node("div", { className: "a-card-body" },
-        list(key.permissions).length ? actions(...key.permissions.map(permission => labels[permission] ? badge(labels[permission]) : node("p", { className: "a-muted" }, permission))) : muted("未授予业务权限"))),
-      section("来源 IP / CIDR", node("div", { className: "a-card-body a-stack" },
+      dialogSection("业务权限",
+        list(key.permissions).length ? permissionBadges(key.permissions) : muted("未授予业务权限")),
+      dialogSection("来源 IP / CIDR", node("div", { className: "a-stack" },
         list(key.ip_allowlist).length ? key.ip_allowlist.map(address => muted(address)) : muted("不限制"))));
   }
   function showScope(id) {
@@ -87,11 +93,12 @@ function apiKeysPanel(ctx) {
     const timeZone = panelTimeZone();
     const localTime = key?.expires_at ? wallTime(key.expires_at, timeZone) : "";
     const form = ctx.form([
-      field("名称", "name", key?.name || "", { required: true, maxlength: 100 }),
-      field("模式", "mode", key?.mode || "read_only", { options: [["read_only", "只读"], ["read_write", "读写"]] }),
-      field("到期时间", "expires_at", localTime, { type: "datetime-local", hint: "留空为永不过期" }),
-      field("来源 IP / CIDR", "ip_allowlist", key?.ip_allowlist?.join("\n") || "", { multiline: 3, hint: "每行一个，留空不限制" }),
-      section("业务权限", node("div", { className: "a-card-body a-grid" }, controls)),
+      node("div", { className: "a-api-key-fields" },
+        field("名称", "name", key?.name || "", { required: true, maxlength: 100 }),
+        field("模式", "mode", key?.mode || "read_only", { options: [["read_only", "只读"], ["read_write", "读写"]] }),
+        field("到期时间", "expires_at", localTime, { type: "datetime-local", hint: "留空为永不过期" }),
+        field("来源 IP / CIDR", "ip_allowlist", key?.ip_allowlist?.join("\n") || "", { multiline: 2, hint: "每行一个，留空不限制" })),
+      dialogSection("业务权限", node("div", { className: "a-api-perm-grid" }, controls)),
     ], key ? "保存授权" : "创建密钥", async (values, element) => {
       let expiresAt = key?.expires_at || null;
       if (values.expires_at !== localTime) {
@@ -119,7 +126,7 @@ function apiKeysPanel(ctx) {
           node("div", {className:"a-issued-key"}, secret, copy),
           node("dl", {className:"a-panel-facts"}, [
             ["授权模式", payload.mode === "read_only" ? "只读" : "读写"],
-            ["业务权限", payload.permissions.map(permission => labels[permission] || permission).join("、") || "未授予业务权限"],
+            ["业务权限", payload.permissions.length ? permissionBadges(payload.permissions) : "未授予业务权限"],
             ["来源 IP / CIDR", payload.ip_allowlist.join("、") || "不限制"],
           ].map(([name,value]) => node("div", {}, node("dt", {}, name), node("dd", {}, value)))),
           actions(button("我已保存", () => revealed.close(), {tone:"primary"}))));
@@ -136,6 +143,7 @@ function apiKeysPanel(ctx) {
         control.disabled = readOnly && !list(resource.read_permissions).includes(permission);
       }
     }
+    form.classList.add("a-api-key-form");
     form.elements.mode.addEventListener("change", syncMode); syncMode();
     const box = ctx.dialog(key ? "编辑 API 密钥" : "创建 API 密钥", form, { wide: true });
   }
@@ -186,7 +194,9 @@ function apiKeysPanel(ctx) {
     if (!ctx.current() || touched) return;
     statusFilter = ctx.preferences.get("api").status || ""; if (!create.disabled) draw();
   });
-  const panel = stack(filterbar(search, null, { summary: stats.element }), section(null, stack(recovery, results)));
+  const skillDownload = link("下载管理 Skill", "/api/v1/management-skill");
+  skillDownload.classList.add("a-api-skill-link");
+  const panel = stack(filterbar(search, skillDownload, { summary: stats.element }), section(null, stack(recovery, results)));
   panel.classList.add('a-api-keys');
   panel.primaryAction = create;
   return panel;
@@ -213,8 +223,6 @@ export function apiPage(ctx) {
   compactHeader.addEventListener('change', placeNavigation, { signal: ctx.signal });
   function select(id) {
     selected = id;
-    const download = id === "docs" ? link("下载 openapi.json", "/api/v1/openapi.json") : link("下载管理 Skill", "/api/v1/management-skill");
-    if (id === "docs") download.download = 'openapi.json';
     navigation.select(id);
     if (!panels.has(id)) {
       const child = { ...ctx, onRefresh(read) { refreshes.set(id, read); }, pageActions() {} };
@@ -223,7 +231,13 @@ export function apiPage(ctx) {
     }
     for (const [name, panel] of panels) panel.hidden = name !== id;
     const panel = panels.get(id);
-    ctx.pageActions(download, ...(id === "keys" && panel?.primaryAction ? [panel.primaryAction] : []));
+    if (id === "docs") {
+      const download = link("下载 openapi.json", "/api/v1/openapi.json");
+      download.download = "openapi.json";
+      ctx.pageActions(download);
+    } else {
+      ctx.pageActions(...(panel?.primaryAction ? [panel.primaryAction] : []));
+    }
     history.replaceState(null, "", id === "docs" ? "#api?tab=docs" : "#api");
   }
   content.addEventListener('input', () => { tabTouched = true; }, { signal: ctx.signal });

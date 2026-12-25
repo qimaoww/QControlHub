@@ -57,9 +57,10 @@ export async function runAPIManagementBrowser({ base, mode, createPage, login, c
     await screenshot(page, `api-keys-${width}`);
     await evaluate(page, "window.__scopeTrigger=document.querySelector('.a-api-keys tbody td[data-column=授权范围] button');window.__scopeTrigger.focus();window.__scopeTrigger.click()");
     await wait(page, "document.querySelector('dialog[open] h2')?.textContent==='授权范围'");
-    assert.equal(await evaluate(page, "document.querySelector('dialog[open] .a-card-body .a-actions').children.length"), permissionCount);
+    assert.equal(await evaluate(page, "document.querySelectorAll('dialog[open] .a-card').length"), 0);
+    assert.equal(await evaluate(page, "document.querySelector('dialog[open] .a-dialog-section .a-api-perm-badges').children.length"), permissionCount);
     assert.ok(await evaluate(page, "document.querySelector('dialog[open]').textContent.includes('127.0.0.1')&&document.querySelector('dialog[open]').textContent.includes('2001:db8:1234::/48')"));
-    assert.ok(await evaluate(page, "[...document.querySelectorAll('dialog[open],dialog[open] .a-card')].every(e=>e.scrollWidth<=e.clientWidth+1)"), `scope dialog overflows ${width}`);
+    assert.ok(await evaluate(page, "[...document.querySelectorAll('dialog[open],dialog[open] .a-dialog-section')].every(e=>e.scrollWidth<=e.clientWidth+1)"), `scope dialog overflows ${width}`);
     await screenshot(page, `api-scope-${width}`);
     await call('Input.dispatchKeyEvent', {type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27}, page);
     await call('Input.dispatchKeyEvent', {type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27}, page);

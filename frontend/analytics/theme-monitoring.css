@@ -435,14 +435,14 @@ body[data-page=api] .a-dialog :is(.a-badge,.a-check span,h2) { min-width:0; over
     font:500 var(--text-caption)/1.4 var(--font-ui);
   }
   .a-api-workspace .a-api-operations > table > tbody > tr[data-operation] {
-    grid-template-columns:max-content minmax(0,1fr); align-items:center;
+    grid-template-columns:max-content minmax(0,1fr); align-items:center; padding-inline:0;
   }
   .a-api-operations tr[data-operation] > td:nth-child(-n+2)::before { display:none; }
   .a-api-operations tr[data-operation] > td:nth-child(n+3) { grid-column:1/-1; }
   .a-api-workspace .a-api-operations > table > tbody > .a-api-operation-detail:not([hidden]) {
     display:block; padding:0;
   }
-  .a-api-operation-detail > td[colspan] { display:block; width:100%; max-width:none; padding:12px; }
+  .a-api-operation-detail > td[colspan] { display:block; width:100%; max-width:none; padding:12px; border-radius:8px; }
   .a-api-workspace td[data-column="名称"], .a-api-workspace td[data-column="操作"] { grid-column:1/-1; }
   .a-api-keys .a-table-scroll > table > tbody > tr:not([hidden]) { grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 10px; padding:9px 12px; }
   .a-api-workspace .a-api-keys .a-table-scroll > table > tbody > tr > td[data-column] {
@@ -453,9 +453,20 @@ body[data-page=api] .a-dialog :is(.a-badge,.a-check span,h2) { min-width:0; over
   .a-api-keys .a-table-scroll td:is([data-column="名称"],[data-column="操作"])::before { content:none; }
   .a-api-keys .a-table-scroll td[data-column="操作"] > .a-actions { margin-inline-start:auto; }
   .a-api-keys .a-api-key-name { font-weight:600; }
-  .a-api-keys .a-table-scroll td[data-column="操作"] > .a-actions { min-width:0; gap:4px; }
+  .a-api-keys .a-table-scroll td[data-column="操作"] > .a-actions { min-width:0; gap:6px; }
+  .a-api-workspace .a-api-keys .a-table-scroll td[data-column="操作"] > .a-actions > .a-button {
+    border:1px solid var(--border); background:var(--paper);
+  }
+  .a-api-workspace .a-api-keys .a-table-scroll td[data-column="操作"] > .a-actions > .a-button:hover:not(:disabled) {
+    background:var(--tint);
+  }
   .a-api-keys .a-table-scroll td[data-column="操作"] .a-button:not(.a-row-more) { min-width:88px; }
+  .a-api-workspace .a-api-keys .a-table-scroll td[data-column="操作"] > .a-actions > .a-row-more { width:36px; min-width:36px; }
   .a-api-keys .a-table-scroll td[data-column="前缀"] .a-api-key-prefix { font-size:11px; }
+}
+@media (pointer:coarse), (max-width:40rem) {
+  .a-api-workspace .a-api-keys .a-table-scroll td[data-column="操作"] > .a-actions > .a-button { min-height:44px; }
+  .a-api-workspace .a-api-keys .a-table-scroll td[data-column="操作"] > .a-actions > .a-row-more { width:44px; min-width:44px; }
 }
 
 /* TCP tuning */
