@@ -590,12 +590,17 @@ body.analytics[data-page="system-bbr"] .a-tcp-table .a-tcp-list .a-table-scroll 
   .a-tcp-preset > .a-actions:last-child .a-button { min-height:44px; padding:0 14px; font-size:13px; }
   .a-tcp-snapshot { padding:12px 2px 4px; border-inline-start:0; border-top:1px solid #e4e4e7; }
   .a-tcp-groups { display:flex; flex-direction:column; }
-  .a-tcp-groups > nav { display:flex; flex-direction:row; overflow-x:auto; flex:none; border-right:0; border-bottom:1px solid #eceef2; padding:5px; }
+  .a-tcp-groups > nav {
+    display:flex; flex-direction:row; flex-wrap:nowrap; align-items:center; gap:4px;
+    overflow-x:auto; scrollbar-width:thin; flex:none;
+    border-right:0; border-bottom:1px solid #eceef2; padding:6px 20px 6px 8px;
+    mask-image:linear-gradient(to right,#000 calc(100% - 18px),transparent);
+  }
   .a-tcp-groups > nav button { flex:none; width:auto; white-space:nowrap; }
 }
 @media(max-height:500px) and (orientation:landscape) {
   .a-tcp-editor .a-tcp-groups { display:grid; grid-template-columns:148px minmax(0,1fr); }
-  .a-tcp-editor .a-tcp-groups > nav { display:flex; flex-direction:column; overflow:auto; padding:4px; }
+  .a-tcp-editor .a-tcp-groups > nav { display:flex; flex-direction:column; overflow:auto; padding:4px; mask-image:none; }
   .a-tcp-editor .a-dialog-head,.a-tcp-editor .a-dialog-footer { min-height:44px; padding-block:4px; }
 }
 body.analytics[data-page="system-bbr"] .a-tcp-editor .a-dialog-body { display:flex; flex-direction:column; overflow:hidden; }

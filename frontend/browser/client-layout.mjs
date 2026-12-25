@@ -143,6 +143,8 @@ export async function testClientLayoutRuntime({ testAPI }) {
   // Category pills & grouping checks
   const catBar = document.querySelector('.a-access-categories');
   assert.ok(catBar && !catBar.hidden && catBar.querySelectorAll('.a-access-cat-pill').length >= 4, 'protocol category pills missing');
+  assert.notEqual(getComputedStyle(catBar).maskImage, 'none', 'protocol category bar lacks soft edge fade');
+  assert.ok(parseFloat(getComputedStyle(catBar).paddingInlineEnd) >= 16, 'protocol category bar lacks trailing end padding');
   const firstRow = rows()[0];
   const label = firstRow.querySelector('.a-access-entry strong');
   if (innerWidth >= 390) assert.ok(label.scrollWidth <= label.clientWidth + 1, 'short protocol name is clipped');

@@ -1794,18 +1794,39 @@ body.analytics:is([data-page="users"],[data-page="certificates"],[data-page="my-
 @container workspace (width < 620px) {
   .a-panel-split { grid-template-columns: minmax(0, 1fr); }
   .a-panel-split > .a-stack { padding: 12px; }
-  .a-panel-split > .a-panel-nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); }
-  .a-panel-split > .a-panel-nav .a-button { flex: none; }
+  .a-panel-split > .a-panel-nav {
+    align-self: auto; align-items: center; flex-direction: row; flex-wrap: nowrap;
+    min-inline-size: 0; max-inline-size: 100%; overflow-x: auto; scrollbar-width: thin;
+    border-right: 0; border-bottom: 1px solid var(--line); padding: 6px 20px 6px 8px; gap: 4px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+  .a-panel-split > .a-panel-nav .a-button { flex: none; white-space: nowrap; }
   .a-panel-split > .a-panel-nav .a-button::before { content: none; }
-  .a-panel-split > .a-panel-nav .a-button[aria-pressed=true] { box-shadow: inset 0 -2px var(--ink); }
+}
+
+@media (max-width: 40rem), (max-width: 767px), (max-width: 960px) and (max-height: 520px) {
+  .a-dialog .a-panel-split { grid-template-columns: minmax(0, 1fr); }
+  .a-dialog .a-panel-split > .a-stack { padding: 12px; }
+  .a-dialog .a-panel-split > .a-panel-nav {
+    align-self: auto; align-items: center; flex-direction: row; flex-wrap: nowrap;
+    min-inline-size: 0; max-inline-size: 100%; overflow-x: auto; scrollbar-width: thin;
+    border-right: 0; border-bottom: 1px solid var(--line); padding: 6px 20px 6px 8px; gap: 4px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+  .a-dialog .a-panel-split > .a-panel-nav .a-button { flex: none; white-space: nowrap; }
+  .a-dialog .a-panel-split > .a-panel-nav .a-button::before { content: none; }
 }
 
 @media (max-height: 500px) and (orientation: landscape) {
   .a-panel-split.a-settings-sections { grid-template-columns: minmax(0, 1fr); align-items: start; }
-  .a-settings-sections > .ns-nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 4px 8px; }
-  .a-settings-sections > .ns-nav .a-button { flex: none; }
+  .a-settings-sections > .ns-nav {
+    align-self: auto; align-items: center; flex-direction: row; flex-wrap: nowrap;
+    min-inline-size: 0; max-inline-size: 100%; overflow-x: auto; scrollbar-width: thin;
+    border-right: 0; border-bottom: 1px solid var(--line); padding: 4px 20px 4px 8px; gap: 4px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+  .a-settings-sections > .ns-nav .a-button { flex: none; white-space: nowrap; }
   .a-settings-sections > .ns-nav .a-button::before { content: none; }
-  .a-settings-sections > .ns-nav .a-button[aria-pressed=true] { box-shadow: inset 0 -2px var(--ink); }
 }
 
 @container client-access (width <= 38rem) {
@@ -1858,18 +1879,23 @@ body.analytics:is([data-page="users"],[data-page="certificates"],[data-page="my-
   body.analytics .a-node-phone-controls .a-phone-status > .a-summary-strip > .nm-stat { gap: 4px; padding-inline: 8px; }
 
   body.analytics:is([data-page="certificates"],[data-page="archive-config"],[data-page="core-logs"],[data-page="client-connections"],[data-page="notifications"],[data-page="api"],[data-page="settings"],[data-page="ip-quality"])
-    :is(.a-panel-segments,.a-summary-strip:has(> button),.a-panel-nav,.a-connection-toolbar .a-view-control,.a-ipq-nodes,.a-ipq-detail > .a-view-control) {
+    :is(.a-panel-segments:not(.a-cert-tabs),.a-summary-strip,.a-panel-nav:not(.a-api-tabs),.a-ipq-nodes) {
     display: flex; flex-direction: row; flex-wrap: nowrap; max-inline-size: 100%; min-inline-size: 0;
-    overflow-x: auto; scrollbar-width: thin; padding-inline-end: 16px;
-    mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
+    overflow-x: auto; scrollbar-width: none; padding-inline-end: 20px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent);
+  }
+  body.analytics:is([data-page="certificates"],[data-page="archive-config"],[data-page="core-logs"],[data-page="client-connections"],[data-page="notifications"],[data-page="api"],[data-page="settings"],[data-page="ip-quality"])
+    :is(.a-panel-segments:not(.a-cert-tabs),.a-summary-strip,.a-panel-nav:not(.a-api-tabs),.a-ipq-nodes)::-webkit-scrollbar {
+    display: none;
+  }
+  body.analytics:is([data-page="client-connections"],[data-page="ip-quality"])
+    :is(.a-connection-toolbar .a-view-control,.a-ipq-detail > .a-view-control) {
+    display: flex; flex-direction: row; flex-wrap: nowrap; max-inline-size: 100%; min-inline-size: 0;
+    overflow-x: auto; scrollbar-width: none;
   }
   body.analytics:is([data-page="certificates"],[data-page="archive-config"],[data-page="core-logs"],[data-page="client-connections"],[data-page="notifications"],[data-page="api"],[data-page="settings"],[data-page="ip-quality"])
     :is(.a-panel-segments,.a-summary-strip,.a-panel-nav,.a-connection-toolbar .a-view-control,.a-ipq-nodes,.a-ipq-detail > .a-view-control) > button {
     flex: none; white-space: nowrap;
-  }
-  body.analytics:is([data-page="certificates"],[data-page="archive-config"],[data-page="core-logs"],[data-page="client-connections"],[data-page="notifications"],[data-page="api"],[data-page="settings"],[data-page="ip-quality"])
-    :is(.a-panel-segments,.a-summary-strip,.a-panel-nav,.a-connection-toolbar .a-view-control,.a-ipq-nodes,.a-ipq-detail > .a-view-control) > button[aria-pressed=true] {
-    box-shadow: inset 0 -2px var(--ink);
   }
 }
 @media (max-width: 640px), (pointer: coarse) {
@@ -1882,6 +1908,7 @@ body.analytics:is([data-page="users"],[data-page="certificates"],[data-page="my-
     min-inline-size: 44px !important;
     min-block-size: 44px !important;
   }
+  body.analytics .a-main .a-summary-strip > button.nm-stat { min-block-size: 38px !important; }
   .nm-grid article .nm-endpoint { min-block-size: 92px; }
   .a-dash-kpi-link, .a-card-head h2 > a { display: inline-flex; align-items: center; }
   .a-lm-stage-head { flex-wrap: wrap; }

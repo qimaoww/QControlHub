@@ -30,6 +30,23 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
     await Promise.all(dialog().getAnimations({ subtree: true }).filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation => animation.finished.catch(() => {})));
     assert.ok(document.documentElement.scrollWidth <= innerWidth + 1, '用户页横向溢出');
     assert.ok(dialog().scrollWidth <= dialog().clientWidth + 1, '分配弹窗横向溢出');
+    const split = dialog().querySelector('.a-panel-split');
+    const nav = split?.querySelector(':scope > .a-panel-nav');
+    const pane = split?.querySelector(':scope > .a-stack');
+    if (split && nav && pane && innerWidth <= 767) {
+      assert.equal(getComputedStyle(split).gridTemplateColumns.trim().split(/\s+/).length, 1, '窄屏弹窗分栏未折单列');
+      assert.equal(getComputedStyle(nav).flexDirection, 'row', '窄屏弹窗导航未转为横向滚动条');
+      assert.notEqual(getComputedStyle(nav).maskImage, 'none', '窄屏弹窗导航缺少横向渐隐');
+      const navRect = nav.getBoundingClientRect(), paneRect = pane.getBoundingClientRect();
+      assert.ok(navRect.height <= 80 && navRect.bottom <= paneRect.top + 2, `窄屏弹窗导航高度异常：${navRect.height}px`);
+      assert.ok(paneRect.width >= split.clientWidth - 2, '窄屏弹窗右栏未全宽展开');
+      for (const tab of nav.querySelectorAll('button')) {
+        assert.ok(tab.getBoundingClientRect().height <= 60, `弹窗标签按钮被异常拉高：${tab.textContent}`);
+        if (tab.getAttribute('aria-pressed') === 'true') {
+          assert.ok(!getComputedStyle(tab).boxShadow.includes('inset'), '弹窗导航激活项存在粗黑底边');
+        }
+      }
+    }
     if (innerWidth <= 640 && !form()) {
       const table = dialog().querySelector('.a-table-scroll');
       assert.ok(table.scrollWidth <= table.clientWidth + 1, '手机分配结果的操作依赖横向滚动');

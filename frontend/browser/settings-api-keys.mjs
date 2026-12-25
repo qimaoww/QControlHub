@@ -99,6 +99,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
         return;
       }
       assert.equal(getComputedStyle(document.querySelector('.a-api-tabs')).flexDirection, 'row', 'API tabs are not a horizontal segmented control');
+    assert.equal(getComputedStyle(document.querySelector('.a-api-tabs')).maskImage, 'none', 'compact API tabs must not be faded');
       await waitFor(() => document.querySelector('.a-rail .a-site-name')?.textContent === 'QControlHub', 'default rail brand did not render');
       await waitFor(() => section()?.querySelectorAll('tbody tr').length === 12, '20 API keys did not render');
       if (innerWidth <= 640) {
@@ -141,13 +142,25 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
       const strip = section().querySelector('.a-summary-strip');
       assert.equal(getComputedStyle(strip).flexWrap, 'nowrap', 'API status counters wrap on mobile');
       assert.equal(getComputedStyle(strip).overflowX, 'auto', 'API status counters cannot scroll on mobile');
+      assert.notEqual(getComputedStyle(strip).maskImage, 'none', 'API status counters lack edge fade on mobile');
+      if (matchMedia('(max-width: 40rem), (pointer: coarse)').matches) {
+        assert.equal(Math.round(strip.getBoundingClientRect().height), 44, 'API mobile summary strip height must be 44px');
+      }
+      const activeStat = strip.querySelector('button[aria-pressed=true]');
+      if (activeStat) assert.ok(!getComputedStyle(activeStat).boxShadow.includes('inset'), 'API active summary item has inset bottom border');
     }
     assert.equal(getComputedStyle(document.querySelector('.a-api-tabs')).flexDirection, 'row', 'API tabs are not a horizontal segmented control');
+    assert.equal(getComputedStyle(document.querySelector('.a-api-tabs')).maskImage, 'none', 'compact API tabs must not be faded');
     button('接口规范').click();
     const docs = await waitFor(() => document.querySelector('.a-api-document .a-api-operations'), '接口规范未加载');
     const split = docs.closest('.a-panel-split'), groups = split.querySelector('.a-panel-nav');
     const horizontal = document.querySelector('.a-main').clientWidth < 900;
     assert.equal(getComputedStyle(groups).flexDirection, horizontal ? 'row' : 'column');
+    if (horizontal) {
+      assert.notEqual(getComputedStyle(groups).maskImage, 'none', 'API docs horizontal nav lacks edge fade');
+      const activeGroup = groups.querySelector('button[aria-pressed=true]');
+      if (activeGroup) assert.ok(!getComputedStyle(activeGroup).boxShadow.includes('inset'), 'API docs active tab has inset bottom border');
+    }
     if (!horizontal) assert.equal(Math.round(groups.getBoundingClientRect().width),196);
     button('配置', groups).click();
     assert.equal(button('配置', groups).getAttribute('aria-pressed'),'true');
