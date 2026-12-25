@@ -270,7 +270,7 @@ export async function liveConfigPage(ctx) {
   const content = field(importSource ? "系统配置快照" : "配置正文", "content", importSource ? "" : readableSource(workspace.source_content ?? saved?.content ?? defaultSource(engine)), {
     multiline: 20, required: true, readonly: importSource || !editable, spellcheck: false,
   });
-  const dependencyPreview = node("details", {}, node("summary", {}, "依赖资源"));
+  const dependencyPreview = node("details", { className: "a-disclosure" }, node("summary", {}, "依赖资源"));
   dependencyPreview.hidden = true;
   const sourcePaths = node("div");
   const renderSourcePaths = () => sourcePaths.replaceChildren(...(importSource && selectedSource ? [table(["来源", "路径"], [
@@ -464,9 +464,9 @@ export async function liveConfigPage(ctx) {
         dependencyPreview.hidden = !importSource || !source.dependencies?.length;
         if (!dependencyPreview.hidden) dependencyPreview.replaceChildren(
           node("summary", {}, `依赖资源 · ${source.dependencies.length}`),
-          table(["配置字段", "路径映射"], source.dependencies.map(item => [item.field,
+          node("div", { className: "a-disclosure-body" }, table(["配置字段", "路径映射"], source.dependencies.map(item => [item.field,
             stack(muted("原资源"), node("span", {}, item.source), muted("托管去向"), node("span", {}, item.destination)),
-          ])),
+          ]))),
         );
         form.elements.content.value = form.elements.content.defaultValue = readableSource(source.content);
         syncDraft();

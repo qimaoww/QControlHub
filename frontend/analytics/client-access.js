@@ -24,6 +24,7 @@ import { patch } from './live-dom.js';
 import {
   copyText,
   node,
+  icon,
   button,
   actions,
   stack,
@@ -1022,7 +1023,7 @@ export async function clientAccessPage(ctx) {
           { className: "a-access-group-toggle", "aria-expanded": String(!collapsed) },
         );
         toggleBtn.append(
-          node("span", { className: "a-access-caret", "aria-hidden": "true" }, collapsed ? "▸" : "▾"),
+          node("span", { className: "a-access-caret", "aria-hidden": "true" }, icon("chevron")),
           nodeName(ctx, bucket.agent, bucket.available),
           node("span", { className: "a-access-group-count" }, `${bucket.records.length} 条`),
         );
@@ -1068,7 +1069,7 @@ export async function clientAccessPage(ctx) {
           { className: "a-access-group-toggle", "aria-expanded": String(!collapsed) },
         );
         toggleBtn.append(
-          node("span", { className: "a-access-caret", "aria-hidden": "true" }, collapsed ? "▸" : "▾"),
+          node("span", { className: "a-access-caret", "aria-hidden": "true" }, icon("chevron")),
           node("strong", {}, cat),
           node("span", { className: "a-access-group-count" }, `${recs.length} 条`),
         );

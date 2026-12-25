@@ -137,6 +137,9 @@ export async function testClientConnectionsRuntime(preview = false) {
   assert.ok(detail.querySelector('.a-dialog-head [data-region-code="JP"]'));
   assert.ok(detail.querySelector('dl [data-region-code="CN"]'));
   assert.ok(detail.querySelector('dl').textContent.includes('443 · 8443'));
+  await Promise.resolve();
+  const closeBtn = [...detail.querySelectorAll('.a-dialog-footer button')].find(el => el.textContent === '关闭');
+  assert.ok(closeBtn && !closeBtn.classList.contains('primary'), 'connection detail passive close button must not be primary');
   detail.querySelector('[aria-label=关闭]').click();
   assert.ok(!body().textContent.includes("未知入站"));
   assert.ok(document.querySelector('a[href="#client-connections"]'), "connection navigation missing");

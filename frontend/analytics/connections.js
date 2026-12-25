@@ -187,7 +187,7 @@ export async function connectionsPage(ctx) {
     const box = nodeDialogContext(ctx, agent).dialog("连接观测详情", stack(
       node("div", { className: "a-connection-ip-card" }, address(ip), copy),
       node("dl", { className: "a-panel-facts" }, facts.map(([name, value]) => node("div", {}, node("dt", {}, name), node("dd", {}, value)))),
-      actions(button("关闭", () => box.close(), { tone: "primary" }))), { surface: "a-connection-dialog" });
+      actions(button("关闭", () => box.close()))), { surface: "a-connection-dialog" });
     detailBox = box; detailKey = connectionKey(record);
   }
   ctx.signal.addEventListener("abort", () => detailBox?.close(), { once: true });

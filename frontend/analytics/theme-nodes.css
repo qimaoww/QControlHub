@@ -265,10 +265,7 @@ body:has(.a-live-page) .a-dialog:not(.a-drawer) .a-dialog-head > .a-icon-button 
 .a-enroll-sheet .a-form-fields { gap:1.25rem; }
 .a-enroll-sheet .a-disclosure { border:0; border-top:1px solid var(--border); border-radius:0; }
 .a-enroll-sheet .a-disclosure > summary, .a-node-fold > summary { padding:.875rem 0; cursor:pointer; font-weight:600; }
-.a-enroll-sheet .a-disclosure > summary { display:flex; align-items:center; gap:8px; list-style:none; font-size:.875rem; color:var(--ink); }
-.a-enroll-sheet .a-disclosure > summary::-webkit-details-marker { display:none; }
-.a-enroll-sheet .a-disclosure > summary::before { content:""; flex:none; width:6px; height:6px; margin-inline-start:2px; border-right:1.5px solid var(--soft-ink); border-bottom:1.5px solid var(--soft-ink); transform:rotate(-45deg); transition:transform 140ms ease,border-color 140ms ease; }
-.a-enroll-sheet .a-disclosure[open] > summary::before { border-color:var(--ink); transform:rotate(45deg) translateY(-1px); }
+.a-enroll-sheet .a-disclosure > summary { font-size:.875rem; color:var(--ink); }
 .a-enroll-sheet .a-disclosure-body { padding:0 0 .25rem; }
 .a-node-sheet .a-table-scroll { overscroll-behavior:contain; }
 :is(.a-enroll-sheet,.a-directory-sheet) .a-table-scroll { border:1px solid var(--border); border-radius:10px; overflow-x:hidden; overflow-y:auto; }

@@ -86,13 +86,19 @@ async function checkToastLayout(count) {
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   await waitFor(() => [...region.children].every(card => !card.getAnimations().length), '提示动效未结束');
   const compact = matchMedia('(max-width: 56rem)').matches;
+  const phone = matchMedia('(max-width: 40rem)').matches;
   const inset = compact ? 12 : 16;
   const style = getComputedStyle(region);
   const bounds = box(region);
   assert.equal(style.position, 'fixed');
-  assert.equal(style.alignItems, 'flex-end');
+  assert.equal(style.alignItems, phone ? 'stretch' : 'flex-end');
   assert.equal(style.right, `${inset}px`);
-  assert.equal(bounds.width, Math.min(compact ? 340 : 360, innerWidth - 2 * inset));
+  if (phone) {
+    assert.equal(style.left, `${inset}px`);
+    assert.equal(Math.round(bounds.width), innerWidth - 2 * inset);
+  } else {
+    assert.equal(bounds.width, Math.min(compact ? 340 : 360, innerWidth - 2 * inset));
+  }
   assert.ok(bounds.left >= 0 && bounds.right <= innerWidth);
   assert.ok(bounds.top >= box(document.querySelector('.a-top')).bottom + inset, '提示盖住宿主顶栏');
   const toolbar = box(document.querySelector('.a-probe-toolbar'));
@@ -106,6 +112,7 @@ async function checkToastLayout(count) {
   for (const card of region.children) {
     const rect = box(card);
     assert.equal(rect.right, bounds.right, '提示未靠右对齐');
+    if (phone) assert.equal(rect.left, bounds.left, '移动端提示未等距满宽');
     assert.ok(rect.left >= bounds.left && rect.bottom <= innerHeight, '提示越过容器或视口边界');
     const close = card.querySelector('.a-toast-close');
     assert.equal(hit(close)?.closest('button'), close, '关闭提示的按钮无法点击');
@@ -117,7 +124,7 @@ async function checkToastLayout(count) {
   if (count === 2) {
     assert.equal(cards[1].right, cards[0].right, '多条提示右边缘未对齐');
     assert.equal(cards[1].top - cards[0].bottom, 8, '提示堆叠间距不正确');
-  } else {
+  } else if (!phone) {
     assert.ok(cards[0].width < bounds.width, '短提示未随内容收缩');
   }
 }

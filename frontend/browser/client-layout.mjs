@@ -133,6 +133,7 @@ export async function testClientLayoutRuntime({ testAPI }) {
   const disclosure = document.querySelector('.a-access-toolbar .a-observation-filter-toggle');
   if (innerWidth <= 640) {
     assert.equal(disclosure.getAttribute('aria-expanded'), 'false', 'mobile filters opened by default');
+    assert.ok(!getComputedStyle(disclosure, '::after').content.includes('▾'), 'mobile filter toggle must use SVG chevron instead of literal triangle');
     assert.ok(disclosure.checkVisibility() && !filterFields[1].checkVisibility(), 'mobile secondary filters occupy the toolbar');
     disclosure.click();
     assert.ok(filterFields[1].checkVisibility() && filterFields[2].checkVisibility(), 'mobile filters could not be opened');
@@ -169,6 +170,9 @@ export async function testClientLayoutRuntime({ testAPI }) {
   catBar.querySelector('[data-category=""]').click();
   select('group_by', 'protocol');
   assert.ok(document.querySelectorAll('tr.a-access-group-row').length >= 4, 'protocol grouping missing group headers');
+  for (const caret of document.querySelectorAll('.a-access-caret')) {
+    assert.ok(caret.querySelector('svg') && !/[▸▾▶▼]/.test(caret.textContent), 'client access group header must use unified SVG chevron');
+  }
   select('group_by', 'node');
   assert.ok(document.querySelectorAll('tr.a-access-group-row[data-client-agent]').length >= 6, 'node grouping missing node headers');
   select('group_by', 'flat');

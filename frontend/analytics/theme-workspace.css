@@ -352,6 +352,9 @@ body[data-page="api"] .a-table-scroll[aria-label="API 密钥"] :is(th,td)[data-c
   position:sticky; bottom:0; z-index:1; justify-content:flex-end; gap:8px;
   padding:12px var(--card-gutter); background:var(--paper); border-top:1px solid #eceef2;
 }
+.a-workspace-dialog:not(.a-log-detail-dialog,.a-log-source-dialog,.a-traffic-detail-dialog,.a-workspace-confirm,.a-tcp-editor) .a-dialog-body > .a-stack > .a-actions.a-dialog-footer {
+  bottom:calc(-1 * var(--card-gutter)); margin-inline:calc(-1 * var(--card-gutter)); margin-block-end:calc(-1 * var(--card-gutter));
+}
 .a-workspace-dialog .a-prepared-dialog,.a-workspace-dialog .a-prepared-content { min-width:0; min-height:0; }
 .a-workspace-dialog .a-prepared-content > form { min-width:0; }
 body.analytics .a-workspace-dialog form > .a-actions.a-dialog-footer { margin-inline:0; bottom:0; }
@@ -794,6 +797,7 @@ body.analytics .a-substore-nodes td .a-field :is(input,select) {
 .a-access-workbench.a-access-has-preview { grid-template-columns:minmax(0,1fr) 340px; }
 .a-access-table-card { padding:0; overflow:visible; position:relative; }
 .a-access-records .a-table-scroll { border:0; border-radius:12px; overflow:hidden; }
+.a-access-table-card .a-table-scroll > table.a-access-table,
 .a-access-table { width:100%; min-width:0; border-collapse:collapse; table-layout:fixed; }
 .a-access-table thead th {
   height:36px; padding:0 10px; background:#fafafa; border-bottom:1px solid var(--line);
@@ -845,7 +849,9 @@ body.analytics .a-substore-nodes td .a-field :is(input,select) {
   border:0; background:transparent; color:var(--ink); font-size:12.5px; font-weight:600;
 }
 .a-access-group-toggle.a-button:hover { background:var(--tint); }
-.a-access-caret { color:var(--soft-ink); font-size:11px; width:10px; text-align:center; }
+.a-access-caret { display:inline-flex; align-items:center; justify-content:center; width:14px; height:14px; flex:none; color:var(--soft-ink); transition:transform 160ms var(--a-ease-state, ease), color 160ms var(--a-ease-state, ease); }
+.a-access-caret > .a-icon, .a-access-caret svg { width:14px; height:14px; }
+.a-access-group-toggle[aria-expanded="true"] .a-access-caret { color:var(--ink); transform:rotate(90deg); }
 .a-access-group-count { font-size:11.5px; font-weight:400; color:var(--soft-ink); font-variant-numeric:tabular-nums; }
 .a-access-group-copy.a-button { min-height:26px; padding:2px 9px; font-size:11.5px; background:var(--paper); border-color:var(--border); }
 
