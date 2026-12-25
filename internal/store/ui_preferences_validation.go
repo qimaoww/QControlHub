@@ -80,8 +80,13 @@ func preferenceCalendar(layout string, empty bool) preferenceRule {
 }
 
 var preferenceBool = preferenceRule{func(raw json.RawMessage) bool { return string(raw) == "true" || string(raw) == "false" }, map[string]any{"type": "boolean"}}
-var preferenceAgent = preferencePattern(`^(?:agt_[0-9a-f]{16}|)$`, 20)
-var preferenceInstance = preferencePattern(`^(?:main|shr_[0-9a-f]{16}|)$`, 20)
+
+// Pickers can return agents enrolled before IDs were fixed-width hex.
+const preferenceAgentMax = 100 // measurement and connection filter limit
+const preferenceInstanceMax = 20
+
+var preferenceAgent = preferencePattern(`^(?:`+storedAgentIDPattern+`|)$`, preferenceAgentMax)
+var preferenceInstance = preferencePattern(`^(?:main|shr_[0-9a-f]{16}|)$`, preferenceInstanceMax)
 var preferenceTarget = preferencePattern(`^(?:sst_[0-9a-f]{16}|sst_default|)$`, 20)
 var preferenceDate = preferenceCalendar("2006-01-02", true)
 var preferenceCount = preferencePattern(`^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$`, 3)
@@ -123,13 +128,13 @@ func diagnosticPreferenceRules() map[string]preferenceRule {
 	rules["section"] = preferenceEnum("live", "records")
 	rules["archive_date"] = preferenceCalendar("2006-01-02", true)
 	rules["archive_tool"] = preferenceEnum("", "ping", "traceroute", "mtr", "iperf3-tcp", "iperf3-udp")
-	rules["archive_node"] = preferencePattern(`^(agt_[a-f0-9]{16}|)$`, 20)
+	rules["archive_node"] = preferenceAgent
 	rules["archive_status"] = preferenceEnum("", "succeeded", "failed", "canceled", "unreached")
 	rules["mtr_view"] = preferenceEnum("graph", "data")
 	rules["family"] = preferenceEnum("IPv4", "IPv6")
 	rules["target_mode"] = preferenceEnum("", "ip")
 	rules["provider"] = preferenceEnum("NextTrace-API", "IP.SB", "IPInfo", "IPInsight", "IPAPI.com", "IPInfoLocal", "ipdb.one", "chunzhen", "DN42", "disable-geoip")
-	endpoint := preferencePattern(`^(?:agt_[0-9a-f]{16}/(?:shr_[0-9a-f]{16})?|)$`, 41)
+	endpoint := preferencePattern(`^(?:`+storedAgentIDPattern+`/(?:shr_[0-9a-f]{16})?|)$`, preferenceAgentMax+1+preferenceInstanceMax)
 	rules["node1"], rules["node2"] = endpoint, endpoint
 	rules["protocol_traceroute"] = preferenceEnum("icmp", "tcp", "udp")
 	rules["protocol_mtr"] = rules["protocol_traceroute"]
@@ -178,7 +183,7 @@ var uiPreferenceRules = map[string]map[string]preferenceRule{
 	"tasks":          {"status": preferenceEnum("", "pending", "running", "succeeded", "failed", "canceled"), "agent_id": preferenceAgent, "action": taskActionPreference(), "limit": preferenceCount},
 	"logs":           {"agent_id": preferenceAgent, "instance_id": preferenceInstance, "engine": enginePreference(), "level": preferenceEnum("", "info", "warning", "error"), "q": preferenceText(120), "limit": preferenceEnum("100", "200", "500", "1000", "2000"), "automatic": preferenceBool},
 	"connections":    {"agent_id": preferenceAgent, "date": preferenceCalendar("2006-01-02", false), "time_mode": preferenceEnum("today", "month", "absolute"), "period": preferenceEnum("day", "month"), "client_ip": preferenceIP, "country_code": preferenceCountry, "engine": enginePreference(), "include_non_public": preferenceBool},
-	"client-access":  {"search": preferenceText(200), "agent": preferenceAgent, "format": preferenceEnum("url", "mihomo", "sing-box", "xray")},
+	"client-access":  {"search": preferenceText(200), "agent": preferenceAgent, "format": preferenceEnum("url", "mihomo", "sing-box", "xray"), "group_by": preferenceEnum("flat", "node", "protocol")},
 	"substore":       {"search": preferenceText(200), "agent": preferenceAgent, "target": preferenceTarget},
 	"api":            {"tab": preferenceEnum("keys", "docs"), "status": preferenceEnum("", "active", "revoked"), "api-filter": preferenceText(200), "api-group": preferenceEnum("", "配置", "节点与共享", "任务与部署", "证书", "流量与日志", "客户端与订阅", "设置与用户", "认证与接入")},
 	"access-control": {"agent": preferenceAgent, "search": preferenceText(200), "scope": preferenceEnum("all", "limited", "source")},

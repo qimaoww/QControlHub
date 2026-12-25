@@ -51,6 +51,10 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   await saved(a, alice, 'tasks', {status:'failed',action:'deploy',limit:'50'});
   await reload(a);
   await wait(a, "document.querySelector('[name=status]')?.value==='failed' && document.querySelector('[name=action]')?.value==='deploy' && document.querySelector('[name=limit]')?.value==='50'");
+  // An empty numeric draft must not invalidate the next account patch.
+  await choose(a, '[name=limit]', '');
+  await choose(a, '[name=status]', 'running');
+  await saved(a, alice, 'tasks', {status:'running', limit:'50'});
   await route(a, 'core-logs', '[data-log-filters]');
   await choose(a, '[name=q]', 'account log filter'); await choose(a, '[name=level]', 'error');
   await wait(a, "!!document.querySelector('.a-log-live[role=switch][aria-checked=true]')");
@@ -139,7 +143,7 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
   for (const item of [
     {route:'dashboard',scope:'dashboard',fields:{traffic_month:'2026-01'}},
     {route:'certificates',scope:'certificates',fields:{search:'remembered certificate'}},
-    {route:'client-access',scope:'client-access',fields:{search:'remembered access',format:'mihomo'}},
+    {route:'client-access',scope:'client-access',fields:{search:'remembered access',format:'mihomo',group_by:'protocol'}},
     {route:'substore-sync',scope:'substore',fields:{search:'remembered subscription',agent:''}},
     {route:'notifications',scope:'notifications',fields:{template_event:'task.failed'}},
     {route:'ip-quality',scope:'ip-quality',fields:{date:'',mask_ip:true}},
@@ -151,6 +155,10 @@ export async function runUIPreferenceSessions({ createPage, login, api, evaluate
     await saved(a, alice, item.scope, item.fields);
     await reload(a);
     await wait(a, Object.entries(item.fields).map(([name,value])=>`document.querySelector(${JSON.stringify(`[name="${name}"]`)})?.${typeof value==='boolean'?'checked':'value'}===${JSON.stringify(value)}`).join(' && '));
+    if (item.route === 'client-access') {
+      await wait(a, `document.querySelector('.a-access-format-control [aria-pressed=true]')?.dataset.choice === 'mihomo' &&
+        document.querySelector('.a-access-group-control [aria-pressed=true]')?.dataset.choice === 'protocol'`);
+    }
   }
   record(`${mode}: dashboard month, certificates, client export format, subscription filters, template event, IP history and API search/category restored after real reloads`);
 

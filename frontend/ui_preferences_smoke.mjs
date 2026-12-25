@@ -33,6 +33,76 @@ assert.equal(slow.get('logs').q,'new');await slow.flush();assert.equal(delayedWr
 const saving=deferred();let rounds=0;
 const racing=createUIPreferences({delay:100000,request:async(_,o={})=>{if(!o.method)return {values:{},revision:0};if(++rounds===1)return saving.promise;return {values:{logs:{q:o.body.values.logs.q}},revision:2};}});
 await racing.ready();racing.patch('logs',{q:'first'});const running=racing.flush();await Promise.resolve();await Promise.resolve();racing.patch('logs',{q:'last'});saving.resolve({values:{logs:{q:'first'}},revision:1});await running;assert.equal(racing.get('logs').q,'last');assert.equal(rounds,2);
+// New edits during successful requests are not conflict retries.
+const choices = ['traceroute', 'mtr', 'iperf3', 'ping', 'traceroute', 'mtr'];
+const savedTools = [], queueReports = [];
+const rapid = createUIPreferences({
+  delay: 100000,
+  report: message => queueReports.push(message),
+  request: async (_, options) => {
+    if (!options.method) return { values: {}, revision: 0 };
+    const { values, revision } = options.body;
+    assert.equal(revision, savedTools.length);
+    savedTools.push(values['network-tools'].tool);
+    if (savedTools.length < choices.length) rapid.patch('network-tools', { tool: choices[savedTools.length] });
+    return { values, revision: revision + 1 };
+  },
+});
+await rapid.ready();
+rapid.patch('network-tools', { tool: choices[0] });
+await rapid.flush();
+rapid.dispose();
+assert.deepEqual(savedTools, choices);
+assert.deepEqual(queueReports, []);
+
+// A transient failure with no commit can retry once after reading back.
+const attempts = [];
+const transient = createUIPreferences({
+  delay: 100000,
+  report: message => queueReports.push(message),
+  request: async (_, options) => {
+    attempts.push(options.method || 'GET');
+    if (!options.method) return { values: {}, revision: 0 };
+    if (attempts.length === 2) throw Object.assign(new Error('timeout'), { status: 408 });
+    return { values: options.body.values, revision: 1 };
+  },
+});
+await transient.ready();
+transient.patch('network-tools', { advanced: true });
+await transient.flush();
+transient.dispose();
+assert.deepEqual(attempts, ['GET', 'PATCH', 'GET', 'PATCH']);
+assert.deepEqual(queueReports, []);
+
+// A route refresh that started before a lost PATCH response is not evidence
+// that the write failed. Read back the committed revision, without replay.
+const stale = deferred();
+let reads = 0, sentWrites = 0;
+const overlapping = createUIPreferences({
+  delay: 100000,
+  report: message => queueReports.push(message),
+  request: async (_, options) => {
+    if (options.method) {
+      sentWrites++;
+      throw Object.assign(new Error('lost response'), { status: 408 });
+    }
+    reads++;
+    if (reads === 1) return { values: {}, revision: 0 };
+    if (reads === 2) return stale.promise;
+    return { values: { 'network-tools': { advanced: true } }, revision: 1 };
+  },
+});
+await overlapping.ready();
+const refreshing = overlapping.refresh();
+overlapping.patch('network-tools', { advanced: true });
+const writing = overlapping.flush();
+stale.resolve({ values: {}, revision: 0 });
+await Promise.all([refreshing, writing]);
+overlapping.dispose();
+assert.equal(sentWrites, 1);
+assert.equal(reads, 3);
+assert.deepEqual(queueReports, []);
+
 // Repeated conflicts stop, keep the active choice, and can be retried.
 let calls=0;
 const blocked=createUIPreferences({delay:100000,report:m=>reports.push(m),request:async(_,o={})=>{calls++;if(!o.method)return {values:{},revision:calls};throw Object.assign(new Error('busy'),{status:409});}});

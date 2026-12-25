@@ -720,11 +720,16 @@ export async function tasksPage(context) {
   }, () => ({ status: "", agent_id: "", action: "", limit: String(defaultPageSize()) }));
   filter.classList.add('a-task-filters', 'a-summary-toolbar');
   const currentFilters = () => Object.fromEntries(new FormData(filter));
-  const preferenceFields = bindPreferenceFields(ctx, 'tasks', [filter], { explicit: failedLink ? ["status"] : [], restore: () => {
-    preferencesAdopted = true; queryTouched = true;
-    ctx.state.data.taskFilters = Object.fromEntries(new FormData(filter));
-    filter.requestSubmit();
-  } });
+  const preferenceFields = bindPreferenceFields(ctx, 'tasks', [filter], {
+    explicit: failedLink ? ["status"] : [],
+    // The optional number input accepts drafts that are not saved page sizes.
+    valid: (name, value) => name !== 'limit' || /^[1-9]\d*$/.test(value),
+    restore: () => {
+      preferencesAdopted = true; queryTouched = true;
+      ctx.state.data.taskFilters = currentFilters();
+      filter.requestSubmit();
+    },
+  });
   filter.addEventListener('reset', () => queueMicrotask(() => preferenceFields.save(Object.fromEntries(new FormData(filter)))));
   filter.addEventListener('input', () => { queryTouched = true; });
   filter.addEventListener('change', () => { queryTouched = true; });

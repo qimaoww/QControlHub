@@ -396,7 +396,8 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	preferences := map[string]map[string]any{
 		"shell": {"collapsed": true}, "dashboard": {"traffic_month": "2026-11"},
 		"topology":      {"status_filter": "abnormal", "selected_group": injection},
-		"network-tools": {"node1": endpoints[0].AgentID + "/", "record_ping": running.LastSessionID},
+		"network-tools": {"node1": endpoints[0].AgentID + "/", "record_ping": running.LastSessionID, "archive_node": "agt_demo_dual_stack"},
+		"client-access": {"group_by": "protocol"},
 		"connections":   {"date": "2026-11-10"}, "nodes": {"search": injection},
 	}
 	patch := map[string]any{"revision": 0, "values": preferences}
@@ -410,6 +411,8 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 			projected.Values["topology"]["status_filter"] != preferences["topology"]["status_filter"] ||
 			projected.Values["network-tools"]["node1"] != preferences["network-tools"]["node1"] ||
 			projected.Values["network-tools"]["record_ping"] != running.LastSessionID ||
+			projected.Values["network-tools"]["archive_node"] != preferences["network-tools"]["archive_node"] ||
+			projected.Values["client-access"]["group_by"] != preferences["client-access"]["group_by"] ||
 			projected.Values["connections"]["date"] != preferences["connections"]["date"] {
 			t.Fatal("safe account preference projection missing")
 		}
