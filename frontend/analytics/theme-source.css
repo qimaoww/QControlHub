@@ -2394,7 +2394,7 @@ body.analytics[data-page=network-tools] :is(.mr-archive,.a-tools-results) .a-pro
   .mr-iperf3-body .mr-detail { margin-top:10px; }
 }
 
-@media (max-width: 700px) {
+@media (min-width: 40.001rem) and (max-width: 700px) {
   #panel-settings-form .a-settings-metrics .mr-retention-label { display:block; }
   #panel-settings-form .a-field:has(.mr-retention-label) .a-field-label { display:block; }
 }
