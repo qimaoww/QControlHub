@@ -91,16 +91,16 @@ export async function liveConfigPage(ctx) {
   const inboundColumns = ['端口', '入站标签', '监听', '协议', '状态', '操作'];
   const outboundColumns = ['名称', '类型', '绑定入站', '目标状态', '操作'];
   const canEdit = ctx.can('agent-config.write');
-  const actionWidth = canEdit && ctx.can('tasks.execute') ? '300px' : '165px';
   const pendingInbounds = section('入站配置', loadingTable(inboundColumns, '入站配置', {
-    portList:true, inlineActions:true, columnWidths:['7%','17%','13%','auto','17%',actionWidth],
+    portList:true, inlineActions:true, columnWidths:['7%','17%','13%','auto','17%','auto'],
   }));
   pendingInbounds.classList.add('a-inbound-inventory');
   const pendingOutbounds = section('出站配置', loadingTable(outboundColumns, '出站配置', {
-    inlineActions:true, columnWidths:['16%','12%','auto','17%',actionWidth],
+    inlineActions:true, columnWidths:['16%','12%','auto','17%','auto'],
   }));
   pendingOutbounds.classList.add('a-outbound-inventory');
   const studioHost = stack(pendingInbounds, pendingOutbounds);
+  studioHost.classList.toggle('a-live-writable', canEdit && ctx.can('tasks.execute'));
   const sourceBody = node('div', { className:'a-card-body' },
     node('div', {className:'a-live-source-preview', 'data-read-placeholder':''}, node('div', {className:'a-code'}, skeletonBlock(12))));
   let renderSource;

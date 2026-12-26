@@ -469,15 +469,29 @@ window.fetch = async (input, options = {}) => {
   }
   if (mode.startsWith("config-layout")) {
     if (!["GET", "HEAD", "OPTIONS"].includes(method)) assert.equal(new Headers(options.headers).get("X-QControlHub-CSRF"), "browser-test-csrf");
-    if (path === "/access-controls") return json(testAPI.agents.flatMap(agent => ["xray","sing-box"].flatMap(engine => ["socks-in","http-in"].map((tag,i) => ({agent_id:agent.id,agent_name:agent.name,agent_status:agent.status,engine,tag,port:i?8080:1080,config_version:8,block_mainland_destination:!i,block_mainland_source:Boolean(i)})))));
+    if (path === "/access-controls") return json(testAPI.agents.flatMap(agent => ["xray", "sing-box"].flatMap(engine => {
+      const config = testAPI.layoutConfigs.get(`${agent.id}-${engine}`);
+      return ["socks-in", "http-in"].map((tag, i) => ({
+        agent_id: agent.id, agent_name: agent.name, agent_status: agent.status, engine, tag, port: i ? 8080 : 1080,
+        config_id: config?.id, config_version: config?.version ?? 8, block_mainland_destination: !i, block_mainland_source: Boolean(i),
+      }));
+    })));
     if (path === "/settings") return json({panel_name:"QControlHub"});
     if (path.endsWith("/workspace")) {
       const [, , agentID, , engine] = path.split("/"), key = `${agentID}-${engine}`;
       if (!testAPI.layoutConfigs.has(key)) testAPI.layoutConfigs.set(key, {id:`cfg-layout-${key}`,agent_id:agentID,engine,version:8,name:"节点实际配置",description:"",updated_at:"2026-11-05T10:00:00Z",content:layoutConfig(engine)});
       return json({agent:testAPI.agents.find(agent=>agent.id===agentID),config:testAPI.layoutConfigs.get(key),
         catalog:{fields:[{key:"dns",label:"DNS",scope:"global"}]},present_fields:{dns:true},
-        managed_objects:['xray','sing-box'].includes(engine) ? [{section:'outbounds',tag:'direct',kind:engine==='xray'?'freedom':'direct',enabled:true,inbound:false}] : [],
-        inbound_rows:["socks-in","http-in"].map((tag,i)=>({tag,target_tag:tag,port:i?8080:1080})),
+        managed_objects:['xray','sing-box'].includes(engine) ? [
+          {section:'inbounds',tag:'socks-in',enabled:true,inbound:true},
+          {section:'outbounds',tag:'direct',kind:engine==='xray'?'freedom':'direct',enabled:true,inbound:false},
+        ] : [],
+        protocols:[{key:'socks',name:'SOCKS'}],
+        inbounds:[{tag:'socks-in',port:1080,protocol:'socks'}],
+        inbound_rows:[
+          {section:'inbounds',tag:'socks-in',target_tag:'socks-in',port:1080,projection_index:0,client_export:true},
+          {section:'inbounds',tag:'http-in',target_tag:'http-in',port:8080},
+        ],
         inbound_targets:["socks-in","http-in"].map((tag,i)=>({tag,port:i?8080:1080,kind:i?"http":"socks"}))});
     }
     if (path.endsWith("/fields/dns")) return json({key:"dns",version:8,present:true,fragment:'{"servers":["1.1.1.1","8.8.8.8"]}'});
