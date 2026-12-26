@@ -327,8 +327,13 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.ok(removedExit.inbounds.some(item=>item.tag==='theme-inbound'&&item.port===23477));
   assert.ok(!removedExit.managed_objects.some(item=>item.tag==='unused-exit'));
   await navigate('#client-access');
+  await evaluate(page, `(() => {
+    const toggle = document.querySelector('.a-access-toolbar .a-observation-filter-toggle[aria-expanded=false]');
+    if (toggle?.checkVisibility()) toggle.click();
+  })()`);
+  const openClientMenu = () => evaluate(page, `document.querySelector('tr.a-access-row[data-client-agent="${agentID}"] .a-row-more').click()`);
   await evaluate(page,`(()=>{const select=document.querySelector('.a-filterbar [name=agent]');select.value=${JSON.stringify(agentID)};select.dispatchEvent(new Event('change',{bubbles:true}))})()`);
-  await evaluate(page, "document.querySelector('[data-client-agent] tbody .a-row-more').click()");
+  await openClientMenu();
   await click('修改显示参数','.a-action-menu:popover-open');
   await wait(page,"!!document.querySelector('dialog[open] [name=name]')");
   await evaluate(page,"(()=>{const form=document.querySelector('dialog[open] [name=name]').form;form.elements.name.value='主题接入名称';form.requestSubmit()})()");
@@ -336,15 +341,26 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   assert.ok((await api(page,identity,'GET','/client-access')).find(entry=>entry.agent_id===agentID).profiles.some(item=>item.client_name==='主题接入名称'));
   const authorizedClients=await api(page,identity,'GET','/client-access');
   const readClipboard=async()=>{const result=await call('Runtime.evaluate',{expression:'navigator.clipboard.readText()',awaitPromise:true,returnByValue:true,userGesture:true},page);return result.result.value;};
-  await click('复制全部协议','.a-main');await wait(page,"!document.querySelector('[aria-busy=true]')");
-  const nodeClipboard=await readClipboard();
-  for(const entry of authorizedClients.filter(entry=>entry.agent_id===agentID))for(const item of entry.profiles)assert.ok(nodeClipboard.includes(item.profile.uri),'real API node batch omitted a profile');
+  const nodeProfiles = authorizedClients.filter(entry => entry.agent_id === agentID).flatMap(entry => entry.profiles);
+  await click('按节点', '.a-access-group-control');
+  const groupRow = `tr.a-access-group-row[data-client-agent="${agentID}"]`;
+  assert.ok(await evaluate(page, `!!document.querySelector('${groupRow}')`), 'group for the selected node is missing');
+  if (nodeProfiles.length === 1) {
+    // A single-profile group has no group-copy button. Use its selection action.
+    await evaluate(page, `document.querySelector('tr.a-access-row[data-client-agent="${agentID}"] .a-access-check').click()`);
+    await click('复制所选', '.a-access-batch-bar');
+  } else {
+    await click('复制本组', groupRow);
+  }
+  await wait(page, "!document.querySelector('[aria-busy=true]')");
+  const nodeClipboard = await readClipboard();
+  for (const item of nodeProfiles) assert.ok(nodeClipboard.includes(item.profile.uri), 'real API node batch omitted a profile');
   await evaluate(page,"(() => {const input=document.querySelector('input[name=search]');input.value='no-visible-client';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
-  await click('复制全部节点','.a-main');await wait(page,"!document.querySelector('[aria-busy=true]')");
+  await click('复制全部节点','.a-top');await wait(page,"!document.querySelector('[aria-busy=true]')");
   const allClipboard=await readClipboard();
   for(const entry of authorizedClients)for(const item of entry.profiles)assert.ok(allClipboard.includes(item.profile.uri),'real API all batch was narrowed by filters');
   await evaluate(page,"(() => {const input=document.querySelector('input[name=search]');input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
-  await evaluate(page, "document.querySelector('[data-client-agent] tbody .a-row-more').click()");
+  await openClientMenu();
   await click('参数详情','.a-action-menu:popover-open');await wait(page,"[...document.querySelectorAll('dialog[open] h2')].some(title=>title.textContent.includes('参数详情'))");await screenshot(page,'analytics-client-details');await close();
   const policies=(await api(page,identity,'GET','/traffic-policies')).filter(policy=>policy.agent_id===agentID);assert.ok(policies.length);
   await navigate('#traffic');await click('批量操作','.a-main');

@@ -103,11 +103,11 @@ export async function connectionsPage(ctx) {
     field("客户端来源 IP", "client_ip", filters.client_ip, { type: "search", placeholder: "搜索来源 IP" }),
     mobileFilters.toggle, mobileFilters.group);
   const controls = node("form", { className: "a-connection-filters" }, period,
-    node("div", { className: "a-summary-toolbar" }, summary.element, toolbar),
-    node("div", { className: "a-connection-aux" },
-      collection.trigger,
+    node("div", { className: "a-connection-overview" },
+      summary.element, collection.trigger,
       field("包含非公网地址", "include_non_public", filters.include_non_public === "true", { type: "checkbox", role: "switch" }),
-      muted("基于内核日志观测（不代表实时在线会话）"), status));
+      node("div", { className: "a-connection-meta" }, muted("基于内核日志观测（不代表实时在线会话）"), status)),
+    toolbar);
   mobileFilters.update();
   function scopeLabel(separator = " ") { return filters.date + separator + (filters.period === "month" ? "所在月份" : "当天"); }
   function updateRegions() {

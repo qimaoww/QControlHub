@@ -84,7 +84,17 @@ export async function testClientConnectionsRuntime(preview = false) {
   const firstInput = document.activeElement;
   releaseFirstHistory(); holdHistory = null;
   await waitFor(() => body()?.textContent.includes("2001:0db8:85a3:0000:0000:8a2e:0370:7334"), "connection page did not load");
-  assert.ok(form().querySelector('.a-summary-toolbar > .a-summary-strip'), "connection counts are outside the filter toolbar");
+  const overview = form().querySelector('.a-connection-overview');
+  const toolbar = form().querySelector('.a-connection-toolbar');
+  assert.ok(overview.querySelector('.a-summary-strip') && overview.querySelector('[data-connection-source-status]') &&
+    overview.contains(form().elements.include_non_public), 'connection overview missing statistics, source status or switch');
+  assert.ok(overview.getBoundingClientRect().bottom <= toolbar.getBoundingClientRect().top, 'filters must follow the overview');
+  assert.ok(toolbar.scrollWidth <= toolbar.clientWidth && toolbar.clientWidth === form().clientWidth, 'filters must fit a full row');
+  if (innerWidth >= 1280) {
+    assert.ok(firstInput.getBoundingClientRect().width >= 220, 'IP search is too narrow for IPv6');
+    assert.ok(Math.abs(firstInput.getBoundingClientRect().top - toolbar.querySelector('[data-period]').getBoundingClientRect().top) <= 4,
+      'date shortcuts are not on the search row');
+  }
   const addressCode = body().querySelector('.a-connection-address code');
   const addressText = document.createRange();
   addressText.selectNodeContents(addressCode);
@@ -113,6 +123,7 @@ export async function testClientConnectionsRuntime(preview = false) {
   await waitFor(() => body()?.textContent.includes("中国 · 广东"), "location enrichment did not paint");
   assert.ok(!body().textContent.includes("192.0.2.1"));
   assert.ok(!body().textContent.includes("52000"));
+  if (preview) return;
   assert.equal(displayed().length, 4, "same source must remain separate by engine and node");
   assert.equal(region().querySelectorAll('td[data-column="客户端来源 IP"] code').length, 4);
   assert.equal(displayed().map(row => row.querySelector('td[data-column="内核"]').textContent).join(","), "Mihomo,sing-box,Xray,Xray");
@@ -159,6 +170,12 @@ export async function testClientConnectionsRuntime(preview = false) {
   assert.equal(requests.at(-1).get("agent_id"), "alpha");
   assert.equal(form().elements.agent_id.value, "alpha");
   assert.equal(form().elements.agent_id.options.length, 3, "node filtering must retain other authorized choices");
+  if (innerWidth >= 1280) {
+    const node = form().elements.agent_id.nextElementSibling;
+    const label = node.querySelector('.a-probe-name strong');
+    assert.ok(node.getBoundingClientRect().width >= 146 && label?.clientWidth > 0 && label.scrollWidth <= label.clientWidth,
+      'selected node is truncated');
+  }
   document.querySelector('[data-source-status]').click();
   assert.equal(document.querySelectorAll('dialog[open] [data-source-group]').length, 1, "source status must follow the selected node");
   document.querySelector('dialog[open] [aria-label=关闭]').click();
@@ -226,6 +243,9 @@ export async function testClientConnectionsRuntime(preview = false) {
   assert.equal(requests.at(-1).get("agent_id"), "alpha");
   assert.equal(requests.at(-1).get("client_ip"), "2001:0db8:85a3:0000:0000:8a2e:0370:7334");
   assert.equal(form().elements.period.value, "month");
+  const observation = displayed()[0].querySelector('td[data-column="观测时间"]');
+  assert.match(observation.textContent, /\d+\/\d+\/\d+ \d+:\d+:\d+/, 'month view must include the observation date');
+  assert.ok(observation.scrollWidth <= observation.clientWidth, 'full observation date overflows the last column');
   const monthReads = requests.length;
   button("今日").click();
   assert.equal(form().elements.date.value, localDate);

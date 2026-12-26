@@ -534,7 +534,7 @@ async function testTrafficDirectoryRevocationAndQuietOverlap() {
     if (path === '/preferences/node-order' || path === '/preferences/traffic-order') return reply({ ids: [], revision: 1 });
     if (path === '/tasks/failures') return reply({ id: 'failure' });
     if (path === '/traffic-usage') return reply({ month: parsed.searchParams.get('month'), timezone: 'UTC', days: [] });
-    if (path === '/traffic-endpoints') return reply([]);
+    if (path === '/traffic-endpoints') return reply([{ agent_id: policy.agent_id, engine: policy.engine, port: policy.port, protocol: policy.protocol }]);
     if (path === '/agents') {
       return denyAgents ? reply({ error: '节点权限已撤销' }, 403) : reply(agents);
     }
