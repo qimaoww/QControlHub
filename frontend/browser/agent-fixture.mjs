@@ -175,10 +175,10 @@ if (mode === "shared-node" || mode === "shared-node-mobile") {
   testAPI.agents = [
     { ...populatedAgents[0], can_manage: false, capabilities: ["mihomo"], supported_capabilities: ["mihomo"], shared_engines: ["mihomo"], labels: {}, enrollment_command_available: false,
       features:[...(populatedAgents[0].features || []), "shared-core-lifecycle-v1"],
-      shared_allocation:{enabled:true, status:"accepted", ports:[21001,21002], used_bytes:0, limit_bytes:0},
+      shared_allocation:{id:"shr_alpha", enabled:true, status:"accepted", owner_username:"admin", ports:[21001,21002], used_bytes:1288490189, limit_bytes:10 * 1024 ** 3},
       runtime:{mihomo:{installed:true, service_status:"active", existing_config_unsupported_reason:"host-only discovery",
         imported_resource_update_error:"host-only resource", instance:{id:"instance-alpha-recipient", created:true,
-        saved_config_id:"cfg-recipient", saved_version:2, deployed_config_id:"cfg-recipient", deployed_version:1}}} },
+        deployed_at:"2026-12-25T10:30:00Z", saved_config_id:"cfg-recipient", saved_version:2, deployed_config_id:"cfg-recipient", deployed_version:1}}} },
     populatedAgents[1],
   ];
 }
@@ -461,20 +461,37 @@ window.fetch = async (input, options = {}) => {
       return json({ changed_agents: [...new Set(body.selections.map(item => item.agent_id))] });
     }
   }
+  if (method === "GET" && mode.startsWith("shared-node") && path === "/agents/alpha/configs/mihomo/workspace") {
+    return json({ agent: testAPI.agents.find(agent => agent.id === "alpha"), config: { updated_at: "2026-12-25T11:05:00Z" }, inbound_rows: [] });
+  }
   if (method === "GET" && mode.startsWith("node-task-lifecycle") && path === "/agents/runtime-parity/configs/sing-box/workspace") {
     return json({ agent: testAPI.agents.find(agent => agent.id === "runtime-parity") });
   }
   if (mode.startsWith("config-layout")) {
     if (!["GET", "HEAD", "OPTIONS"].includes(method)) assert.equal(new Headers(options.headers).get("X-QControlHub-CSRF"), "browser-test-csrf");
-    if (path === "/access-controls") return json(testAPI.agents.flatMap(agent => ["xray","sing-box"].flatMap(engine => ["socks-in","http-in"].map((tag,i) => ({agent_id:agent.id,agent_name:agent.name,agent_status:agent.status,engine,tag,port:i?8080:1080,config_version:8,block_mainland_destination:!i,block_mainland_source:Boolean(i)})))));
+    if (path === "/access-controls") return json(testAPI.agents.flatMap(agent => ["xray", "sing-box"].flatMap(engine => {
+      const config = testAPI.layoutConfigs.get(`${agent.id}-${engine}`);
+      return ["socks-in", "http-in"].map((tag, i) => ({
+        agent_id: agent.id, agent_name: agent.name, agent_status: agent.status, engine, tag, port: i ? 8080 : 1080,
+        config_id: config?.id, config_version: config?.version ?? 8, block_mainland_destination: !i, block_mainland_source: Boolean(i),
+      }));
+    })));
     if (path === "/settings") return json({panel_name:"QControlHub"});
     if (path.endsWith("/workspace")) {
       const [, , agentID, , engine] = path.split("/"), key = `${agentID}-${engine}`;
       if (!testAPI.layoutConfigs.has(key)) testAPI.layoutConfigs.set(key, {id:`cfg-layout-${key}`,agent_id:agentID,engine,version:8,name:"节点实际配置",description:"",updated_at:"2026-11-05T10:00:00Z",content:layoutConfig(engine)});
       return json({agent:testAPI.agents.find(agent=>agent.id===agentID),config:testAPI.layoutConfigs.get(key),
         catalog:{fields:[{key:"dns",label:"DNS",scope:"global"}]},present_fields:{dns:true},
-        managed_objects:['xray','sing-box'].includes(engine) ? [{section:'outbounds',tag:'direct',kind:engine==='xray'?'freedom':'direct',enabled:true,inbound:false}] : [],
-        inbound_rows:["socks-in","http-in"].map((tag,i)=>({tag,target_tag:tag,port:i?8080:1080})),
+        managed_objects:['xray','sing-box'].includes(engine) ? [
+          {section:'inbounds',tag:'socks-in',enabled:true,inbound:true},
+          {section:'outbounds',tag:'direct',kind:engine==='xray'?'freedom':'direct',enabled:true,inbound:false},
+        ] : [],
+        protocols:[{key:'socks',name:'SOCKS'}],
+        inbounds:[{tag:'socks-in',port:1080,protocol:'socks'}],
+        inbound_rows:[
+          {section:'inbounds',tag:'socks-in',target_tag:'socks-in',port:1080,projection_index:0,client_export:true},
+          {section:'inbounds',tag:'http-in',target_tag:'http-in',port:8080},
+        ],
         inbound_targets:["socks-in","http-in"].map((tag,i)=>({tag,port:i?8080:1080,kind:i?"http":"socks"}))});
     }
     if (path.endsWith("/fields/dns")) return json({key:"dns",version:8,present:true,fragment:'{"servers":["1.1.1.1","8.8.8.8"]}'});

@@ -3,7 +3,7 @@ import { sharedAddresses } from './shared-addresses.js';
 import { proxyIngressEditor, proxyIngressLabel } from "./proxy-ingresses.js";
 import { preparedDialog, readRegion } from "./loading.js";
 import { parseSharedPorts, formatSharedPorts, selectedSharedEngines, sharedLimitBytes, sharedLimitGiB, agentShareStatus } from '../modules/user-model.js';
-import { node, button, actions, stack, grid, section, field, muted, notice, pathID, list } from './ui.js';
+import { node, button, actions, stack, grid, field, muted, notice, pathID, list } from './ui.js';
 import { bytes } from "./traffic-format.js";
 
 export function editAgentSharing(ctx, agent) {
@@ -51,7 +51,7 @@ async function editAgentSharingLoaded(ctx, agent) {
       reading = false;
       if (current()) { reload.disabled = false; markChanged(); }
     }
-  });
+  }, { className: 'a-dialog-footer-lead' });
   const reloadRead = readRegion(ctx, '共享设置', async signal => {
     const previous = edits;
     const received = await ctx.api(path, { signal });
@@ -83,7 +83,6 @@ async function editAgentSharingLoaded(ctx, agent) {
       adopt(received); ctx.announce('共享设置已保存');
     } finally { saving = false; }
   });
-  form.querySelector(':scope > .a-actions').prepend(reload);
   function add(share) {
     const supportedEngines = agent.supported_capabilities || agent.capabilities || [];
     const choices = [...new Set([...supportedEngines, ...list(share.engines)])];
@@ -91,7 +90,11 @@ async function editAgentSharingLoaded(ctx, agent) {
       field(supportedEngines.includes(engine) ? engine : `${engine} · 不可用`, 'engines', list(share.engines).includes(engine), { type: 'checkbox', value: engine })));
     const shareState = muted(agentShareStatus(share));
     const ingress = proxyIngressEditor(share.proxy_ingresses, agent.features?.includes('shared-proxy-ingress-v2'));
-    const row = section(share.username || '新用户', node('div', { className: 'a-card-body a-stack' },
+    const row = node('section', { className: 'a-dialog-section a-share-editor a-stack' },
+      node('div', { className: 'a-dialog-section-head a-share-editor-head' },
+        node('h3', {}, share.username || '新用户'),
+        actions(shareState, share.user_id && muted(`已用 ${bytes(share.used_bytes)}`)),
+      ),
       grid(field('授权用户', 'username', share.username || '', { required: true, maxlength: 64, readonly: Boolean(share.user_id) }),
         node('fieldset', {className:'a-share-engines'}, node('legend', {}, '可用内核'), engines),
         field('授权端口范围', 'ports', share.ports_text ?? formatSharedPorts(share.ports), { placeholder: '21000-21100, 22000', hint: '留空未分配，0 表示不限端口' }),
@@ -105,9 +108,7 @@ async function editAgentSharingLoaded(ctx, agent) {
         }, { disabled: Boolean(share.reinvite) }),
         !share.user_id && button('移除', () => { row.remove(); edits++; markChanged(); })),
       muted(`共享反代 · ${proxyIngressLabel(share)}`),
-      actions(shareState, share.user_id && muted(`已用 ${bytes(share.used_bytes)}`)),
-    ));
-    row.classList.add("a-share-editor");
+    );
     row.ingressEditor = ingress;
     row.dataset.reinvite = String(Boolean(share.reinvite));
     rows.append(row);
@@ -122,6 +123,8 @@ async function editAgentSharingLoaded(ctx, agent) {
   (draft ? draft.rows.map(row => ({ ...saved.shares.find(share => share.username === row.username), ...row })) : saved.shares).forEach(add);
   baseline = draft?.baseline ?? JSON.stringify(values());
   const submit = form.querySelector('button[type=submit]');
+  const cancel = button('取消', () => box.onRequestClose(), { className: 'a-form-cancel' });
+  form.querySelector(':scope > .a-actions').replaceChildren(reload, actions(cancel, submit));
   form.addEventListener('input', markChanged);
   form.addEventListener('change', markChanged);
   submit.addEventListener('mutationend', () => markChanged());

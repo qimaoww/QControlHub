@@ -9,7 +9,7 @@ import { nodeName } from './node-region.js';
 import { proxyIngressLabel } from './proxy-ingresses.js';
 import { binaryBytes as bytes } from './node-telemetry.js';
 import { status, actionName, taskDetail } from './operations.js';
-import { readRegion, skeletonBlock } from './loading.js';
+import { beginRead, readRegion, skeletonBlock } from './loading.js';
 import { patch, poll } from './live-dom.js';
 import { actions, button, empty, icon, link, list, muted, node, pathID, section, stack, statusBadge } from './ui.js';
 
@@ -44,11 +44,11 @@ export function sharedInstancePage(ctx, id) {
         singleEngine ? engineControls(agent,singleEngine) : detail()),
       node('div', {className:'a-card-body a-instance-facts'},
         sharedAddresses(agent),
-        node('div', {className:'a-stack'}, fact('本人端口', sharedPortsLabel(grant.ports)),
+        node('div', {className:'a-stack a-instance-facts-meta'}, fact('本人端口', sharedPortsLabel(grant.ports)),
           fact('托管入口', proxyIngressLabel(grant)),
           fact('所有者', grant.owner_username || (owner && owner.grant === grant.id && owner.name) || '—')),
-        node('div', {className:'a-stack'}, muted('已用 / 总额度'),
-          node('strong', {}, (Number.isFinite(used) ? bytes(used) : '—') + ' / ' + (limit ? bytes(limit) : '不限量') + (percentage == null ? '' : `（${percentage}%）`)),
+        node('div', {className:'a-stack a-instance-facts-quota'},
+          fact('已用 / 总额度', (Number.isFinite(used) ? bytes(used) : '—') + ' / ' + (limit ? bytes(limit) : '不限量') + (percentage == null ? '' : `（${percentage}%）`)),
           percentage != null && node('progress', {value:Math.min(used,limit), max:limit, 'aria-label':'共享流量用量'}),
           singleEngine && detail())));
   }
@@ -124,9 +124,11 @@ export function sharedInstancePage(ctx, id) {
         `#live-config?agent=${pathID(agent.id)}&engine=${pathID(engine)}`,
         'primary',
       );
-    return node('div', {className:'a-instance-controls'}, actions(edit,
-      runtime.installed === false ? operateButton('install') : operateButton('status')),
-      runtime.installed !== false && actions(...['start','stop','restart'].map(operateButton)));
+    const serviceActions = runtime.installed === false
+      ? [operateButton('install')]
+      : ['status', 'start', 'stop', 'restart'].map(operateButton);
+    const serviceGroup = node('div', { className: 'a-instance-service-group', role: 'group', 'aria-label': '实例服务操作' }, ...serviceActions);
+    return node('div', { className: 'a-instance-controls' }, serviceGroup, edit);
   }
   function engineCard(agent, engine) {
     const runtime = agent.runtime?.[engine] || {},
@@ -134,14 +136,20 @@ export function sharedInstancePage(ctx, id) {
     const state = sharedInstancePresentation(agent, engine),
       config = sharedConfigPresentation(agent, engine);
     const record = saves.get(engine);
+    const configTone = config.tone === 'running' ? 'ok' : config.tone === 'pending' ? 'warn' : '';
     const card = section(
       actions(icon('cpu'), engine),
       node(
         'div',
         { className: 'a-card-body a-stack' },
-        muted(
-          '安装状态 · ' +
-            (runtime.installed === true ? '已安装' : runtime.installed === false ? '未安装' : '待核实'),
+        node(
+          'div',
+          { className: 'a-instance-meta' },
+          muted(
+            '安装状态 · ' +
+              (runtime.installed === true ? '已安装' : runtime.installed === false ? '未安装' : '待核实'),
+          ),
+          runtime.installed !== false && state.version && statusBadge(state.version, configTone),
         ),
         runtime.installed !== false &&
           node(
@@ -164,8 +172,8 @@ export function sharedInstancePage(ctx, id) {
                   : '待核实',
             ),
           ),
-        runtime.installed !== false && (state.reason || state.version) &&
-          node('p', { className: 'a-instance-note' + (config.tone === 'pending' ? ' is-warn' : '') }, state.reason || state.version),
+        runtime.installed !== false && state.reason &&
+          node('p', { className: 'a-instance-note is-warn' }, state.reason),
         ctx.can('agent-config.read') && sharedInboundTable(ctx, agent, engine, record),
         engines(agent).length > 1 && engineControls(agent, engine),
       ),
@@ -224,21 +232,29 @@ export function sharedInstancePage(ctx, id) {
         const inst = agent.runtime?.[engine]?.instance;
         const key = JSON.stringify([scope(agent, engine), agent.shared_allocation.revision, inst?.saved_config_id, inst?.saved_version]);
         if (saves.get(engine)?.key === key && !saves.get(engine)?.error) return;
-        const slot = { key };
+        const slot = { key, loading: true };
         saves.set(engine, slot);
+        const finish = beginRead(ctx, engine + ' 授权入站', host);
         try {
           const w = await ctx.api(`/agents/${pathID(id)}/configs/${pathID(engine)}/workspace`);
           if (
             !ctx.current() ||
             saves.get(engine) !== slot ||
-            current?.shared_allocation.id !== agent.shared_allocation.id || !engines(current).includes(engine) ||
-            w.agent?.id !== agent.id || w.agent?.can_manage !== false || w.agent?.shared_allocation?.id !== agent.shared_allocation.id
+            current?.shared_allocation.id !== agent.shared_allocation.id || !engines(current).includes(engine)
           )
             return;
-          Object.assign(slot, { verified: true, at: w.config?.updated_at, hasConfig: !!w.config, inbounds:sharedInboundRows(w) });
+          if (w.agent?.id !== agent.id || w.agent?.can_manage !== false || w.agent?.shared_allocation?.id !== agent.shared_allocation.id) {
+            slot.loading = false;
+            slot.error = '入站状态未核实';
+            draw();
+            return;
+          }
+          Object.assign(slot, { loading: false, verified: true, at: w.config?.updated_at, hasConfig: !!w.config, inbounds:sharedInboundRows(w) });
           draw();
         } catch (error) {
-          if (ctx.current() && saves.get(engine) === slot && error.name !== 'AbortError') { slot.error = error.message; ctx.announce(error.message, 'error'); draw(); }
+          if (ctx.current() && saves.get(engine) === slot && error.name !== 'AbortError') { slot.loading = false; slot.error = error.message; ctx.announce(error.message, 'error'); draw(); }
+        } finally {
+          finish();
         }
       }),
     );

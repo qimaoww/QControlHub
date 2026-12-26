@@ -92,7 +92,9 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     if (route === 'client-access') {
       await wait(page, `document.querySelector('.a-top .a-read-hint')?.textContent.includes('接入配置') || innerWidth < 768`);
       assert.equal(await evaluate(page, `document.querySelector('.a-top .a-read-hint').hidden`), mode === 'mobile');
-      assert.equal(await evaluate(page, `document.querySelectorAll('.a-access-results .a-access-records').length`), 4);
+      assert.equal(await evaluate(page, `document.querySelectorAll(
+        '.a-access-table-card [data-read-placeholder][aria-hidden=true] .a-access-table tbody .a-skeleton-row'
+      ).length`), 6, 'client access reserves six inert rows while reads are pending');
     }
     if (route === 'node-settings') assert.ok(await evaluate(page, `!document.querySelector('.nm-list th')`));
     if (['node-settings','live-config','settings','notifications','system-bbr','client-access','users'].includes(route)) await screenshot(page, `structure-${route}-pending`);
@@ -100,6 +102,10 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     if (route === 'settings') assert.ok(await evaluate(page, `document.querySelector('.a-main button[type=submit]')?.disabled`));
     await evaluate(page, 'window.__releaseReads()');
     await wait(page, `!document.querySelector('[aria-busy=true]') && !document.querySelector('.a-main')?.innerText.includes('正在加载…')`);
+    if (route === 'client-access') {
+      assert.ok(await evaluate(page, `!document.querySelector('.a-access-table-card [data-read-placeholder]')`),
+        'client access replaces the loading placeholder when data arrives');
+    }
     stable(before, await geometry(anchors));
     if (pagerHeight !== null) {
       const height = await evaluate(page, `document.querySelector('${pager}').getBoundingClientRect().height`);

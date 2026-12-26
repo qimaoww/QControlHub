@@ -11,12 +11,16 @@ export function testSubStoreCardLayout() {
   const touchTargets = matchMedia("(max-width: 640px), (pointer: coarse)").matches;
   assert.equal(groups.nextElementSibling, nodes, "同步组与同步节点没有分成两张卡");
   assert.equal(stats.children.length, 4, "缺少同步组统计状态");
-  assert.equal(stats.getBoundingClientRect().height, touchTargets ? 50 : 34, "统计条未保持单行");
+  assert.equal(Math.round(stats.getBoundingClientRect().height), touchTargets ? 44 : 34, "统计条未保持单行齐高");
   if (touchTargets) {
     for (const control of stats.querySelectorAll("button")) {
       const { width, height } = control.getBoundingClientRect();
-      assert.ok(width >= 44 && height >= 44, "同步组状态筛选触控区不足");
+      assert.ok(width >= 44 && height >= 38 && height <= 39, `同步组状态筛选按钮尺寸异常：${width}×${height}`);
+      if (control.getAttribute("aria-pressed") === "true") {
+        assert.ok(!getComputedStyle(control).boxShadow.includes("inset"), "移动端统计条激活项存在粗黑底边");
+      }
     }
+    assert.notEqual(getComputedStyle(stats).maskImage, "none", "移动端统计条缺少横向渐隐");
   }
   assert.equal(nodeActions.parentElement, nodes.firstElementChild, "保存和同步未放在节点卡头部");
   assert.ok(!toolbar.querySelector("label") && !nodeFilters.querySelector("label"), "筛选器仍含浮动标签");

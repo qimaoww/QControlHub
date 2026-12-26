@@ -533,14 +533,14 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
   const loss = dir || reverse ? Math.max(dir?.loss_percent ?? 0, reverse?.loss_percent ?? 0) : null;
   const fact = (desc, value, tone = "") => node("div", {}, node("span", { className: "a-con-label" }, desc), node("strong", { className: tone }, value));
   const tabs = Object.entries(PROBE_HISTORY_RANGES).map(([value, [text]]) => button(text, () => onRange(value), {
-    className: `a-flux-tab${value === range ? " is-active" : ""}`, "aria-pressed": String(value === range), "data-refresh-key": value,
+    "aria-pressed": String(value === range), "data-refresh-key": value,
   }));
   return node("div", { className: "a-probe-history", "data-refresh-key": "probe-history" },
     showSummary ? node("div", { className: "a-dash-inspector-facts" },
       fact(`${range} 均延迟`, dir?.avg_ms == null ? "—" : formatMs(dir.avg_ms)),
       fact("峰值", dir?.max_ms == null ? "—" : formatMs(dir.max_ms)),
       fact("丢包率", loss == null ? "—" : formatLoss(loss), loss >= 20 ? "a-dash-inspector-loss is-bad" : loss > 0 ? "a-dash-inspector-loss is-warn" : "")) : null,
-    node("div", { className: "a-flux-tabs a-probe-history-tabs", role: "group", "aria-label": "历史时段" }, tabs),
+    node("div", { className: "a-segments a-probe-history-tabs", role: "group", "aria-label": "历史时段" }, tabs),
     node("div", { className: "a-probe-history-plot" },
       node("div", { className: "a-probe-history-head" }, node("span", {}, "延迟 · 丢包趋势"), readout),
       svg,

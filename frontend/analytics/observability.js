@@ -180,7 +180,7 @@ export async function logsPage(ctx) {
       node("dl", { className:"a-log-meta" }, meta.map(([key,value]) => node("div", {}, node("dt", {}, key), node("dd", {}, value)))),
       node("div", { className:"a-log-body" }, node("h3", {}, "完整日志正文（已脱敏）"),
         node("pre", {className:"a-code a-log-full", tabindex:"0", "data-tone":tone}, message))),
-      actions(copy, button("关闭", () => box.close(), {tone:"primary"}))
+      actions(copy, button("关闭", () => box.close()))
     ), { subject:actions(nodeName(ctx,agent), statusBadge(levelName(record.level), tone)), surface:"a-log-detail-dialog" });
     displayedLog = {record, box};
     box.addEventListener("close", () => { if (displayedLog?.box === box) displayedLog = null; }, {once:true});

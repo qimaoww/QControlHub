@@ -2,7 +2,7 @@ import { allEngines as engineIDs, panelSettingOptions } from "../modules/runtime
 import { readRegion, loadingTable } from "./loading.js";
 import { panelNavigation } from "./panel-layout.js";
 import { settingsProxyPanel } from "./proxy-ingresses.js";
-import { node, button, actions, stack, grid, section, table, badge, field, code, muted, list, pathID, copyText, link } from "./ui.js";
+import { node, button, actions, stack, grid, section, table, statusBadge, field, code, muted, list, pathID, copyText, link } from "./ui.js";
 import { formatDate as date } from "./appearance.js";
 import { siteBrandingSettings } from "./site-branding.js";
 
@@ -101,6 +101,8 @@ export async function settingsPage(ctx) {
   });
   const submit = form.querySelector('button[type="submit"]');
   form.id = "panel-settings-form";
+  const readonlyTabs = new Set(["proxies", "api"]);
+  let selected = "basics", touched = false;
   const snapshot = () => JSON.stringify([...form.elements].filter(control => control.name)
     .map(control => [control.name, control.type === "checkbox" ? control.checked : control.value]));
   function sync() {
@@ -111,8 +113,10 @@ export async function settingsPage(ctx) {
     prune.disabled = !ready || !writable || changed || phase === "saving" || prune.hasAttribute("aria-busy") ||
       !(settings.ip_quality_retention_days || settings.tool_record_retention_days);
     submit.disabled = !ready || !changed || phase === "saving" || form.getAttribute("aria-busy") === "true";
+    submit.hidden = readonlyTabs.has(selected) && submit.disabled;
     saveState.textContent = ready && changed ? "有未保存更改" : "";
     saveState.hidden = !saveState.textContent;
+    form.hidden = readonlyTabs.has(selected) && saveState.hidden;
     const heartbeat = form.elements.agent_heartbeat_interval_seconds, offline = form.elements.agent_offline_threshold_seconds;
     offline.setCustomValidity(Number(offline.value) < Number(heartbeat.value) * 3 ? "离线阈值不得少于心跳间隔的 3 倍。" : "");
   }
@@ -173,7 +177,7 @@ export async function settingsPage(ctx) {
   const deploymentTable = loadingTable(['项目', '状态'], '部署状态', {skeletonRows:6});
   const deploymentRead = readRegion(ctx, '部署状态', signal => ctx.api('/settings/deployment', { signal }), deployment => {
     const security = [['控制面安全传输', deployment.secure_transport], ['数据库 TLS 校验', deployment.database_tls_verified], ['配置加密', deployment.config_encryption_configured]];
-    deploymentTable.updateRows([...security.map(([name, enabled]) => [name, badge(enabled ? '已配置' : '未配置', enabled ? 'ok' : 'warn')]),
+    deploymentTable.updateRows([...security.map(([name, enabled]) => [name, statusBadge(enabled ? '已配置' : '未配置', enabled ? 'ok' : 'warn')]),
       ['可信代理', `${deployment.trusted_proxy_count ?? 0} 条网段`], ['控制面发行版本', deployment.control_plane_version || '尚未上报'], ['QAgent 安装包版本', deployment.agent_package_version || '尚未上报']]);
   }, { view:deploymentTable, clear: () => deploymentTable.updateRows([]) });
   const settingsRead = readRegion(ctx, '面板设置', refreshSettings, () => {}, { view:content, clear() {
@@ -195,7 +199,6 @@ export async function settingsPage(ctx) {
     tasks: [content[3]], retention: [content[4]], cleanup: [content[5]], certificates: [content[6]],
     proxies: [deployment, proxy?.element].filter(Boolean), api: api ? [api] : [],
   };
-  let selected = "basics", touched = false;
   const nav = panelNavigation("设置分区", tabs, id => {
     touched = true; ctx.preferences?.patch("settings", { tab: id }); select(id);
   });
@@ -214,6 +217,7 @@ export async function settingsPage(ctx) {
     revealTab();
     for (const [group, parts] of Object.entries(groups))
       for (const part of parts) part.hidden = group !== id;
+    sync();
     if (id === "proxies") void proxy?.load();
   }
   const workspace = node("div", { className: "a-panel-split a-settings-sections" }, nav.element,

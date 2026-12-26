@@ -18,12 +18,14 @@ import {
 } from "../modules/client-access-model.js";
 import { createNodeOrderSync, orderNodesBySavedOrder } from "../modules/node-order.js";
 import { accountStorage } from "../modules/account-storage.js";
+import { sameReadValue } from "../modules/read-coordinator.js";
 import { segmentedField } from './preset-picker.js';
 import { nodeDialogContext, nodeName } from './node-region.js';
 import { patch } from './live-dom.js';
 import {
   copyText,
   node,
+  icon,
   button,
   actions,
   stack,
@@ -346,7 +348,7 @@ export async function clientAccessPage(ctx) {
       chooser,
       outputs,
     );
-    const scope = track(dialogFor(entry)(`${item.protocol || entry.engine} · 参数详情`, content, { wide: true }), entry, item, content);
+    const scope = track(dialogFor(entry)(`${item.protocol || entry.engine} · 参数详情`, content, { surface: "a-access-detail-dialog" }), entry, item, content);
     function renderOutputs() {
       const exported = clientAccessExport(item, choice.value);
       outputs.replaceChildren(...exported.outputs.map(output => secret([output.name, output.format].filter(Boolean).join(' · '), output.value, !output.isURL, check, active, output)));
@@ -952,7 +954,7 @@ export async function clientAccessPage(ctx) {
     lastRenderSig = renderSig;
 
     if (!allRecords.length && !diagnostics.length) {
-      tableCard.replaceChildren(emptyResult(entries.length ? "没有符合条件的接入配置" : "暂无数据"));
+      tableCard.replaceChildren(emptyResult(copyable.size ? "没有符合条件的接入配置" : "暂无数据"));
       renderPreview(null);
       syncBatchBar();
       return;
@@ -1022,7 +1024,7 @@ export async function clientAccessPage(ctx) {
           { className: "a-access-group-toggle", "aria-expanded": String(!collapsed) },
         );
         toggleBtn.append(
-          node("span", { className: "a-access-caret", "aria-hidden": "true" }, collapsed ? "▸" : "▾"),
+          node("span", { className: "a-access-caret", "aria-hidden": "true" }, icon("chevron")),
           nodeName(ctx, bucket.agent, bucket.available),
           node("span", { className: "a-access-group-count" }, `${bucket.records.length} 条`),
         );
@@ -1068,7 +1070,7 @@ export async function clientAccessPage(ctx) {
           { className: "a-access-group-toggle", "aria-expanded": String(!collapsed) },
         );
         toggleBtn.append(
-          node("span", { className: "a-access-caret", "aria-hidden": "true" }, collapsed ? "▸" : "▾"),
+          node("span", { className: "a-access-caret", "aria-hidden": "true" }, icon("chevron")),
           node("strong", {}, cat),
           node("span", { className: "a-access-group-count" }, `${recs.length} 条`),
         );
@@ -1151,7 +1153,11 @@ export async function clientAccessPage(ctx) {
     const sequence = ++readSequence;
     const received = await ctx.api("/client-access", { signal });
     if (!ctx.current() || signal?.aborted || sequence !== readSequence) return;
-    entries = list(received);
+    // Row actions capture the profile. An address or export can change without
+    // changing the config version, display name or length of the export.
+    const nextEntries = list(received);
+    if (!sameReadValue(entries, nextEntries)) lastRenderSig = "";
+    entries = nextEntries;
     loaded = true;
     updateOptions(agentFilter, agentOptions());
     const authorized = new Set(entries.map((entry) => clientAccessRecordKey(entry)));

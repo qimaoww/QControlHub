@@ -27,7 +27,7 @@ function taskMessage(task, label, attemptAt, receipt) {
   return '';
 }
 
-export function nodeProxyManager(ctx, agent, current, close) {
+export function nodeProxyManager(ctx, agent, current, close, { framed = true } = {}) {
   const base = `/agents/${encodeURIComponent(agent.id)}/proxies`;
   const submitting = new Map();
   const lifetime = new AbortController();
@@ -176,7 +176,7 @@ export function nodeProxyManager(ctx, agent, current, close) {
   }
   const body = content();
   function render() { patch(body, content()); }
-  const element = section('代理组件', body);
+  const element = framed ? section('代理组件', body) : node('div', {}, body);
   element.classList.add('a-node-proxies');
   queueMicrotask(read);
   return { element, render, dispose() { clearTimeout(timer); lifetime.abort(); } };

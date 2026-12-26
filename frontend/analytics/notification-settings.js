@@ -28,7 +28,7 @@ export function notificationsPage(ctx) {
   const channelHost = stack(node('div', {className:'a-channel-grid','data-read-placeholder':''},
     Array.from({length:4}, () => section(null, skeletonBlock()))));
   const ruleHost = node('div', { className: 'a-stack' }, loadingTable(['名称', '事件 / 范围', '接收渠道', '状态', '操作'], '通知规则'));
-  const templateHost = node('div', { className: 'a-card-body' }, node('details', {'data-read-placeholder':'', inert:true}, node('summary', {}, '编辑模板')));
+  const templateHost = node('div', { className: 'a-card-body' }, node('details', { className: 'a-disclosure', 'data-read-placeholder':'', inert:true}, node('summary', {}, '编辑模板')));
   const serviceHost = node('div', {}, loadingTable(['项目', '状态'], '通知服务状态', {skeletonRows:2}));
   let openChannel = () => {}, openRule = () => {}, refreshRecords = () => deliveriesRead.load(), refreshTargets = () => {}, acceptRecords;
   let deliverySnapshot, deliveryError, configDenied = false, acceptConfiguration = value => { resource = value; initialize(); }, approveConfiguration = async () => true, clearConfiguration = () => {};

@@ -54,6 +54,9 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
     assert.ok(stats.open, 'metering information should open with the dialog');
     const diagnostic = stats.querySelector('details');
     assert.ok(!diagnostic.open, 'diagnostics must start collapsed');
+    assert.equal(getComputedStyle(diagnostic.querySelector('summary')).listStyleType, 'none', 'disclosure summary retains native triangle marker');
+    const detailClose = [...detailDialog.querySelectorAll('.a-dialog-footer button')].find(el => el.textContent === '关闭');
+    assert.ok(detailClose && !detailClose.classList.contains('primary'), 'traffic detail passive close button must not be primary');
     diagnostic.querySelector('summary').click();
     assert.ok(diagnostic.open && diagnostic.textContent.includes('single-protocol'), 'original diagnostic inaccessible');
     assert.ok(detailDialog.textContent.includes('仅监听端口') && !detailDialog.textContent.includes('统计异常'), 'scope limitation rendered as error');
@@ -531,7 +534,7 @@ async function testTrafficDirectoryRevocationAndQuietOverlap() {
     if (path === '/preferences/node-order' || path === '/preferences/traffic-order') return reply({ ids: [], revision: 1 });
     if (path === '/tasks/failures') return reply({ id: 'failure' });
     if (path === '/traffic-usage') return reply({ month: parsed.searchParams.get('month'), timezone: 'UTC', days: [] });
-    if (path === '/traffic-endpoints') return reply([]);
+    if (path === '/traffic-endpoints') return reply([{ agent_id: policy.agent_id, engine: policy.engine, port: policy.port, protocol: policy.protocol }]);
     if (path === '/agents') {
       return denyAgents ? reply({ error: '节点权限已撤销' }, 403) : reply(agents);
     }

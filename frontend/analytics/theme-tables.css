@@ -100,6 +100,17 @@
 .a-disclosure { border: 1px solid var(--border); border-radius: var(--radius); background: var(--paper); }
 .a-disclosure > summary { padding: 12px 16px; cursor: pointer; font-weight: 500; }
 .a-disclosure-body { min-width: 0; overflow-wrap: anywhere; padding: 0 16px 16px; }
+body.analytics details > summary { display: flex; align-items: center; gap: 8px; list-style: none; cursor: pointer; }
+body.analytics details > summary::-webkit-details-marker { display: none; }
+body.analytics details > summary::marker { content: ""; display: none; }
+body.analytics details:not(.a-traffic-accounting) > summary::before {
+  content: ""; flex: none; width: 14px; height: 14px; background-color: var(--soft-ink);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 5 7 7-7 7'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 5 7 7-7 7'/%3E%3C/svg%3E") center / contain no-repeat;
+  transform: rotate(0deg); transition: transform 160ms var(--a-ease-state, ease), background-color 160ms var(--a-ease-state, ease);
+}
+body.analytics details:not(.a-traffic-accounting)[open] > summary::before { background-color: var(--ink); transform: rotate(90deg); }
+body.analytics details:not(.a-traffic-accounting) > summary:hover::before { background-color: var(--ink); }
 
 /* Native scrolling and form semantics, with this theme's presentation. */
 :root { scrollbar-color: #a1a1aa transparent; scrollbar-width: thin; scrollbar-gutter: stable; }
@@ -146,6 +157,7 @@
   :root { scrollbar-color: auto; }
   .a-field select { appearance: auto; background-image: none; }
   .a-field select::picker(select) { appearance: auto; }
+  body.analytics details > summary::before, body.analytics .a-traffic-accounting > summary::after { background-color: CanvasText; }
 }
 
 .a-toast-region {
@@ -174,22 +186,41 @@ body > .a-toast-region > .a-toast.ok { pointer-events: none; }
   }
   .a-toast-close { width: 36px; min-height: 36px; }
 }
-/* Keep the page header and its primary search toolbar above the stack. */
+@media (max-width: 40rem) {
+  .a-toast-region {
+    inset: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) auto max(12px, env(safe-area-inset-left));
+    width: auto; max-width: none; align-items: stretch;
+  }
+}
+/* Keep the page header above the stack; only node-settings toolbar pushes toasts below its right-aligned actions. */
 body:has(.a-top) > .a-toast-region {
   top: calc(max(env(safe-area-inset-top), var(--header-height) + var(--toast-toolbar-clearance)) + var(--toast-inset));
 }
 @media (max-width: 56rem) {
-  body:has(.a-main input[type=search]:not([hidden], [hidden] *)) > .a-toast-region {
+  body:has(.a-probe-toolbar input[type=search]:not([hidden], [hidden] *)) > .a-toast-region {
     --toast-toolbar-clearance: calc(2 * var(--page-gutter) + 2 * var(--summary-height));
   }
 }
 @supports (top: anchor(bottom)) {
   .a-top { anchor-name: --analytics-header; }
-  .a-main :is(.a-filterbar, .a-summary-toolbar, .a-log-toolbar, .a-connection-toolbar):has(input[type=search]):not([hidden], [hidden] *) {
+  .a-main .a-probe-toolbar:has(input[type=search]):not([hidden], [hidden] *) {
     anchor-name: --analytics-search-toolbar;
   }
   body:has(.a-top) > .a-toast-region {
     top: calc(max(env(safe-area-inset-top), anchor(--analytics-header bottom, var(--header-height)), anchor(--analytics-search-toolbar bottom, 0px)) + var(--toast-inset));
+  }
+}
+/* Keep open-dialog feedback in the bottom safe area so it never covers the dialog close button or desktop primary actions. */
+dialog.a-dialog > .a-toast-region,
+body:has(dialog.a-dialog[open]) > .a-toast-region {
+  inset: auto auto max(var(--toast-inset), env(safe-area-inset-bottom)) max(var(--toast-inset), env(safe-area-inset-left));
+  align-items: flex-start; flex-direction: column-reverse;
+}
+@media (max-width: 40rem) {
+  dialog.a-dialog > .a-toast-region,
+  body:has(dialog.a-dialog[open]) > .a-toast-region {
+    inset: auto max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    width: auto; max-width: none; align-items: stretch;
   }
 }
 

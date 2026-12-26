@@ -38,6 +38,8 @@ export async function testAgentDetailActions(fixture) {
     button('查看安装命令', box).click();
     const command = await waitFor(() => [...document.querySelectorAll('dialog[open] pre')].at(-1), '节点安装命令未打开');
     assert.match(command.textContent, /browser-test-enrollment/);
+    assert.ok(parseFloat(getComputedStyle(command).paddingTop) <= 20, '内联安装命令框上方残留空白带');
+    assert.ok(command.closest('.nm-install-inline')?.querySelector('.nm-install-head'), '内联安装命令未将复制与收起放入标题栏');
     if (previous) assert.equal(command.textContent, previous, '重复查看生成不同安装凭据');
     previous = command.textContent;
     await waitFor(() => !document.querySelector('#app[aria-busy=true]'), '命令读取未结束');
@@ -65,6 +67,13 @@ async function testSettingsPanels(box, testAPI) {
   }
   assert.ok(!nodePanel.querySelector('[data-core-installed],[data-engine-capability]'), '节点设置混入内核操作');
   assert.ok(!corePanel.querySelector('[name=name],[data-agent-timezone]'), '内核设置混入节点表单');
+  assert.equal(nodePanel.querySelectorAll('.a-card').length, 0, '节点设置基本资料残留嵌套 .a-card');
+  assert.equal(box.querySelectorAll('[data-settings-panel=ports] .a-card').length, 0, '节点设置代理与端口残留嵌套 .a-card');
+  const maintPanel = box.querySelector('[data-settings-panel=maintenance]');
+  assert.ok(!maintPanel.textContent.includes('节点维护'), '维护页残留重复的节点维护叠字标题');
+  assert.equal(getComputedStyle(maintPanel.querySelector('.ns-danger')).borderTopColor, 'rgb(228, 228, 231)', '危险操作区仍残留粉框');
+  const editLinks = [...corePanel.querySelectorAll('a[href^="#live-config"]')];
+  assert.ok(editLinks.length > 0 && editLinks.every(a => !a.classList.contains('primary')), '底栏存在保存更改主按钮时卡片内编辑配置仍为主按钮');
   name.value = '未提交的节点名称'; name.focus(); name.setSelectionRange(1, 3);
   const top = box.scrollTop;
   testAPI.agents[0].metrics.network_rx_bps = 1048576;
@@ -533,9 +542,30 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
   const refreshHistory = button('刷新指标', history);
   refreshHistory.click();
   await waitFor(() => history.querySelector('qch-telemetry[data-mode=net]') && !refreshHistory.disabled, 'metric history did not recover from empty data');
-  assert.ok(history.querySelector('.nm-tabs [data-hours="24"][aria-pressed=true]') && history.querySelector('[data-mode=net]').closest('section').textContent.includes('网络收发'), 'history chart lacks scoped accessible description');
+  assert.ok(history.querySelector('.nm-tabs.a-view-control [data-hours="24"][aria-pressed=true]') && history.querySelector('[data-mode=net]').closest('section').textContent.includes('网络收发'), 'history chart lacks scoped accessible description');
+  const activeTab = history.querySelector('.nm-tabs [aria-pressed=true]');
+  assert.equal(getComputedStyle(activeTab).backgroundColor, 'rgb(255, 255, 255)', '指标历史激活态白卡背景缺失');
+  assert.equal(getComputedStyle(activeTab).fontWeight, '600', '指标历史激活态字重对比不足');
+  if (innerWidth > 640) assert.ok(history.querySelector('.nm-tabs').getBoundingClientRect().width < history.getBoundingClientRect().width - 40, '指标历史时间分段桌面端出现灰槽拖尾');
+  assert.equal(getComputedStyle(history.querySelector('.nm-history-panel')).borderLeftWidth, '0px', '指标历史图表分区残留外框');
   const historyPanels = history.querySelectorAll('details');
   assert.equal(historyPanels.length,1,'采样明细必须可展开');assert.equal(history.querySelectorAll('.nm-history-panel').length,2,'CPU/网络图均应可见');
+  for (const panel of history.querySelectorAll('.nm-history-panel')) {
+    assert.equal(panel.querySelectorAll('.nm-readings > div').length, 3, '指标历史未对齐节点卡片三列读数结构');
+    assert.ok(panel.querySelector('.nm-legend.is-primary') && panel.querySelector('.nm-legend.is-secondary'), '指标历史缺少与曲线对应的主次图例色点');
+    const axisSpans = [...panel.querySelectorAll('.nm-time-axis span')].map(s => s.textContent.trim()).filter(Boolean);
+    assert.equal(axisSpans.length, 2, '指标历史缺少底部起止时间轴刻度');
+  }
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const netPlotSvg = history.querySelector('qch-telemetry[data-mode=net]').shadowRoot.querySelector('svg');
+  assert.ok(netPlotSvg.querySelectorAll('g[data-wave] path').length >= 4, '指标历史未复用平滑面积曲线渲染');
+  assert.equal(netPlotSvg.querySelectorAll('path[stroke-dasharray]').length, 0, '指标历史仍残留虚线网格');
+  const netTicks = [...netPlotSvg.querySelectorAll('text[part=axis]')].map(t => t.textContent);
+  assert.equal(new Set(netTicks).size, 3, `低流量网络历史 Y 轴出现重复刻度: ${netTicks.join(',')}`);
+  const netPlot = history.querySelector('qch-telemetry[data-mode=net]');
+  netPlot.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  assert.ok(netPlot.closest('.nm-history-panel').querySelector('.nm-chart-header').textContent.includes('回看 '), '指标历史未同步节点卡片的回看读数联动');
+  netPlot.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   historyPanels[0].querySelector('summary').click();await waitFor(()=>history.querySelector('tbody tr'),'采样明细未加载');
   assert.equal(history.querySelectorAll('tbody tr').length, 24, 'metric history lost bounded pagination');
   button('下一页', history).click();

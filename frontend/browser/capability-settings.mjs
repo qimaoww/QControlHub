@@ -128,12 +128,46 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
     assert.equal(interval.value, String(seconds), '重新读取设置没有恢复保存的指标间隔');
     assert.ok(save.disabled, '恢复的指标间隔仍被标记为草稿');
   }
+  const flattened = [...document.querySelectorAll('.a-settings-sections .a-card')];
+  assert.ok(flattened.length >= 8 && flattened.every(card => {
+    const cs = getComputedStyle(card);
+    return cs.borderLeftWidth === '0px' && cs.borderRightWidth === '0px' && cs.borderBottomWidth === '0px' && cs.borderRadius === '0px';
+  }), '面板设置右栏仍存在嵌套卡片边框');
+  if (innerWidth <= 640) {
+    for (const tab of ['agents', 'retention']) {
+      document.querySelector(`[data-panel-tab="${tab}"]`).click();
+      const fields = [...form.querySelectorAll('section:not([hidden]) .a-settings-metrics .a-field')];
+      assert.ok(fields.length >= 4, `${tab} 表单字段缺失`);
+      const lefts = fields.map(el => el.getBoundingClientRect().left);
+      assert.ok(Math.max(...lefts) - Math.min(...lefts) <= 1, `${tab} 360px 表单未折为单列`);
+      for (let i = 1; i < fields.length; i++) assert.ok(fields[i].getBoundingClientRect().top > fields[i - 1].getBoundingClientRect().top, `${tab} 表单行顺序异常`);
+    }
+  }
+  document.querySelector('[data-panel-tab="api"]').click();
+  assert.ok(save.hidden, 'API 只读分栏仍展示禁用态保存设置按钮');
   document.querySelector('[data-panel-tab="proxies"]').click();
+  assert.ok(save.hidden, '部署状态只读分栏仍展示禁用态保存设置按钮');
   const proxy = await waitFor(() => [...document.querySelectorAll('[aria-label="代理入口"] button')].find(button => button.textContent === '管理组件'), '代理组件入口未加载');
+  assert.equal(document.querySelectorAll('.a-settings-sections .a-badge:not(.a-status-badge)').length, 0, '部署状态或代理入口仍存在旧版 .a-badge');
+  assert.ok(document.querySelectorAll('.a-settings-sections .a-status-badge').length >= 4, '部署状态与代理入口缺少标准 statusBadge');
+  if (innerWidth > 640) {
+    const actionHead = document.querySelector('[aria-label="代理入口"] th[data-column="操作"]').getBoundingClientRect();
+    const actionBtn = proxy.getBoundingClientRect();
+    assert.ok(Math.abs(actionBtn.right - actionHead.right) <= 1.5, `管理组件未右对齐操作表头: btn=${actionBtn.right} head=${actionHead.right}`);
+  } else {
+    const proxyScroll = document.querySelector('[aria-label="代理入口"]');
+    assert.ok(proxyScroll.scrollWidth <= proxyScroll.clientWidth + 1, '移动端代理入口表格横向溢出');
+  }
   proxy.click();
   const manager = await waitFor(() => document.querySelector('dialog[open] .a-proxy-list'), '真实代理组件未打开');
-  assert.ok(manager.closest('dialog').querySelector('.a-dialog-head .a-probe-name'), '代理组件弹窗缺少目标节点旗帜');
-  manager.closest('dialog').querySelector('[aria-label=关闭]').click();
+  const proxyDialog = manager.closest('dialog');
+  assert.ok(proxyDialog.querySelector('.a-dialog-head .a-probe-name'), '代理组件弹窗缺少目标节点旗帜');
+  assert.equal(proxyDialog.querySelector('.a-card'), null, '代理组件弹窗仍存在内层 .a-card 嵌套');
+  assert.equal(proxyDialog.querySelectorAll('h2,h3').length, 1, '代理组件弹窗仍存在重复标题');
+  assert.equal(proxyDialog.querySelectorAll('.a-badge:not(.a-status-badge)').length, 0, '代理组件弹窗存在旧版 .a-badge');
+  proxyDialog.querySelector('[aria-label=关闭]').click();
+  document.querySelector('[data-panel-tab="basics"]').click();
+  assert.ok(!save.hidden, '切回可编辑分栏后保存设置按钮未恢复');
   location.hash = '#themes';
   const size = await waitFor(() => {
     const target = document.querySelector('[data-scale="90"]');

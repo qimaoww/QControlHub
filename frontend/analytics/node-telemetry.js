@@ -248,7 +248,7 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
     if(width<4 || height<4)return;
     const svg=this.svg;svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
     const showAxis=this.dataset.variant==='history';
-    const left=compact?2:3,right=width-(showAxis?32:5),top=4,bottom=height-4;
+    const left=compact?2:3,right=width-(showAxis?38:5),top=4,bottom=height-4;
     const data=this.points, vals=data.flatMap(p=>keys.map(k=>p[k])).filter(finite);
     const peak = Math.max(1,...vals);
     const low = vals.length ? Math.min(...vals) : 0;
@@ -261,7 +261,15 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
     const x=p=>span ? right-(right-left)*(end-p.time)/span : right;
     const y=v=>bottom-(bottom-top)*(Math.max(min,Math.min(max,v))-min)/(max-min);
     this.axes={x,y,right,left};
-    const grid=(yy)=>svgPart('path',{d:`M${left} ${yy}H${right}`,stroke:'#edeef0','stroke-dasharray':showAxis?'3 4':'none',fill:'none'});
+    const grid=(yy)=>svgPart('path',{d:`M${left} ${yy}H${right}`,stroke:'#edeef0',fill:'none'});
+    const formatNetTick=v=>{
+      if(!finite(v) || v<=0)return '0';
+      const value=v/mib,hi=max/mib;
+      if(hi>=10)return String(Math.round(value));
+      if(hi>=1)return String(Number(value.toFixed(1)));
+      if(hi>=0.05)return String(Number(value.toFixed(2)));
+      return String(Number(value.toFixed(3)));
+    };
     if (this.model.snapshot && !vals.length) {
       svg.append(grid(height*.35));
       const label=svgPart('text',{part:'axis',x:width/2,y:height*.8,'text-anchor':'middle'});
@@ -272,7 +280,7 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
       const v=min+(max-min)*i/2, yy=y(v);svg.append(grid(yy));
       if(showAxis && vals.length){
         const label=svgPart('text',{part:'axis',x:width-2,y:Math.max(10,yy+3),'text-anchor':'end'});
-        label.textContent=mode==='load'?Math.round(v)+'%':Number((v/mib).toFixed(1)); svg.append(label);
+        label.textContent=mode==='load'?Math.round(v)+'%':formatNetTick(v); svg.append(label);
       }
     }
     if(!vals.length){
