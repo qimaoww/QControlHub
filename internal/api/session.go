@@ -43,6 +43,7 @@ func (session apiSession) samePrincipal(other apiSession) bool {
 }
 
 type validatedSessionKey struct{}
+type missingSession struct{}
 
 func sessionTTL(value time.Duration) time.Duration {
 	if value <= 0 {
@@ -269,8 +270,11 @@ func (s *Server) logout(w http.ResponseWriter, request *http.Request) {
 }
 
 func (s *Server) sessionForRequest(request *http.Request) (apiSession, bool) {
-	if value, ok := request.Context().Value(validatedSessionKey{}).(apiSession); ok {
+	switch value := request.Context().Value(validatedSessionKey{}).(type) {
+	case apiSession:
 		return value, true
+	case missingSession:
+		return apiSession{}, false
 	}
 	if bearerToken(request) != "" {
 		return apiSession{}, false
@@ -307,16 +311,22 @@ func (s *Server) validateSession(w http.ResponseWriter, request *http.Request) (
 		return s.authenticateAPIKey(w, request)
 	}
 	value, ok := s.sessionForRequest(request)
+	if !ok {
+		// Keep a miss for the rest of this request. An ambiguous cookie pair
+		// must not resolve to one account if the other logs out mid-request.
+		ctx := context.WithValue(request.Context(), validatedSessionKey{}, missingSession{})
+		return request.WithContext(ctx), true
+	}
 	// Optional on reads for compatibility with API clients. The browser sends
 	// this on every request so an old tab cannot render a new cookie's account.
-	if ok && request.Header.Get(csrfHeader) != "" &&
+	if request.Header.Get(csrfHeader) != "" &&
 		(request.Method == http.MethodGet || request.Method == http.MethodHead) &&
 		!constantEqual(request.Header.Get(csrfHeader), value.CSRF) {
 		writeError(w, http.StatusUnauthorized, "session changed")
 		return request, false
 	}
-	if !ok || value.UserID == "" || s.store == nil {
-		return request, true // The normal authentication path handles no cookie.
+	if value.UserID == "" || s.store == nil {
+		return request, true
 	}
 	user, err := s.store.UserForSession(request.Context(), value.UserID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {

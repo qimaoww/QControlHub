@@ -76,6 +76,26 @@ func TestBrowserSessionIgnoresStaleCookieBeforeLiveCookie(t *testing.T) {
 	other.call("GET", "/auth/session", nil, http.StatusOK, nil)
 }
 
+func TestBrowserSessionRejectsAmbiguousCookiesThroughoutRequest(t *testing.T) {
+	server := New(nil, configScopeFixtureConfig())
+	handler := server.Handler()
+	first, _ := managementLogin(t, handler, "admin", configScopeFixtureAdminToken, http.StatusOK)
+	second, _ := managementLogin(t, handler, "admin", "legacy-bob-fixture", http.StatusOK)
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/overview", nil)
+	request.AddCookie(first.cookie)
+	request.AddCookie(second.cookie)
+	request.Header.Set(csrfHeader, first.csrf)
+
+	// A logout between validation and the middleware's role lookup must not
+	// turn an ambiguous request into a request by the remaining account.
+	checked, proceed := server.validateSession(httptest.NewRecorder(), request)
+	first.call("POST", "/auth/logout", nil, http.StatusNoContent, nil)
+	if _, ok := server.sessionRole(checked); proceed && ok {
+		t.Fatal("the original request acquired a different account after validation")
+	}
+	second.call("GET", "/auth/session", nil, http.StatusOK, nil)
+}
+
 func TestSameBrowserLoginKeepsOnlyLiveAccountBinding(t *testing.T) {
 	handler := New(nil, configScopeFixtureConfig()).Handler()
 	first, _ := managementLogin(t, handler, "admin", configScopeFixtureAdminToken, http.StatusOK)
