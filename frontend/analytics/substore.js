@@ -65,7 +65,7 @@ export async function substorePage(ctx) {
   const connect = writable && button("连接设置", connection, { disabled: true });
   const remote = writable && button("关联远端组", openRemote, { disabled: true });
   const create = writable && button("新建同步组", () => targetForm(), { glyph: "plus", tone: "primary", disabled: true });
-  const disconnect = writable && button("移除关联", removeTarget, { tone: "danger", disabled: true });
+  const disconnect = writable && button("移除关联", removeTarget, { tone: "danger", hidden: true, disabled: true });
   if (writable) {
     scopeActions.append(connect, remote, disconnect);
     ctx.pageActions(create);
@@ -149,6 +149,7 @@ export async function substorePage(ctx) {
     create.toggleAttribute("disabled", !resource);
     connect.toggleAttribute("disabled", !resource);
     remote.toggleAttribute("disabled", !resource?.settings?.configured);
+    disconnect.hidden = !target;
     disconnect.toggleAttribute("disabled", !target || disconnect.hasAttribute("aria-busy"));
     if (!save.hasAttribute("aria-busy")) save.toggleAttribute("disabled", !target || !dirty);
     if (!sync.hasAttribute("aria-busy")) sync.toggleAttribute("disabled",

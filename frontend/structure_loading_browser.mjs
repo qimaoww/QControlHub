@@ -66,11 +66,13 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
       !document.getAnimations().some(animation => animation.id.startsWith('analytics-page'))`), `${route}: no global lock, reading banner or page entrance`);
     const anchors = {
       'system-bbr':['.a-summary-toolbar', '.a-tcp-table thead', '.a-tcp-table tbody tr:first-child', '.a-tcp-table tbody tr:nth-child(2)'],
-      'client-access':['.a-access-toolbar'],
+      'client-access':['.a-access-toolbar', '.a-access-categories', '.a-access-table tbody > tr:first-child'],
       users:['.a-main table thead'],
       settings:['#panel-settings-form .a-field:first-child', '#site-branding-form'],
     }[route] || [];
     const before = await geometry(anchors);
+    const accessCells = ['check', 'node', 'name', 'port', 'actions'].map(key => `.a-access-table tbody > tr:first-child .a-access-col-${key}`);
+    const coldCells = route === 'client-access' ? await geometry(accessCells) : null;
     const pager = '.a-tcp-table > .a-pagination';
     const pagerHeight = route === 'system-bbr' ? await evaluate(page, `document.querySelector('${pager}').getBoundingClientRect().height`) : null;
     if (route === 'system-bbr') {
@@ -92,7 +94,16 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     if (route === 'client-access') {
       await wait(page, `document.querySelector('.a-top .a-read-hint')?.textContent.includes('接入配置') || innerWidth < 768`);
       assert.equal(await evaluate(page, `document.querySelector('.a-top .a-read-hint').hidden`), mode === 'mobile');
-      assert.equal(await evaluate(page, `document.querySelectorAll('.a-access-results .a-access-records').length`), 4);
+      assert.equal(await evaluate(page, `document.querySelectorAll(
+        '.a-access-table-card [data-read-placeholder][aria-hidden=true] .a-access-table tbody .a-skeleton-row'
+      ).length`), 6, 'client access reserves six inert rows while reads are pending');
+      assert.ok(await evaluate(page, `(() => {
+        const placeholder = document.querySelector('.a-access-table-card [data-read-placeholder]');
+        return placeholder.inert && !placeholder.querySelector('button,input,a,[tabindex],[data-access-key]') &&
+          [...placeholder.querySelectorAll('tbody .a-skeleton')].every(el => el.checkVisibility({visibilityProperty:true}));
+      })()`), 'all six rows must be visible but not interactive after the read threshold');
+      if (mode === 'mobile') assert.ok(coldCells[1].bottom < coldCells[2].top && coldCells[2].bottom < coldCells[4].top,
+        'mobile skeleton reserves node, inbound name and actions on three separate lines');
     }
     if (route === 'node-settings') assert.ok(await evaluate(page, `!document.querySelector('.nm-list th')`));
     if (['node-settings','live-config','settings','notifications','system-bbr','client-access','users'].includes(route)) await screenshot(page, `structure-${route}-pending`);
@@ -100,6 +111,15 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     if (route === 'settings') assert.ok(await evaluate(page, `document.querySelector('.a-main button[type=submit]')?.disabled`));
     await evaluate(page, 'window.__releaseReads()');
     await wait(page, `!document.querySelector('[aria-busy=true]') && !document.querySelector('.a-main')?.innerText.includes('正在加载…')`);
+    if (route === 'client-access') {
+      assert.ok(await evaluate(page, `!document.querySelector('.a-access-table-card [data-read-placeholder]')`),
+        'client access replaces the loading placeholder when data arrives');
+      const cells = await geometry(accessCells);
+      coldCells.forEach((cell, i) => {
+        const side = i < 3 ? 'left' : 'right';
+        assert.ok(Math.abs(cell[side] - cells[i][side]) <= 1, `${cell.selector} ${side}: ${cell[side]} -> ${cells[i][side]}`);
+      });
+    }
     stable(before, await geometry(anchors));
     if (pagerHeight !== null) {
       const height = await evaluate(page, `document.querySelector('${pager}').getBoundingClientRect().height`);
@@ -151,6 +171,18 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await evaluate(page, `window.__failRead=null;[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重新读取').click()`);
   await wait(page, `!!document.querySelector('.a-main [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
   record(`${mode}: initial read failure stays distinct from a successful empty list and failed refresh; retry recovers`);
+  await call('Page.navigate', {url:`${base}/?structure=certificates-503#certificates`}, page);
+  await wait(page, `window.__held?.some(read=>read.path.endsWith('/certificates'))`);
+  await evaluate(page, `window.__failRead={path:'/certificates',status:503};window.__releaseReads()`);
+  await wait(page, `!!document.querySelector('.a-certificate-page .a-card .a-read-error:not([hidden]) button')`);
+  assert.ok(await evaluate(page, `(() => {
+    const retry = document.querySelector('.a-certificate-page .a-read-error:not([hidden]) button');
+    const card = retry.closest('.a-card');
+    const rect = retry.getBoundingClientRect(), frame = card.getBoundingClientRect();
+    return card.querySelector('[data-read-failed] .a-empty').checkVisibility() && Math.abs(rect.left + rect.right - frame.left - frame.right) < 2;
+  })()`), 'first certificate failure and retry must share a centered card');
+  await evaluate(page, `window.__failRead=null; document.querySelector('.a-read-error:not([hidden]) button').click()`);
+  await wait(page, `!document.querySelector('[data-read-failed],.a-read-error:not([hidden]),[aria-busy=true]')`);
   await call('Page.navigate', {url:`${base}/?structure=users-503#users`}, page);
   await wait(page, `window.__held?.some(read=>read.path.endsWith('/users')) && !!document.querySelector('.a-main [data-loading-visible] .a-skeleton-row')`);
   await evaluate(page, `window.__failRead={path:'/users',status:503};window.__releaseReads()`);
@@ -361,7 +393,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await wait(page, `document.querySelectorAll('dialog[open]').length===2`);
   await evaluate(page, `[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='关闭编辑').click()`);
   await wait(page, `!document.querySelector('dialog[open]')`);
-  await evaluate(page, `document.querySelector('[data-panel-tab="templates"]').click(); document.querySelector('.a-main details:has(input[name=title]) > summary').click()`);
+  await evaluate(page, `document.querySelector('[data-panel-tab="templates"]').click()`);
   await evaluate(page, `window.__notificationTitle=document.querySelector('input[name=title]');window.__notificationTitle.value='选项晚到时保留的草稿';window.__notificationTitle.dispatchEvent(new Event('input',{bubbles:true}));window.__releaseNotificationAgents()`);
   await wait(page, `!${ruleRow}?.textContent.includes('正在读取节点')`);
   assert.ok(await evaluate(page, `!${ruleRow}.textContent.includes('节点已不可用') && window.__notificationTitle===document.querySelector('input[name=title]') && window.__notificationTitle.value==='选项晚到时保留的草稿'`), 'late targets update existing rule controls and labels without replacing the template draft');

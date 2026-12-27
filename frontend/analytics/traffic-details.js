@@ -78,7 +78,7 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
   const daily = node('section', {className:'a-traffic-daily-pane', 'aria-label':'每日流量'}, month, days, feedback);
   const meter = node('section', {className:'a-traffic-meter-pane'}, more);
   const scroll = node('div', {className:'a-traffic-detail-scroll'}, daily, meter);
-  const close = button('关闭', () => box.querySelector('.a-dialog-head button').click(), {tone:'primary'});
+  const close = button('关闭', () => box.querySelector('.a-dialog-head button').click());
   const footer = actions(management, close);
   const box = ctx.dialog('流量明细', node('div', {className:'a-traffic-detail-content'}, scroll, footer),
     {wide:true, subject, surface:'a-traffic-detail-dialog'});

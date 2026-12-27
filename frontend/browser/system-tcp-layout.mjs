@@ -41,6 +41,19 @@ export async function testSystemTCPLayout({ card, editor, refresh, testAPI }) {
     assert.ok(item,'缺少'+text+'入口');
     if (matchMedia('(pointer: coarse)').matches) assert.ok(item.getBoundingClientRect().height >= 44,'移动端入口触摸区域不足');
   }
+  tcpButton(card(), '查看系统参数').click();
+  const sysDialog = [...document.querySelectorAll('dialog.a-tcp-system[open]')].at(-1);
+  if (sysDialog) {
+    await assertTCPDialogLayout(sysDialog);
+    for (const scroller of sysDialog.querySelectorAll('.a-table-scroll')) {
+      assert.ok(scroller.scrollWidth <= scroller.clientWidth + 1, 'TCP 系统参数表格横向溢出');
+    }
+    const footerButtons = [...sysDialog.querySelectorAll('.a-dialog-footer button')];
+    if (footerButtons.length >= 2) {
+      assert.ok(Math.abs(footerButtons[0].getBoundingClientRect().top - footerButtons[1].getBoundingClientRect().top) <= 2, 'TCP 系统参数底栏按钮错行');
+    }
+    tcpClose(sysDialog);
+  }
   tcpButton(card(), '参数调优').click();
   await assertTCPDialogLayout(editor());
 }

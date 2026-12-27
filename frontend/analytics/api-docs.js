@@ -1,7 +1,7 @@
 import { bindPreferenceFields } from "./preferences.js";
 import { readRegion, skeletonBlock } from './loading.js';
 import { panelNavigation } from './panel-layout.js';
-import { node, stack, section, table, field, code, muted, badge, button } from './ui.js';
+import { node, stack, table, field, code, muted, button } from './ui.js';
 
 const groups = [
   ['配置', /\/(?:configs|config-catalogs|templates|access-controls)(?:\/|$)/],
@@ -13,7 +13,7 @@ const groups = [
   ['设置与用户', /\/(?:settings|preferences|users|audit)/],
 ];
 const groupOf = path => groups.find(([, pattern]) => pattern.test(path))?.[0] || '认证与接入';
-const authentication = { public: '公开', session: '会话 / 环境令牌', session_or_api_key: '会话 / API 密钥', agent_signature: 'Agent 签名' };
+const authentication = { public: '公开', session: '会话 / 环境令牌', session_or_api_key: '会话 / API 密钥', api_key: 'API 密钥', agent_signature: 'Agent 签名' };
 
 export function apiDocsPage(ctx) {
   const skeleton = skeletonBlock(5);
@@ -38,16 +38,18 @@ export function apiDocsPage(ctx) {
         property.maxLength ? `最多 ${property.maxLength} 字符` : ''),
     ]), { label: '请求字段', paginate: 0 });
   }
+  const docSection = (title, content, subtitle) => node('section', { className: 'a-api-doc-section a-stack' },
+    node('div', { className: 'a-api-doc-section-head' }, node('h3', {}, title), subtitle && muted(subtitle)), content);
   const disclosure = (title, content) => node('details', { className: 'a-disclosure' }, node('summary', {}, title), node('div', { className: 'a-disclosure-body a-stack' }, content));
   const opened = new Set();
-  function operationDetails({ path, method, operation }) {
+  function operationDetails({ path, method, operation }, auth) {
     const parameters = operation.parameters || [];
     const body = operation.requestBody?.content?.['application/json'];
     const responses = Object.entries(operation.responses || {});
     const success = responses.find(([status, response]) =>
       status.startsWith('2') && resolve(response).content?.['application/json']?.example != null);
     const detail = stack(
-      muted([authentication[operation['x-authentication']] || operation['x-authentication'], operation['x-effect'] === 'write' ? '写入 / 管理' : '读取'].filter(Boolean).join(' · ')),
+      muted([auth, operation['x-effect'] === 'write' ? '写入 / 管理' : '读取'].filter(Boolean).join(' · ')),
       operation.description && muted(operation.description),
       parameters.length ? table(['参数', '位置', '类型', '要求'], parameters.map(parameter => [
         stack(parameter.name, muted(parameter.description || '')), parameter.in, type(parameter.schema), parameter.required ? '必填' : '可选',
@@ -65,19 +67,22 @@ export function apiDocsPage(ctx) {
     const {path, method, operation} = item;
     const key = method.toUpperCase() + ' ' + path;
     const permission = operation['x-key-policy'] || operation['x-permissions'];
+    const auth = authentication[operation['x-authentication']] || operation['x-authentication'];
+    const required = permission?.permissions?.length ? permission.permissions.join(permission.any ? ' / ' : ' + ') : auth;
     const content = node('td', {colspan:4});
     const detail = node('tr', {className:'a-api-operation-detail', hidden:!opened.has(key)}, content);
     const toggle = button(path, () => {
       if (detail.hidden) opened.add(key); else opened.delete(key);
       detail.hidden = !opened.has(key);
       toggle.setAttribute('aria-expanded', String(!detail.hidden));
-      if (!detail.hidden && !content.hasChildNodes()) content.append(operationDetails(item));
+      if (!detail.hidden && !content.hasChildNodes()) content.append(operationDetails(item, required === auth ? null : auth));
     }, { className:'a-api-path', 'aria-expanded':String(!detail.hidden) });
-    if (!detail.hidden) content.append(operationDetails(item));
+    if (!detail.hidden) content.append(operationDetails(item, required === auth ? null : auth));
+    const methodKey = String(method || '').toLowerCase();
     return [node('tr', {'data-operation':key},
-      node('td', {'data-column':columns[0]}, badge(method.toUpperCase(), operation['x-effect'] === 'write' ? 'warn' : 'ok')),
+      node('td', {'data-column':columns[0]}, node('span', {className:`a-badge a-api-method is-${methodKey}`}, methodKey.toUpperCase())),
       node('td', {'data-column':columns[1]}, toggle),
-      node('td', {'data-column':columns[2]}, permission?.permissions?.length ? permission.permissions.join(permission.any ? ' / ' : ' + ') : authentication[operation['x-authentication']] || '—'),
+      node('td', {'data-column':columns[2]}, required || '—'),
       node('td', {'data-column':columns[3]}, operation.summary)), detail];
   }
   const select = category.querySelector('select');
@@ -105,8 +110,8 @@ export function apiDocsPage(ctx) {
       const others = operations.filter(item => !common.includes(item));
       const sample = common.find(item => resolve(item.operation.responses?.['200']).content?.['application/json']?.example != null);
       if (common.length) {
-        results.replaceChildren(section('常用端点', endpointTable(common)),
-          ...(sample ? [section('响应示例 · 200', code(JSON.stringify(resolve(sample.operation.responses['200']).content['application/json'].example, null, 2)), null, sample.method.toUpperCase() + ' ' + sample.path)] : []),
+        results.replaceChildren(docSection('常用端点', endpointTable(common)),
+          ...(sample ? [docSection('响应示例 · 200', code(JSON.stringify(resolve(sample.operation.responses['200']).content['application/json'].example, null, 2)), sample.method.toUpperCase() + ' ' + sample.path)] : []),
           ...(others.length ? [disclosure('其他端点 · ' + others.length, endpointTable(others))] : []));
         return;
       }

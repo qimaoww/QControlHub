@@ -1,11 +1,19 @@
 import { sharedConfigPresentation } from '../modules/shared-instance-model.js';
 import { compactDate } from './appearance.js';
 import { loadingTable, readRegion } from './loading.js';
-import { actions, badge, button, code, copyText, link, list, muted, node, section, statusBadge, table } from './ui.js';
+import { actions, badge, button, code, copyText, empty, link, list, muted, node, section, statusBadge, table } from './ui.js';
+
+export function sharedVersionLabel({label, version}) {
+  if (label !== '正在运行') return version;
+  return version === '运行' ? '已部署' : version.replace(/^运行 · /, '');
+}
 
 export function sharedInboundTable(ctx, agent, engine, record) {
-  const collection = record?.inbounds;
-  if (!collection) return record?.error ? muted('入站不可用') : loadingTable(['入站标签','协议预设','监听端口','配置状态','操作'], engine + ' 授权入站');
+  if (!record || record.loading) return loadingTable(['入站标签','协议预设','监听端口','配置状态','操作'], engine + ' 授权入站', { emptyText:'尚未配置入站', skeletonRows:3 });
+  if (!record.verified && !record.error) return null;
+  const collection = record.inbounds;
+  if (!collection) return empty(record.error ? '入站不可用' : '尚未配置入站');
+  if (!collection.length) return empty('尚未配置入站');
   const config = sharedConfigPresentation(agent, engine);
   const sharedID = agent.shared_allocation.id;
   const rows = collection.map(item => {
@@ -60,10 +68,10 @@ export function sharedInstanceLogs(ctx, agentID, getAgent) {
   }, {clear});
   clear();
   const element = section('共享实例运行日志 · 最近 50 条', node('div', {className:'a-card-body a-stack'}, read.element, empty, output), copy);
-  async function load() {
+  async function load({background}) {
     if (!ctx.current() || !getAgent()?.shared_allocation.id || loading) return;
     loading = true;
-    try { await read.load({background:read.ready}); } finally { loading = false; }
+    try { await read.load({background:background || read.ready}); } finally { loading = false; }
   }
   return {element, load, reset() {read.stop(); clear(); loading = false;}};
 }

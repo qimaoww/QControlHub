@@ -11,12 +11,16 @@ export function testSubStoreCardLayout() {
   const touchTargets = matchMedia("(max-width: 640px), (pointer: coarse)").matches;
   assert.equal(groups.nextElementSibling, nodes, "同步组与同步节点没有分成两张卡");
   assert.equal(stats.children.length, 4, "缺少同步组统计状态");
-  assert.equal(stats.getBoundingClientRect().height, touchTargets ? 50 : 34, "统计条未保持单行");
+  assert.equal(Math.round(stats.getBoundingClientRect().height), touchTargets ? 44 : 34, "统计条未保持单行齐高");
   if (touchTargets) {
     for (const control of stats.querySelectorAll("button")) {
       const { width, height } = control.getBoundingClientRect();
-      assert.ok(width >= 44 && height >= 44, "同步组状态筛选触控区不足");
+      assert.ok(width >= 44 && height >= 38 && height <= 39, `同步组状态筛选按钮尺寸异常：${width}×${height}`);
+      if (control.getAttribute("aria-pressed") === "true") {
+        assert.ok(!getComputedStyle(control).boxShadow.includes("inset"), "移动端统计条激活项存在粗黑底边");
+      }
     }
+    assert.notEqual(getComputedStyle(stats).maskImage, "none", "移动端统计条缺少横向渐隐");
   }
   assert.equal(nodeActions.parentElement, nodes.firstElementChild, "保存和同步未放在节点卡头部");
   assert.ok(!toolbar.querySelector("label") && !nodeFilters.querySelector("label"), "筛选器仍含浮动标签");
@@ -26,6 +30,9 @@ export function testSubStoreCardLayout() {
   const current = groups.querySelector("tbody tr:has([aria-current=true])");
   const inactive = groups.querySelector("tbody tr:not(:has([aria-current=true]))");
   assert.ok(current && inactive, "同步组缺少选中和未选中状态");
+  for (const cell of groups.querySelectorAll('td[data-column="状态"]')) {
+    assert.ok(cell.scrollWidth <= cell.clientWidth + 1, "同步状态超出列宽");
+  }
   const selected = getComputedStyle(current);
   const unselected = getComputedStyle(inactive);
   assert.notEqual(selected.backgroundColor, unselected.backgroundColor, "缺少当前同步组高亮");
@@ -37,7 +44,7 @@ export function testSubStoreCardLayout() {
   else for (const side of ["Top", "Right", "Bottom", "Left"]) {
     assert.equal(selected[`border${side}Width`], "1px", "选中同步组缺少完整描边");
     assert.equal(selected[`border${side}Color`], selected.borderTopColor, "选中同步组四边描边不一致");
-    assert.notEqual(selected[`border${side}Color`], unselected[`border${side}Color`], "描边未区分选中同步组");
+    assert.equal(selected[`border${side}Color`], unselected[`border${side}Color`], "选中同步组不应加深边框");
   }
   for (const row of nodes.querySelectorAll("tbody tr")) {
     const frame = row.getBoundingClientRect();

@@ -1928,8 +1928,8 @@ export function createDashboardTopologySection(ctx, {
       patchChildren(headerBadges, [alertCount ? keyedStatus(`告警 ${alertCount}`, "bad", "head-alert") : null]);
       patchChildren(headerActions, [
         node("a", { className: "a-button a-topo-mini-btn", href: "#topology", "data-refresh-key": "open-topology-page" }, "拓扑详情"),
-        canExecuteProbes() && blank ? button("+ 新建监测组", () => probeController.openCreate(), {
-          className: "a-topo-mini-btn", tone: "primary", "data-refresh-key": "add-probe-group",
+        canExecuteProbes() && blank ? button("新建监测组", () => probeController.openCreate(), {
+          className: "a-topo-mini-btn", tone: "primary", glyph: "plus", "data-refresh-key": "add-probe-group",
         }) : null,
         denied ? keyed("head-status", statusNode) : null,
       ]);
@@ -1951,7 +1951,7 @@ export function createDashboardTopologySection(ctx, {
       const msg = failed
           ? "监测分组读取失败，请点击右上角刷新重试。"
           : canExecuteProbes()
-            ? "暂无监测分组，点击右上角「+ 新建监测组」创建一条监测链路。"
+            ? "暂无监测分组，点击右上角「新建监测组」创建一条监测链路。"
             : "暂无已配置的监测分组。";
       bodyChildren.push(keyed("empty-groups", empty(msg)));
       patchBody(bodyChildren);

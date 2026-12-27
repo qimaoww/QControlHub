@@ -2,6 +2,75 @@ import { readableConfigSource } from '../modules/code-format.js';
 import { testJSONEditor } from './json-editor.mjs';
 import { assert, delay, waitFor, toast } from "./assertions.mjs";
 
+function checkMobileInventories(loading) {
+  for (const selector of ['.a-inbound-inventory', '.a-outbound-inventory']) {
+    const card = document.querySelector(`.a-live-page ${selector}`);
+    const head = card.querySelector('.a-card-head');
+    const row = card.querySelector('tbody tr');
+    const title = head.querySelector('h2').getBoundingClientRect();
+    const first = row.cells[0].getBoundingClientRect();
+    assert.equal(getComputedStyle(card).backgroundColor, 'rgba(0, 0, 0, 0)', `${selector} 外层残留白底`);
+    assert.ok(first.left - row.getBoundingClientRect().left >= 10 && Math.abs(title.left - first.left) <= 1,
+      `${selector} 标题未与首列对齐`);
+    if (loading) {
+      const status = row.querySelector('[data-column*="状态"] .a-skeleton').getBoundingClientRect();
+      assert.ok(row.cells[0].querySelector('.a-skeleton').offsetWidth >= 40 && status.width >= 56 && status.height > 0,
+        `${selector} 首列或状态骨架塌缩`);
+    } else {
+      const action = head.querySelector('button').getBoundingClientRect();
+      const rightInset = row.getBoundingClientRect().right - action.right;
+      assert.ok(Math.abs(rightInset - (title.left - head.getBoundingClientRect().left)) <= 1, `${selector} 操作未与行卡内边距对齐`);
+    }
+  }
+}
+
+function checkScaledInventories() {
+  const root = document.documentElement;
+  const layout = document.querySelector('.a-layout');
+  const page = document.querySelector('.a-live-page');
+  const originalSize = root.style.fontSize;
+  const originalWidth = page.style.maxWidth;
+  const collapsed = layout.classList.contains('a-collapsed');
+  try {
+    root.style.fontSize = '135%';
+    // Keep the 1280px smoke window in the same table range as 1440px with the rail open.
+    if (innerWidth < 1440) layout.classList.add('a-collapsed');
+    page.style.maxWidth = '53rem';
+    assert.ok(root.scrollWidth <= root.clientWidth, '135% 字号下实时配置页面横向溢出');
+    for (const name of ['入站配置', '出站配置']) {
+      const scroll = page.querySelector(`.a-table-scroll[aria-label="${name}"]`);
+      const row = scroll.querySelector('tbody tr');
+      assert.equal(getComputedStyle(row).display, 'table-row', `${name} 未覆盖桌面表格态`);
+      assert.ok(scroll.scrollWidth <= scroll.clientWidth, `${name} 135% 字号下表格横向溢出`);
+      const cell = row.querySelector('td[data-column="操作"]');
+      const buttons = cell.querySelectorAll('.a-actions > button');
+      const status = row.querySelector('.a-live-port-state, .a-status-badge');
+      if (name === '入站配置') {
+        assert.equal(buttons.length, 5, '未覆盖完整入站操作');
+        assert.ok(status.innerText.includes('尚未部署'), '未覆盖部署状态文字');
+      }
+      const first = buttons[0].getBoundingClientRect();
+      assert.ok(first.left >= cell.getBoundingClientRect().left - 0.5, `${name} 135% 字号下首按钮越出操作列`);
+      for (const part of [status, ...status.children]) {
+        assert.ok(part.getBoundingClientRect().right <= first.left - 2, `${name} 135% 字号下状态与操作重叠`);
+      }
+    }
+  } finally {
+    root.style.fontSize = originalSize;
+    page.style.maxWidth = originalWidth;
+    layout.classList.toggle('a-collapsed', collapsed);
+  }
+}
+
+function checkOutboundPair(grid) {
+  const [left, right] = [...grid.children].map(field => field.getBoundingClientRect());
+  const bounds = grid.getBoundingClientRect();
+  assert.ok(left.width > 0 && Math.abs(left.width - right.width) <= 1 && Math.abs(right.right - bounds.right) <= 1,
+    '出站字段未等宽铺满');
+  if (innerWidth <= 640) assert.ok(right.top >= left.bottom && right.left === left.left, '手机出站字段未折为单列');
+  else assert.ok(right.left >= left.right && right.top === left.top, '桌面出站字段未在同一行');
+}
+
 async function checkPendingRefresh() {
   const fetchFixture = window.fetch;
   const workspace = Promise.withResolvers(), order = Promise.withResolvers();
@@ -25,6 +94,10 @@ async function checkPendingRefresh() {
     [...document.querySelectorAll('.a-top button')].find(b => b.textContent === '刷新').click();
     await waitFor(() => workspaceRequested && orderRequested, '刷新未发起配置和排序读取');
     checkToolbar();
+    if (innerWidth <= 480) {
+      await waitFor(() => page().querySelector('.a-skeleton-row .a-skeleton')?.checkVisibility({visibilityProperty:true}), '刷新未显示骨架');
+      checkMobileInventories(true);
+    }
     workspace.resolve(Response.json({error:'节点配置暂时不可用'}, {status:503}));
     const retry = await waitFor(() => [...page().querySelectorAll('button')].find(b => b.textContent === '重新读取' && b.checkVisibility()), '读取失败缺少重试');
     assert.ok(toast('节点配置暂时不可用'), '读取失败提示被隐藏');
@@ -62,6 +135,36 @@ export async function testConfigLayoutRuntime({ testAPI }) {
   assert.equal(document.querySelectorAll('.a-rail a[href="#agents"]').length, 0, "仍存在重复预设导航");
   const previewMode = new URLSearchParams(location.search).has("preview");
   if (!previewMode) {
+    if (innerWidth <= 480) checkMobileInventories(false);
+    if (innerWidth >= 1280) checkScaledInventories();
+    const inboundAction = label => {
+      button('更多', root().querySelector('.a-inbound-inventory')).click();
+      button(label, document.querySelector('.a-action-menu:popover-open')).click();
+    };
+    inboundAction('删除');
+    const deletion = await confirm('删除入站');
+    const submit = await waitFor(() => deletion.querySelector('form [type=submit].danger'), '缺少删除确认按钮');
+    assert.ok(!deletion.classList.contains('wide') && deletion.offsetWidth <= 520, '删除入站使用了宽编辑框');
+    assert.equal(submit.textContent, '删除入站');
+    assert.equal(getComputedStyle(submit).backgroundColor, 'rgb(24, 24, 27)');
+    await close(deletion);
+    inboundAction('访问限制');
+    const access = await confirm('入站访问限制');
+    button('保存并部署', access).click();
+    const saving = await confirm('保存并部署');
+    const agent = testAPI.agents.find(item => item.id === target().elements.agent.value);
+    assert.equal(saving.textContent.split(agent.name).length, 2, '保存确认应仅显示一次节点名');
+    assert.ok(saving.querySelector('.a-confirm-facts .a-probe-name')?.textContent.includes(agent.name), '目标节点未在确认详情中显示');
+    await cancel('保存并部署');
+    await close(access);
+    button('添加出站').click();
+    const outbound = await confirm('添加出站');
+    const mode = await waitFor(() => outbound.querySelector('[data-outbound-mode]'), '缺少出站来源');
+    checkOutboundPair(outbound.querySelector('[data-outbound-builder] > .a-form-grid'));
+    change(mode, 'node');
+    checkOutboundPair(outbound.querySelector('[data-outbound-node] > .a-form-grid'));
+    button('取消', outbound).click();
+    await accepts('放弃更改');
     await checkPendingRefresh();
     for (const [hash, agent, engine] of [
       ["#agents", "alpha", "xray"], ["#preset-node-bravo", "bravo", "xray"],

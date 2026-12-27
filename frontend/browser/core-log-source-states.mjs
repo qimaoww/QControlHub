@@ -61,6 +61,11 @@ export async function testLogSourceStates() {
     assert.ok(details.querySelector('.a-log-full').textContent.includes('[redacted]') && !details.textContent.includes(privateToken));
     assert.equal(details.querySelector('.a-log-full').dataset.tone, 'bad');
     assert.equal(getComputedStyle(details.querySelector('.a-log-full')).borderColor, 'rgb(254, 202, 202)');
+    await Promise.resolve();
+    const detailFooterButtons = [...details.querySelectorAll('.a-dialog-footer button')];
+    assert.equal(detailFooterButtons.length, 2, 'log detail footer must group copy and close buttons');
+    assert.ok(!detailFooterButtons[1].classList.contains('primary'), 'passive log detail close button must not be primary');
+    assert.ok(detailFooterButtons[1].getBoundingClientRect().left - detailFooterButtons[0].getBoundingClientRect().right <= 16, 'log detail copy and close buttons must stay grouped on the right');
     details.close(); kpis[0].click();
     sources = [source('ss-rust', {status:'offline', last_log_at:''})];
     await refresh(); open();

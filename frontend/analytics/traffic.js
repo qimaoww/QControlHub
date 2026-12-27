@@ -15,7 +15,7 @@ import { createNodeOrderSync, orderNodesBySavedOrder } from '../modules/node-ord
 import { accountStorage } from '../modules/account-storage.js';
 import { sameReadValue } from '../modules/read-coordinator.js';
 import { createPoller, createMetadataReader } from '../modules/poller.js';
-import { filterbar, node, button, dragHandle, actions, stack, section, statusBadge, field, setSelectOptions, muted, list, pathID } from './ui.js';
+import { filterbar, node, button, dragHandle, actions, stack, section, empty, statusBadge, field, setSelectOptions, muted, list, pathID } from './ui.js';
 import { bytes } from './traffic-format.js';
 
 const quotaPercent = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
@@ -187,7 +187,7 @@ export async function trafficPage(ctx) {
         firstAgent ??= select.value;
         select.replaceChildren(select.querySelector('button'), node('option', { value: '' }, '全部节点'));
         delete select.dataset.options;
-        results.update([], false, '暂无已部署端口，成功部署配置后显示流量监控');
+        results.update([], false, '流量访问权限已变化，请刷新重试');
       }
     }
     try {
@@ -201,6 +201,7 @@ export async function trafficPage(ctx) {
         firstRegion.hidden = available; results.root.hidden = !available;
         if (available) {
           firstRegion.remove();
+          failure.remove();
           if (!dragging.active() && !document.querySelector('dialog.a-dialog[open]')) draw();
         }
       };
@@ -285,7 +286,8 @@ export async function trafficPage(ctx) {
     }
   }
   const poller = createPoller({
-    visibleSignal: ctx.signal, run: () => reload({ quiet: true }), coalesce: false,
+    visibleSignal: ctx.signal, coalesce: false,
+    run: () => initialRead.ready ? reload({ quiet: true }) : initialRead.load({ background: true }),
     isActive: () => ctx.current() && !pollingDenied && !document.querySelector('dialog.a-dialog[open]:not([data-traffic-details]):not([data-traffic-sync])'),
     delay: () => 2000,
   });
@@ -338,7 +340,7 @@ export async function trafficPage(ctx) {
     form.classList.add('a-traffic-edit-form');
     form.addEventListener('input', () => { changed = true; ctx.setDirty(true); });
     form.addEventListener('change', () => { changed = true; ctx.setDirty(true); });
-    const box = ctx.dialog(policy ? '编辑端口配额' : '添加端口配额', form);
+    const box = ctx.dialog(policy ? '编辑端口配额' : '添加端口配额', form, { fixedFooter: true });
     box.onRequestClose = async () => { if (!changed || await ctx.confirm('存在未保存的更改，确定关闭？', '放弃更改')) { changed = false; ctx.setDirty(false); box.close(); } };
     const close = () => box.close();
     ctx.signal.addEventListener('abort', close, { once: true });
@@ -444,7 +446,7 @@ export async function trafficPage(ctx) {
   }
   // Partial results replace the placeholder before the node and policy reads settle.
   const initialRead = readRegion(ctx, '端口流量', () => reload({ initial: true }), () => {}, {
-    view: () => [firstRegion, results.root],
+    view: () => [firstRegion, results.root], keepFailureOnPoll: true,
   });
   const advanced = node('div', { className: 'a-filter-fields a-traffic-filters a-compact-filters', hidden: true }, scope, engineFilter, statusFilter);
   const manage = actions();
@@ -491,11 +493,14 @@ export async function trafficPage(ctx) {
   ctx.onRefresh(() => {
     nodeDirectoryDenied = false;
     metadata.retryDenied();
+    if (!initialRead.ready) return Promise.all([initialRead.load(), monthly.load()]);
     const finish = beginRead(ctx, '端口流量', results.root);
     return Promise.all([reload({quiet:true}).finally(finish), monthly.load()]);
   });
   const firstTable = loadingTable(['节点 / 归属', '端口 / 协议', '状态', '总流量', '接收', '发送', '操作'], '端口流量');
-  const firstRegion = node('div', {className:'a-traffic-results'});
+  const firstRegion = node('div', {className:'a-traffic-results a-traffic-placeholder'});
+  const failure = section(null, [empty('端口流量读取失败'), initialRead.element]);
+  failure.classList.add('a-traffic-failure');
   function showPlaceholder(view) {
     if (view === 'list') firstRegion.replaceChildren(section(null, firstTable));
     else firstRegion.replaceChildren(node('div', {className:'a-probe-grid', 'data-read-placeholder':''},
@@ -503,7 +508,7 @@ export async function trafficPage(ctx) {
   }
   showPlaceholder(savedView);
   results.root.hidden = true;
-  const content = stack(monthly.page, toolbar, advanced, manage, initialRead.element, pageSize.status, firstRegion, results.root);
+  const content = stack(monthly.page, toolbar, advanced, manage, pageSize.status, failure, firstRegion, results.root);
   void monthly.load();
   void initialRead.load().finally(() => { if (ctx.current()) poller.start(); });
   content.classList.add('a-traffic-page');

@@ -14,6 +14,18 @@ export async function testLargeLogRuntime({ testAPI }) {
   await waitFor(() => document.querySelectorAll("[data-log-entry]").length === 200, "default log page missing");
   assert.match(document.querySelector(".a-main").textContent, /4000 条日志/);
   const initial = performance.now() - began;
+  const source = document.querySelector('[data-log-source-status]');
+  assert.ok(source.scrollWidth <= source.clientWidth, 'log source status spills outside its button');
+  if (document.querySelector('.a-log-page').clientWidth <= 660) {
+    assert.ok(source.getBoundingClientRect().bottom <= liveSwitch().getBoundingClientRect().top, 'source status needs its own row');
+    assert.equal(liveSwitch().offsetTop, document.querySelector('.a-log-export').offsetTop, 'refresh and export must share the second row');
+  } else {
+    const time = document.querySelector('[data-log-entry] [data-column="时间"] time');
+    const text = document.createRange();
+    text.selectNodeContents(time);
+    assert.equal(text.getClientRects().length, 1, 'log date and time wrapped');
+    assert.ok(text.getBoundingClientRect().right <= time.closest('td').getBoundingClientRect().right, 'timestamp overlaps log level');
+  }
   testAPI.agentsGate = null;
   releaseAgents();
   liveSwitch().click();

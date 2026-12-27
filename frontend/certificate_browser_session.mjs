@@ -154,6 +154,23 @@ try {
   assert.equal((await api(a,alice,'GET','/certificate-accounts')).length,3);
   assert.deepEqual(await api(b,bob,'GET','/certificate-accounts'),[]);
   await click(a,'dialog[open]:last-of-type [aria-label=关闭]');await click(a,'[data-panel-tab=list]');await click(a,'[data-certificate-create=self-signed]');await wait(a,"!!document.querySelector('[name=days]')");
+  if (mode === 'mobile') await call('Emulation.setDeviceMetricsOverride', {width:360,height:800,deviceScaleFactor:1,mobile:true}, a);
+  await click(a, '[data-certificate-form] [data-choice=import]');
+  await wait(a, `!!document.querySelector('[data-certificate-form="import"] .a-dialog-footer')`);
+  assert.ok(await evaluate(a, `(() => {
+    const form = document.querySelector('[data-certificate-form]');
+    const choices = form.querySelector('.a-field-segments');
+    const grid = form.querySelector('.a-certificate-fields');
+    const footer = form.querySelector('.a-dialog-footer');
+    const buttons = [...choices.children];
+    choices.scrollLeft = choices.scrollWidth;
+    return buttons.length === 4 && buttons.every(button => button.offsetTop === buttons[0].offsetTop) &&
+      buttons.at(-1).getBoundingClientRect().right <= choices.getBoundingClientRect().right + 1 &&
+      Math.abs(grid.clientWidth - form.elements.name.offsetWidth) <= 1 && form.scrollWidth <= form.clientWidth + 1 &&
+      footer.offsetWidth === form.closest('dialog').clientWidth && footer.lastElementChild.previousElementSibling.textContent === '取消';
+  })()`), 'PEM name, signing modes or footer clipped');
+  await click(a, '[data-certificate-form] [data-choice=self-signed]');
+  if (mode === 'mobile') await call('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true}, a);
   // Lose the real accepted write response, then fail the list reload separately.
   await evaluate(a,`(() => {
     const original = window.fetch.bind(window);
@@ -289,6 +306,22 @@ try {
   await click(a,'[data-certificate-id] [data-panel-tab=grants]');await click(a,'[data-certificate-grant-open]');await wait(a,"!!document.querySelector('[data-certificate-grant]')");await set(a,'[name=username]','bob');await evaluate(a,"document.querySelector('[data-certificate-grant]').requestSubmit()");await wait(a,"!!document.querySelector('[data-certificate-action$=grants]')");
   await open(b);await wait(b,`!!document.querySelector('[data-certificate-detail="${cert.id}"]')`);
   assert.equal((await api(b,bob,'GET','/certificates')).items[0].owned,false);
+  await wait(b, `!document.querySelector('[aria-busy=true]')`);
+  await evaluate(b, `(() => {
+    const fetch = window.fetch;
+    window.retainedCertificate = document.querySelector('[data-certificate-detail]');
+    window.fetch = (input, options) => {
+      if (!String(input).endsWith('/api/v1/certificates')) return fetch(input, options);
+      window.fetch = fetch;
+      return Response.json({error:'证书刷新暂时不可用'}, {status:503});
+    };
+    document.querySelector('.a-page-refresh').click();
+  })()`);
+  await wait(b, `document.querySelector('.a-toast.error')?.textContent.includes('保留上次数据') && !document.querySelector('[aria-busy=true]')`);
+  assert.ok(await evaluate(b, `window.retainedCertificate.isConnected && !document.querySelector('.a-certificate-page .a-read-error:not([hidden])')`),
+    'certificate refresh inserted a retry row or discarded the last valid data');
+  await click(b, '.a-page-refresh');
+  await wait(b, `!document.querySelector('[aria-busy=true],.a-toast.error')`);
   await evaluate(b,`location.hash='#live-config?agent=${fixture.shared}&engine=mihomo'`);await wait(b,"Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='添加入站')");
   await evaluate(b,"Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='添加入站').click()");await wait(b,"!!document.querySelector('dialog.a-dialog select')");
   await evaluate(b,"(() => {const s=document.querySelector('dialog.a-dialog [name=protocol]');s.value='trojan';s.dispatchEvent(new Event('change',{bubbles:true}));})()");

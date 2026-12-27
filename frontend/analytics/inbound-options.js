@@ -6,6 +6,7 @@ const grid = (...fields) => node("div", { className: "a-form-grid" }, fields);
 const group = (title, ...content) => node("details", { className: "a-disclosure", open: true }, node("summary", {}, title), node("div", { className: "a-disclosure-body a-stack" }, content));
 
 export function outboundPresetFields(engine) {
+  const pair = (first, second) => node("div", { className: "a-form-grid a-outbound-pair-grid" }, first, second);
   const mark = (control, selector) => { control.setAttribute(selector, ""); return control; };
   const input = (label, key, value = "", options = {}, selector) => {
     const wrap = field(label, `outbound_${key}`, value, options);
@@ -24,7 +25,7 @@ export function outboundPresetFields(engine) {
   return node("div", { className: "a-stack" },
     picker("出站来源", "outbound_mode", "data-outbound-mode", [["preset", "填写协议预设"], ["node", "选择其他节点入站"], ["json", engine === "mihomo" ? "高级 YAML" : "高级 JSON"]]),
     node("fieldset", { className: "a-form-fields a-stack", "data-outbound-builder": "" },
-      grid(input("出站标签", "tag", "", { maxlength: 100 }), protocol),
+      pair(input("出站标签", "tag", "", { maxlength: 100 }), protocol),
       mark(grid(
         input("服务器地址", "server", "", { placeholder: "域名或 IP" }, "data-preset-server"),
         input("端口", "port", 443, { type: "number", min: 1, max: 65535 }, "data-preset-server"), credential,
@@ -41,7 +42,7 @@ export function outboundPresetFields(engine) {
         input("Flow", "flow", "", { options: [["", "不设置"], ["xtls-rprx-vision", "xtls-rprx-vision"]] }, "data-preset-flow"),
       ), "data-outbound-manual"),
       node("div", { className: "a-stack", "data-outbound-node": "", hidden: true },
-        grid(picker("出口节点", "outbound_node", "data-outbound-node-select"), picker("目标入站", "outbound_peer", "data-outbound-peer-select")),
+        pair(picker("出口节点", "outbound_node", "data-outbound-node-select"), picker("目标入站", "outbound_peer", "data-outbound-peer-select")),
         node("p", { className: "a-muted", "data-outbound-peer-status": "", role: "status", hidden: true }),
         actions(button("刷新可用入站", () => {}, { "data-outbound-peer-reload": "" })),
       ),

@@ -37,7 +37,7 @@ export function editInboundAccess(ctx, { agent, engine, entry, siblings, beforeD
     node("input", {type:"hidden", name:"intent", value:"deploy"}),
   ], "保存并部署", async (values, element) => {
     if (!editable) return;
-    if (!await ctx.confirm(`保存并部署 ${agent.name} · ${engine} · ${shared ? "当前共享实例" : "当前主实例"} 的访问限制？会重启此实例内核${engine === "ss-rust" ? "并短暂影响同一 ssserver 的全部端口" : ""}。`, "保存并部署")) return;
+    if (!await ctx.confirm(`保存并部署 ${engine} · ${shared ? "当前共享实例" : "当前主实例"}（入站 ${entry.tag} · 端口 ${entry.port}）的访问限制？会重启此实例内核${engine === "ss-rust" ? "并短暂影响同一 ssserver 的全部端口" : ""}。`, "保存并部署", { showSubject: false })) return;
     await beforeDeploy?.();
     if (!ctx.current()) return;
     const result = await ctx.api("/access-controls", { method: "PUT", body: {

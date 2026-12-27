@@ -146,7 +146,7 @@ export async function certificatesPage(ctx) {
       if (openDetail) detail(certificate.id);
       await afterWrite(acme ? '证书申请已提交' : '证书已保存', {列表:reload});
     });
-    const box = ctx.dialog('新建证书', form, {wide:true, surface:'a-certificate-create'});
+    const box = ctx.dialog('新建证书', form, {wide:true, fixedFooter:true, surface:'a-certificate-create'});
     const local = dialogContext(ctx, box);
     const fill = (root, items, placeholder, isNode = false) => {
       const control = root.querySelector('select'), old = control.value;
@@ -183,6 +183,7 @@ export async function certificatesPage(ctx) {
       if (acme && !startedAccounts) { startedAccounts = true; void accountRead.load(); }
       if (type === 'http' && !startedNodes) { startedNodes = true; void nodeRead.load(); }
       modes.sync();
+      kind.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block:'nearest', inline:'nearest', container:'nearest' });
     }
     kindInput.addEventListener('change', drawMode); method.addEventListener('change', drawMode);
     drawMode();
@@ -531,14 +532,20 @@ export async function certificatesPage(ctx) {
     })));
   }
   const subviews = certificateViews(ctx, {nameFor, certStatus, detail});
-  const initialRead = readRegion(ctx, '证书', reload, () => {}, { view:results, clear() { resource = { items: [] }; loaded = true; draw(true); syncCreate(); } });
+  const initialRead = readRegion(ctx, '证书', reload, () => {}, {
+    view: results, retry: 'initial',
+    clear() {
+      resource = { items: [] }; loaded = true; draw(true); syncCreate();
+      results.firstElementChild.setReadError();
+    },
+  });
   bindPreferenceFields(ctx, "certificates", [search], { restore: draw });
   search.querySelector("input").addEventListener("input", draw);
   const accountButton = () => button("账号与认证授权", event => void readOnly(event.currentTarget, accounts), { "data-certificate-accounts-open": "" });
   const ordered = stack(), bound = stack();
   for (const view of [ordered, bound, subviews.accountCards]) view.classList.add('a-certificate-section');
   const sections = [
-    ['list', '证书列表', section(null, results)],
+    ['list', '证书列表', section(null, [results, initialRead.element])],
     ['orders', '申请与续期记录', section('申请与续期记录', ordered)],
     ['accounts', '证书账号与 DNS 凭据', section('证书账号与 DNS 凭据', subviews.accountCards, accountButton())],
     ['bindings', '部署绑定', section('部署绑定', bound)],
@@ -558,7 +565,7 @@ export async function certificatesPage(ctx) {
     if (id === 'orders' || id === 'bindings') (id === 'orders' ? ordered : bound).append(subviews.view);
     subviews.select(id, list(resource.items));
   });
-  const content = stack(node('div', {className:'a-summary-toolbar'}, stats.element, tabs), tools, initialRead.element, sections.map(([, , view]) => view));
+  const content = stack(node('div', {className:'a-summary-toolbar'}, stats.element, tabs), tools, sections.map(([, , view]) => view));
   content.classList.add('a-certificate-page');
   const syncCreate = () => {
     applyButton.disabled = !resource.encryption_ready;

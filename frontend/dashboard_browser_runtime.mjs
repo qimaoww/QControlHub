@@ -1,3 +1,4 @@
+import { assertDialogFooter } from "./browser/assertions.mjs";
 import { accountStorage, setStorageAccount } from "./modules/account-storage.js";
 
 const assert = (condition, message) => {
@@ -112,6 +113,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   const fixture = {
     calls: [],
     failed: mode === "dashboard-unavailable",
+    trafficFailed: mode === "dashboard-unavailable",
     gate: null,
     uiPrefs: { values: {}, revision: 1 },
     metrics: {
@@ -509,6 +511,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   const card = selector => find(`.a-main ${selector}`);
   const panel = () => card(".a-dash-host-card");
   const traffic = () => card(".a-flux");
+  const rank = () => all(".a-flux-side [data-lane]");
   const topology = () => card(".a-dash-topo-card");
   const globe = () => find("svg.a-lm", topology());
   const cpu = () => find('.a-host-gauge[data-refresh-key="CPU 使用率"] strong', panel());
@@ -577,6 +580,15 @@ export async function testDashboardRuntime(mode, preview = false) {
     return;
   }
 
+  if (fixture.trafficFailed) {
+    await waitFor(() => find(".a-flux-summary .a-con-note.bad", traffic())?.textContent === "读取失败", "initial traffic failure missing");
+    const lanes = find(".a-flux-lanes-empty", traffic());
+    assert(!lanes.hidden && lanes.textContent === "读取失败" && lanes.classList.contains("bad"), "ranking stuck in loading after traffic failure");
+    assert(getComputedStyle(lanes).color === getComputedStyle(find(".a-flux-summary .bad", traffic())).color, "traffic failure tones differ");
+    fixture.trafficFailed = false;
+    await refresh("/traffic-usage");
+    assert(lanes.hidden && rank().length, "traffic ranking did not recover");
+  }
   await waitFor(() => globe() && find(".a-flux-line-rx", traffic()) && find(".a-host-status")?.textContent !== "无有效采样", "independent dashboard reads did not finish");
   if (fixture.failed) {
     assert(cpu().textContent === "—" && panel().textContent.includes("读取失败"), "failed initial host sample became zero");
@@ -615,7 +627,6 @@ export async function testDashboardRuntime(mode, preview = false) {
   const period = value => find(`input[name="flux_period"][value="${value}"]`);
   const month = () => find('[name="traffic_month"]');
   const scope = () => find('[name="traffic_rank_scope"]');
-  const rank = () => all(".a-flux-side [data-lane]");
   const rangeLabel = () => find('.a-flux-summary[role="group"]', traffic())?.getAttribute("aria-label");
   const assertTrafficAxis = () => {
     const svg = find(".a-flux-svg", traffic());
@@ -758,6 +769,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   find(".a-flux-head .a-con-tools > button", traffic()).click();
   await waitFor(() => find('[aria-label="每日流量明细"] table', dialog()), "daily detail did not open");
   assert(all("thead th", dialog()).length === 6 && find('a[href="#traffic"]', dialog()), "daily detail must have six columns and a path to Traffic");
+  await assertDialogFooter(dialog(), ["关闭", "流量管理"]);
   const detailTable = find("table", dialog());
   await refresh();
   assert(find("table", dialog()) === detailTable, "background read replaced the open detail table");
@@ -765,6 +777,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   find(".a-flux-lanes-head button", traffic()).click();
   await waitFor(() => all(".a-flux-rank-modal-list [data-lane]", dialog()).length === 24, "full ranking is truncated");
   const rankDialog = dialog();
+  await assertDialogFooter(rankDialog, ["关闭", "流量管理"]);
   const rankedNode = all(".a-flux-rank-modal-list [data-lane]", rankDialog).at(-1);
   rankedNode.focus();
   rankedNode.click();
@@ -774,8 +787,10 @@ export async function testDashboardRuntime(mode, preview = false) {
   closeDialog();
   rank()[0].click();
   await waitFor(() => find(".a-flux-node-modal-body", dialog()), "node-specific traffic detail did not open");
-  assert(find('a[href^="#traffic"]', dialog()) && find('a[href^="#node-settings"]', dialog()), "node traffic details lost navigation links");
-  closeDialog();
+  const footer = await assertDialogFooter(dialog(), ["流量", "节点", "关闭"]);
+  assert(find('a[href^="#traffic?agent="]', footer) && find('a[href^="#node-settings?agent="]', footer), "node traffic details lost navigation links");
+  assert(getComputedStyle(find(".a-flux-inspect", dialog())).borderTopWidth === "0px", "nested node detail frame");
+  footer.lastElementChild.click();
 
   fixture.failed = true;
   fixture.trafficFailed = true;
@@ -1160,6 +1175,14 @@ export async function testDashboardRuntime(mode, preview = false) {
   const history = () => find(".a-probe-history", topology());
   const historyTab = range => find(`[data-refresh-key="${range}"]`, history());
   const historyHits = () => all(".a-probe-history-hit", history());
+  function checkHistoryTabs() {
+    const tabs = find('.a-segments[aria-label="历史时段"]', history());
+    assert(tabs && tabs.children.length === 4 && tabs.scrollWidth <= tabs.clientWidth &&
+      tabs.offsetWidth < history().clientWidth, "history ranges must fit in a compact segment group");
+    const selected = all('.a-button[aria-pressed=true]', tabs);
+    assert(selected.length === 1 && getComputedStyle(selected[0]).backgroundColor === 'rgb(255, 255, 255)',
+      "history must have one selected white segment");
+  }
   const historyUsesPixelCoordinates = () => {
     const svg = find(".a-probe-history-svg", history());
     const bounds = svg?.getBoundingClientRect();
@@ -1186,6 +1209,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     historyHits().at(-1).getAttribute("aria-label").startsWith("01/02 01:14 ·"),
     "history showed the UTC bucket time instead of the panel time zone");
   await waitFor(historyUsesPixelCoordinates, "dashboard history SVG does not match its pixel dimensions");
+  checkHistoryTabs();
   assertLossRightAligned();
   assert(inspector.textContent.includes("丢包率") && find(".a-probe-history-loss", inspector) && !find(".a-dash-probe-loss-dot", inspector), "loss was not moved to its own track");
   for (const [range, count] of [["6h", 36], ["24h", 48], ["7d", 56]]) {
@@ -1294,6 +1318,15 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(globeControls("zoom-reset").textContent === zoom, "refresh reset the globe camera");
   globeControls("zoom-reset").click();
   await waitFor(isDefaultCamera, "globe reset did not restore the original camera");
+  const savedProbes = fixture.probes;
+  fixture.probes = [];
+  await refresh('/dashboard/probes');
+  await waitFor(() => find('[data-refresh-key="add-probe-group"]', topology()), "missing dashboard create action");
+  const createGroup = find('[data-refresh-key="add-probe-group"]', topology());
+  assert(createGroup.textContent === '新建监测组' && find('svg', createGroup) && topology().textContent.includes('「新建监测组」'),
+    "dashboard create action or empty state still uses a literal plus");
+  fixture.probes = savedProbes;
+  await refresh('/dashboard/probes');
   addPublicTargets();
   find('.a-rail a[href="#topology"]').click();
   await waitFor(() => document.title.startsWith("网络拓扑") && globe()?.classList.contains("is-fleet"), "side navigation did not open the panorama");
@@ -1417,6 +1450,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => !find('[data-refresh-key="topo-unfocus"]', topology()), "hop inspector did not return to the chain");
   await waitFor(() => historyHits().length === 30, "standalone history did not load its own default");
   await waitFor(historyUsesPixelCoordinates, "standalone history SVG does not match its pixel dimensions");
+  checkHistoryTabs();
   historyTab("24h").click();
   await waitFor(() => historyHits().length === 48 && fixture.uiPrefs.values.topology?.history_range === "24h", "standalone range did not persist independently");
   assertLossRightAligned();
@@ -1448,11 +1482,6 @@ export async function testDashboardRuntime(mode, preview = false) {
   assertInspectorSubtitle(null);
   assert(find('th[data-column="丢包率"]', samplesPane()), "one-way samples lost the loss column");
   assert(!find(".a-topo-trace-return", topology()), "one-way trace rendered a return series");
-  if (mode === "dashboard-mobile") {
-    assertPageWidth();
-    cspClean();
-    return;
-  }
   const overviewPicker = find('select[name="topo_group_picker"]', topology());
   if (overviewPicker) change(overviewPicker, "__fleet__");
   else find('[data-refresh-key="topo-overview"]', topology()).click();
@@ -1467,6 +1496,34 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(!groupField.checkValidity() && !find(".a-validation", groupField.parentElement).hidden, "duplicate probe group did not show an inline error");
   fill(groupField, group);
   find('[data-refresh-key="add-hop"]', dialog()).click();
+  function checkProbeLayout() {
+    const box = dialog();
+    const regions = all('.a-dialog-body, .a-probe-form-scroll, .a-form-fields, .a-dash-probe-hop-row, .a-probe-form-custom, .a-probe-form-options, .a-probe-form-parameters', box);
+    for (const region of regions.filter(element => element.checkVisibility())) {
+      assert(region.scrollWidth <= region.clientWidth, `${region.className} overflows by ${region.scrollWidth - region.clientWidth}px`);
+    }
+    const body = find('.a-dialog-body', box).getBoundingClientRect();
+    const footer = find('.a-dialog-footer', box).getBoundingClientRect();
+    assert(footer.left >= body.left - 1 && footer.right <= body.right + 1, 'probe footer outside dialog body');
+    const center = name => {
+      const rect = find(`[name="${name}"]`, box).getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    };
+    assert(Math.abs(center('auto_enabled') - center('auto_interval_seconds')) <= 1, 'automatic probe and interval are misaligned');
+    const segments = find('.a-probe-form-mode .a-field-segments', box);
+    const track = segments.getBoundingClientRect();
+    assert(track.right - segments.lastElementChild.getBoundingClientRect().right < 6, 'probe mode has an empty track');
+    if (matchMedia('(max-width:40rem)').matches) {
+      const [group, note] = all('.a-probe-form-basics input', box).map(input => input.getBoundingClientRect());
+      assert(group.left === note.left && group.bottom < note.top, 'mobile probe basics must stack');
+    } else {
+      assert(segments.offsetWidth < segments.parentElement.clientWidth, 'desktop probe mode stretched to full width');
+    }
+  }
+  checkProbeLayout();
+  const removeHop = find('[data-hop-action="remove"]:enabled', dialog());
+  assert(removeHop && css(removeHop).borderColor === 'rgb(228, 228, 231)' && css(removeHop).backgroundColor === 'rgb(255, 255, 255)',
+    'remove hop needs a neutral border on white');
   const hopValues = () => all("[data-hop-index]", dialog()).map(control => control.value);
   const hops = hopValues();
   assert(hops.length === 3, "chain builder did not add a third node");
@@ -1484,6 +1541,12 @@ export async function testDashboardRuntime(mode, preview = false) {
   const modeButton = value => find(`.a-probe-form-mode [data-choice="${value}"]`, dialog());
   modeButton("ip").click();
   assert(modeButton("ip").getAttribute("aria-pressed") === "true" && find('[name="node2_ip"]', dialog()).required, "segmented mode did not activate the custom IP fields");
+  checkProbeLayout();
+  if (mode === "dashboard-mobile") {
+    assertPageWidth();
+    cspClean();
+    return;
+  }
   change(find('[name="ip_src_key"]', dialog()), "singapore/main");
   assert(all('[name="ip_src_addr"] option', dialog()).some(option => option.value === "2001:db8::20"), "IP mode lost the authorized IPv6 source");
   fill(find('[name="node2_ip"]', dialog()), "2001:db8::99");

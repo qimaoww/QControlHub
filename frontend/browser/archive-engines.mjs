@@ -1,7 +1,7 @@
 import { startAnalytics } from "../analytics/app.js";
 import { configDefaults } from "../modules/config-defaults.js";
 import { readableConfigSource } from '../modules/code-format.js';
-import { assert, delay, waitFor, toast } from "./assertions.mjs";
+import { assert, assertDialogFooter, delay, waitFor, toast } from "./assertions.mjs";
 
 const engines = ["mihomo", "xray", "sing-box", "ss-rust"];
 const change = (input, value) => { input.value = value; input.dispatchEvent(new Event("change", { bubbles: true })); };
@@ -327,6 +327,13 @@ export async function testArchiveEnginesRuntime(preview = false) {
         ...(shared?{shared_allocation:{id:"share-archive",enabled:true,status:"accepted"}}:{}),
         capabilities:engines,features:["independent-egress-v1","preset-auto-install-v2","shared-traffic-v1","shared-engines-v1","shared-core-instances-v1","shared-core-prepare-v1"],runtime:{}}];
       await mount();
+      const editor = create();
+      const footer = await assertDialogFooter(editor, ['保留草稿并关闭', '取消', '保存配置']);
+      const tools = footer.querySelector('.a-dialog-footer-tools');
+      assert.ok(tools === footer.firstElementChild && button('导入文件', tools) && button('校验与部署已保存配置', tools), 'archive tools not grouped on the left');
+      assert.ok(tools.getBoundingClientRect().right <= tools.nextElementSibling.getBoundingClientRect().left, 'archive actions overlap tools');
+      button('取消', footer).click();
+      await waitFor(() => !editor.open, 'clean archive did not close on cancel');
       const submit = async (engine, action) => {
         const config=configs.find(item=>item.name===`Archive ${engine}`);
         button("校验与部署",rowFor(config.name)).click();

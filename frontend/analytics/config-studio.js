@@ -88,6 +88,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   const editable = !readOnly && ctx.can('agent-config.write');
   let execute = !configDeployBlockReason(agent, engine, ctx.can);
   const writable = editable && ctx.can('tasks.execute') && !managedCoreBlockReason(agent, engine);
+  surface.classList.toggle('a-live-writable', writable);
   function syncSubmit(form, box) {
     form.querySelector('button[type=submit]')?.toggleAttribute('disabled',
       !execute || box.conflictPending || box.submissionPending || form.dataset.configReady === 'false' ||
@@ -865,7 +866,9 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     }catch(error){if(ctx.current()&&box.isConnected&&error.name!=='AbortError')throw error;}
   }
   function removeInbound(target, selection) {
-    return preparedDialog(ctx, '删除入站', ['入站', '监听端口'], local => removeInboundLoaded(local, target, selection));
+    return preparedDialog(ctx, '删除入站', ['入站', '监听端口'], local => removeInboundLoaded(local, target, selection), {
+      wide: false, submit: '删除入站', surface: 'a-workspace-confirm a-confirm-sheet a-danger-confirm', glyph: 'shield',
+    });
   }
   async function removeInboundLoaded(ctx, target, selection) {
     if (!await latest(ctx, selection) || !current.config) return;
@@ -878,7 +881,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       node('dl',{className:'a-confirm-facts'}, [['入站',displayName],['内核',engine],['端口',fresh.port || fresh.port_spec || '无固定端口']].map(([label,value])=>node('div',{},node('dt',{},label),node('dd',{},value)))),
       mutable.length > 0 && notice(`删除需要关闭 ${mutable.join('、')}，保留日志、统计及其他 API 配置。`),
       intents(),
-    ], '保存并部署', async values => {
+    ], '删除入站', async values => {
       if (mutable.length && !await ctx.confirm(`关闭 ${mutable.join('、')} 并删除此入站？`, '关闭可修改路由的服务',{tone:'danger',facts:[['入站',displayName],['服务',mutable.join('、')]]})) return;
       if (!await preparing(values.intent)) return;
       requireSelection(chosen);
@@ -889,7 +892,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       }, box);
       await committed(result, box);
     });
-    const box = ctx.dialog('删除入站', form, {surface:'a-workspace-confirm a-confirm-sheet a-danger-confirm',glyph:'shield'});
+    const box = ctx.dialog('删除入站', form, { wide: false, surface: 'a-workspace-confirm a-confirm-sheet a-danger-confirm', glyph: 'shield' });
     form.querySelector('[type=submit]').classList.add('danger');
     track(form,box);
   }
@@ -990,9 +993,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       ],`入站操作 · ${row.tag||row.port||'无固定端口'}`)];
     });
     // Keep each projection's live controls distinct across pages, including rows without a tag.
-    const actionWidth = writable ? '300px' : '165px';
     const portTable=table(inboundColumns, rows, {label:'入站配置', portList:true, rowKey:(_,index)=>String(index), inlineActions:true,
-      columnWidths:['7%','17%','13%','auto','17%', actionWidth]});
+      columnWidths:['7%','17%','13%','auto','17%','auto']});
     const inboundCount = `${rows.length} 条规则${current.snapshot_task_id ? ' · 读取的节点配置' : ` · ${enabledInbounds} 启用`}`;
     const inboundSection=section('入站配置',portTable,controls,inboundCount);
     inboundSection.classList.add('a-inbound-inventory');
@@ -1023,7 +1025,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
             button('删除', () => outboundObject(object,'delete'), {tone:'danger'})) : '—'];
       });
       outboundSection = section('出站配置', table(outboundColumns, outboundRows, {label:'出站配置', inlineActions:true,
-        columnWidths:['16%','12%','auto','17%', actionWidth]}),
+        columnWidths:['16%','12%','auto','17%','auto']}),
         writable && button('添加出站', () => outboundObject(null,'add'), {glyph:'plus'}), `${outboundRows.length} 个出站目标`);
       outboundSection.classList.add('a-outbound-inventory');
     }

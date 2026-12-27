@@ -30,6 +30,38 @@ export async function waitFor(predicate, message) {
   assert.fail(message);
 }
 
+export async function resizeViewport(width, height) {
+  window.__resizeSmokeViewport(JSON.stringify({width, height, deviceScaleFactor:devicePixelRatio}));
+  await waitFor(() => innerWidth === width && innerHeight === height, `viewport did not resize to ${width}×${height}`);
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+}
+
+export async function assertDialogFooter(dialog, labels) {
+  const footer = await waitFor(() => dialog.querySelector('.a-dialog-footer'), 'missing dialog footer');
+  await Promise.all(dialog.getAnimations().map(animation => animation.finished.catch(() => {})));
+  const frame = dialog.getBoundingClientRect(), box = footer.getBoundingClientRect();
+  const controls = [...footer.querySelectorAll(':scope > .a-button')];
+  assert.equal(controls.map(control => control.textContent).join('|'), labels.join('|'), 'dialog action order');
+  assert.equal(getComputedStyle(footer).borderTopWidth, '1px', 'missing footer separator');
+  assert.ok(Math.abs(box.left - frame.left - dialog.clientLeft) < 1 && Math.abs(box.right - frame.right + dialog.clientLeft) < 1,
+    'footer separator does not span dialog');
+  const end = controls.at(-1).getBoundingClientRect();
+  assert.ok(Math.abs(box.right - parseFloat(getComputedStyle(footer).paddingRight) - end.right) < 1, 'last action is not right-aligned');
+  assert.ok(box.bottom <= innerHeight + 1 && footer.scrollWidth <= footer.clientWidth + 1, 'dialog footer clipped');
+  for (const control of controls) {
+    if (control.textContent === '关闭') assert.ok(!control.classList.contains('primary'), 'close is a primary action');
+    const rect = control.getBoundingClientRect();
+    assert.ok(control.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)), 'dialog action covered');
+  }
+  return footer;
+}
+
+export function centerHit(control) {
+  const {left, top, width, height} = control.getBoundingClientRect();
+  assert.equal(document.elementFromPoint(left + width / 2, top + height / 2)?.closest('button'), control,
+    `${control.getAttribute('aria-label') || control.textContent} hit target at ${innerWidth}×${innerHeight}`);
+}
+
 export function assertNoPersistentEnrollment() {
   assert.equal(document.querySelector(".enrollment-sheet"), null);
   assert.equal(document.querySelector("#enrollment"), null);

@@ -465,7 +465,7 @@ export async function testInboundRecoveryRuntime() {
     assert(form.getAttribute('aria-busy')==='true'&&form.querySelector('fieldset').disabled,'pending write did not lock form');
     close(test);await pause();assert(editor()===form,'pending write closed its modal');release();await test.settle(4);test.gate=null;
     const added=test.writes[3].input.tag;assert(test.writes[3].operation==='add'&&test.writes[3].original_tag==='','add copied original target or submitted twice');
-    test.select(added);test.click('delete');await waitFor(()=>editor()?.querySelector('button[type=submit]')?.textContent==='保存并部署','delete editor missing');
+    test.select(added);test.click('delete');await waitFor(()=>editor()?.querySelector('button[type=submit]')?.textContent==='删除入站','delete editor missing');
     assert(test.topDialog().textContent.includes(added),'delete names another target');close(test);await pause();assert(test.writes.length===4,'canceling deletion wrote data');
     test.click('delete');await waitFor(()=>editor()?.elements.intent,'delete did not reopen');test.submit('deploy');await test.settle(5);
     assert(test.writes[4].original_tag===added&&Object.keys(test.writes[4].input).sort().join(',')==='port,tag','delete lost strict selected identity');

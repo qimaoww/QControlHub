@@ -1,4 +1,4 @@
-import { assert, waitFor } from "./assertions.mjs";
+import { assert, assertDialogFooter, waitFor } from "./assertions.mjs";
 import { startAnalytics } from "../analytics/app.js";
 import { accountStorage } from "../modules/account-storage.js";
 
@@ -54,6 +54,9 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
     assert.ok(stats.open, 'metering information should open with the dialog');
     const diagnostic = stats.querySelector('details');
     assert.ok(!diagnostic.open, 'diagnostics must start collapsed');
+    assert.equal(getComputedStyle(diagnostic.querySelector('summary')).listStyleType, 'none', 'disclosure summary retains native triangle marker');
+    const detailClose = [...detailDialog.querySelectorAll('.a-dialog-footer button')].find(el => el.textContent === '关闭');
+    assert.ok(detailClose && !detailClose.classList.contains('primary'), 'traffic detail passive close button must not be primary');
     diagnostic.querySelector('summary').click();
     assert.ok(diagnostic.open && diagnostic.textContent.includes('single-protocol'), 'original diagnostic inaccessible');
     assert.ok(detailDialog.textContent.includes('仅监听端口') && !detailDialog.textContent.includes('统计异常'), 'scope limitation rendered as error');
@@ -291,6 +294,7 @@ async function testTrafficScopeAndFormContracts(testAPI) {
   await waitFor(() => !keys().some(key => key.includes(':25443:')), 'polling retained a removed configured endpoint');
   button('添加配额').click();
   let box = document.querySelector('dialog[open]'), form = box.querySelector('form');
+  await assertDialogFooter(box, ['取消', '保存']);
   const agent = form.elements.agent_id;
   const first = agent.value;
   const other = [...agent.options].find(option => option.value !== first).value;
@@ -518,7 +522,7 @@ async function testTrafficDirectoryRevocationAndQuietOverlap() {
   const reply = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
   const agents = [{ id: 'alpha', name: '节点 Alpha', status: 'online', region_code: 'US', capabilities: ['mihomo'] }];
   const policy = { id: 'pol-1', agent_id: 'alpha', engine: 'mihomo', port: 443, protocol: 'tcp', is_current_user: true, deployment_confirmed: true, received_bytes: 100, sent_bytes: 200, used_bytes: 300, last_collected_at: new Date().toISOString() };
-  let denyAgents = false, failPolicies = false, pageViewReads = 0, policyReads = 0;
+  let denyAgents = false, failPolicies = false, failPorts = false, pageViewReads = 0, policyReads = 0;
   let holdInitial, releaseInitial;
   const unhandled = [];
   const onUnhandled = event => unhandled.push(event.reason);
@@ -531,7 +535,10 @@ async function testTrafficDirectoryRevocationAndQuietOverlap() {
     if (path === '/preferences/node-order' || path === '/preferences/traffic-order') return reply({ ids: [], revision: 1 });
     if (path === '/tasks/failures') return reply({ id: 'failure' });
     if (path === '/traffic-usage') return reply({ month: parsed.searchParams.get('month'), timezone: 'UTC', days: [] });
-    if (path === '/traffic-endpoints') return reply([]);
+    if (path === '/traffic-endpoints') {
+      if (failPorts) return reply({ error: '临时端口读取失败' }, 503);
+      return reply([{ agent_id: policy.agent_id, engine: policy.engine, port: policy.port, protocol: policy.protocol, is_current_user: true }]);
+    }
     if (path === '/agents') {
       return denyAgents ? reply({ error: '节点权限已撤销' }, 403) : reply(agents);
     }
@@ -579,6 +586,21 @@ async function testTrafficDirectoryRevocationAndQuietOverlap() {
     releaseInitial();
     await new Promise(resolve => setTimeout(resolve, 80));
     assert.equal(unhandled.length, 0, `quiet overlap triggered unhandledrejection: ${unhandled.map(String).join(', ')}`);
+    assert.ok(app2.querySelector('[data-traffic-key]') && !app2.querySelector('.a-traffic-failure'), 'partial results must replace the initial error card');
+
+    window.dispatchEvent(new Event('pagehide'));
+    failPorts = true;
+    const failedApp = document.createElement('div');
+    document.body.replaceChildren(failedApp);
+    startAnalytics({ app: failedApp, session });
+    const card = await waitFor(() => failedApp.querySelector('.a-card.a-traffic-failure:has(.a-read-error:not([hidden]))'), 'initial traffic failure lacks a retry card');
+    assert.ok(card.checkVisibility() && !failedApp.querySelector('.a-traffic-placeholder').checkVisibility(), 'initial failure must replace the placeholder');
+    const frame = card.getBoundingClientRect(), retry = card.querySelector('button').getBoundingClientRect();
+    assert.ok(Math.abs(frame.left + frame.right - retry.left - retry.right) < 2, 'traffic retry is not centered');
+    failPorts = failPolicies = false;
+    failedApp.querySelector('.a-page-refresh').click();
+    await waitFor(() => failedApp.querySelector('[data-traffic-key="policy:pol-1"]'), 'traffic page did not recover on refresh');
+    assert.ok(!failedApp.querySelector('.a-traffic-failure'), 'traffic recovery left an orphan retry');
   } finally {
     releaseInitial?.();
     window.removeEventListener('unhandledrejection', onUnhandled);
@@ -601,6 +623,12 @@ async function testTrafficPageSizes(testAPI) {
     testAPI.trafficPolicies = original.slice(0,count);
     await refresh(Math.min(30,count));
     assert.ok(picker().checkVisibility(), 'single or empty traffic page hides page size');
+    if (!count) {
+      const empty = document.querySelector('.a-traffic-results:not([hidden]) > .a-empty');
+      const style = getComputedStyle(empty);
+      assert.ok(empty.checkVisibility() && style.borderRadius === '14px' && style.borderTopWidth === '1px' &&
+        style.textAlign === 'center' && style.backgroundColor === 'rgb(255, 255, 255)', 'traffic empty state lacks a centered white card');
+    }
     if (count===31) { trafficPageButton('下一页').click(); assert.equal(records().length,1); }
   }
   testAPI.trafficPolicies=original.slice(0,29); await refresh(29);

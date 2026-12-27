@@ -133,7 +133,7 @@ export function readRegion(ctx, label, read, apply, { active = () => true, clear
     try {
       const value = await read(signal);
       if (!current(expected) || signal.aborted) return;
-      apply(value);
+      apply(value, {background});
       dismissError?.();
       lastError = '';
       if (!element.hidden) element.hidden = true;
@@ -155,8 +155,8 @@ export function readRegion(ctx, label, read, apply, { active = () => true, clear
         dismissError = ctx.announce(message, 'error');
       }
       lastError = message;
-      if (allowRetry && element.hidden) {
-        element.replaceChildren(actions(retry));
+      if (allowRetry && (allowRetry !== 'initial' || !ready) && element.hidden) {
+        element.replaceChildren(node('span', {className:'a-retry-scope'}, label), actions(retry));
         element.hidden = false;
       }
     } finally { finish(); }

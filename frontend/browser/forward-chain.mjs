@@ -130,6 +130,22 @@ export async function testForwardChain(scene) {
     await wait(point(1));
     assert(find(primary).disabled,'empty chain can deploy');
     if (!scene) {
+      const addRelay = find('.a-dialog-head > .a-forward-action');
+      assert(addRelay.textContent === '添加中转' && addRelay.querySelector('svg'), 'relay action lacks a single icon and label');
+      for (const tool of [addRelay, find('.a-dialog-head > .a-core-docs')]) {
+        const style = getComputedStyle(tool);
+        assert(style.borderTopWidth === '1px' && style.borderTopStyle === 'solid' && style.backgroundColor === 'rgb(255, 255, 255)',
+          'forward header action lost its outline');
+      }
+      addRelay.click();
+      const filter = find('.a-forward-picker input[type=search]');
+      const picker = find('.a-forward-picker');
+      const listHeight = picker.offsetHeight;
+      filter.value = 'no-such-instance';
+      filter.dispatchEvent(new Event('input'));
+      assert(find('.a-forward-options > .a-muted:only-child')?.textContent === '没有匹配项' &&
+        picker.offsetHeight < listHeight && picker.offsetHeight < 200, 'empty relay picker retained a full list gutter');
+      click('.a-dialog-footer button');
       if (!compact) {
         const path = find('.a-forward-path'), entry = find(point(0)), end = find(point(1));
         const port = find('[name=port]'), tag = find('[name=tag]');

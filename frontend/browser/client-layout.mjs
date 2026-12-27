@@ -87,6 +87,16 @@ export async function startNativeClients() {
   startAnalytics({app:document.querySelector('#app'),session});
   await waitFor(()=>document.querySelector('[data-client-agent]'),'native clients did not load');
 }
+function checkSegments(group) {
+  const bounds = group.getBoundingClientRect();
+  const buttons = [...group.children].map(button => button.getBoundingClientRect());
+  assert.ok(bounds.width > 0 && group.scrollWidth <= group.clientWidth, 'segment group overflows');
+  assert.ok(buttons.every(button => button.top === buttons[0].top), 'segment buttons wrapped');
+  const padding = parseFloat(getComputedStyle(group).paddingRight);
+  assert.ok(Math.abs(bounds.right - buttons.at(-1).right - padding) <= 1, 'empty track after last segment');
+  return buttons;
+}
+
 export async function testClientLayoutRuntime({ testAPI }) {
   const catalog=await(await fetch('/assets/preset-plans.json')).json();
   // Use actual builder output, including five non-equivalent XHTTP schemes.
@@ -133,6 +143,7 @@ export async function testClientLayoutRuntime({ testAPI }) {
   const disclosure = document.querySelector('.a-access-toolbar .a-observation-filter-toggle');
   if (innerWidth <= 640) {
     assert.equal(disclosure.getAttribute('aria-expanded'), 'false', 'mobile filters opened by default');
+    assert.ok(!getComputedStyle(disclosure, '::after').content.includes('▾'), 'mobile filter toggle must use SVG chevron instead of literal triangle');
     assert.ok(disclosure.checkVisibility() && !filterFields[1].checkVisibility(), 'mobile secondary filters occupy the toolbar');
     disclosure.click();
     assert.ok(filterFields[1].checkVisibility() && filterFields[2].checkVisibility(), 'mobile filters could not be opened');
@@ -143,6 +154,27 @@ export async function testClientLayoutRuntime({ testAPI }) {
   // Category pills & grouping checks
   const catBar = document.querySelector('.a-access-categories');
   assert.ok(catBar && !catBar.hidden && catBar.querySelectorAll('.a-access-cat-pill').length >= 4, 'protocol category pills missing');
+  const available = document.querySelector('.a-access-page').clientWidth;
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  checkSegments(document.querySelector('.a-access-format-control .a-field-segments'));
+  const group = document.querySelector('.a-access-group-control .a-field-segments');
+  const buttons = checkSegments(group);
+  if (available <= 29 * rem) {
+    assert.equal(buttons.length, 3);
+    assert.ok(Math.abs(group.getBoundingClientRect().width - available) <= 1, 'grouping must span the toolbar');
+    assert.ok(buttons.every(button => Math.abs(button.width - buttons[0].width) <= 1), 'unequal grouping buttons');
+  }
+  if (available <= 64 * rem) {
+    assert.equal(getComputedStyle(catBar).maskImage, 'none', 'wrapped categories should not fade');
+    assert.ok(catBar.scrollWidth <= catBar.clientWidth && catBar.clientWidth <= available, 'protocol categories overflow');
+    for (const protocol of ['Snell', 'Mieru']) {
+      const pill = catBar.querySelector(`[data-category="${protocol}"]`);
+      assert.ok(pill?.checkVisibility() && pill.getBoundingClientRect().right <= catBar.getBoundingClientRect().right + 1, `${protocol} is offscreen`);
+    }
+  } else {
+    assert.notEqual(getComputedStyle(catBar).maskImage, 'none', 'protocol category bar lacks soft edge fade');
+    assert.ok(parseFloat(getComputedStyle(catBar).paddingInlineEnd) >= 16, 'protocol category bar lacks trailing end padding');
+  }
   const firstRow = rows()[0];
   const label = firstRow.querySelector('.a-access-entry strong');
   if (innerWidth >= 390) assert.ok(label.scrollWidth <= label.clientWidth + 1, 'short protocol name is clipped');
@@ -167,6 +199,9 @@ export async function testClientLayoutRuntime({ testAPI }) {
   catBar.querySelector('[data-category=""]').click();
   select('group_by', 'protocol');
   assert.ok(document.querySelectorAll('tr.a-access-group-row').length >= 4, 'protocol grouping missing group headers');
+  for (const caret of document.querySelectorAll('.a-access-caret')) {
+    assert.ok(caret.querySelector('svg') && !/[▸▾▶▼]/.test(caret.textContent), 'client access group header must use unified SVG chevron');
+  }
   select('group_by', 'node');
   assert.ok(document.querySelectorAll('tr.a-access-group-row[data-client-agent]').length >= 6, 'node grouping missing node headers');
   select('group_by', 'flat');
@@ -199,6 +234,8 @@ export async function testClientLayoutRuntime({ testAPI }) {
   assert.ok(batchBar.hidden, 'batch selection clear failed');
 
   button('参数详情',qrItem).click();
+  assert.ok(dialog().offsetWidth <= 600 && dialog().scrollWidth <= dialog().clientWidth, 'oversized parameter dialog');
+  checkSegments(dialog().querySelector('.a-field-segments'));
   assert.ok(dialog().querySelector('input[name=export][type=password]')?.value.length>20,'masked export is missing from details');
   await close();
   select('agent','sjc-06');

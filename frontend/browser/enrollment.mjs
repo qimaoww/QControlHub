@@ -80,6 +80,9 @@ export async function testEnrollmentLayoutRuntime({ mode, testAPI }) {
   assert.equal(document.querySelectorAll('dialog[open]').length, 1, '命令叠加节点添加弹窗');
   assert.equal(JSON.stringify(testAPI.lastEnrollmentRequest), JSON.stringify({ name: 'browser-node', admin_hidden: true }), '权限未提交');
   assert.match(modal().querySelector('pre').textContent, /browser-test-enrollment/);
+  assert.ok(parseFloat(getComputedStyle(modal().querySelector('pre')).paddingTop) <= 20, '安装命令弹窗代码块上方残留空白带');
+  const cmdFooter = modal().querySelector('.a-command-footer');
+  assert.ok(cmdFooter && button('关闭', cmdFooter) && button('复制命令', cmdFooter)?.classList.contains('primary') && !button('关闭', cmdFooter).classList.contains('primary'), '安装命令底栏未将关闭与复制命令成组对齐');
   assert.ok(!modal().querySelector('input,textarea,[contenteditable=true]'), '安装命令可以编辑');
   assert.ok(!testAPI.calls.some(call => call.path === '/tasks' && call.method === 'POST'), '生成命令自动执行远程任务');
   await idle();

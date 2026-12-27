@@ -1,4 +1,4 @@
-import { assert, waitFor, toast } from "./assertions.mjs";
+import { assert, waitFor, toast, resizeViewport } from "./assertions.mjs";
 import { testAgentOverview } from './agent-overview.mjs';
 import { testAgentRenameActions } from './agent-rename-actions.mjs';
 import { testAgentDeleteActions } from './agent-delete-actions.mjs';
@@ -38,6 +38,8 @@ export async function testAgentDetailActions(fixture) {
     button('查看安装命令', box).click();
     const command = await waitFor(() => [...document.querySelectorAll('dialog[open] pre')].at(-1), '节点安装命令未打开');
     assert.match(command.textContent, /browser-test-enrollment/);
+    assert.ok(parseFloat(getComputedStyle(command).paddingTop) <= 20, '内联安装命令框上方残留空白带');
+    assert.ok(command.closest('.nm-install-inline')?.querySelector('.nm-install-head'), '内联安装命令未将复制与收起放入标题栏');
     if (previous) assert.equal(command.textContent, previous, '重复查看生成不同安装凭据');
     previous = command.textContent;
     await waitFor(() => !document.querySelector('#app[aria-busy=true]'), '命令读取未结束');
@@ -65,6 +67,13 @@ async function testSettingsPanels(box, testAPI) {
   }
   assert.ok(!nodePanel.querySelector('[data-core-installed],[data-engine-capability]'), '节点设置混入内核操作');
   assert.ok(!corePanel.querySelector('[name=name],[data-agent-timezone]'), '内核设置混入节点表单');
+  assert.equal(nodePanel.querySelectorAll('.a-card').length, 0, '节点设置基本资料残留嵌套 .a-card');
+  assert.equal(box.querySelectorAll('[data-settings-panel=ports] .a-card').length, 0, '节点设置代理与端口残留嵌套 .a-card');
+  const maintPanel = box.querySelector('[data-settings-panel=maintenance]');
+  assert.ok(!maintPanel.textContent.includes('节点维护'), '维护页残留重复的节点维护叠字标题');
+  assert.equal(getComputedStyle(maintPanel.querySelector('.ns-danger')).borderTopColor, 'rgb(228, 228, 231)', '危险操作区仍残留粉框');
+  const editLinks = [...corePanel.querySelectorAll('a[href^="#live-config"]')];
+  assert.ok(editLinks.length > 0 && editLinks.every(a => !a.classList.contains('primary')), '底栏存在保存更改主按钮时卡片内编辑配置仍为主按钮');
   name.value = '未提交的节点名称'; name.focus(); name.setSelectionRange(1, 3);
   const top = box.scrollTop;
   testAPI.agents[0].metrics.network_rx_bps = 1048576;
@@ -466,7 +475,7 @@ async function testNativeInstallSource({ testAPI, onlineAgent }) {
   settings.querySelector('[aria-label=关闭]').click();
 }
 
-async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
+async function testNativeRuntimeRefresh({ testAPI, onlineAgent, mode }) {
   testAPI.agents = [onlineAgent('runtime-parity')];
   testAPI.agents[0].capabilities = ['mihomo', 'xray', 'sing-box', 'ss-rust'];
   Object.assign(testAPI.agents[0].runtime, {
@@ -525,28 +534,84 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
   const permission = await waitFor(()=>[...document.querySelectorAll('dialog[open]')].find(d=>d.querySelector('h2')?.textContent==='保留并切换'),'保留指标检查期间的名称草稿');
   button('保留并切换',permission).click();
   await waitFor(()=>!box.querySelector('[data-settings-panel=maintenance]').hidden,'维护分组未打开');
+  const touch = mode === 'node-task-lifecycle-mobile';
+  if (touch) {
+    await resizeViewport(667, 375);
+    await resizeViewport(360, 800);
+    const rail = box.querySelector('.ns-nav').getBoundingClientRect();
+    const active = box.querySelector('.ns-nav [aria-selected=true]').getBoundingClientRect();
+    assert.ok(active.left >= rail.left && active.right <= rail.right - 18, '旋转后选中分组超出导航渐隐安全区');
+  }
   button('查看指标历史', box).click();
   const history = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(dialog => dialog.querySelector('h2')?.textContent.includes('指标历史')), 'native metric history did not open');
   await waitFor(() => history.textContent.includes('暂无指标记录'), 'empty metric history missing');
   assert.ok(targetReads() > readsBeforeOpening, 'metric history did not request the selected node');
-  testAPI.metricSamples.set('runtime-parity', Array.from({ length: 36 }, (_, index) => ({ sampled_at: new Date(Date.UTC(2026, 10, 7, 0, index)).toISOString(), cpu_percent: index, memory_percent: 50, rx_rate_bps: 1024 * (index + 1), tx_rate_bps: 512 * (index + 1) })));
+  const samples = Array.from({length:36}, (_, index) => ({
+    sampled_at:new Date(Date.now() - (36 - index) * 60000).toISOString(), cpu_percent:index, memory_percent:50,
+    rx_rate_bps:1024 * (index + 1), tx_rate_bps:512 * (index + 1),
+  }));
+  Object.assign(samples.at(-1), {network_rx_bytes:32 * 2**40, network_tx_bytes:24 * 2**40, disk_used_bytes:322 * 2**30, disk_total_bytes:465 * 2**30});
+  Object.assign(samples.at(-2), {memory_available:false, cpu_available:false, memory_used_bytes:42, memory_total_bytes:100});
+  testAPI.metricSamples.set('runtime-parity', samples);
   const refreshHistory = button('刷新指标', history);
   refreshHistory.click();
   await waitFor(() => history.querySelector('qch-telemetry[data-mode=net]') && !refreshHistory.disabled, 'metric history did not recover from empty data');
-  assert.ok(history.querySelector('.nm-tabs [data-hours="24"][aria-pressed=true]') && history.querySelector('[data-mode=net]').closest('section').textContent.includes('网络收发'), 'history chart lacks scoped accessible description');
+  assert.ok(history.querySelector('.nm-tabs.a-view-control [data-hours="24"][aria-pressed=true]') && history.querySelector('[data-mode=net]').closest('section').textContent.includes('网络收发'), 'history chart lacks scoped accessible description');
+  const activeTab = history.querySelector('.nm-tabs [aria-pressed=true]');
+  assert.equal(getComputedStyle(activeTab).backgroundColor, 'rgb(255, 255, 255)', '指标历史激活态白卡背景缺失');
+  assert.equal(getComputedStyle(activeTab).fontWeight, '600', '指标历史激活态字重对比不足');
+  if (innerWidth > 640) assert.ok(history.querySelector('.nm-tabs').getBoundingClientRect().width < history.getBoundingClientRect().width - 40, '指标历史时间分段桌面端出现灰槽拖尾');
+  assert.equal(getComputedStyle(history.querySelector('.nm-history-panel')).borderLeftWidth, '0px', '指标历史图表分区残留外框');
   const historyPanels = history.querySelectorAll('details');
   assert.equal(historyPanels.length,1,'采样明细必须可展开');assert.equal(history.querySelectorAll('.nm-history-panel').length,2,'CPU/网络图均应可见');
+  for (const panel of history.querySelectorAll('.nm-history-panel')) {
+    assert.equal(panel.querySelectorAll('.nm-readings > div').length, 3, '指标历史未对齐节点卡片三列读数结构');
+    assert.ok(panel.querySelector('.nm-legend.is-primary') && panel.querySelector('.nm-legend.is-secondary'), '指标历史缺少与曲线对应的主次图例色点');
+    const axisSpans = [...panel.querySelectorAll('.nm-time-axis span')].map(s => s.textContent.trim()).filter(Boolean);
+    assert.equal(axisSpans.length, 2, '指标历史缺少底部起止时间轴刻度');
+  }
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const netPlotSvg = history.querySelector('qch-telemetry[data-mode=net]').shadowRoot.querySelector('svg');
+  assert.ok(netPlotSvg.querySelectorAll('g[data-wave] path').length >= 4, '指标历史未复用平滑面积曲线渲染');
+  assert.equal(netPlotSvg.querySelectorAll('path[stroke-dasharray]').length, 0, '指标历史仍残留虚线网格');
+  const netTicks = [...netPlotSvg.querySelectorAll('text[part=axis]')].map(t => t.textContent);
+  assert.equal(new Set(netTicks).size, 3, `低流量网络历史 Y 轴出现重复刻度: ${netTicks.join(',')}`);
+  const netPlot = history.querySelector('qch-telemetry[data-mode=net]');
+  netPlot.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+  assert.ok(netPlot.closest('.nm-history-panel').querySelector('.nm-chart-header').textContent.includes('回看 '), '指标历史未同步节点卡片的回看读数联动');
+  const readings = plot => [...plot.closest('section').querySelectorAll('.nm-readings b')].map(el => el.textContent);
+  assert.equal(readings(netPlot)[2], '—', '回看借用了后续样本的累计流量');
+  netPlot.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(readings(netPlot)[2], '56 TiB');
+  const loadPlot = history.querySelector('[data-mode=load]');
+  loadPlot.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft'}));
+  assert.equal(readings(loadPlot).join(), '—,—,—', '整组缺测时不得恢复其他时刻的读数');
+  loadPlot.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}));
   historyPanels[0].querySelector('summary').click();await waitFor(()=>history.querySelector('tbody tr'),'采样明细未加载');
   assert.equal(history.querySelectorAll('tbody tr').length, 24, 'metric history lost bounded pagination');
   button('下一页', history).click();
   assert.equal(history.querySelectorAll('tbody tr').length, 12, 'metric history cannot read older samples');
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const chart = history.querySelector('qch-telemetry[data-mode=net]');
+  const scroller = history.querySelector('.a-dialog-body > .a-stack');
+  scroller.scrollTop = 180;
+  const scroll = scroller.scrollTop;
+  samples[0].cpu_percent = 42;
+  refreshHistory.click();
+  await waitFor(() => !refreshHistory.disabled, '指标刷新未完成');
+  assert.ok(historyPanels[0].open && historyPanels[0].isConnected && history.querySelector('qch-telemetry[data-mode=net]') === chart, '同范围刷新重建图表或收起明细');
+  assert.equal(history.querySelectorAll('tbody tr').length, 12, '刷新丢失明细页码');
+  assert.ok(history.querySelector('tbody tr:last-child').textContent.includes('42.0%'), '刷新未更新当前页');
+  assert.ok(Math.abs(scroller.scrollTop - scroll) <= 1, '刷新改变历史滚动位置');
   testAPI.metricFailure = true; refreshHistory.click();
   await waitFor(() => !refreshHistory.disabled, 'failed metric history read left retry locked');
   assert.equal(history.querySelector('qch-telemetry[data-mode=net]'), chart, 'failed metric history read discarded valid chart');
   assert.equal(history.querySelectorAll('tbody tr').length, 12, 'failed metric history read changed historical page');
-  testAPI.metricFailure = false; testAPI.metricSamples.delete('runtime-parity');
+  testAPI.metricFailure = false;
+  scroller.scrollTop = 0;
+  await checkHistoryRanges(history, refreshHistory, testAPI, samples, touch);
+  if (touch) await resizeViewport(390, 844);
+  testAPI.metricSamples.delete('runtime-parity');
   refreshHistory.click();
   await waitFor(() => !history.querySelector('qch-telemetry[data-mode=net]') && history.textContent.includes('暂无指标记录') && !refreshHistory.disabled, 'metric history retry retained obsolete samples');
   history.querySelector('[aria-label=关闭]').click();
@@ -569,4 +634,64 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent }) {
     details.querySelector('[aria-label=关闭]').click();
 
   } finally { window.fetch = originalFetch; }
+}
+
+async function checkHistoryRanges(history, refresh, testAPI, samples, touch) {
+  await Promise.allSettled(history.getAnimations().map(animation => animation.finished));
+  const baseline = history.getBoundingClientRect();
+  function stable() {
+    const box = history.getBoundingClientRect();
+    assert.ok(Math.abs(box.top - baseline.top) <= 1 && Math.abs(box.height - baseline.height) <= 1,
+      `切换范围导致历史弹窗跳动 ${baseline.top} → ${box.top}`);
+  }
+  for (const [hours, rate, unit] of [[1,0,'B/s'],[6,128,'B/s'],[168,1024,'KiB/s'],[24,2048,'KiB/s']]) {
+    for (const sample of samples) Object.assign(sample, {rx_rate_bps:rate, tx_rate_bps:rate});
+    let release;
+    testAPI.historyGate = new Promise(resolve => { release = resolve; });
+    history.querySelector(`[data-hours="${hours}"]`).click();
+    await waitFor(() => history.querySelector('.nm-history[data-loading-visible]'), '范围切换缺少局部读取状态');
+    stable();
+    release(); testAPI.historyGate = null;
+    await waitFor(() => !refresh.disabled, '切窗后未恢复');
+    stable();
+    const plot = history.querySelector('[data-mode=net]');
+    const ticks = [...plot.shadowRoot.querySelectorAll('text[part=axis]')].map(el => el.textContent);
+    if (!rate) assert.equal(ticks.join(), '0 B/s', '零序列未显示明确零态');
+    else assert.ok(ticks.length === 3 && +ticks[0] === 0 && +ticks[1] > 0 && +ticks[2] > +ticks[1], `纵轴刻度未递增 ${ticks}`);
+    const panel = plot.closest('section');
+    assert.equal(panel.querySelector('.nm-unit').textContent, unit);
+    if (rate) assert.ok(+panel.querySelector('.nm-readings b').textContent > 0, '非零低速读数被舍入为零');
+    plot.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowLeft'}));
+    assert.ok(history.querySelector('.a-telemetry-tip').textContent.includes(unit), '回看与摘要速率单位不一致');
+    plot.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}));
+  }
+  if (!touch) return;
+  const previous = [...history.querySelectorAll('button')].find(control => control.textContent === '上一页');
+  previous.click();
+  assert.ok(previous.disabled && history.querySelectorAll('tbody tr').length === 24, '未回到包含最新采样的第一页');
+  Object.assign(samples.at(-1), {rx_rate_bps:1211 * 2**20, tx_rate_bps:971 * 2**20});
+  refresh.click();
+  await waitFor(() => !refresh.disabled, '明细刷新未完成');
+  history.querySelector('details').open = true;
+  await waitFor(() => history.querySelector('tbody tr'), '未展开明细');
+  const original = document.documentElement.style.fontSize;
+  for (const scale of ['100%', '135%']) {
+    document.documentElement.style.fontSize = scale;
+    const summary = history.querySelector('.nm-readings');
+    const disk = summary.querySelector(':scope > div:last-child .nm-sub');
+    assert.ok(disk.textContent.includes('322 / 465 GiB') && disk.scrollWidth <= disk.clientWidth + 1, '磁盘最近有效容量被截断');
+    assert.equal(getComputedStyle(summary).columnGap, '6px');
+    assert.equal(getComputedStyle(summary.querySelector('b')).fontSize, '14px');
+    assert.equal(getComputedStyle(summary.querySelector(':scope > div:last-child b')).fontSize, '13px');
+    const numbers = [...history.querySelectorAll('tbody tr:first-child td > span')];
+    assert.equal(numbers.map(number => number.textContent).join(), '1211.00,971.00');
+    for (const number of numbers) {
+      const range = document.createRange(); range.selectNodeContents(number);
+      assert.equal(range.getClientRects().length, 1, `采样小数被拆分 ${scale}`);
+      assert.ok(range.getBoundingClientRect().right <= number.parentNode.getBoundingClientRect().right + 1, '采样数值越界');
+    }
+  }
+  await resizeViewport(667, 375);
+  assert.ok(history.querySelector('.a-dialog-body > .a-stack').clientHeight >= history.querySelector('qch-telemetry').clientHeight, '横屏无法看完单幅曲线');
+  document.documentElement.style.fontSize = original;
 }

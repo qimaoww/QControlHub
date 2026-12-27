@@ -4,6 +4,23 @@ import { node, list, pathID } from './ui.js';
 const mib = 1024 ** 2;
 const finite = Number.isFinite;
 export const rate = value => finite(value) ? (value / mib).toFixed(2) : '—';
+// One scale for the whole range: chart, summaries, inspection and sample rows.
+export function historyRateScale(points) {
+  let peak = 0;
+  for (const {rx, tx} of points) {
+    if (finite(rx)) peak = Math.max(peak, rx);
+    if (finite(tx)) peak = Math.max(peak, tx);
+  }
+  const divisor = peak >= mib ? mib : peak >= 1024 ? 1024 : 1;
+  const unit = divisor === mib ? 'MiB/s' : divisor === 1024 ? 'KiB/s' : 'B/s';
+  function format(value) {
+    if (!finite(value)) return '—';
+    const scaled = value / divisor;
+    if (scaled > 0 && scaled < .01) return String(Number(scaled.toPrecision(2)));
+    return scaled.toFixed(2);
+  }
+  return {unit, format, peak, tick: value => String(Number((value / divisor).toPrecision(3)))};
+}
 export const percent = value => finite(value) ? value.toFixed(1) + '%' : '—';
 export { clockTime };
 export function binaryBytes(value) {
@@ -40,7 +57,8 @@ export function historyPoint(p) {
     archived: true, time: Date.parse(p.sampled_at), cores: p.cpu_cores,
     cpu: p.cpu_available === false ? null : p.cpu_percent,
     mem: p.memory_available === false ? null : p.memory_percent,
-    memoryUsed: p.memory_used_bytes, memoryTotal: p.memory_total_bytes,
+    memoryUsed: p.memory_available === false ? null : p.memory_used_bytes,
+    memoryTotal: p.memory_available === false ? null : p.memory_total_bytes,
     disk: finite(p.disk_used_bytes) && p.disk_total_bytes > 0 ? 100 * p.disk_used_bytes / p.disk_total_bytes : null,
     diskUsed: p.disk_used_bytes, diskTotal: p.disk_total_bytes,
     rx: network ? p.rx_rate_bps : null, tx: network ? p.tx_rate_bps : null,
@@ -248,7 +266,8 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
     if(width<4 || height<4)return;
     const svg=this.svg;svg.replaceChildren();svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
     const showAxis=this.dataset.variant==='history';
-    const left=compact?2:3,right=width-(showAxis?32:5),top=4,bottom=height-4;
+    const scale = this.model.rateScale;
+    const left=compact?2:3,right=width-(showAxis?38:5),top=4,bottom=height-4;
     const data=this.points, vals=data.flatMap(p=>keys.map(k=>p[k])).filter(finite);
     const peak = Math.max(1,...vals);
     const low = vals.length ? Math.min(...vals) : 0;
@@ -261,7 +280,7 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
     const x=p=>span ? right-(right-left)*(end-p.time)/span : right;
     const y=v=>bottom-(bottom-top)*(Math.max(min,Math.min(max,v))-min)/(max-min);
     this.axes={x,y,right,left};
-    const grid=(yy)=>svgPart('path',{d:`M${left} ${yy}H${right}`,stroke:'#edeef0','stroke-dasharray':showAxis?'3 4':'none',fill:'none'});
+    const grid=(yy)=>svgPart('path',{d:`M${left} ${yy}H${right}`,stroke:'#edeef0',fill:'none'});
     if (this.model.snapshot && !vals.length) {
       svg.append(grid(height*.35));
       const label=svgPart('text',{part:'axis',x:width/2,y:height*.8,'text-anchor':'middle'});
@@ -270,9 +289,10 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
     }
     for(let i=0;i<(mini?1:3);i++){
       const v=min+(max-min)*i/2, yy=y(v);svg.append(grid(yy));
-      if(showAxis && vals.length){
+      if(showAxis && vals.length && (scale?.peak !== 0 || i === 0)){
         const label=svgPart('text',{part:'axis',x:width-2,y:Math.max(10,yy+3),'text-anchor':'end'});
-        label.textContent=mode==='load'?Math.round(v)+'%':Number((v/mib).toFixed(1)); svg.append(label);
+        label.textContent = scale ? (scale.peak ? scale.tick(v) : '0 ' + scale.unit) : Math.round(v) + '%';
+        svg.append(label);
       }
     }
     if(!vals.length){
@@ -329,7 +349,8 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
   }
   inspect(i) {
     const p=this.points[i],keys=channels[this.model.mode];
-    if(!p || !this.axes || !keys || !keys.some(k=>finite(p[k])))return this.clear();
+    if (!p || !this.axes || !keys) return this.clear();
+    if (this.dataset.variant !== 'history' && !keys.some(k => finite(p[k]))) return this.clear();
     this.index=i; this.mark?.remove();
     const {x,y}=this.axes, cx=x(p);
     this.mark=svgPart('g',{});this.svg.append(this.mark);
@@ -344,9 +365,17 @@ const telemetryElement = () => class TelemetryPlot extends HTMLElement {
     if(this.model.snapshot){
       tip.replaceChildren(node('strong',{},'回看 '+clockTime(p.time)),
         ...['rx','tx','cpu','mem','disk'].map(key=>snapshotRow(key,p)));
-    } else tip.replaceChildren(node('strong',{},clockTime(p.time)),...keys.map(k=>
-      node('div',{},node('span',{},names[k] || '磁盘'),node('b',{},k==='disk'?(finite(p.disk)?percent(p.disk):'当时未上报'):
-        k==='mem' && finite(p.memoryUsed)?units(k,p[k])+' · '+binaryBytes(p.memoryUsed):units(k,p[k])))));
+    } else {
+      const scale = this.model.rateScale;
+      tip.replaceChildren(node('strong', {}, clockTime(p.time)), ...keys.map(key => {
+        let value = '—';
+        if (finite(p[key])) {
+          value = scale ? scale.format(p[key]) + ' ' + scale.unit : units(key, p[key]);
+          if (key === 'mem' && finite(p.memoryUsed)) value += ' · ' + binaryBytes(p.memoryUsed);
+        }
+        return node('div', {}, node('span', {}, names[key]), node('b', {}, value));
+      }));
+    }
     const rect=this.getBoundingClientRect(), px=rect.left+cx, w=tip.offsetWidth,h=tip.offsetHeight;
     const stage=this.model.snapshot && this.closest('.nm-stage')?.getBoundingClientRect();
     const left=Math.max(6,stage ? stage.left : 0);

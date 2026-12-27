@@ -5,7 +5,7 @@ import { summaryStrip } from './summary-strip.js';
 import { nodeName } from './node-region.js';
 import { patch } from './live-dom.js';
 import { readRegion, loadingTable, skeletonBlock } from "./loading.js";
-import { node, button, actions, stack, grid, section, table, badge, statusBadge, field, setSelectOptions, muted } from "./ui.js";
+import { node, button, actions, stack, grid, section, empty, table, badge, statusBadge, field, setSelectOptions, muted } from "./ui.js";
 import { formatDate as date } from "./appearance.js";
 import { requestID as id } from "./request-id.js";
 
@@ -28,7 +28,7 @@ export function notificationsPage(ctx) {
   const channelHost = stack(node('div', {className:'a-channel-grid','data-read-placeholder':''},
     Array.from({length:4}, () => section(null, skeletonBlock()))));
   const ruleHost = node('div', { className: 'a-stack' }, loadingTable(['名称', '事件 / 范围', '接收渠道', '状态', '操作'], '通知规则'));
-  const templateHost = node('div', { className: 'a-card-body' }, node('details', {'data-read-placeholder':'', inert:true}, node('summary', {}, '编辑模板')));
+  const templateHost = node('div', { className: 'a-card-body' }, node('div', {'data-read-placeholder':''}, skeletonBlock(5)));
   const serviceHost = node('div', {}, loadingTable(['项目', '状态'], '通知服务状态', {skeletonRows:2}));
   let openChannel = () => {}, openRule = () => {}, refreshRecords = () => deliveriesRead.load(), refreshTargets = () => {}, acceptRecords;
   let deliverySnapshot, deliveryError, configDenied = false, acceptConfiguration = value => { resource = value; initialize(); }, approveConfiguration = async () => true, clearConfiguration = () => {};
@@ -247,7 +247,7 @@ export function notificationsPage(ctx) {
         writable && actions(button('编辑', () => editChannel(ch)),
           button(ch.enabled ? '停用' : '启用', event => ctx.mutate(event.currentTarget, () => change(c => {c.channels.find(v => v.id === ch.id).enabled = !ch.enabled;}))),
           button('测试已保存配置', event => ctx.mutate(event.currentTarget, () => testSaved(ch.id)), {disabled:!ch.enabled}),
-          button('删除', event => removeChannel(ch,event.currentTarget), {tone:'danger'})))) : muted('尚未添加通知渠道')));
+          button('删除', event => removeChannel(ch,event.currentTarget), {tone:'danger'})))) : empty('尚未添加通知渠道')));
     ruleList.updateRows(config.rules.map(r => [node("span", {"data-rule-id": r.id}, r.name),
       stack(resource.events[r.event], muted(r.policy_id ? (() => { const p = policies.find(p => p.id === r.policy_id); return p ? policyLabel(p) : targetsReady() ? "统计对象已不可用" : "正在读取统计对象…"; })() : (agents.some(a => a.id === r.agent_id) ? nodeName(ctx, agents.find(a => a.id === r.agent_id)) : r.agent_id ? targetsReady() ? "节点已不可用" : "正在读取节点…" : r.event === "panel.update" ? "面板" : "有权接收的资源"))),
       stack(...r.channels.map(key => node("span", {}, config.channels.find(c => c.id === key)?.name || "已删除")), !r.channels.length && muted("未选择")), writable ? button(r.enabled ? "停用" : "启用", event => void ctx.mutate(event.currentTarget, () => change(c => { c.rules.find(v => v.id === r.id).enabled = !r.enabled; })), { role:"switch", "aria-label":r.name, "aria-checked":String(r.enabled), className:"a-event-switch" }) : statusBadge(r.enabled ? "启用" : "停用", r.enabled ? "ok" : ""), writable ? actions(
@@ -400,7 +400,7 @@ export function notificationsPage(ctx) {
   channelHost.replaceChildren(channelList, channelPages);
   paging.setSize(12);
   ruleHost.replaceChildren(ruleList);
-  templateHost.replaceChildren(node("details", { className: "a-disclosure" }, node("summary", {}, "编辑事件模板"), node("div", { className: "a-disclosure-body" }, templateForm)));
+  templateHost.replaceChildren(templateForm);
   serviceHost.replaceChildren(serviceTable);
   }
 }

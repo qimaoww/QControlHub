@@ -169,7 +169,7 @@ async function subStoreFixture(manage = true) {
       return created;
     }
     if (path.startsWith("/substore-sync")) {
-      const id = new URL(path, location.origin).searchParams.get("target_id") || targets[0].id;
+      const id = new URL(path, location.origin).searchParams.get("target_id") || targets[0]?.id;
       const selected = selections.get(id) || [];
       const profiles = [active, ...passive, ...(selected.some(item => item.config_id === stale.config_id) ? [stale] : [])].map(profile => {
         const selection = selected.find(item => item.config_id === profile.config_id);
@@ -382,7 +382,14 @@ export async function testSubStoreScopeRuntime(preview = false) {
   change(target(),"url-group");await settled();
   fixture.active.mihomo_error="Mihomo 不支持此安全选项，请选择 URL 格式";await fixture.render();
   assert(row("cfg_current").querySelector('[name="selected"]').disabled&&button("立即同步").disabled,"unsupported Mihomo security options remain syncable");
-  assert(row("cfg_current").textContent.includes("请选择 URL"),"unsupported format reason hidden");fixture.dispose();
+  assert(row("cfg_current").textContent.includes("请选择 URL"),"unsupported format reason hidden");
+  const blocked = getComputedStyle(row("cfg_current").querySelector(".a-substore-blocked"));
+  assert(blocked.justifyContent === "flex-start" && blocked.textAlign === "left", "blocked status is not left-aligned");
+  assert(button("移除关联").checkVisibility(), "active target cannot be removed");
+  fixture.targets.length = 0;
+  await fixture.render();
+  assert(!button("移除关联").checkVisibility(), "empty target exposes unlink");
+  fixture.dispose();
   const readonly=await subStoreFixture(false);
   assert(!button("编辑")&&!button("移除选择")&&!button("保存所选节点"),"read-only user can edit sync groups");
   assert([...document.querySelectorAll('[name="selected"],[name="name"],[name="address"]')].every(control=>control.disabled),"read-only controls enabled");

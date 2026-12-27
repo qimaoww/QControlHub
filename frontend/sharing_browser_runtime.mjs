@@ -79,6 +79,20 @@ export async function testAgentSharingRuntime() {
     await waitFor(()=>fieldSafe()&&idle(),'共享设置未就绪');
     assert.ok(!loading(),'首次读取成功后残留共享读取提示');
   };
+  const checkSharingLayout = () => {
+    const dlg = dialog();
+    assert.equal(dlg.querySelectorAll('.a-card').length, 0, '共享设置弹窗残留双层 .a-card 边框');
+    const addr = dlg.querySelector('.a-shared-addresses');
+    assert.equal(getComputedStyle(addr).borderTopWidth, '0px', '共享设置 IPv4/IPv6 残留外框');
+    const reloadBtn = button('重新读取', dlg), cancelBtn = button('取消', dlg), saveBtn = button('保存共享设置', dlg);
+    assert.ok(reloadBtn && cancelBtn && saveBtn, '共享设置底栏缺少操作按钮');
+    const rRect = reloadBtn.getBoundingClientRect(), cRect = cancelBtn.getBoundingClientRect(), sRect = saveBtn.getBoundingClientRect();
+    assert.ok(rRect.left < cRect.left && cRect.right <= sRect.left + 1 && sRect.left - cRect.right <= 16, '共享设置底栏未按左重新读取、右取消+保存成组');
+    if (innerWidth <= 640) {
+      const pRect = field('ports').getBoundingClientRect(), lRect = field('limit_gib').getBoundingClientRect();
+      assert.ok(lRect.top >= pRect.bottom - 1, '窄屏下授权端口范围与总额度未折为单列');
+    }
+  };
   const fieldSafe = () => form()?.querySelector('[name=ports]');
   const reload = async accept => {
     button('重新读取').click();
@@ -86,7 +100,21 @@ export async function testAgentSharingRuntime() {
     button(accept?'重新读取':'取消').click();
     await waitFor(()=>fieldSafe()&&idle(),'重新读取未结束');await delay(30);
   };
+  const preview = new URLSearchParams(location.search).has('preview');
   try {
+    if (preview) {
+      agent.metrics = { public_ipv4: '203.0.113.24', public_ipv6: '2001:db8:24::10' };
+      sharing = {
+        revision: 2,
+        shares: [
+          { id: 'shr_bob', username: 'bob', user_id: 'bob-id', status: 'accepted', invitation_revision: 2, engines: ['mihomo', 'xray'], ports: [21000, 21001, 21002, 22000], limit_bytes: 50 * 1024 ** 3, used_bytes: 12 * 1024 ** 3, enabled: true, http_domains: ['edge.example.test'], proxy_ingresses: [{ mode: 'nginx', scope: 'type' }], proxy_ingress_status: 'applied' },
+          { id: 'shr_carol', username: 'carol', user_id: 'carol-id', status: 'pending', invitation_revision: 1, engines: ['mihomo'], ports: [23000, 23001], limit_bytes: 20 * 1024 ** 3, used_bytes: 0, enabled: true },
+        ],
+      };
+      await boot(); await open(); checkSharingLayout();
+      assert.ok(dialog().scrollWidth <= dialog().clientWidth + 1, '共享弹窗横向溢出');
+      return;
+    }
     agent.can_manage=false;await boot();
     assert.ok(!document.querySelector('[data-sharing-agent]'),'共享用户可转授权节点');
     assert.ok(!reads.some(call=>call.path.endsWith('/sharing')),'共享用户读取所有者共享分配');
@@ -112,12 +140,14 @@ export async function testAgentSharingRuntime() {
     await waitFor(()=>idle()&&errors().includes('草稿已保留'),'迟到读取覆盖编辑');
     assert.equal(retainedFailures,beforeFailures,'读取或编辑竞争产生失败任务');
     button('重新读取').click();await waitFor(idle,'竞争后重新读取未恢复');
-    assert.ok(field('username').readOnly&&form().querySelectorAll('[name=engines]').length===2,'接收用户或内核范围不正确');
+    assert.equal(form().querySelector('.a-share-editor-head h3').textContent, 'bob', '接收用户身份丢失');
+    assert.ok(!field('username') && form().querySelectorAll('[name=engines]').length === 2, '已有接收用户不应重复显示输入框或改变内核范围');
     assert.ok(form().querySelector('[type=submit]').disabled,'无变化仍要求保存');
     field('engines').click();submit();await waitFor(()=>errors().includes('内核'),'未选择内核无错误');
     assert.equal(writes.length,0,'空内核提交到 API');field('engines').click();
     assert.ok(form().querySelector('[type=submit]').disabled,'恢复原值仍要求保存');
-    button('添加用户').click();assert.equal(form().querySelectorAll('[name=username]').length,2);
+    button('添加用户').click();assert.equal(form().querySelectorAll('[name=username]').length,1);
+    assert.ok(field('username').required && !field('username').readOnly, '新增接收用户必须可输入');
     button('移除').click();assert.ok(form().querySelector('[type=submit]').disabled,'移除临时空行仍要求保存');
     for (const [ports,error] of [['0,21001','不能'],['21000-21256','256'],['21000-21002,21001','重叠'],['10084-10087','保留']]) {
       input(field('ports'),ports);submit();await waitFor(()=>errors().includes(error),`无端口校验：${ports}`);assert.equal(writes.length,0);
@@ -146,6 +176,7 @@ export async function testAgentSharingRuntime() {
     assert.equal(writes.at(-1).shares[0].engines.join(','),'mihomo','保存扩大内核分配');
     assert.equal(writes.at(-1).shares[0].http_domains.join(','),'auth.example.test,api.example.test','HTTP-01 域名未保存');
     assert.ok(dialog().scrollWidth<=dialog().clientWidth+1,'共享弹窗横向溢出');
+    checkSharingLayout();
     for(const [text,expected] of [['0',[0]],['',[]],['21001-21003',[21001,21002,21003]],['0',[0]]]) {
       input(field('ports'),text);await close();await open();assert.equal(field('ports').value,text,'空端口或无限制草稿丢失');
       const before=writes.length;submit();await waitFor(()=>writes.length===before+1&&idle()&&form().querySelector('[type=submit]').disabled,'端口模式保存失败');
@@ -203,6 +234,8 @@ export async function testAgentSharingRuntime() {
     assert.ok(!dialog()&&!document.querySelector('.a-toast'),'旧账号结果进入新账号');
     assert.ok(!document.querySelector('[data-sharing-agent]'),'新账号获得旧账号共享入口');
   } finally {
-    window.dispatchEvent(new Event('pagehide'));document.querySelectorAll('dialog.a-dialog').forEach(box=>box.close());styles.remove();globalThis.fetch=nativeFetch;
+    if (!preview) {
+      window.dispatchEvent(new Event('pagehide'));document.querySelectorAll('dialog.a-dialog').forEach(box=>box.close());styles.remove();globalThis.fetch=nativeFetch;
+    }
   }
 }
