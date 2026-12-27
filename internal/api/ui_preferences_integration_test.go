@@ -54,7 +54,7 @@ func TestAccountUIPreferences(t *testing.T) {
 		"settings":       {"tab": "engines"},
 		"themes":         {"motion": false},
 		"users":          {"role": "admin"},
-		"client-access":  {"format": "sing-box"},
+		"client-access":  {"format": "sing-box", "group_by": "protocol"},
 	}
 	p := patch(alice, initial, 0, 200)
 	if p.Revision != 1 || string(p.Values["logs"]["automatic"]) != "false" || string(p.Values["tasks"]["action"]) != `"network-diagnostic"` {
@@ -87,6 +87,12 @@ func TestAccountUIPreferences(t *testing.T) {
 	for _, values := range []any{
 		map[string]any{"live-config": map[string]any{"engine": "unknown"}},
 		map[string]any{"live-config": map[string]any{"content": "secret"}},
+		map[string]any{"client-access": map[string]any{"group_by": "other"}},
+		map[string]any{"network-tools": map[string]any{"node1": "agt_legacy//"}},
+		map[string]any{"network-tools": map[string]any{"node2": "agt_legacy/shr_bogus"}},
+		map[string]any{"network-tools": map[string]any{"archive_node": "agt_bad__id"}},
+		map[string]any{"network-tools": map[string]any{"archive_node": "agt_" + strings.Repeat("x", 97)}},
+		map[string]any{"network-tools": map[string]any{"node1": "agt_" + strings.Repeat("x", 97) + "/shr_0123456789abcdef"}},
 		map[string]any{"network-tools": map[string]any{"archive_date": "2026-02-30"}},
 		map[string]any{"network-tools": map[string]any{"archive_node": "../node"}},
 		map[string]any{"network-tools": map[string]any{"record_ping": "../other"}},
@@ -191,6 +197,29 @@ func TestAccountUIPreferences(t *testing.T) {
 		map[string]any{"topology": map[string]any{"metric_dir": "all"}},
 	} {
 		patch(alice, badDash, dashPref.Revision, 400)
+	}
+}
+
+func TestUIPreferencesExistingNodesAndGrouping(t *testing.T) {
+	_, _, _, alice, _ := newConfigScopeAPIFixture(t)
+	// The account queue batches fields across routes, including node IDs
+	// that predate the current enrollment format.
+	const agent = "agt_demo_dual_stack_01"
+	var saved store.UIPreferences
+	for _, mode := range []string{"node", "protocol", "flat"} {
+		values := map[string]map[string]string{
+			"network-tools": {"node1": agent + "/", "node2": agent + "/shr_0123456789abcdef", "archive_node": agent, "tool": "traceroute"},
+			"client-access": {"agent": agent, "group_by": mode},
+		}
+		alice.call("PATCH", "/preferences/ui", map[string]any{"revision": saved.Revision, "values": values}, 200, nil)
+		alice.call("GET", "/preferences/ui", nil, 200, &saved)
+		for page, fields := range values {
+			for key, want := range fields {
+				if got := string(saved.Values[page][key]); got != `"`+want+`"` {
+					t.Fatalf("%s.%s = %s, want %q", page, key, got, want)
+				}
+			}
+		}
 	}
 }
 

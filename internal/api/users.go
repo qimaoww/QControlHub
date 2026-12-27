@@ -120,7 +120,7 @@ func (s *Server) updateUser(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	s.recordAudit(request, "user.updated", user.ID, user.Username)
-	s.revokeUserSessions(user.ID)
+	s.revokeUserSessionsThrough(user.ID, user.AuthRevision-1)
 	s.refreshUserAgentTrafficPolicies(request, user.ID)
 	writeJSON(w, http.StatusOK, user)
 }
@@ -140,7 +140,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	s.recordAudit(request, "user.disabled", user.ID, user.Username)
-	s.revokeUserSessions(user.ID)
+	s.revokeUserSessionsThrough(user.ID, user.AuthRevision)
 	s.refreshUserAgentTrafficPolicies(request, user.ID)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -163,7 +163,7 @@ func (s *Server) purgeUser(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	s.recordAudit(request, "user.purged", user.ID, user.Username+" deleted; fleet transferred, installation credentials and outstanding tasks revoked")
-	s.revokeUserSessions(user.ID)
+	s.revokeUserSessionsThrough(user.ID, user.AuthRevision)
 	for _, agentID := range user.AgentIDs {
 		s.refreshAgentTrafficPolicies(agentID)
 	}

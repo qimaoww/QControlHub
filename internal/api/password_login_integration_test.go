@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -159,4 +160,52 @@ func TestLoginDatabaseFailureIsDiagnosedWithoutCredentialPenalty(t *testing.T) {
 		}
 	}
 	managementLogin(t, handler, "admin", token, http.StatusTooManyRequests)
+}
+
+func TestLoginRejectsConcurrentAccountChangeBeforeSettingCookie(t *testing.T) {
+	db, ctx, connection := passwordLoginStore(t)
+	handler := New(db, configScopeFixtureConfig()).Handler()
+	admin := configScopeAPIClient{t: t, handler: handler, token: configScopeFixtureAdminToken}
+	var user core.User
+	admin.call("POST", "/users", configScopeFixtureUser("alice"), http.StatusCreated, &user)
+
+	// The credential lookup sees the committed revision. Hold the row lock
+	// until the login tries to record success, then commit the new revision.
+	tx, err := connection.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE panel_users SET auth_revision=auth_revision+1 WHERE id=$1`, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	body := strings.NewReader(`{"username":"alice","token":"` + configScopeFixturePassword + `"}`)
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/auth/login", body)
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(response, request)
+	}()
+	for {
+		var waiting bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if response.Code != http.StatusUnauthorized || response.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("login issued an obsolete session: status %d", response.Code)
+	}
+	fresh := loginConfigScopeUser(admin, user.Username, user.ID)
+	fresh.call("GET", "/auth/session", nil, http.StatusOK, nil)
 }

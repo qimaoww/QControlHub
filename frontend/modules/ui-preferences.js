@@ -1,7 +1,7 @@
 // One account-bound queue, shared by all routes. Only changed fields are sent;
 // a revision conflict rebases that patch onto the latest server document.
 export function createUIPreferences({ request, isCurrent = () => true, report = () => {}, delay = 350 }) {
-  let values = {}, revision = 0, loaded = false, disposed = false, pending, saving, timer, sequence = 0, failureShown = false;
+  let values = {}, revision = 0, loaded = false, disposed = false, pending, saving, timer, failureShown = false;
   const dirty = new Map(), listeners = new Set(), lifetime = new AbortController();
   const active = () => !disposed && isCurrent();
   const keyOf = (page, key) => `${page}/${key}`;
@@ -44,10 +44,14 @@ export function createUIPreferences({ request, isCurrent = () => true, report = 
       if (value === undefined) continue;
       const id = keyOf(page, key), existing = dirty.get(id);
       if (existing && Object.is(existing.value, value)) continue;
-      dirty.set(id, { page, key, value, sequence: ++sequence });
+      dirty.set(id, { page, key, value });
     }
     clearTimeout(timer);
     if (dirty.size) timer = setTimeout(() => void flush(), delay);
+  }
+  function acknowledge(item) {
+    const id = keyOf(item.page, item.key);
+    if (dirty.get(id) === item) dirty.delete(id);
   }
   async function flush() {
     clearTimeout(timer);
@@ -58,29 +62,47 @@ export function createUIPreferences({ request, isCurrent = () => true, report = 
         // When already loaded, start the keepalive write synchronously. A
         // pagehide handler must not yield until the request has been sent.
         if (!loaded) await load();
-        for (let attempt = 0; active() && dirty.size && attempt < 4; attempt++) {
+        // Only failed attempts consume the retry budget. A newer edit that
+        // arrives during a successful save starts a fresh batch.
+        let retries = 0;
+        while (active() && dirty.size) {
+          const baseRevision = revision;
           const batch = [...dirty.values()], patch = {};
           for (const item of batch) (patch[item.page] ||= {})[item.key] = item.value;
           try {
-            const response = await call({ method: 'PATCH', body: { values: patch, revision }, keepalive: true });
+            const response = await call({ method: 'PATCH', body: { values: patch, revision: baseRevision }, keepalive: true });
             if (!active()) return;
             if (response.revision >= revision) { values = response.values; revision = response.revision; }
             failureShown = false;
-            for (const item of batch) if (dirty.get(keyOf(item.page, item.key))?.sequence === item.sequence) dirty.delete(keyOf(item.page, item.key));
+            retries = 0;
+            batch.forEach(acknowledge);
           } catch (error) {
-            if (!active() || error.status === 401 || error.status === 403) throw error;
-            if (error.status === 409 || !error.status || error.status === 408 || error.status >= 500) {
-              // An interrupted response may already have committed. Read back
-              // before retrying; never assume a timeout means no write.
-              await load(true);
-              if (!active()) return;
-              for (const item of batch) if (dirty.get(keyOf(item.page, item.key))?.sequence === item.sequence && Object.is(values[item.page]?.[item.key], item.value)) dirty.delete(keyOf(item.page, item.key));
-              if (error.status === 409 || !dirty.size) continue;
+            if (!active()) return;
+            const conflict = error.status === 409;
+            const uncertain = !error.status || error.status === 408 || error.status >= 500;
+            if (!conflict && !uncertain) throw error;
+
+            // Read back before replaying an interrupted request. Only retry
+            // an uncertain write once, against the same unchanged revision.
+            // A route refresh already in flight may predate the PATCH.
+            if (pending) await pending;
+            if (!active()) return;
+            await load(true);
+            if (!active()) return;
+            let confirmed = true;
+            for (const item of batch) {
+              if (Object.is(values[item.page]?.[item.key], item.value)) acknowledge(item);
+              else confirmed = false;
             }
-            throw error;
+            if (confirmed) {
+              retries = 0;
+              continue;
+            }
+            retries++;
+            if (retries >= 4) throw error;
+            if (uncertain && (retries > 1 || revision !== baseRevision)) throw error;
           }
         }
-        if (active() && dirty.size) throw new Error('偏好并发更新，请重试');
       } catch (error) { failed(error); }
     })().finally(() => { saving = null; });
     return saving;

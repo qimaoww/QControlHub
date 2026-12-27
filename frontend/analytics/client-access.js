@@ -93,12 +93,12 @@ export async function clientAccessPage(ctx) {
   ];
   const agentFilter = resourceField('节点', 'agent', '', { options: agentOptions() });
   const format = field("导出格式", "format", "url", { options: formats });
-  segmentedField(format, "导出格式");
+  const formatSegments = segmentedField(format, "导出格式");
   format.classList.add("a-access-format-control");
   const formatSelect = format.querySelector("select");
 
   const groupField = field("分类方式", "group_by", "flat", { options: groupModes });
-  segmentedField(groupField, "分类方式");
+  const groupSegments = segmentedField(groupField, "分类方式");
   groupField.classList.add("a-access-group-control");
   const groupSelect = groupField.querySelector("select");
 
@@ -1185,7 +1185,11 @@ export async function clientAccessPage(ctx) {
 
   bindPreferenceFields(ctx, "client-access", [search, agentFilter, format, groupField], {
     explicit: linked ? ["search", "agent"] : [],
-    restore: refreshLayout,
+    restore: () => {
+      formatSegments.sync();
+      groupSegments.sync();
+      refreshLayout();
+    },
   });
 
   // Keyboard navigation: ArrowUp / ArrowDown step through rows, Escape clears batch selection

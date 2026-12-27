@@ -28328,6 +28328,7 @@
                   "client-access": {
                     "agent": "example",
                     "format": "url",
+                    "group_by": "flat",
                     "search": "example"
                   },
                   "connections": {
@@ -28485,8 +28486,8 @@
                         "minProperties": 1,
                         "properties": {
                           "agent": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "scope": {
@@ -28551,8 +28552,8 @@
                         "minProperties": 1,
                         "properties": {
                           "agent": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "engine": {
@@ -28595,12 +28596,12 @@
                       },
                       "client-access": {
                         "additionalProperties": false,
-                        "maxProperties": 3,
+                        "maxProperties": 4,
                         "minProperties": 1,
                         "properties": {
                           "agent": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "format": {
@@ -28609,6 +28610,14 @@
                               "mihomo",
                               "sing-box",
                               "xray"
+                            ],
+                            "type": "string"
+                          },
+                          "group_by": {
+                            "enum": [
+                              "flat",
+                              "node",
+                              "protocol"
                             ],
                             "type": "string"
                           },
@@ -28625,8 +28634,8 @@
                         "minProperties": 1,
                         "properties": {
                           "agent_id": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "client_ip": {
@@ -28751,8 +28760,8 @@
                         "minProperties": 1,
                         "properties": {
                           "agent": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "date": {
@@ -28780,8 +28789,8 @@
                         "minProperties": 1,
                         "properties": {
                           "agent": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "engine": {
@@ -28810,8 +28819,8 @@
                         "minProperties": 1,
                         "properties": {
                           "agent_id": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "automatic": {
@@ -28872,8 +28881,8 @@
                             "type": "string"
                           },
                           "archive_node": {
-                            "maxLength": 20,
-                            "pattern": "^(agt_[a-f0-9]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "archive_status": {
@@ -28915,13 +28924,13 @@
                             "type": "string"
                           },
                           "node1": {
-                            "maxLength": 41,
-                            "pattern": "^(?:agt_[0-9a-f]{16}/(?:shr_[0-9a-f]{16})?|)$",
+                            "maxLength": 121,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*/(?:shr_[0-9a-f]{16})?|)$",
                             "type": "string"
                           },
                           "node2": {
-                            "maxLength": 41,
-                            "pattern": "^(?:agt_[0-9a-f]{16}/(?:shr_[0-9a-f]{16})?|)$",
+                            "maxLength": 121,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*/(?:shr_[0-9a-f]{16})?|)$",
                             "type": "string"
                           },
                           "parameters_iperf3": {
@@ -29143,8 +29152,8 @@
                         "minProperties": 1,
                         "properties": {
                           "agent": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "search": {
@@ -29191,8 +29200,8 @@
                             "type": "string"
                           },
                           "agent_id": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "limit": {
@@ -29220,8 +29229,8 @@
                         "minProperties": 1,
                         "properties": {
                           "agent": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "algorithm": {
@@ -29229,8 +29238,8 @@
                             "type": "string"
                           },
                           "expanded": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "search": {
@@ -29348,8 +29357,8 @@
                             "type": "boolean"
                           },
                           "agent": {
-                            "maxLength": 20,
-                            "pattern": "^(?:agt_[0-9a-f]{16}|)$",
+                            "maxLength": 100,
+                            "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
                             "type": "string"
                           },
                           "engine": {
