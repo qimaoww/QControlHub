@@ -36,6 +36,12 @@ type apiSession struct {
 	AuthRevision  int64
 }
 
+func (session apiSession) samePrincipal(other apiSession) bool {
+	return session.UserID == other.UserID && session.AuthRevision == other.AuthRevision &&
+		session.EnvironmentID == other.EnvironmentID && session.ConfigOwnerID == other.ConfigOwnerID &&
+		session.Role == other.Role
+}
+
 type validatedSessionKey struct{}
 
 func sessionTTL(value time.Duration) time.Duration {
@@ -137,23 +143,54 @@ func (s *Server) login(w http.ResponseWriter, request *http.Request) {
 		writeInternalError(w, err)
 		return
 	}
+	// Finish potentially slow database reads before retiring a live cookie.
+	loginCtx := store.WithConfigScope(request.Context(), configOwnerID, role == core.RoleAdmin)
+	appearance := s.sessionAppearance(loginCtx)
+	if userID != "" {
+		// Password verification can overlap a reset or disable. Do not issue
+		// a successful login for a revision that is already obsolete.
+		err := s.store.RecordUserLogin(request.Context(), userID, authRevision)
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusUnauthorized, "invalid admin token")
+			return
+		}
+		if err != nil {
+			writeInternalError(w, err)
+			return
+		}
+	}
+	if request.Context().Err() != nil {
+		return
+	}
+	now = time.Now().UTC()
 	expires := now.Add(s.sessionTTL)
+	value := apiSession{
+		CSRF: csrf, ExpiresAt: expires, Role: role, UserID: userID, ConfigOwnerID: configOwnerID,
+		Username: username, Permissions: append([]core.Permission(nil), permissions...),
+		AuthRevision: authRevision, EnvironmentID: environmentID,
+	}
+	cookies := request.CookiesNamed(s.cookieName())
 	s.sessionsMu.Lock()
 	s.pruneSessionsLocked(now)
-	s.sessions[token] = apiSession{CSRF: csrf, ExpiresAt: expires, Role: role, UserID: userID, ConfigOwnerID: configOwnerID, Username: username, Permissions: append([]core.Permission(nil), permissions...), AuthRevision: authRevision, EnvironmentID: environmentID}
+	// A second login form in this browser may have opened before the first
+	// login completed. Rotate the cookie, but keep live tabs bound to this
+	// browser only when the freshly authenticated principal is unchanged.
+	previousToken := s.browserTokenLocked(cookies)
+	if previous, found := s.sessions[previousToken]; found && previous.samePrincipal(value) {
+		value.CSRF = previous.CSRF
+		delete(s.sessions, previousToken)
+	}
+	s.sessions[token] = value
 	s.sessionsMu.Unlock()
 	http.SetCookie(w, &http.Cookie{
 		Name: s.cookieName(), Value: token, Path: "/", Expires: expires,
 		MaxAge: int(s.sessionTTL.Seconds()), HttpOnly: true, Secure: s.secureTransport,
 		SameSite: http.SameSiteStrictMode,
 	})
-	auditRequest := request.WithContext(store.WithConfigScope(request.Context(), configOwnerID, role == core.RoleAdmin))
+	auditRequest := request.WithContext(context.WithValue(loginCtx, validatedSessionKey{}, value))
 	s.recordAudit(auditRequest, "login.succeeded", "", string(role))
 	w.Header().Set("Cache-Control", "no-store")
-	if userID != "" && s.store != nil {
-		_ = s.store.RecordUserLogin(request.Context(), userID)
-	}
-	writeJSON(w, http.StatusOK, s.sessionResponse(auditRequest.Context(), apiSession{Role: role, UserID: userID, ConfigOwnerID: configOwnerID, Username: username, Permissions: permissions, CSRF: csrf, ExpiresAt: expires}))
+	writeJSON(w, http.StatusOK, s.sessionResponse(value, appearance))
 }
 
 func (s *Server) session(w http.ResponseWriter, request *http.Request) {
@@ -172,14 +209,11 @@ func (s *Server) session(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, s.sessionResponse(store.WithConfigScope(request.Context(), value.ConfigOwnerID, value.Role == core.RoleAdmin), value))
+	ctx := store.WithConfigScope(request.Context(), value.ConfigOwnerID, value.Role == core.RoleAdmin)
+	writeJSON(w, http.StatusOK, s.sessionResponse(value, s.sessionAppearance(ctx)))
 }
 
-func (s *Server) sessionResponse(ctx context.Context, value apiSession) sessionInfo {
-	authType := "environment_token"
-	if value.UserID != "" {
-		authType = "database_account"
-	}
+func (s *Server) sessionAppearance(ctx context.Context) core.PanelSettings {
 	// All signed-in viewers need these two presentation settings, without
 	// gaining access to the rest of the account's panel settings.
 	appearance := core.DefaultPanelSettings()
@@ -189,6 +223,14 @@ func (s *Server) sessionResponse(ctx context.Context, value apiSession) sessionI
 		} else {
 			slog.WarnContext(ctx, "session appearance unavailable", "error", err)
 		}
+	}
+	return appearance
+}
+
+func (s *Server) sessionResponse(value apiSession, appearance core.PanelSettings) sessionInfo {
+	authType := "environment_token"
+	if value.UserID != "" {
+		authType = "database_account"
 	}
 	return sessionInfo{
 		Role: value.Role, UserID: value.UserID, WorkspaceID: value.ConfigOwnerID,
@@ -217,11 +259,11 @@ func (s *Server) logout(w http.ResponseWriter, request *http.Request) {
 	if _, ok := s.requireCSRF(w, request); !ok {
 		return
 	}
-	if cookie, err := request.Cookie(s.cookieName()); err == nil {
-		s.sessionsMu.Lock()
-		delete(s.sessions, cookie.Value)
-		s.sessionsMu.Unlock()
-	}
+	cookies := request.CookiesNamed(s.cookieName())
+	s.sessionsMu.Lock()
+	s.pruneSessionsLocked(time.Now().UTC())
+	delete(s.sessions, s.browserTokenLocked(cookies))
+	s.sessionsMu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.secureTransport, SameSite: http.SameSiteStrictMode})
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -233,16 +275,31 @@ func (s *Server) sessionForRequest(request *http.Request) (apiSession, bool) {
 	if bearerToken(request) != "" {
 		return apiSession{}, false
 	}
-	cookie, err := request.Cookie(s.cookieName())
-	if err != nil || cookie.Value == "" {
+	cookies := request.CookiesNamed(s.cookieName())
+	if len(cookies) == 0 {
 		return apiSession{}, false
 	}
-	now := time.Now().UTC()
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
-	s.pruneSessionsLocked(now)
-	value, ok := s.sessions[cookie.Value]
-	return value, ok && value.ExpiresAt.After(now)
+	s.pruneSessionsLocked(time.Now().UTC())
+	value, ok := s.sessions[s.browserTokenLocked(cookies)]
+	return value, ok
+}
+
+// Call with sessionsMu held after pruning. Browsers may send a stale cookie
+// from a more specific path first. Never guess between distinct live cookies.
+func (s *Server) browserTokenLocked(cookies []*http.Cookie) string {
+	var token string
+	for _, cookie := range cookies {
+		if _, ok := s.sessions[cookie.Value]; !ok {
+			continue
+		}
+		if token != "" && token != cookie.Value {
+			return ""
+		}
+		token = cookie.Value
+	}
+	return token
 }
 
 func (s *Server) validateSession(w http.ResponseWriter, request *http.Request) (*http.Request, bool) {
@@ -271,7 +328,7 @@ func (s *Server) validateSession(w http.ResponseWriter, request *http.Request) (
 		return request, false
 	}
 	if err != nil || user.AuthRevision != value.AuthRevision {
-		s.revokeUserSessions(value.UserID)
+		s.revokeUserSessionsThrough(value.UserID, value.AuthRevision)
 		writeError(w, http.StatusUnauthorized, "session expired")
 		return request, false
 	}
@@ -346,14 +403,15 @@ func (s *Server) configOwnerID(request *http.Request) string {
 	return "unassigned"
 }
 
-func (s *Server) revokeUserSessions(userID string) {
+// An old poll or delayed account update must never evict a newer login.
+func (s *Server) revokeUserSessionsThrough(userID string, revision int64) {
 	if userID == "" {
 		return
 	}
 	s.sessionsMu.Lock()
 	defer s.sessionsMu.Unlock()
 	for token, session := range s.sessions {
-		if session.UserID == userID {
+		if session.UserID == userID && session.AuthRevision <= revision {
 			delete(s.sessions, token)
 		}
 	}
