@@ -75,7 +75,7 @@ func TestStartupAndAnalyticsShareVersionedInterFont(t *testing.T) {
 func TestNativeConsoleStylesRemainExact(t *testing.T) {
 	styles := mustReadFrontendFile(t, "analytics/theme.css")
 	// Pin the generated surface after browser review of the desktop and mobile workspaces.
-	const expected = "7e6b690499ea81eb263c6f7bb0501586d0521dea30e6c0f80037be14e198052e"
+	const expected = "8c83f9c27c71ba37be6c9f65103ac2d0b58f91d2561e29d646796e9831db31c9"
 	if actual := fmt.Sprintf("%x", sha256.Sum256(styles)); actual != expected {
 		t.Fatalf("native theme hash = %s, want approved surface %s", actual, expected)
 	}

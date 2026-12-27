@@ -42,4 +42,4 @@ body.analytics th[data-column="操作"] { text-align: right; }
 .a-table-scroll td[data-column="操作"] > .a-actions > .a-row-more { flex: none; width: 36px; min-width: 36px; padding: 0; gap: 0; }
 .a-table-scroll td[data-column="操作"] .a-button.primary { border-color: var(--border); background: var(--paper); color: var(--ink); }
 .a-pagination { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px var(--card-gutter); }
-.a-empty { text-align: start; color: var(--soft-ink); padding: 16px var(--card-gutter); font-size: var(--text-body); line-height: 1.6; }
+.a-empty { text-align: center; color: var(--soft-ink); padding: 16px var(--card-gutter); font-size: var(--text-body); line-height: 1.6; }

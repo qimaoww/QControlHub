@@ -191,10 +191,9 @@ export function createIPQualityController(ctx, view) {
     pending.add(agentID);
     render(data.ipQualityDate);
     try {
-      const message = scheduling && !enabled
-        ? '关闭每日检测？'
-        : `${scheduling ? "启用每日检测" : "检测出口 IP"}？检测会访问第三方服务，耗时数分钟。缺少依赖时自动安装，不上传报告。`;
-      if (!(await confirmAction(message, scheduling ? "每日 IP 检测" : "开始 IP 检测", agent)) ||
+      const label = scheduling ? (enabled ? "开启每日检测" : "关闭每日检测") : "开始 IP 检测";
+      const message = scheduling && !enabled ? "" : "检测会访问第三方服务，耗时数分钟。缺少依赖时自动安装，不上传报告。";
+      if (!(await confirmAction(message, label, agent, enabled)) ||
           !current(data, epoch) || selectedDate !== data.ipQualityDate || !canOperate() || readFailed) return false;
       if (!scheduling) {
         failures.delete(agentID);

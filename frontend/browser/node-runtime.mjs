@@ -1,4 +1,4 @@
-import { assert, delay, waitFor, rowAction, centerHit } from "./assertions.mjs";
+import { assert, assertDialogFooter, delay, waitFor, rowAction, centerHit } from "./assertions.mjs";
 import { startNativeClients } from "./client-layout.mjs";
 import { accountStorage } from "../modules/account-storage.js";
 
@@ -86,6 +86,10 @@ export async function testPortNamesAndRuntimeRefresh({ testAPI }) {
   assert.equal(testAPI.profileAddresses[20001]||'','','manual address leaked to first');
   assert.ok((await share(20002)).includes('two.example.com'),'second URL did not use manual address');
   form=await open(20002);assert.ok(button('恢复自动识别',dialog()),'manual address cannot reset');
+  const displayFooter = await assertDialogFooter(dialog(), ['恢复自动识别', '取消', '保存参数']);
+  const reset = displayFooter.firstElementChild.getBoundingClientRect();
+  assert.ok(Math.abs(reset.left - displayFooter.getBoundingClientRect().left - parseFloat(getComputedStyle(displayFooter).paddingLeft)) < 1,
+    'manual address reset is not aligned to the left');
   assert.equal(form.elements.address.value,'two.example.com','manual address not prefilled');
   assert.ok(form.elements.address_mode.disabled,'manual address did not lock stack');
   button('恢复自动识别',dialog()).click();await waitFor(()=>dialog()?.querySelector('h2').textContent==='恢复自动识别','reset lacks confirmation');

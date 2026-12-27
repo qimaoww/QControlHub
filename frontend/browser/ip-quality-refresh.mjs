@@ -77,7 +77,13 @@ export async function testIPQualityRefresh({ fixture, refresh, card, reportDay, 
   assert.ok(toast('读取失败'),"denial looked empty");
   fixture.readStatus=0;await refresh();fixture.agents=[];fixture.failed=true;await refresh();
   assert.equal(document.querySelector("[data-ip-quality-panel]"),null,"ownership loss retained panel during failed report read");
+  const layout = document.querySelector('.a-ipq-layout');
+  const error = layout.querySelector('.a-ipq-detail > .a-card > .a-empty');
+  assert.ok(layout.querySelector('.a-ipq-nodes').hidden && error?.textContent.includes('读取失败'), 'empty node frame or missing IP failure card');
+  assert.equal(getComputedStyle(error).textAlign, 'center');
+  assert.ok(Math.abs(layout.clientWidth - error.closest('.a-card').offsetWidth) <= 1, 'empty navigation still reserves a column');
   fixture.failed=false;fixture.agents=null;await refresh();fixture.records=[];await refresh();
+  assert.ok(!layout.querySelector('.a-ipq-nodes').hidden, 'node selection did not recover');
   assert.ok(card().textContent.includes("记录已移除"),"deleted record looked unread");
   const otherNode={...record,agent_id:"quality-c",task_id:"quality-other-node"};
   fixture.records=[record,otherNode];await refresh();

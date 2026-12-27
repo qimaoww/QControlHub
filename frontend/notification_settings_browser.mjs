@@ -76,7 +76,11 @@ export async function checkNotificationSettings({page, mode, evaluate, wait, scr
   await evaluate(page, `document.querySelector('dialog[open] [aria-label="关闭"]').click()`);
   await click('关闭编辑','dialog[open]:last-of-type');
   await tab('templates');
-  await evaluate(page, `(()=>{const d=[...document.querySelectorAll('summary')].find(s=>s.textContent==='编辑事件模板').parentElement;d.open=true})()`);
+  assert.ok(await evaluate(page, `(() => {
+    const form = document.querySelector('[name=template_event]').form;
+    return form.checkVisibility() && !form.closest('details') && form.querySelectorAll('details').length === 1 &&
+      form.querySelector('summary').textContent === '模板变量';
+  })()`), 'template form must be visible with only the variable disclosure');
   // A late preview must not overwrite a changed draft or lock navigation.
   await evaluate(page, `window.__layoutFetch=window.fetch;window.fetch=async (...args)=>{if(String(args[0]).endsWith('/notifications/preview'))await new Promise(resolve=>window.__releaseLayoutPreview=resolve);return window.__layoutFetch(...args)};`);
   await click('渲染预览');

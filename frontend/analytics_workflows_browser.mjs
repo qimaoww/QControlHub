@@ -452,7 +452,8 @@ export async function checkAnalyticsWorkflows({ page, mode, fixture, evaluate, w
   const notificationChannel=notificationConfig.channels.find(c=>c.name===notificationName);
   assert.equal(notificationChannel.enabled,false);
   assert.ok(notificationChannel.configured.includes('url')&&!notificationChannel.secrets,'API retains target without exposing it');
-  await evaluate(page,"[...document.querySelectorAll('summary')].find(s=>s.textContent==='编辑事件模板').click()");
+  await evaluate(page, `document.querySelector('[data-panel-tab="templates"]').click()`);
+  assert.ok(await evaluate(page, `document.querySelector('textarea[name=body]').checkVisibility()`), 'template body is immediately editable');
   await evaluate(page,"(()=>{const b=document.querySelector('textarea[name=body]');b.value='节点：{{agent}}\\n中文 <>& Unicode';b.dispatchEvent(new Event('input',{bubbles:true}));b.focus();b.setSelectionRange(2,5);})()");
   await click('刷新记录','.a-main');
   await wait(page,"!document.querySelector('[aria-busy=true]')");

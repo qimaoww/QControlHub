@@ -7,7 +7,7 @@ import { nodeName, nodeDialogContext } from "./node-region.js";
 import { createIPQualityController } from "../modules/ip-quality-controller.js";
 import { ipQualityLatest, ipQualityToday, ipQualityReportRecord, ipQualityBlockReason, ipQualityFeature, ipQualityNodeList, ipQualityTiming, ipQualityStatusName } from "../modules/ip-quality-model.js";
 import { orderNodesBySavedOrder, savedNodeOrder } from "../modules/node-order.js";
-import { node, button, actions, stack, grid, section, badge, statusBadge, field, muted, list, pathID, notice, code } from "./ui.js";
+import { node, button, actions, stack, grid, section, empty, badge, statusBadge, field, muted, list, pathID, notice, code } from "./ui.js";
 import { date, status, taskDetail } from "./operations.js";
 
 export function ipQualityPage(ctx) {
@@ -16,7 +16,7 @@ export function ipQualityPage(ctx) {
   const orderReady = ctx.api('/preferences/node-order').then(order => {
     if (ctx.current() && Array.isArray(order?.ids)) { nodeOrder = order.ids; if (lastSnapshot) draw(lastSnapshot); }
   }).catch(() => {});
-  const navigation = node("nav", { className: "a-ipq-nodes", "aria-label": "检测节点" });
+  const navigation = node("nav", { hidden: true, className: "a-ipq-nodes", "aria-label": "检测节点" });
   const pendingReport = () => section('检测报告', node('div', {className:'a-card-body a-stack'},
     node('dl', {className:'a-traffic-facts'}, ['节点', '检测时间', '状态'].map(label => node('div', {}, node('dt', {}, label), node('dd', {}, node('i', {className:'a-skeleton', 'aria-hidden':'true'}))))),
     node('div', {className:'a-report-placeholder', 'aria-hidden':'true'})),
@@ -53,7 +53,12 @@ export function ipQualityPage(ctx) {
     dismissOperation?.();
     dismissOperation = ctx.announce(message, tone);
   }
-  const controller = createIPQualityController({ state, timezone: panelTimeZone(), can: ctx.can, notify, confirmAction: (message,label,agent) => nodeDialogContext(ctx,agent).confirm(message,label),
+  function confirmAction(message, label, agent, enabled) {
+    if (enabled === undefined) return nodeDialogContext(ctx, agent).confirm(`检测出口 IP？${message}`, label);
+    const question = node("p", {}, enabled ? "开启 " : "关闭 ", nodeName(ctx, agent), ` 的每日 IP 检测？${message}`);
+    return ctx.confirm(question, label, { title: "每日 IP 检测", fixedFooter: true });
+  }
+  const controller = createIPQualityController({ state, timezone: panelTimeZone(), can: ctx.can, notify, confirmAction,
     api: async (path, options = {}) => {
       const read = ctx.api(path, { ...options, body: typeof options.body === "string" ? JSON.parse(options.body) : options.body });
       return read;
@@ -67,7 +72,7 @@ export function ipQualityPage(ctx) {
     if (!ctx.current()) return;
     lastSnapshot = snapshot;
     const { history, date: selectedDate, timezone, loading: reading, readFailed, submitting, creating, editable } = snapshot;
-    const error = readFailed ? history ? "读取失败，保留已有记录" : "检测记录读取失败，请刷新重试" : "";
+    const error = readFailed ? history && snapshot.agents.length ? "读取失败，保留已有记录" : "检测记录读取失败，请刷新重试" : "";
     const message = error && [error, snapshot.error].filter(Boolean).join("：");
     if (message && message !== lastReadError) ctx.announce(message, "error");
     lastReadError = message;
@@ -96,6 +101,7 @@ export function ipQualityPage(ctx) {
       button(stack(nodeName(ctx, byID.get(item.id)), muted(item.note)), () => { nodeTouched = true; ctx.preferences?.patch('ip-quality', { agent: item.id }); controller.select(item.id); }, {
         className: "a-ipq-node", "data-refresh-key": item.id, "aria-pressed": String(item.id === nodes.selected?.id),
       }))));
+    navigation.hidden = !nodes.items.length;
     const agent = nodes.selected;
     if (!agent) {
       rawReport?.box.close();
@@ -103,9 +109,9 @@ export function ipQualityPage(ctx) {
         if (!results.querySelector('.a-report-placeholder')) results.replaceChildren(pendingReport());
         return;
       }
-      patch(results, node("div", {className:"a-ipq-detail a-stack"}, node("p", {className:"a-empty"},
-        !history ? readFailed ? "检测记录读取失败，可刷新重试" : "正在读取检测记录…" :
-          selectedDate === ipQualityLatest ? "暂无可检测的节点" : "所选日期暂无检测记录")));
+      const text = readFailed ? "检测记录读取失败，可刷新重试" : !history ? "正在读取检测记录…" :
+        selectedDate === ipQualityLatest ? "暂无可检测的节点" : "所选日期暂无检测记录";
+      patch(results, node("div", {className:"a-ipq-detail a-stack"}, section(null, empty(text))));
       return;
     }
     const record = records.find(record => record.agent_id === agent.id);

@@ -189,8 +189,12 @@ export function startAnalytics({ app, session }) {
       const {taskDetail}=await routeModules.load("tasks");
       return taskDetail(activeContext,error.failureTaskID);
     }
-    const detail=errorDiagnostic(error);
-    dialog("失败详情",stack(notice(failureSummary(error)),code(detail),actions(button("复制诊断",event=>void mutate(event.currentTarget,()=>copyText(detail))))),{wide:true});
+    notifications.dismiss(shownFailures.get(error.failureTaskID || error.message));
+    const detail = errorDiagnostic(error);
+    const copy = button("复制诊断", event => void mutate(event.currentTarget, () => copyText(detail)));
+    const summary = failureSummary(error);
+    const body = stack(!detail.startsWith(summary) && node("p", {}, summary), code(detail));
+    const box = dialog("失败详情", stack(body, actions(copy, button("关闭", () => box.close()))), { wide:true, fixedFooter:true });
   };
   const showFailure = error => {
     if (error.intentionalCancellation) return;
@@ -205,7 +209,7 @@ export function startAnalytics({ app, session }) {
     const card = tone === "error" ? showFailure(new Error(message)) : notifications.show(message, tone);
     return () => notifications.dismiss(card);
   };
-  function dialog(title, content, { wide = false, closeWhilePending = false, subject, subjectName, showSubject = true, glyph, surface = "" } = {}) {
+  function dialog(title, content, { wide = false, fixedFooter = false, closeWhilePending = false, subject, subjectName, showSubject = true, glyph, surface = "" } = {}) {
     const active = document.activeElement?.closest(".a-action-menu")?.returnFocus || document.activeElement;
     const closeButton = button("", () => {
       if (pending && !box.closeWhilePending) { announce("正在提交，请稍候。", "warn"); return; }
@@ -222,7 +226,8 @@ export function startAnalytics({ app, session }) {
     const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""} ${surface}`.trim(), "aria-labelledby": heading.id },
       node("div", { className: "a-dialog-head" }, glyph && icon(glyph), showSubject && subject ? stack(heading,subject) : heading, closeButton),
       node("div", { className: "a-dialog-body" }, content));
-    const workspace = document.body.dataset.page !== "node-settings";
+    if (fixedFooter) box.classList.add("a-fixed-footer");
+    const workspace = fixedFooter || document.body.dataset.page !== "node-settings";
     function prepareActions(root) {
       if (!workspace) return;
       const form = root.tagName === "FORM" ? root : root.querySelector(":scope > form:only-of-type");
@@ -230,13 +235,16 @@ export function startAnalytics({ app, session }) {
       if (!footer?.matches(".a-actions")) return;
       footer.classList.add("a-dialog-footer");
       if (form && ![...footer.querySelectorAll("button")].some(b => /^(取消|关闭|返回)$/.test(b.textContent.trim()))) {
-        footer.prepend(button("取消", () => closeButton.click(), {className:"a-form-cancel"}));
+        const cancel = button("取消", () => closeButton.click(), {className:"a-form-cancel"});
+        footer.insertBefore(cancel, fixedFooter ? footer.querySelector(':scope > button[type="submit"]') : footer.firstChild);
       }
     }
     if (workspace) box.classList.add("a-workspace-dialog");
     box.prepareActions = prepareActions;
     // Editors can add secondary actions immediately after constructing the dialog.
-    queueMicrotask(() => { if (box.open) prepareActions(content); });
+    // Fixed footers are complete here and must be measured when notifications attach.
+    if (fixedFooter) prepareActions(content);
+    else queueMicrotask(() => { if (box.open) prepareActions(content); });
     box.applyDialogOptions = options => {
       if (!options) return;
       if (options.wide !== undefined) box.classList.toggle("wide",options.wide);
@@ -680,6 +688,7 @@ export function startAnalytics({ app, session }) {
       if (context.current() && error.name !== "AbortError") {
         showFailure(error);
         const failure = actions(button("重试", () => void refresh()));
+        failure.classList.add("a-read-error");
         if (mounted) stage.append(failure); else stage.replaceChildren(failure);
       }
     } finally {

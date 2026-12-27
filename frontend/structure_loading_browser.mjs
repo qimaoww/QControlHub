@@ -171,6 +171,18 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await evaluate(page, `window.__failRead=null;[...document.querySelectorAll('.a-main button')].find(button=>button.textContent==='重新读取').click()`);
   await wait(page, `!!document.querySelector('.a-main [data-agent-id]') && !document.querySelector('[aria-busy=true]')`);
   record(`${mode}: initial read failure stays distinct from a successful empty list and failed refresh; retry recovers`);
+  await call('Page.navigate', {url:`${base}/?structure=certificates-503#certificates`}, page);
+  await wait(page, `window.__held?.some(read=>read.path.endsWith('/certificates'))`);
+  await evaluate(page, `window.__failRead={path:'/certificates',status:503};window.__releaseReads()`);
+  await wait(page, `!!document.querySelector('.a-certificate-page .a-card .a-read-error:not([hidden]) button')`);
+  assert.ok(await evaluate(page, `(() => {
+    const retry = document.querySelector('.a-certificate-page .a-read-error:not([hidden]) button');
+    const card = retry.closest('.a-card');
+    const rect = retry.getBoundingClientRect(), frame = card.getBoundingClientRect();
+    return card.querySelector('[data-read-failed] .a-empty').checkVisibility() && Math.abs(rect.left + rect.right - frame.left - frame.right) < 2;
+  })()`), 'first certificate failure and retry must share a centered card');
+  await evaluate(page, `window.__failRead=null; document.querySelector('.a-read-error:not([hidden]) button').click()`);
+  await wait(page, `!document.querySelector('[data-read-failed],.a-read-error:not([hidden]),[aria-busy=true]')`);
   await call('Page.navigate', {url:`${base}/?structure=users-503#users`}, page);
   await wait(page, `window.__held?.some(read=>read.path.endsWith('/users')) && !!document.querySelector('.a-main [data-loading-visible] .a-skeleton-row')`);
   await evaluate(page, `window.__failRead={path:'/users',status:503};window.__releaseReads()`);
@@ -381,7 +393,7 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
   await wait(page, `document.querySelectorAll('dialog[open]').length===2`);
   await evaluate(page, `[...document.querySelectorAll('dialog[open] button')].find(b=>b.textContent==='关闭编辑').click()`);
   await wait(page, `!document.querySelector('dialog[open]')`);
-  await evaluate(page, `document.querySelector('[data-panel-tab="templates"]').click(); document.querySelector('.a-main details:has(input[name=title]) > summary').click()`);
+  await evaluate(page, `document.querySelector('[data-panel-tab="templates"]').click()`);
   await evaluate(page, `window.__notificationTitle=document.querySelector('input[name=title]');window.__notificationTitle.value='选项晚到时保留的草稿';window.__notificationTitle.dispatchEvent(new Event('input',{bubbles:true}));window.__releaseNotificationAgents()`);
   await wait(page, `!${ruleRow}?.textContent.includes('正在读取节点')`);
   assert.ok(await evaluate(page, `!${ruleRow}.textContent.includes('节点已不可用') && window.__notificationTitle===document.querySelector('input[name=title]') && window.__notificationTitle.value==='选项晚到时保留的草稿'`), 'late targets update existing rule controls and labels without replacing the template draft');

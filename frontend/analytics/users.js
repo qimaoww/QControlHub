@@ -34,6 +34,8 @@ export async function usersPage(ctx) {
       user ? user.permissions?.includes(permission) : defaultPermissions.includes(permission), { type: "checkbox" }));
     const restriction = user?.role === "admin" ? userActionRestriction(user, ctx.session, "demote") : "";
     const role = field("角色", "role", user?.role || "user", { options: [["user", "普通用户"], ["admin", "管理员"]], disabled: Boolean(restriction), hint: restriction });
+    const passwordField = field("密码", "password", "", { type: "password", autocomplete: "new-password", required: !user, minlength: 12, maxlength: 72,
+      hint: user ? "留空保持当前密码" : "设置登录密码" });
     const permissionSection = node("details", { className: "a-disclosure" }, node("summary", {}, "账号权限"), node("div", { className: "a-disclosure-body a-grid" }, checks));
     const roleInput = role.querySelector("select");
     const sync = () => { ctx.visible(permissionSection, roleInput.value !== "admin"); };
@@ -42,8 +44,7 @@ export async function usersPage(ctx) {
     const form = ctx.form([
       grid(field("用户名", "username", user?.username || "", { required: true, readonly: Boolean(user), maxlength: 64, pattern: "[A-Za-z0-9._\\-]+" }),
         field("显示名称", "display_name", user?.display_name || "", { maxlength: 100 })),
-      role, field("密码", "password", "", { type: "password", autocomplete: "new-password", required: !user, minlength: 12, maxlength: 72,
-        hint: user ? "留空保持当前密码" : "设置登录密码" }),
+      grid(role, passwordField),
       permissionSection,
     ], user ? "保存用户" : "创建用户", async (values, element) => {
       const selectedRole = restriction ? user.role : values.role;
@@ -67,6 +68,7 @@ export async function usersPage(ctx) {
       ctx.announce(user ? "用户已保存" : "用户已创建");
       await refresh();
     });
+    form.classList.add("a-user-editor");
     form.addEventListener("input", () => ctx.setDirty(true));
     let changed = false;
     form.addEventListener("input", () => { changed = true; });
@@ -109,7 +111,7 @@ export async function usersPage(ctx) {
       user.allocations?.shared_nodes ? `${bytes(user.allocations.used_bytes)} / ${user.allocations.has_unlimited ? "不限量" : bytes(user.allocations.limit_bytes)}` : "—",
       date(user.last_login_at),
       actions(button("编辑", () => edit(user), { disabled: pendingActions.has(user.id) }),
-        user.role !== "admin" ? button("共享资源", () => editUserAllocations(ctx, user), { disabled: pendingActions.has(user.id) }) : node('span', {className:'a-user-action-spacer','aria-hidden':'true'}),
+        user.role !== "admin" && button("共享资源", () => editUserAllocations(ctx, user), { disabled: pendingActions.has(user.id) }),
         actionMenu(`${user.username} 的账号操作`, [
         button("重置密码", () => resetPassword(user), { disabled: pendingActions.has(user.id) }),
         button(user.disabled ? "启用" : "停用", event => void accountAction(user, event.currentTarget, async () => {

@@ -1,3 +1,4 @@
+import { assertDialogFooter } from "./browser/assertions.mjs";
 import { accountStorage, setStorageAccount } from "./modules/account-storage.js";
 
 const assert = (condition, message) => {
@@ -112,6 +113,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   const fixture = {
     calls: [],
     failed: mode === "dashboard-unavailable",
+    trafficFailed: mode === "dashboard-unavailable",
     gate: null,
     uiPrefs: { values: {}, revision: 1 },
     metrics: {
@@ -509,6 +511,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   const card = selector => find(`.a-main ${selector}`);
   const panel = () => card(".a-dash-host-card");
   const traffic = () => card(".a-flux");
+  const rank = () => all(".a-flux-side [data-lane]");
   const topology = () => card(".a-dash-topo-card");
   const globe = () => find("svg.a-lm", topology());
   const cpu = () => find('.a-host-gauge[data-refresh-key="CPU 使用率"] strong', panel());
@@ -577,6 +580,15 @@ export async function testDashboardRuntime(mode, preview = false) {
     return;
   }
 
+  if (fixture.trafficFailed) {
+    await waitFor(() => find(".a-flux-summary .a-con-note.bad", traffic())?.textContent === "读取失败", "initial traffic failure missing");
+    const lanes = find(".a-flux-lanes-empty", traffic());
+    assert(!lanes.hidden && lanes.textContent === "读取失败" && lanes.classList.contains("bad"), "ranking stuck in loading after traffic failure");
+    assert(getComputedStyle(lanes).color === getComputedStyle(find(".a-flux-summary .bad", traffic())).color, "traffic failure tones differ");
+    fixture.trafficFailed = false;
+    await refresh("/traffic-usage");
+    assert(lanes.hidden && rank().length, "traffic ranking did not recover");
+  }
   await waitFor(() => globe() && find(".a-flux-line-rx", traffic()) && find(".a-host-status")?.textContent !== "无有效采样", "independent dashboard reads did not finish");
   if (fixture.failed) {
     assert(cpu().textContent === "—" && panel().textContent.includes("读取失败"), "failed initial host sample became zero");
@@ -615,7 +627,6 @@ export async function testDashboardRuntime(mode, preview = false) {
   const period = value => find(`input[name="flux_period"][value="${value}"]`);
   const month = () => find('[name="traffic_month"]');
   const scope = () => find('[name="traffic_rank_scope"]');
-  const rank = () => all(".a-flux-side [data-lane]");
   const rangeLabel = () => find('.a-flux-summary[role="group"]', traffic())?.getAttribute("aria-label");
   const assertTrafficAxis = () => {
     const svg = find(".a-flux-svg", traffic());
@@ -758,6 +769,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   find(".a-flux-head .a-con-tools > button", traffic()).click();
   await waitFor(() => find('[aria-label="每日流量明细"] table', dialog()), "daily detail did not open");
   assert(all("thead th", dialog()).length === 6 && find('a[href="#traffic"]', dialog()), "daily detail must have six columns and a path to Traffic");
+  await assertDialogFooter(dialog(), ["关闭", "流量管理"]);
   const detailTable = find("table", dialog());
   await refresh();
   assert(find("table", dialog()) === detailTable, "background read replaced the open detail table");
@@ -765,6 +777,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   find(".a-flux-lanes-head button", traffic()).click();
   await waitFor(() => all(".a-flux-rank-modal-list [data-lane]", dialog()).length === 24, "full ranking is truncated");
   const rankDialog = dialog();
+  await assertDialogFooter(rankDialog, ["关闭", "流量管理"]);
   const rankedNode = all(".a-flux-rank-modal-list [data-lane]", rankDialog).at(-1);
   rankedNode.focus();
   rankedNode.click();
@@ -774,8 +787,10 @@ export async function testDashboardRuntime(mode, preview = false) {
   closeDialog();
   rank()[0].click();
   await waitFor(() => find(".a-flux-node-modal-body", dialog()), "node-specific traffic detail did not open");
-  assert(find('a[href^="#traffic"]', dialog()) && find('a[href^="#node-settings"]', dialog()), "node traffic details lost navigation links");
-  closeDialog();
+  const footer = await assertDialogFooter(dialog(), ["流量", "节点", "关闭"]);
+  assert(find('a[href^="#traffic?agent="]', footer) && find('a[href^="#node-settings?agent="]', footer), "node traffic details lost navigation links");
+  assert(getComputedStyle(find(".a-flux-inspect", dialog())).borderTopWidth === "0px", "nested node detail frame");
+  footer.lastElementChild.click();
 
   fixture.failed = true;
   fixture.trafficFailed = true;

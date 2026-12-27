@@ -1,4 +1,4 @@
-import { assert, delay, waitFor, toast } from "./assertions.mjs";
+import { assert, assertDialogFooter, delay, waitFor, toast } from "./assertions.mjs";
 import { testIPQualityScenarios } from "./ip-quality-scenarios.mjs";
 import { testIPQualitySVG } from "./ip-quality-svg.mjs";
 import { testIPQualityRefresh } from "./ip-quality-refresh.mjs";
@@ -281,9 +281,14 @@ export async function testIPQualityRuntime(mode, preview = false) {
   if (!readonly) assert.ok(run().disabled, "failed read allowed mutation");
   fixture.failed = false; await refresh();
   if (!readonly) {
-    const confirm = async (external = true) => {
+    const confirm = async (external = true, scheduleAction) => {
       const dialog = await waitFor(() => document.querySelector("dialog[open]"), "confirmation missing");
       if (external) assert.ok(dialog.textContent.includes("第三方"), "external access consent missing");
+      if (scheduleAction) {
+        const footer = await assertDialogFooter(dialog, ["取消", scheduleAction]);
+        assert.ok(footer.lastElementChild.matches("button.primary"), "schedule action must be primary");
+        assert.ok(!dialog.querySelector(".a-confirm-facts,.a-card") && dialog.querySelector(".a-dialog-body p .a-probe-name"), "daily check must name its node without a nested card");
+      }
       dialog.querySelector("button.primary").click();
     };
     let releaseCreate;
@@ -318,10 +323,10 @@ export async function testIPQualityRuntime(mode, preview = false) {
     await refresh(); assert.ok(card().textContent.includes("最新检测未成功") && card().textContent.includes("本次检测超时")); assert.ok(!run().disabled);
     fixture.records = [completeRecord("new-quality-task", today)]; await refresh();
     assert.ok(!card().textContent.includes("上次成功检测"));
-    schedule().click(); await confirm(false);
+    schedule().click(); await confirm(false, "关闭每日检测");
     await waitFor(() => schedule().getAttribute("aria-pressed") === "false", "existing schedule could not be disabled");
     assert.equal(fixture.scheduleWrites, 1);
-    schedule().click(); await confirm();
+    schedule().click(); await confirm(true, "开启每日检测");
     await waitFor(() => schedule().getAttribute("aria-pressed") === "true", "schedule could not be enabled");
     assert.equal(fixture.scheduleWrites, 2);
   }

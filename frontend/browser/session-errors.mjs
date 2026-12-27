@@ -1,4 +1,4 @@
-import { assert, waitFor, delay, toast } from './assertions.mjs';
+import { assert, assertDialogFooter, waitFor, delay, toast } from './assertions.mjs';
 
 // Exercise the shipped shell and transport with isolated HTTP responses.
 export async function testSessionErrors(preview = '') {
@@ -107,6 +107,12 @@ export async function testSessionErrors(preview = '') {
   await waitFor(() => document.querySelector('dialog[open] .a-code'), 'permission failure details missing');
   assert.ok(!login(), '403 expired a valid session');
   assert.ok(document.querySelector('dialog[open] .a-code').textContent.includes('仅节点所有者可以修改。') && document.querySelector('dialog[open] .a-code').textContent.includes('req_permission_fixture'), 'useful diagnostic information was removed');
+  const details = document.querySelector('dialog[open]');
+  const footer = await assertDialogFooter(details, ['复制诊断', '关闭']);
+  assert.ok(Math.abs(footer.lastElementChild.getBoundingClientRect().right - details.querySelector('.a-code').getBoundingClientRect().right) < 1,
+    'diagnostic actions misaligned with output');
+  footer.lastElementChild.click();
+  assert.ok(!details.open, 'failure details did not close');
   failure = 'hold'; holds = []; start(identity('closing'));
   await waitFor(() => holds.length >= 3, 'page-lifetime reads were not started');
   window.dispatchEvent(new Event('pagehide'));

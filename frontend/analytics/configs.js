@@ -185,7 +185,7 @@ export async function archivePage(ctx) {
     const keepDraft = button("保留草稿并关闭", () => { capture(); ctx.setDirty(false); box.close(); });
     editorActions.prepend(...(footerTools.childElementCount ? [footerTools] : []), keepDraft);
     const local = config?.agent_id ? nodeDialogContext(ctx,agentFor(config)) : ctx;
-    const box = local.dialog(config?.name || "新建配置", form, { wide: true });
+    const box = local.dialog(config?.name || "新建配置", form, { wide: true, fixedFooter: true });
     box.onRequestClose = requestClose;
     async function requestClose() {
       capture();

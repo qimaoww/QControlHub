@@ -238,8 +238,7 @@ function quotaReadout(item, bytes) {
   return readout("配额", "配额", [item.quotaPercent.toFixed(1), "%"], note, tone);
 }
 
-function laneInspect(item, bytes, canNodes) {
-  const id = pathID(item.agentID);
+function laneInspect(item, bytes) {
   const live = item.receiveBPS > 0 || item.sendBPS > 0;
   const rate = live ? quantityParts(bytes(item.receiveBPS + item.sendBPS), "/s") : BLANK;
   const ports = item.portCount ? [String(item.portCount), ""] : BLANK;
@@ -247,10 +246,7 @@ function laneInspect(item, bytes, canNodes) {
     quotaReadout(item, bytes),
     readout("收发", "收发", quantityParts(bytes(item.used)), duplex(item.received, item.sent, bytes)),
     readout("端口速率", "端口速率", rate, live ? duplex(item.receiveBPS, item.sendBPS, bytes, "/s") : ""),
-    readout("端口", "端口", ports, item.owners.join("、")),
-    node("div", { className: "a-flux-inspect-links", "data-refresh-key": "links" },
-      link("流量", `#traffic?agent=${id}`),
-      canNodes ? link("节点", `#node-settings?agent=${id}`) : null));
+    readout("端口", "端口", ports, item.owners.join("、")));
 }
 
 // Compact 2-line leaderboard row (name + total on line 1, thin 4px share bar on line 2).
@@ -514,16 +510,19 @@ function paintNodeDialog(stage) {
         laneTag(item)),
       node("strong", { className: "a-flux-node-modal-total" }, stage.bytes(item.used))),
     el("div", "a-flux-lane-track-wrap", bar),
-    laneInspect(item, stage.bytes, stage.canNodes)));
+    laneInspect(item, stage.bytes)));
 }
 
 function paintLanes(stage) {
   const view = stage.view;
   if (!view) return;
   const ranked = rankTraffic(stage);
-  const ready = Boolean(view.sources.at(-1).value);
+  const main = view.sources.at(-1);
+  const ready = Boolean(main?.value);
+  const mainState = main?.state;
+  const trafficState = stage.trafficState();
   const items = ready ? ranked.items.slice(0, LANE_FOLD) : NO_ITEMS;
-  const stamp = JSON.stringify([ready, view.range, ranked.totalCount, ranked.maxUsed, items.map(laneSignature)]);
+  const stamp = JSON.stringify([ready, mainState, trafficState, view.range, ranked.totalCount, ranked.maxUsed, items.map(laneSignature)]);
   if (stamp !== stage.laneStamp) {
     stage.laneStamp = stamp;
     const context = { bytes: stage.bytes, scale: ranked.maxUsed };
@@ -531,9 +530,10 @@ function paintLanes(stage) {
     stage.laneList.hidden = !items.length;
     stage.lanesEmpty.hidden = items.length > 0;
     if (!items.length) {
-      const mainState = view.sources.at(-1)?.state;
+      const state = mainState || trafficState;
+      stage.lanesEmpty.classList.toggle("bad", !ready && (state === "failed" || state === "denied"));
       stage.lanesEmpty.textContent = !ready
-        ? (PERIOD_STATES[mainState] || "读取中…")
+        ? (PERIOD_STATES[state] || "读取中…")
         : "当前周期暂无节点流量记录";
     }
 
@@ -688,16 +688,25 @@ function openNodeDialog(stage, agentID) {
   stage.nodeDialogID = agentID;
   stage.nodeDialog?.close();
   stage.nodeDialogBody = el("div", "a-flux-node-modal-body");
-  stage.nodeDialog = stage.ctx.dialog(`${name} · 流量详情`, stage.nodeDialogBody, { surface: "a-flux-dialog" });
+  const id = pathID(agentID);
+  const footer = actions(link("流量", `#traffic?agent=${id}`),
+    stage.canNodes && link("节点", `#node-settings?agent=${id}`), button("关闭", () => box.close()));
+  const box = stage.ctx.dialog(`${name} · 流量详情`, stack(stage.nodeDialogBody, footer), { surface: "a-flux-dialog", fixedFooter: true });
+  stage.nodeDialog = box;
   paintNodeDialog(stage);
+}
+
+function trafficDialog(stage, title, content) {
+  const footer = actions(button("关闭", () => box.close()), link("流量管理", "#traffic", "primary"));
+  const box = stage.ctx.dialog(title, stack(content, footer), { wide: true, surface: "a-flux-dialog", fixedFooter: true });
+  return box;
 }
 
 function openRankDialog(stage) {
   if (stage.rankDialog?.open || !stage.view) return;
   const legend = el("div", "a-flux-legend", legendKey("is-rx", "接收"), legendKey("is-tx", "发送"));
   const head = el("div", "a-flux-rank-modal-head", stage.rankMeta, legend);
-  const body = stack(head, stage.rankModalList, stage.rankModalEmpty, actions(link("流量管理", "#traffic")));
-  stage.rankDialog = stage.ctx.dialog("节点流量排行", body, { wide: true, surface: "a-flux-dialog" });
+  stage.rankDialog = trafficDialog(stage, "节点流量排行", stack(head, stage.rankModalList, stage.rankModalEmpty));
   paintRankDialog(stage);
 }
 
@@ -734,8 +743,7 @@ function changeMonth(stage) {
 
 function openDetails(stage) {
   if (stage.dialog?.open) return;
-  const body = stack(stage.detailPeriod, stage.detailTable, actions(link("流量管理", "#traffic")));
-  stage.dialog = stage.ctx.dialog("流量明细", body, { wide: true, surface: "a-flux-dialog" });
+  stage.dialog = trafficDialog(stage, "流量明细", stack(stage.detailPeriod, stage.detailTable));
 }
 
 function observeWidths(stage) {

@@ -30,6 +30,9 @@ export function testSubStoreCardLayout() {
   const current = groups.querySelector("tbody tr:has([aria-current=true])");
   const inactive = groups.querySelector("tbody tr:not(:has([aria-current=true]))");
   assert.ok(current && inactive, "同步组缺少选中和未选中状态");
+  for (const cell of groups.querySelectorAll('td[data-column="状态"]')) {
+    assert.ok(cell.scrollWidth <= cell.clientWidth + 1, "同步状态超出列宽");
+  }
   const selected = getComputedStyle(current);
   const unselected = getComputedStyle(inactive);
   assert.notEqual(selected.backgroundColor, unselected.backgroundColor, "缺少当前同步组高亮");
@@ -41,7 +44,7 @@ export function testSubStoreCardLayout() {
   else for (const side of ["Top", "Right", "Bottom", "Left"]) {
     assert.equal(selected[`border${side}Width`], "1px", "选中同步组缺少完整描边");
     assert.equal(selected[`border${side}Color`], selected.borderTopColor, "选中同步组四边描边不一致");
-    assert.notEqual(selected[`border${side}Color`], unselected[`border${side}Color`], "描边未区分选中同步组");
+    assert.equal(selected[`border${side}Color`], unselected[`border${side}Color`], "选中同步组不应加深边框");
   }
   for (const row of nodes.querySelectorAll("tbody tr")) {
     const frame = row.getBoundingClientRect();

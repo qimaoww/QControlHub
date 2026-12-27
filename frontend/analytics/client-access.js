@@ -465,7 +465,7 @@ export async function clientAccessPage(ctx) {
       );
       form.querySelector(":scope > .a-actions").prepend(resetAddress);
     }
-    const box = dialogFor(entry)('修改显示参数', form);
+    const box = dialogFor(entry)('修改显示参数', form, { fixedFooter: true });
     const scope = track(box, entry, item, form, true);
     box.onRequestClose = async () => {
       if ((changed && !(await ctx.confirm("关闭显示参数？尚未保存的修改将丢弃。", "关闭"))) || !ctx.current()) return;

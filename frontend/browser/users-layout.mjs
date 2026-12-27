@@ -73,6 +73,30 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
       '用户状态胶囊被拉伸或裁切');
   }
   if (listPreview) return;
+  const admin = [...usersTable.querySelectorAll('tbody tr')].find(row => row.cells[1].textContent === '管理员');
+  const actions = admin.querySelector('td[data-column="操作"] > .a-actions');
+  assert.equal(actions.children.length, 2, '管理员操作区保留了空白占位');
+  const editUser = button('编辑', admin);
+  assert.ok(Math.abs(actions.querySelector('.a-row-more').getBoundingClientRect().left - editUser.getBoundingClientRect().right - 8) <= 1,
+    '管理员操作间距不正确');
+  const identity = admin.querySelector('.a-panel-identity strong');
+  const original = identity.textContent;
+  identity.textContent = 'long-username-'.repeat(5);
+  assert.ok(identity.scrollWidth > identity.clientWidth && getComputedStyle(identity).textOverflow === 'ellipsis' &&
+    usersTable.scrollWidth <= usersTable.clientWidth + 1, '长用户名未正确省略');
+  identity.textContent = original;
+  for (const trigger of [button('创建用户'), editUser]) {
+    trigger.click();
+    const editor = await waitFor(() => document.querySelector('dialog[open] form:has([name=username])'), '用户表单未打开');
+    const field = name => editor.elements.namedItem(name).closest('.a-field');
+    assert.equal(field('role').closest('.a-grid'), field('password').closest('.a-grid'));
+    if (innerWidth > 640) {
+      const rect = name => field(name).getBoundingClientRect();
+      assert.ok(rect('role').top === rect('password').top && rect('role').left === rect('username').left &&
+        rect('password').left === rect('display_name').left && rect('password').left > rect('role').right, '用户表单列线不齐');
+    }
+    editor.closest('dialog').close();
+  }
   await openUser('cdn');
   assert.equal(form(), null, '已保存分配仍是批量编辑表单');
   assert.equal(dialog().querySelectorAll('tbody tr').length, 2, '已保存分配数量不正确');

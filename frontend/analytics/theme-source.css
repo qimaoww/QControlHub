@@ -31,7 +31,7 @@ body.analytics .a-dash-console .a-status-badge.a-badge::before { flex-basis: 5.5
 body.analytics .a-dash-console .a-status-badge.a-badge.ok { --state-text: var(--dash-slate); }
 body.analytics .a-dash-console .a-status-badge.a-badge.ok:not(.a-host-status .a-status-badge) { --state-bg: var(--dash-quiet); --state-border: var(--dash-border); }
 .a-dash-console .a-card-head > .a-actions { gap: 6px 10px; }
-.a-dash-console .a-card-head .a-button, .a-flux-inspect-links > .a-button { min-height: 28px; padding: 3px 10px; font-size: var(--text-caption); border-radius: 7px; border-color: var(--dash-border); }
+.a-dash-console .a-card-head .a-button { min-height: 28px; padding: 3px 10px; font-size: var(--text-caption); border-radius: 7px; border-color: var(--dash-border); }
 .a-dash-console .a-badge:not(.a-status-badge) { padding: 1px 8px; font-size: .6875rem; line-height: 18px; }
 .a-dash-inline-field { position: relative; display: inline-flex; margin: 0; min-width: 0; }
 .a-dash-inline-field > .a-field-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -114,7 +114,7 @@ button.a-con-jump { min-height: 24px; padding: 0; border: 0; background: none; f
 .a-con-fig strong { color: var(--dash-ink,var(--ink)); font-size: 1.125rem; font-weight: 650; line-height: 1.2; letter-spacing: -.015em; white-space: nowrap; }
 .a-con-unit { color: var(--dash-muted,var(--soft-ink)); font-size: var(--text-caption); font-weight: 500; white-space: nowrap; }
 .a-con-note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 18px; color: var(--soft-ink); font-size: var(--text-caption); line-height: 1.45; font-variant-numeric: tabular-nums; }
-.a-con-note.bad { color: #a41a2b; }
+.a-con-note.bad, .a-flux-lanes-empty.bad { color: #a41a2b; }
 .a-con-rx { color: var(--ink); font-weight: 500; white-space: nowrap; }
 .a-con-tx { color: var(--soft-ink); white-space: nowrap; }
 .a-con-sub-item { white-space: nowrap; }
@@ -254,8 +254,7 @@ button.a-con-jump { min-height: 24px; padding: 0; border: 0; background: none; f
 body.analytics .a-flux-lane-id .a-status-badge.warn { --state-dot: var(--dash-quota); }
 body.analytics .a-flux-lane-id .a-status-badge.bad { --state-dot: var(--dash-blocked); }
 .a-flux-lane-val { flex: none; text-align: right; font-size: var(--text-caption); font-weight: 600; line-height: 1.35; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--ink); }
-.a-flux-inspect { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 8px 12px; padding: 10px; margin: 4px 0 4px; border: 1px solid #ececef; border-radius: 8px; background: var(--canvas); }
-.a-flux-inspect-links { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 2px; }
+.a-flux-inspect { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 8px 12px; }
 
 /* Popup leaderboard & node detail modals */
 .a-flux-rank-modal-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
@@ -344,7 +343,7 @@ body.analytics .a-flux-lane-id .a-status-badge.bad { --state-dot: var(--dash-blo
   .a-dash-kpis { gap: 10px; }
   .a-dash-kpi { padding: 10px 14px; min-height: 102px; }
   .a-dash-kpi-fig strong { font-size: 1.625rem; }
-  .a-dash-console .a-card-head .a-button, button.a-con-jump, .a-flux-inspect-links > .a-button, .a-flux-lane-name { min-height: 44px; }
+  .a-dash-console .a-card-head .a-button, button.a-con-jump, .a-flux-lane-name { min-height: 44px; }
   .a-dash-inline-field > :is(input, select) { height: 40px; min-height: 40px; font-size: .875rem; }
   .a-flux-head-left { width: 100%; justify-content: space-between; }
   .a-flux-tabs { width: 100%; }
@@ -377,7 +376,7 @@ body.analytics .a-flux-lane-id .a-status-badge.bad { --state-dot: var(--dash-blo
   .a-dash-kpis { grid-template-columns: minmax(0, 1fr); }
 }
 @media (pointer: coarse) {
-  .a-dash-console .a-card-head .a-button, button.a-con-jump, .a-flux-inspect-links > .a-button, .a-flux-lane-name { min-height: 44px; }
+  .a-dash-console .a-card-head .a-button, button.a-con-jump, .a-flux-lane-name { min-height: 44px; }
   .a-flux-tab { min-height: 36px; }
   .a-dash-inline-field > :is(input, select) { height: 44px; min-height: 44px; }
 }
