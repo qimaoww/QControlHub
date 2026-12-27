@@ -31,8 +31,10 @@ func (s *Store) UserForSession(ctx context.Context, id string) (core.User, error
 	return user, mapError(err)
 }
 
-func (s *Store) RecordUserLogin(ctx context.Context, id string) error {
-	command, err := s.pool.Exec(ctx, `UPDATE panel_users SET last_login_at=now(),updated_at=now() WHERE id=$1 AND disabled=false`, id)
+func (s *Store) RecordUserLogin(ctx context.Context, id string, authRevision int64) error {
+	command, err := s.pool.Exec(ctx, `
+		UPDATE panel_users SET last_login_at=now(),updated_at=now()
+		WHERE id=$1 AND NOT disabled AND auth_revision=$2`, id, authRevision)
 	if err != nil {
 		return err
 	}
