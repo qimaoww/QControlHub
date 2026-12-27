@@ -124,7 +124,7 @@ func TestRefreshPathsUseStableViewsAndScopedCoordinators(t *testing.T) {
 		"analytics/loading.js": {
 			"const current = expected => ctx.current() && active() && expected === generation;",
 			"const expected = ++generation;", "if (callerSignal) signals.push(callerSignal);",
-			"if (!current(expected) || signal.aborted) return;\n      apply(value);",
+			"if (!current(expected) || signal.aborted) return;\n      apply(value, {background});",
 			"if (signal.aborted || background)", "at(150,", "at(800,",
 			"timers.forEach(clearTimeout)", "group?.reads.delete(read)",
 			"if ([401, 403, 404].includes(error.status)) { ready = false; clear(); }",

@@ -30,6 +30,18 @@ export async function waitFor(predicate, message) {
   assert.fail(message);
 }
 
+export async function resizeViewport(width, height) {
+  window.__resizeSmokeViewport(JSON.stringify({width, height, deviceScaleFactor:devicePixelRatio}));
+  await waitFor(() => innerWidth === width && innerHeight === height, `viewport did not resize to ${width}×${height}`);
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+}
+
+export function centerHit(control) {
+  const {left, top, width, height} = control.getBoundingClientRect();
+  assert.equal(document.elementFromPoint(left + width / 2, top + height / 2)?.closest('button'), control,
+    `${control.getAttribute('aria-label') || control.textContent} hit target at ${innerWidth}×${innerHeight}`);
+}
+
 export function assertNoPersistentEnrollment() {
   assert.equal(document.querySelector(".enrollment-sheet"), null);
   assert.equal(document.querySelector("#enrollment"), null);

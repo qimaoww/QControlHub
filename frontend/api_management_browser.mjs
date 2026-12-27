@@ -43,7 +43,7 @@ export async function runAPIManagementBrowser({ base, mode, createPage, login, c
   const permissionCount = keyList.items[0].permissions.length;
   assert.ok(permissionCount > 15, 'scope layout fixture lacks a large permission set');
   assert.deepEqual(await evaluate(page, "Array.from(document.querySelector('.a-api-keys tbody .a-api-scope').children, element => element.textContent)"),
-    [`${permissionCount} 项权限 ↗`, '2 个来源']);
+    [`${permissionCount} 项权限`, '2 个来源']);
   const viewports = mode === 'desktop' ? [[1920,1080],[3840,2160],[1280,900],[820,900]] : [[390,844],[844,390]];
   for (const [width,height] of viewports) {
     await call('Emulation.setDeviceMetricsOverride', { width,height,deviceScaleFactor:1,mobile:mode !== 'desktop' }, page);

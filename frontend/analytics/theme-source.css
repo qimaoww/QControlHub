@@ -490,21 +490,6 @@ body.analytics :is(.a-topo-strip-bar .a-view-control,.a-probe-form-mode .a-field
   opacity: .84;
   white-space: nowrap;
 }
-.a-topo-single-stage {
-  display: grid;
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--border);
-  border-left-width: 3px;
-  border-left-color: #a1a1aa;
-  border-radius: var(--radius);
-  background: var(--canvas);
-  min-width: 0;
-}
-.a-topo-single-stage.is-tone-ok { border-left-color: #155731; }
-.a-topo-single-stage.is-tone-warn { border-left-color: #b45309; }
-.a-topo-single-stage.is-tone-bad { border-left-color: #a41a2b; }
-.a-topo-single-stage.is-tone-running { border-left-color: #0284c7; }
 .a-topo-single-head {
   display: flex;
   flex-wrap: wrap;
@@ -884,7 +869,6 @@ body.analytics :is(.a-topo-strip-bar .a-view-control,.a-probe-form-mode .a-field
   .a-probe-hop-address { grid-column: 1 / -1; }
   .a-probe-group-dialog .a-dash-probe-hop-fields select { gap: 6px; padding-inline: 8px; font-size: var(--text-caption); }
   .a-probe-group-dialog .a-dash-probe-hop-fields .a-probe-name { gap: 6px; }
-  .a-topo-single-stage { padding: 10px; }
   .a-topo-sort-field { width: 100%; }
   .a-topo-right-controls { width: 100%; }
   .a-topo-mini-btn { min-height: 36px; }
@@ -1829,35 +1813,31 @@ body.analytics:is([data-page="users"],[data-page="certificates"],[data-page="my-
 }
 
 @container client-access (width <= 38rem) {
-  .a-access-records .a-table-scroll :is(table,tbody),
-  .a-access-table-card > .a-table-scroll :is(table,tbody) { display: block; min-width: 0; width: 100%; }
-  .a-access-table-card > .a-table-scroll tbody > tr.a-skeleton-row {
-    display: grid; grid-template-columns: 20px minmax(0, 1fr) 56px; gap: 8px;
-    align-items: center; padding: 12px; border-bottom: 1px solid var(--line);
-    min-width: 0; max-width: 100%; box-sizing: border-box;
+  .a-access-records .a-table-scroll :is(table,tbody) { display: block; min-width: 0; width: 100%; }
+  .a-access-records .a-skeleton-row td.a-access-col-check .a-skeleton { width: 15px; height: 15px; }
+  .a-access-records .a-skeleton-row .a-access-col-port .a-skeleton { width: 5ch; }
+  .a-access-records .a-skeleton-row td.a-access-col-actions .a-skeleton {
+    width: 140px; height: 44px;
+    background: repeating-linear-gradient(to right, var(--skeleton-soft) 0 44px, transparent 44px 48px);
   }
-  .a-access-table-card > .a-table-scroll tbody > tr.a-skeleton-row td {
-    display: block; width: auto; height: auto; padding: 0; border: 0; min-width: 0;
-  }
-  .a-access-table-card > .a-table-scroll tbody > tr.a-skeleton-row td:nth-child(n+4) { display: none; }
   .a-access-records thead { display: none; }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row {
-    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px 8px;
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: minmax(1.5em, auto) minmax(1.5em, auto) auto; gap: 6px 8px;
     align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line);
     min-width: 0; max-width: 100%; box-sizing: border-box;
   }
   .a-access-records .a-table-scroll tbody > tr.a-access-group-row { display: block; padding: 0; }
   .a-access-records .a-table-scroll tbody > tr.a-access-group-row td { display: block; width: 100%; }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row td[data-column] { display: block; width: auto; height: auto; padding: 0; border: 0; min-width: 0; max-width: 100%; overflow: hidden; }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row td.a-access-col-check { grid-row: 1; grid-column: 1; overflow: visible; }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row td.a-access-col-node { grid-row: 1; grid-column: 2; }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row td.a-access-col-port { grid-row: 1; grid-column: 3; justify-self: end; }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row td.a-access-col-name { grid-row: 2; grid-column: 1 / -1; }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row td.a-access-col-proto { grid-row: 3; grid-column: 1 / 3; }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row td.a-access-col-actions { grid-row: 3; grid-column: 3; justify-self: end; overflow: visible; }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row td.a-access-col-actions > .a-actions { gap: 4px; }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row td.a-access-col-actions .a-button { min-height: 44px; border: 1px solid var(--border); background: var(--paper); }
-  .a-access-records .a-table-scroll tbody > tr.a-access-row td.a-access-col-actions :is(.a-access-icon,.a-row-more) { width: 44px; min-width: 44px; }
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) td[data-column] { display: block; width: auto; height: auto; padding: 0; border: 0; min-width: 0; max-width: 100%; overflow: hidden; }
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) td.a-access-col-check { grid-row: 1; grid-column: 1; overflow: visible; }
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) td.a-access-col-node { grid-row: 1; grid-column: 2; }
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) td.a-access-col-port { grid-row: 1; grid-column: 3; justify-self: end; }
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) td.a-access-col-name { grid-row: 2; grid-column: 1 / -1; }
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) td.a-access-col-proto { grid-row: 3; grid-column: 1 / 3; }
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) td.a-access-col-actions { grid-row: 3; grid-column: 3; justify-self: end; overflow: visible; }
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) td.a-access-col-actions > .a-actions { gap: 4px; }
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) td.a-access-col-actions .a-button { min-height: 44px; border: 1px solid var(--border); background: var(--paper); }
+  .a-access-records .a-table-scroll tbody > tr:is(.a-access-row,.a-skeleton-row) td.a-access-col-actions :is(.a-access-icon,.a-row-more) { width: 44px; min-width: 44px; }
   .a-access-entry > strong { white-space: normal; overflow-wrap: anywhere; }
   .a-access-protocols { flex-wrap: wrap; max-width: 100%; }
   .a-access-protocols > .a-badge { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
@@ -1865,33 +1845,33 @@ body.analytics:is([data-page="users"],[data-page="certificates"],[data-page="my-
 
 @media (max-width: 42rem) {
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) :is(table,tbody) {
     display: block; width: 100%; min-width: 0;
   }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) thead {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
   }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) colgroup { display: none; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody > tr {
     display: grid; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); min-width: 0;
   }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody > tr:last-child { border-bottom: 0; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody td[data-column] {
     display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px;
@@ -1899,49 +1879,49 @@ body.analytics:is([data-page="users"],[data-page="certificates"],[data-page="my-
     white-space: normal; overflow-wrap: anywhere; text-align: end;
   }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody td[data-column]::before {
     content: attr(data-column); flex: none; color: var(--soft-ink); font-size: var(--text-caption); font-weight: 500; text-align: start;
   }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody td[data-column] > * { min-width: 0; max-width: 100%; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody td[data-column] > .a-stack { align-items: flex-end; text-align: end; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody td[data-column] > .a-stack > .a-actions { justify-content: flex-end; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody td[data-column="选择"] { align-items: center; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody td[data-column="操作"]::before { content: none; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody td[data-column="操作"] { justify-content: flex-end; padding-top: 4px; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody td[data-column="操作"] > .a-actions { flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody td[data-column="操作"] > .a-actions > .a-button:not(.a-row-more) { min-width: 0; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody tr.a-skeleton-row td[data-column] { align-items: center; }
   :is(
-    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
+    .a-dialog:not(.a-enroll-sheet,.a-directory-sheet,.a-batch-sheet,.a-history-sheet,.a-tcp-batch,.a-traffic-detail-dialog,.a-log-source-dialog,.a-connection-sources-dialog),
     body.analytics[data-page="notifications"] .a-main
   ) .a-table-scroll:not(.a-table-pairs) tbody tr.a-skeleton-row td[data-column] .a-skeleton { width: 52%; max-width: 8rem; }
   .a-flux-dialog .a-pagination { padding: 10px 0 4px; gap: 8px; }

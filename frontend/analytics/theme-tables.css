@@ -210,7 +210,16 @@ body:has(.a-top) > .a-toast-region {
     top: calc(max(env(safe-area-inset-top), anchor(--analytics-header bottom, var(--header-height)), anchor(--analytics-search-toolbar bottom, 0px)) + var(--toast-inset));
   }
 }
-/* Keep open-dialog feedback in the bottom safe area so it never covers the dialog close button or desktop primary actions. */
+@media (max-width: 40rem), (pointer: coarse) {
+  body[data-page="node-settings"] > .a-toast-region:has(.a-toast.ok) {
+    top: auto; bottom: max(var(--toast-inset), env(safe-area-inset-bottom));
+  }
+}
+/* Match the actual action bar, including wrapped buttons and safe-area padding. */
+dialog.a-dialog { anchor-scope: --toast-footer; }
+dialog.a-dialog :is(.a-dialog-footer, .ns-footer, .a-dialog-body > .a-actions:last-child, form > .a-actions:last-child) {
+  anchor-name: --toast-footer;
+}
 dialog.a-dialog > .a-toast-region,
 body:has(dialog.a-dialog[open]) > .a-toast-region {
   inset: auto auto max(var(--toast-inset), env(safe-area-inset-bottom)) max(var(--toast-inset), env(safe-area-inset-left));
@@ -224,6 +233,21 @@ body:has(dialog.a-dialog[open]) > .a-toast-region {
   }
 }
 
+dialog.a-dialog > .a-toast-region {
+  bottom: calc(max(env(safe-area-inset-bottom), anchor(--toast-footer top, 0px)) + var(--toast-inset));
+}
+dialog.a-dialog > .a-toast-region[data-bottom] {
+  bottom: max(env(safe-area-inset-bottom), attr(data-bottom type(<length>)));
+}
+dialog.a-dialog > .a-toast-region[data-max-height] {
+  max-height: attr(data-max-height type(<length>));
+  overflow-y: auto;
+}
+dialog.a-dialog .a-toast { flex: none; }
+@media (max-height: 480px) {
+  dialog.a-dialog .a-toast { padding-block: 2px; }
+  dialog.a-dialog .a-toast-message { max-height: max(15dvh, calc(1.5em + 44px)); }
+}
 .a-toast.a-notice.error { border-color: #e4c9cd; color: #a41a2b; }
 .a-toast-close:hover { color: var(--ink); background: var(--tint); }
 

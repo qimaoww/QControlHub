@@ -133,7 +133,7 @@ export function readRegion(ctx, label, read, apply, { active = () => true, clear
     try {
       const value = await read(signal);
       if (!current(expected) || signal.aborted) return;
-      apply(value);
+      apply(value, {background});
       dismissError?.();
       lastError = '';
       if (!element.hidden) element.hidden = true;

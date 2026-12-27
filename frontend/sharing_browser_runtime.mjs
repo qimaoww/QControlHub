@@ -140,12 +140,14 @@ export async function testAgentSharingRuntime() {
     await waitFor(()=>idle()&&errors().includes('草稿已保留'),'迟到读取覆盖编辑');
     assert.equal(retainedFailures,beforeFailures,'读取或编辑竞争产生失败任务');
     button('重新读取').click();await waitFor(idle,'竞争后重新读取未恢复');
-    assert.ok(field('username').readOnly&&form().querySelectorAll('[name=engines]').length===2,'接收用户或内核范围不正确');
+    assert.equal(form().querySelector('.a-share-editor-head h3').textContent, 'bob', '接收用户身份丢失');
+    assert.ok(!field('username') && form().querySelectorAll('[name=engines]').length === 2, '已有接收用户不应重复显示输入框或改变内核范围');
     assert.ok(form().querySelector('[type=submit]').disabled,'无变化仍要求保存');
     field('engines').click();submit();await waitFor(()=>errors().includes('内核'),'未选择内核无错误');
     assert.equal(writes.length,0,'空内核提交到 API');field('engines').click();
     assert.ok(form().querySelector('[type=submit]').disabled,'恢复原值仍要求保存');
-    button('添加用户').click();assert.equal(form().querySelectorAll('[name=username]').length,2);
+    button('添加用户').click();assert.equal(form().querySelectorAll('[name=username]').length,1);
+    assert.ok(field('username').required && !field('username').readOnly, '新增接收用户必须可输入');
     button('移除').click();assert.ok(form().querySelector('[type=submit]').disabled,'移除临时空行仍要求保存');
     for (const [ports,error] of [['0,21001','不能'],['21000-21256','256'],['21000-21002,21001','重叠'],['10084-10087','保留']]) {
       input(field('ports'),ports);submit();await waitFor(()=>errors().includes(error),`无端口校验：${ports}`);assert.equal(writes.length,0);

@@ -65,7 +65,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     else Object.assign(item, body, { revision: item.revision + 1, status: body.disabled ? 'disabled' : 'active' });
     return response(item);
   };
-  const button = (name, root = document) => [...root.querySelectorAll('button')].find(control => control.textContent.trim().replace(/\s*↗$/, '') === name) || (root.matches('tr') ? rowAction(root,name) : undefined);
+  const button = (name, root = document) => [...root.querySelectorAll('button')].find(control => control.textContent.trim() === name) || (root.matches('tr') ? rowAction(root,name) : undefined);
   const section = () => document.querySelector('.a-main .a-api-keys');
   const row = id => {
     const name = keys.find(key => key.id === id)?.name;
@@ -188,6 +188,8 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     button('/api/v1/templates/{id}/apply',split).click();
     const expandedDetail = split.querySelector('.a-api-operation-detail:not([hidden])');
     assert.ok(expandedDetail.textContent.includes('模板不存在'));
+    assert.equal(expandedDetail.previousElementSibling.cells[2].textContent, '会话 / API 密钥');
+    assert.ok(!expandedDetail.textContent.includes('会话 / API 密钥') && expandedDetail.textContent.includes('写入 / 管理'), '展开区域重复认证方式或丢失操作影响');
     const detailDisclosure = expandedDetail.querySelector('details.a-disclosure');
     assert.ok(detailDisclosure && parseFloat(getComputedStyle(detailDisclosure).borderLeftWidth) === 0, 'expanded endpoint disclosures must be flattened without card side borders');
     assert.equal(document.querySelector('a[download="openapi.json"]').getAttribute('href'),'/api/v1/openapi.json');
@@ -232,7 +234,7 @@ export async function testSettingsAPIKeysRuntime({ preview = false, dense = fals
     assert.ok(dialog().textContent.includes('创建时间') && dialog().textContent.includes('到期时间'), 'scope details lost date information');
     const scopeDialog = dialog(), scopeScroll = tableScroll.scrollLeft;
     key.permissions = scopePermissions.slice(1);
-    release(); gate = null; await waitFor(() => scopeButton.textContent === '17 项权限 ↗', 'scope refresh did not complete'); await settled();
+    release(); gate = null; await waitFor(() => scopeButton.textContent === '17 项权限', 'scope refresh did not complete'); await settled();
     assert.equal(dialog(), scopeDialog, 'refresh replaced scope dialog');
     assert.equal(button('17 项权限', row('first')), scopeButton, 'refresh replaced scope trigger');
     assert.equal(dialog().querySelector('.a-dialog-section .a-api-perm-badges').children.length, 17, 'open scope retained stale permissions');

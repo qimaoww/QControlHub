@@ -66,11 +66,13 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
       !document.getAnimations().some(animation => animation.id.startsWith('analytics-page'))`), `${route}: no global lock, reading banner or page entrance`);
     const anchors = {
       'system-bbr':['.a-summary-toolbar', '.a-tcp-table thead', '.a-tcp-table tbody tr:first-child', '.a-tcp-table tbody tr:nth-child(2)'],
-      'client-access':['.a-access-toolbar'],
+      'client-access':['.a-access-toolbar', '.a-access-categories', '.a-access-table tbody > tr:first-child'],
       users:['.a-main table thead'],
       settings:['#panel-settings-form .a-field:first-child', '#site-branding-form'],
     }[route] || [];
     const before = await geometry(anchors);
+    const accessCells = ['check', 'node', 'name', 'port', 'actions'].map(key => `.a-access-table tbody > tr:first-child .a-access-col-${key}`);
+    const coldCells = route === 'client-access' ? await geometry(accessCells) : null;
     const pager = '.a-tcp-table > .a-pagination';
     const pagerHeight = route === 'system-bbr' ? await evaluate(page, `document.querySelector('${pager}').getBoundingClientRect().height`) : null;
     if (route === 'system-bbr') {
@@ -95,6 +97,13 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
       assert.equal(await evaluate(page, `document.querySelectorAll(
         '.a-access-table-card [data-read-placeholder][aria-hidden=true] .a-access-table tbody .a-skeleton-row'
       ).length`), 6, 'client access reserves six inert rows while reads are pending');
+      assert.ok(await evaluate(page, `(() => {
+        const placeholder = document.querySelector('.a-access-table-card [data-read-placeholder]');
+        return placeholder.inert && !placeholder.querySelector('button,input,a,[tabindex],[data-access-key]') &&
+          [...placeholder.querySelectorAll('tbody .a-skeleton')].every(el => el.checkVisibility({visibilityProperty:true}));
+      })()`), 'all six rows must be visible but not interactive after the read threshold');
+      if (mode === 'mobile') assert.ok(coldCells[1].bottom < coldCells[2].top && coldCells[2].bottom < coldCells[4].top,
+        'mobile skeleton reserves node, inbound name and actions on three separate lines');
     }
     if (route === 'node-settings') assert.ok(await evaluate(page, `!document.querySelector('.nm-list th')`));
     if (['node-settings','live-config','settings','notifications','system-bbr','client-access','users'].includes(route)) await screenshot(page, `structure-${route}-pending`);
@@ -105,6 +114,11 @@ export async function runStructureLoadingBrowser({ base, mode, fixture, createPa
     if (route === 'client-access') {
       assert.ok(await evaluate(page, `!document.querySelector('.a-access-table-card [data-read-placeholder]')`),
         'client access replaces the loading placeholder when data arrives');
+      const cells = await geometry(accessCells);
+      coldCells.forEach((cell, i) => {
+        const side = i < 3 ? 'left' : 'right';
+        assert.ok(Math.abs(cell[side] - cells[i][side]) <= 1, `${cell.selector} ${side}: ${cell[side]} -> ${cells[i][side]}`);
+      });
     }
     stable(before, await geometry(anchors));
     if (pagerHeight !== null) {

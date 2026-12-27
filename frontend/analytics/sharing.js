@@ -22,7 +22,7 @@ async function editAgentSharingLoaded(ctx, agent) {
   const supported = ['shared-traffic-v1', 'shared-engines-v1', 'independent-egress-v1'].every(feature => agent.features?.includes(feature));
   let baseline, revision = draft?.revision ?? saved.revision, changed = false, saving = false, reading = false, available = true, edits = 0;
   const values = () => [...rows.children].map(row => ({
-    username: row.querySelector('[name=username]').value,
+    username: row.dataset.username ?? row.querySelector('[name=username]').value,
     enabled: row.querySelector('[name=enabled]').checked,
     engines: [...row.querySelectorAll('[name=engines]:checked')].map(input => input.value),
     ports_text: row.querySelector('[name=ports]').value,
@@ -92,10 +92,10 @@ async function editAgentSharingLoaded(ctx, agent) {
     const ingress = proxyIngressEditor(share.proxy_ingresses, agent.features?.includes('shared-proxy-ingress-v2'));
     const row = node('section', { className: 'a-dialog-section a-share-editor a-stack' },
       node('div', { className: 'a-dialog-section-head a-share-editor-head' },
-        node('h3', {}, share.username || '新用户'),
+        node('h3', {}, share.user_id ? share.username : '新用户'),
         actions(shareState, share.user_id && muted(`已用 ${bytes(share.used_bytes)}`)),
       ),
-      grid(field('授权用户', 'username', share.username || '', { required: true, maxlength: 64, readonly: Boolean(share.user_id) }),
+      grid(!share.user_id && field('授权用户', 'username', share.username || '', { required: true, maxlength: 64 }),
         node('fieldset', {className:'a-share-engines'}, node('legend', {}, '可用内核'), engines),
         field('授权端口范围', 'ports', share.ports_text ?? formatSharedPorts(share.ports), { placeholder: '21000-21100, 22000', hint: '留空未分配，0 表示不限端口' }),
         field('总额度 · GiB', 'limit_gib', share.limit_gib ?? sharedLimitGiB(share.limit_bytes), { type: 'number', min: 0, max: 8388607, step: 'any', required: true })),
@@ -109,6 +109,7 @@ async function editAgentSharingLoaded(ctx, agent) {
         !share.user_id && button('移除', () => { row.remove(); edits++; markChanged(); })),
       muted(`共享反代 · ${proxyIngressLabel(share)}`),
     );
+    if (share.user_id) row.dataset.username = share.username;
     row.ingressEditor = ingress;
     row.dataset.reinvite = String(Boolean(share.reinvite));
     rows.append(row);

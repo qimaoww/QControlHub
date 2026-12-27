@@ -162,7 +162,7 @@ function apiKeysPanel(ctx) {
       badge(key.mode === "read_write" ? "读写" : "只读"),
       statusBadge(...(keyStatus[key.status] || [key.status || "未知"])),
       node("span", { className: "a-api-scope" },
-        button(`${list(key.permissions).length} 项权限 ↗`, () => showScope(key.id), { className: "a-api-scope-link", "aria-haspopup": "dialog" }),
+        button(`${list(key.permissions).length} 项权限`, () => showScope(key.id), { className: "a-api-scope-link", "aria-haspopup": "dialog" }),
         muted(list(key.ip_allowlist).length ? `${key.ip_allowlist.length} 个来源` : "不限 IP")),
       lastUsed(key.last_used_at),
       !key.revoked_at && actions(button("编辑授权", () => edit(key)),

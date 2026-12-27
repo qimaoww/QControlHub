@@ -2,7 +2,7 @@ import { createServiceActionGuard } from '../modules/agent-service-state.js';
 import { coreInstallBlockReason } from '../modules/core-install-state.js';
 import { sharedConfigPresentation, sharedInstancePresentation } from '../modules/shared-instance-model.js';
 import { sharedAddresses } from './shared-addresses.js';
-import { sharedInstanceLogs, sharedInboundRows, sharedInboundTable } from './shared-instance-view.js';
+import { sharedInstanceLogs, sharedInboundRows, sharedInboundTable, sharedVersionLabel } from './shared-instance-view.js';
 import { sharedPortsLabel } from '../modules/user-model.js';
 import { compactDate } from './appearance.js';
 import { nodeName } from './node-region.js';
@@ -36,6 +36,8 @@ export function sharedInstancePage(ctx, id) {
   function allocation(agent) {
     const grant = agent.shared_allocation, used = grant.used_bytes, limit = grant.limit_bytes;
     const percentage = limit > 0 && Number.isFinite(used) ? Math.round(used / limit * 1000) / 10 : null;
+    const capacity = value => bytes(value).replace(' ', '\u00a0');
+    const amount = `${capacity(used)} / ${limit ? capacity(limit) : '不限量'}`;
     const singleEngine = engines(agent).length === 1 ? engines(agent)[0] : null;
     const state = singleEngine && sharedInstancePresentation(agent,singleEngine);
     return node('header', {className:'a-card a-shared-instance-overview'},
@@ -48,7 +50,7 @@ export function sharedInstancePage(ctx, id) {
           fact('托管入口', proxyIngressLabel(grant)),
           fact('所有者', grant.owner_username || (owner && owner.grant === grant.id && owner.name) || '—')),
         node('div', {className:'a-stack a-instance-facts-quota'},
-          fact('已用 / 总额度', (Number.isFinite(used) ? bytes(used) : '—') + ' / ' + (limit ? bytes(limit) : '不限量') + (percentage == null ? '' : `（${percentage}%）`)),
+          fact('已用 / 总额度', percentage == null ? amount : `${amount}（${percentage}%）`),
           percentage != null && node('progress', {value:Math.min(used,limit), max:limit, 'aria-label':'共享流量用量'}),
           singleEngine && detail())));
   }
@@ -149,7 +151,7 @@ export function sharedInstancePage(ctx, id) {
             '安装状态 · ' +
               (runtime.installed === true ? '已安装' : runtime.installed === false ? '未安装' : '待核实'),
           ),
-          runtime.installed !== false && state.version && statusBadge(state.version, configTone),
+          runtime.installed !== false && state.version && statusBadge(sharedVersionLabel(state), configTone),
         ),
         runtime.installed !== false &&
           node(
@@ -225,61 +227,77 @@ export function sharedInstancePage(ctx, id) {
       if (owner === request) owner = null;
     }
   }
-  async function savedTimes(agent) {
-    if (!ctx.can('agent-config.read')) return;
-    await Promise.all(
-      engines(agent).map(async (engine) => {
-        const inst = agent.runtime?.[engine]?.instance;
-        const key = JSON.stringify([scope(agent, engine), agent.shared_allocation.revision, inst?.saved_config_id, inst?.saved_version]);
-        if (saves.get(engine)?.key === key && !saves.get(engine)?.error) return;
-        const slot = { key, loading: true };
-        saves.set(engine, slot);
-        const finish = beginRead(ctx, engine + ' 授权入站', host);
-        try {
-          const w = await ctx.api(`/agents/${pathID(id)}/configs/${pathID(engine)}/workspace`);
-          if (
-            !ctx.current() ||
-            saves.get(engine) !== slot ||
-            current?.shared_allocation.id !== agent.shared_allocation.id || !engines(current).includes(engine)
-          )
-            return;
-          if (w.agent?.id !== agent.id || w.agent?.can_manage !== false || w.agent?.shared_allocation?.id !== agent.shared_allocation.id) {
-            slot.loading = false;
-            slot.error = '入站状态未核实';
-            draw();
-            return;
-          }
-          Object.assign(slot, { loading: false, verified: true, at: w.config?.updated_at, hasConfig: !!w.config, inbounds:sharedInboundRows(w) });
-          draw();
-        } catch (error) {
-          if (ctx.current() && saves.get(engine) === slot && error.name !== 'AbortError') { slot.loading = false; slot.error = error.message; ctx.announce(error.message, 'error'); draw(); }
-        } finally {
-          finish();
-        }
-      }),
-    );
+  function clearSaves() {
+    for (const slot of saves.values()) slot.controller?.abort();
+    saves.clear();
+  }
+  function savedTimes(agent, {background}) {
+    const requests = [];
+    if (!ctx.can('agent-config.read')) {
+      clearSaves();
+      draw();
+      return;
+    }
+    for (const engine of engines(agent)) {
+      const inst = agent.runtime?.[engine]?.instance;
+      const key = JSON.stringify([scope(agent, engine), agent.shared_allocation.revision, inst?.saved_config_id, inst?.saved_version]);
+      const prior = saves.get(engine);
+      if (prior?.key === key && (prior.controller || !prior.error)) continue;
+      prior?.controller?.abort();
+      // Polls keep the last outcome on screen, including an unavailable state.
+      const slot = {key, controller:new AbortController(), loading:!background};
+      if (background && prior?.key === key) slot.error = prior.error;
+      saves.set(engine, slot);
+      requests.push({engine, slot});
+    }
+    draw();
+    for (const {engine, slot} of requests) void readInbounds(agent, engine, slot, background);
+  }
+  async function readInbounds(agent, engine, slot, background) {
+    const signal = AbortSignal.any([ctx.signal, slot.controller.signal]);
+    const table = host.querySelector(`.a-instance-engines [data-refresh-key="${CSS.escape(engine)}"] [data-reading-table]`);
+    const finish = beginRead(ctx, engine + ' 授权入站', table, {background, signal});
+    try {
+      const workspace = await ctx.api(`/agents/${pathID(id)}/configs/${pathID(engine)}/workspace`, {signal});
+      if (!ctx.current() || signal.aborted || saves.get(engine) !== slot) return;
+      const owner = workspace.agent;
+      if (owner?.id !== agent.id || owner.can_manage !== false || owner.shared_allocation?.id !== agent.shared_allocation.id || owner.shared_allocation.enabled === false) {
+        slot.error = '入站状态未核实';
+      } else {
+        Object.assign(slot, {verified:true, error:null, at:workspace.config?.updated_at,
+          hasConfig:!!workspace.config, inbounds:sharedInboundRows(workspace)});
+      }
+    } catch (error) {
+      if (!ctx.current() || signal.aborted || saves.get(engine) !== slot) return;
+      slot.error = error.message;
+      if (!background) ctx.announce(error.message, 'error');
+    } finally {
+      finish();
+    }
+    slot.controller = null;
+    slot.loading = false;
+    draw();
   }
   const read = readRegion(
     ctx,
     '本人共享实例',
     loadAgent,
-    (agent) => {
+    (agent, options) => {
       if (current?.shared_allocation.id !== agent.shared_allocation.id || current?.shared_allocation.revision !== agent.shared_allocation.revision ||
           engines(agent).join() !== (current ? engines(current).join() : '')) {
-        saves.clear(); logs?.reset();
+        clearSaves(); logs?.reset();
       }
       current = agent;
-      draw();
+      savedTimes(agent, options);
       void readOwner(agent.shared_allocation);
-      void savedTimes(agent);
-      if (logs) { logs.element.hidden = !agent.shared_allocation.id; void logs.load(); }
+      if (logs) { logs.element.hidden = !agent.shared_allocation.id; void logs.load(options); }
     },
     {
       clear() {
         current = null;
         owner = null;
         if (logs) { logs.reset(); logs.element.hidden = true; }
-        saves.clear();
+        clearSaves();
         host.replaceChildren();
       },
       view: host,

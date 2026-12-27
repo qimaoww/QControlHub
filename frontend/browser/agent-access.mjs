@@ -1,4 +1,4 @@
-import { assert, waitFor, delay, toast } from './assertions.mjs';
+import { assert, waitFor, delay, toast, resizeViewport } from './assertions.mjs';
 import { openNodeSettings, startNativeNodes, openCoreSettings } from './agent-detail-actions.mjs';
 
 const button = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
@@ -41,6 +41,9 @@ export async function testSharedNodeRuntime({ mode, testAPI, populatedAgents }) 
   assert.ok(button('添加节点'), '共享接收者无法添加自有节点');
   if (mode.endsWith('mobile')) { assert.equal(innerWidth, 390); assert.ok(matchMedia('(pointer:coarse)').matches); }
   fits(shared);
+  const preview = new URLSearchParams(location.search).has('preview');
+  const checkRetry = !preview && mode === 'shared-node';
+  testAPI.inboundFailure = checkRetry;
   shared.querySelector('footer a[href="#node-settings?instance=alpha"]').click();
   const page = await waitFor(() => document.querySelector('.a-instance-layout'), '本人共享实例未打开');
   assert.ok(page.innerText.includes('正在运行') && page.innerText.includes('有修改待部署'), '运行状态遮住待部署的配置');
@@ -52,7 +55,43 @@ export async function testSharedNodeRuntime({ mode, testAPI, populatedAgents }) 
   assert.equal(overview.querySelectorAll('.a-instance-controls .primary').length, 1, '共享实例顶卡主按钮数量不唯一');
   assert.ok(overview.querySelector('.a-instance-service-group'), '共享实例服务操作未收纳为紧凑次级操作组');
   const driftBadge = page.querySelector('.a-instance-meta .a-status-badge.warn');
-  assert.ok(driftBadge?.textContent.includes('有修改待部署'), '运行 · 有修改待部署未升级为标准状态胶囊');
+  assert.equal(driftBadge?.textContent.trim(), '有修改待部署', '标准状态胶囊重复运行状态或丢失待部署信息');
+  if (checkRetry) {
+    await waitFor(() => page.textContent.includes('入站不可用'), '首次入站读取失败未显示');
+    const root = document.documentElement;
+    const original = [innerWidth, innerHeight], fontSize = root.style.fontSize;
+    const reads = () => testAPI.calls.filter(call => call.path.endsWith('/mihomo/workspace')).length;
+    const prior = reads();
+    testAPI.inboundFailure = false;
+    let release;
+    testAPI.inboundGate = new Promise(resolve => { release = resolve; });
+    try {
+      for (const width of [800, 801, 896, 897, 900, 960, 1024]) {
+        await resizeViewport(width, 800);
+        for (const scale of ['100%', '135%']) {
+          root.style.fontSize = scale;
+          fits(overview);
+          for (const value of overview.querySelectorAll('.a-instance-facts-quota strong, .a-instance-facts-meta > :first-child strong')) {
+            const rect = value.getBoundingClientRect();
+            assert.ok(rect.width >= 100 && rect.height <= 3 * parseFloat(getComputedStyle(value).lineHeight) &&
+              value.scrollWidth <= value.clientWidth + 1 && rect.right <= overview.getBoundingClientRect().right,
+              `${width} ${scale} 共享额度或端口被压缩: ${rect.width} × ${rect.height}`);
+          }
+        }
+      }
+      root.style.fontSize = fontSize;
+      await resizeViewport(...original);
+      for (let n = 0; n < 70 && reads() === prior; n++) await delay(100);
+      assert.equal(reads(), prior + 1, '五秒轮询未重新读取入站');
+      // Keep the request open past the next poll as well as the slow-read threshold.
+      for (let n = 0; n < 55; n++) {
+        await delay(100);
+        assert.ok(!document.querySelector('.a-top[data-loading-visible],.a-top .a-read-hint:not([hidden]),.a-shared-page [aria-busy=true]'), '后台重试触发前台进度');
+        assert.ok(page.textContent.includes('入站不可用') && !page.querySelector('.a-skeleton-row'), '后台重试丢失原状态或回退冷骨架');
+      }
+      assert.equal(reads(), prior + 1, '重复轮询发出并发入站请求');
+    } finally { release(); testAPI.inboundGate = null; }
+  }
   await waitFor(() => page.querySelector('.a-instance-engines .a-empty')?.textContent.includes('尚未配置入站'), '空态入站表未呈现标准空态提示');
   assert.equal(page.querySelectorAll('.a-instance-engines .a-skeleton-row').length, 0, '空态入站表残留空白分割线伪行');
   fits(page);
@@ -72,7 +111,19 @@ export async function testSharedNodeRuntime({ mode, testAPI, populatedAgents }) 
   assert.ok(!box.querySelector('[data-engine-capability],input[name=name],[data-agent-timezone]'), '共享详情暴露宿主设置');
   for (const label of ['国家／地区', '卸载内核', '升级 Agent', '删除节点', '查看安装命令', '保存名称']) assert.ok(!button(label, box), `共享详情暴露宿主管理：${label}`);
   assert.ok(box.textContent.includes('所有者') && box.textContent.includes('端口'), '共享详情缺少授权范围');
-  if (new URLSearchParams(location.search).has('preview')) return;
+  if (preview) return;
+  if (mode.endsWith('mobile')) {
+    await resizeViewport(360, 800);
+    const status = core.querySelector('.ns-engine-top .a-muted');
+    const original = document.documentElement.style.fontSize;
+    for (const scale of ['100%', '135%']) {
+      document.documentElement.style.fontSize = scale;
+      assert.equal(status.textContent, '有修改待部署');
+      assert.ok(status.clientWidth > 0 && status.scrollWidth <= status.clientWidth, `共享内核状态在 360 ${scale} 被截断`);
+    }
+    document.documentElement.style.fontSize = original;
+    await resizeViewport(390, 844);
+  }
   await close(box);
   const own = await settings('bravo'); fits(own); openCoreSettings(own);
   assert.ok(own.querySelector('input[name=name]') && button('卸载内核', own), '自有节点丢失管理入口');

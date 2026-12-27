@@ -438,6 +438,11 @@ export async function observeSmokeResult(webSocketURL, navigateURL, mobile, redu
       rejectPending(error);
       return;
     }
+    if (message.method === 'Runtime.bindingCalled' && message.params.name === '__resizeSmokeViewport') {
+      const {width, height, deviceScaleFactor} = JSON.parse(message.params.payload);
+      send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor, mobile}).catch(rejectPending);
+      return;
+    }
     if (message.method === "Runtime.exceptionThrown")
       remember(diagnostics.runtimeExceptions, describeException(message.params.exceptionDetails));
     if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error")
@@ -508,6 +513,8 @@ export async function observeSmokeResult(webSocketURL, navigateURL, mobile, redu
         error => { diagnostics.cdp.subscriptions[method] = diagnosticText(error.message || error); },
       );
     }
+    if (mode.startsWith('shared-node') || ['node-task-lifecycle-mobile', 'motion-cards-mobile', 'ports-mobile'].includes(mode))
+      await send('Runtime.addBinding', {name:'__resizeSmokeViewport'});
     const enrollmentKeys = ['enrollment', 'enrollment-mobile', 'admin'].includes(mode);
     const selectMenuInputs = mode.startsWith('select-menus');
     if (motionMode || enrollmentKeys) await send("Emulation.setFocusEmulationEnabled", { enabled: true });

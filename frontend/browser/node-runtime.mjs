@@ -1,9 +1,29 @@
-import { assert, delay, waitFor, rowAction } from "./assertions.mjs";
+import { assert, delay, waitFor, rowAction, centerHit } from "./assertions.mjs";
 import { startNativeClients } from "./client-layout.mjs";
 import { accountStorage } from "../modules/account-storage.js";
 
 export async function testPortNamesAndRuntimeRefresh({ testAPI }) {
-  await startNativeClients();
+  // A saved grouping is restored asynchronously, before the profiles arrive.
+  testAPI.uiPreferences = {revision:1, values:{'client-access':{group_by:'protocol'}}};
+  let releaseAccess;
+  testAPI.accessGate = new Promise(resolve => { releaseAccess = resolve; });
+  const started = startNativeClients();
+  const cold = await waitFor(() => document.querySelector('.a-access-workbench[data-loading-visible] .a-access-group-row + .a-skeleton-row'),
+    '按协议分组缺少标题和首行占位');
+  const anchors = ['.a-access-categories', '.a-access-table-card', '.a-access-group-row'];
+  const positions = () => anchors.map(selector => document.querySelector(selector).getBoundingClientRect().top);
+  const coldPositions = positions();
+  const coldRow = cold.getBoundingClientRect();
+  testAPI.accessGate = null;
+  releaseAccess();
+  await started;
+  positions().forEach((top, i) => {
+    assert.ok(Math.abs(top - coldPositions[i]) <= 1, `${anchors[i]} 按协议分组位移 ${coldPositions[i]} → ${top}`);
+  });
+  const loadedRow = document.querySelector('.a-access-group-row + .a-access-row').getBoundingClientRect();
+  for (const side of ['top','bottom','left','right']) {
+    assert.ok(Math.abs(coldRow[side] - loadedRow[side]) <= 1, `按协议分组首行 ${side}: ${coldRow[side]} → ${loadedRow[side]}`);
+  }
   const button=(text,root=document)=>[...root.querySelectorAll('button')].find(control=>control.textContent===text) || (root.matches?.('tr') && rowAction(root,text));
   const dialog=()=>[...document.querySelectorAll('dialog[open]')].at(-1);
   const row = port => [...document.querySelectorAll('tr.a-access-row[data-client-agent]')]
@@ -24,9 +44,16 @@ export async function testPortNamesAndRuntimeRefresh({ testAPI }) {
   assert.ok(form.closest('dialog').open,'failed save closed dialog');
   assert.equal(form.elements.name.value,'香港 & ATT <edge>','failed save lost draft');
   if(new URLSearchParams(location.search).get('preview')==='parameters') { document.documentElement.dataset.clientParametersPreview='ready'; await new Promise(()=>{}); }
+  const errorBox = form.closest('dialog');
+  const retry = form.querySelector('[type=submit]');
+  await Promise.allSettled(errorBox.getAnimations({subtree:true}).filter(animation => animation.effect.getTiming().iterations !== Infinity).map(animation => animation.finished));
+  for (const control of [button('取消', form), retry, errorBox.querySelector('.a-dialog-head [aria-label=关闭]'), errorBox.querySelector('.a-toast-close')]) {
+    centerHit(control);
+  }
+  assert.ok(errorBox.querySelector('.a-toast').getBoundingClientRect().bottom <= retry.closest('.a-actions').getBoundingClientRect().top, '报错覆盖弹窗操作栏');
   testAPI.profileSaveFailure=false;
   let release;testAPI.profileSaveGate=new Promise(resolve=>{release=resolve;});
-  const calls=testAPI.profileSaves.length;form.requestSubmit();form.requestSubmit();
+  const calls=testAPI.profileSaves.length;retry.click();form.requestSubmit();
   await waitFor(()=>testAPI.profileSaves.length===calls+1,'save not submitted');
   assert.equal(testAPI.profileSaves.length,calls+1,'duplicate save requests');
   release();testAPI.profileSaveGate=null;await saved();
@@ -35,7 +62,7 @@ export async function testPortNamesAndRuntimeRefresh({ testAPI }) {
   assert.equal(name(20002),'ss-rust-2','rename changed second port');
   assert.equal('address' in testAPI.profileSaves.at(-1),false,'rename fixed automatic address');
   assert.equal('address_mode' in testAPI.profileSaves.at(-1),false,'rename changed protocol stack');
-  assert.equal(JSON.stringify(testAPI.profileSaves.at(-1).profile),JSON.stringify({engine:'ss-rust',tag:'ss-rust-1',port:20001}),'write targets wrong profile');
+  assert.equal(JSON.stringify(testAPI.profileSaves.at(-1).profile),JSON.stringify({engine:'ss-rust',config_version:8,tag:'ss-rust-1',port:20001}),'write targets wrong profile');
   form=await open(20002);form.elements.name.value='Tokyo 第二端口';form.requestSubmit();await saved();
   assert.equal(name(20002),'Tokyo 第二端口','second name not updated');
   refresh().click();await waitFor(()=>!refresh().disabled,'refresh incomplete');
@@ -47,6 +74,7 @@ export async function testPortNamesAndRuntimeRefresh({ testAPI }) {
   form=await open(20002);assert.equal(form.elements.address_mode.value,'auto','second port stack not automatic');
   form.elements.address_mode.value='ipv6';form.requestSubmit();await saved();
   assert.equal(testAPI.profileModes[20002],'ipv6','stack not saved per port');
+  assert.equal(testAPI.profileSaves.at(-1).profile.config_version, 8, '切换地址不应依赖配置换版');
   assert.ok((await share(20002)).includes('2001:db8::1'),'second URL did not use IPv6');
   assert.equal(testAPI.profileModes[20001]||'auto','auto','second stack leaked to first');
   assert.ok((await share(20001)).includes('edge.example.com'),'first address overwritten');

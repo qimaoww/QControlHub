@@ -1,4 +1,4 @@
-import { assert, delay, waitFor } from './assertions.mjs';
+import { assert, delay, waitFor, centerHit, resizeViewport } from './assertions.mjs';
 import { startNativeNodes } from './agent-detail-actions.mjs';
 import { accountStorage } from '../modules/account-storage.js';
 export const settled = async () => { await delay(20); await waitFor(() => !document.getAnimations().some(a=>a.id.startsWith('analytics-')), '排序动画未结束'); };
@@ -47,6 +47,16 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
   const mobile=mode.includes('mobile'), reduced=mode.endsWith('reduced');
   assert.equal(matchMedia('(prefers-reduced-motion:reduce)').matches,reduced);
   if(mobile){assert.equal(innerWidth,390);assert.ok(matchMedia('(pointer:coarse)').matches);}
+  const disk = '322.1 / 467.5 GiB';
+  Object.assign(testAPI.agents[0].metrics, {
+    disk_used_bytes: Math.round(322.1 * 2 ** 30), disk_total_bytes: 467.5 * 2 ** 30,
+  });
+  function checkDisk(element) {
+    assert.ok(element.textContent.includes(disk), '容量未完整显示');
+    assert.notEqual(getComputedStyle(element).textOverflow, 'ellipsis');
+    assert.ok(element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight, `容量读数越界 ${innerWidth}`);
+    assert.ok(document.documentElement.scrollWidth <= document.documentElement.clientWidth, '长磁盘读数导致页面横向溢出');
+  }
   await startNativeNodes();
   const button=(text,root=document)=>[...root.querySelectorAll('button')].find(b=>b.textContent===text);
   const measurements=[];
@@ -69,12 +79,42 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
     const original=ids();assert.ok(original.length>=4,'排序夹具缺少多节点或端口');
     const grip=grips()[0], first=row(grip);
     const nodeList = type === 'nodes-list';
+    if (type === 'nodes' && mode === 'motion-cards-mobile') {
+      const initialSize = document.documentElement.style.fontSize;
+      document.documentElement.style.fontSize = '135%';
+      for (const [width, height] of [[360,800], [390,844], [667,375], [768,1024], [1024,768], [1280,800], [1920,1080], [3840,2160]]) {
+        await resizeViewport(width, height);
+        checkDisk(first.querySelector('[data-reading=capacity]'));
+      }
+      document.documentElement.style.fontSize = initialSize;
+      await resizeViewport(390, 844);
+    }
     if (nodeList) {
       first.querySelector('.a-node-expand').click();
       await waitFor(() => first.nextElementSibling?.querySelector('.nm-overview'), '节点列表展开未连接到概况');
+      checkDisk(first.nextElementSibling.querySelector('.nm-tile:last-child > .a-muted'));
       if (mobile) {
         assert.ok(!grip.checkVisibility(), '手机紧凑列表应使用卡片视图调整顺序');
         assert.ok(!first.nextElementSibling.querySelector('[data-node-drag]'), '展开栏出现第二个排序控制');
+        if (mode === 'motion-cards-mobile') {
+          first.querySelector('.a-node-expand').click();
+          for (const width of [667, 768, 900, 1024]) {
+            await resizeViewport(width, width === 667 ? 375 : 800);
+            grip.scrollIntoView({block:'center', behavior:'instant'});
+            await settled();
+            const rect = grip.getBoundingClientRect();
+            const cell = grip.closest('.nm-grip').getBoundingClientRect();
+            assert.ok(matchMedia('(pointer: coarse)').matches && cell.width >= 44 && rect.right <= cell.right + 1, `触摸拖动列不足 ${width}`);
+            centerHit(grip);
+            const second = row(grips()[1]).getBoundingClientRect();
+            const start = {x:rect.left + rect.width/2, y:rect.top + rect.height/2};
+            await gesture(start, [{x:start.x, y:second.top + second.height/2}], 'escape', () => {
+              assert.equal(grips()[1], grip, `触摸拖动未让位 ${width}`);
+            });
+            equal(ids(), original, '撤销触摸拖动改变顺序');
+          }
+          await resizeViewport(390, 844);
+        }
         const cardView = button('卡片', root);
         cardView.click();
         await waitFor(() => root.querySelector('.nm-grid [data-node-drag]')?.checkVisibility(), '手机端无法回到可排序的卡片');
@@ -119,6 +159,12 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
       // Restore the first two slots before each independent native gesture.
       if(ids()[0]!==original[0]){key(grip,'ArrowUp');await waitFor(()=>ids()[0]===original[0],'手势前恢复失败');await delay(25);}
       const {start,end,back}=await position(), before=ids(), stored=accountStorage.getItem(storageKey);
+      if (mobile && type === 'nodes' && !measurements.length) {
+        const toast = document.querySelector('.a-toast-region:popover-open .a-toast.ok');
+        assert.ok(toast?.checkVisibility(), '首次拖动前保存成功通知必须仍然可见');
+        centerHit(grip);
+        centerHit(toast.querySelector('.a-toast-close'));
+      }
       let polls=0;
       const path=isNode?'/agents':'/traffic-policies';
       await gesture(start,[{x:start.x+2,y:start.y},end,back,end],release,async(index,point)=>{
@@ -150,7 +196,11 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
     }
     if(ids()[0]!==original[0]){key(grip,'ArrowUp');await waitFor(()=>ids()[0]===original[0],'筛选前恢复失败');await delay(25);}
     if(isNode){
-      document.querySelectorAll('.a-toast-close').forEach(button => button.click());
+      for (const close of document.querySelectorAll('.a-toast-close')) {
+        centerHit(close);
+        close.click();
+        assert.ok(!close.isConnected, '关闭通知未生效');
+      }
       await settled();
       testAPI.failNodeOrder=true;key(grip,'ArrowDown');
       await waitFor(()=>[...document.querySelectorAll('.a-toast.error')].some(item=>/fixture save failed|服务暂不可用/.test(item.textContent)),'保存失败未反馈');
@@ -198,8 +248,6 @@ export async function testNativeOrdering({ mode, testAPI }, preview=false, coord
   const root=await route('#node-settings','.a-probe-toolbar');
   button('卡片').click();
   await waitFor(() => document.querySelector('.nm-grid .a-node-card'), '退出验证的卡片视图未打开');
-  await settled();
-  document.querySelectorAll('.a-toast-close').forEach(control => control.click());
   await settled();
   const grip=document.querySelector('.nm-grid [data-node-drag]');
   grip.scrollIntoView({block:'center',behavior:'instant'});await frames();

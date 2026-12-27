@@ -462,6 +462,8 @@ window.fetch = async (input, options = {}) => {
     }
   }
   if (method === "GET" && mode.startsWith("shared-node") && path === "/agents/alpha/configs/mihomo/workspace") {
+    if (testAPI.inboundFailure) return json({error:'temporary inbound failure'}, 503);
+    if (testAPI.inboundGate) await testAPI.inboundGate;
     return json({ agent: testAPI.agents.find(agent => agent.id === "alpha"), config: { updated_at: "2026-12-25T11:05:00Z" }, inbound_rows: [] });
   }
   if (method === "GET" && mode.startsWith("node-task-lifecycle") && path === "/agents/runtime-parity/configs/sing-box/workspace") {
@@ -681,6 +683,7 @@ window.fetch = async (input, options = {}) => {
   if (method === "GET" && path === "/client-access" && testAPI.clientAccessEntries)
     return json(testAPI.clientAccessEntries);
   if (method === "GET" && path === "/client-access" && ["ports","ports-mobile","shell-layout","shell-layout-mobile","readonly","regions","regions-preview"].includes(mode)) {
+    if (testAPI.accessGate) await testAPI.accessGate;
     const profiles = (address) => [20001,20002].map((port,index) => {
       const tag = `ss-rust-${index+1}`;
       const name = testAPI.profileNames[port] || tag;
@@ -689,7 +692,7 @@ window.fetch = async (input, options = {}) => {
       const effective = override || (mode === "ipv6" ? "[2001:db8::1]" : address);
       return {tag,port,client_name:testAPI.profileNames[port] || "",protocol:"Shadowsocks",address:effective,address_mode:mode,address_overridden:Boolean(override),profile:{format:"Shadowsocks SIP002 URI",uri:`ss://example@${effective}:${port}#${encodeURIComponent(name)}`,fields:[]}};
     });
-    return json([{agent_id:"alpha",agent_name:"ALPHA",engine:"ss-rust",address:"edge.example.com",source:"test",address_mode:"auto",profiles:profiles("edge.example.com"),address_options:[
+    return json([{agent_id:"alpha",agent_name:"ALPHA",engine:"ss-rust",config_version:8,address:"edge.example.com",source:"test",address_mode:"auto",profiles:profiles("edge.example.com"),address_options:[
       {address:"edge.example.com",family:"ipv4",source:"test",profiles:profiles("edge.example.com")},
       {address:"2001:db8::1",family:"ipv6",source:"test",profiles:profiles("[2001:db8::1]")},
     ]}]);
@@ -783,6 +786,7 @@ window.fetch = async (input, options = {}) => {
   }
   if (method === "GET" && path === "/enrollment-tokens") return json(testAPI.enrollmentRecords);
   if (method === "GET" && /^\/agents\/[^/]+\/configs$/.test(path)) return json(testAPI.savedConfigs.filter((item) => path.includes(item.agent_id)));
+  if (path === '/metrics/runtime-parity' && testAPI.historyGate) await testAPI.historyGate;
   if (method === "GET" && path.startsWith("/metrics/")) return testAPI.metricFailure ? json({error:"temporary metric history failure"},503) : json(testAPI.metricSamples.get(path.slice('/metrics/'.length)) || []);
   if (method === "POST" && path === "/enrollment-tokens") {
     testAPI.lastEnrollmentRequest = JSON.parse(options.body);

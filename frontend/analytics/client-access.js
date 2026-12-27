@@ -488,27 +488,35 @@ export async function clientAccessPage(ctx) {
 
   const emptyResult = (message) => node("p", { className: "a-empty a-access-empty", role: "status" }, message);
 
+  const columns = [
+    ["check", "选择"], ["node", "节点"], ["name", "入站名称"],
+    ["port", "端口"], ["proto", "协议"], ["actions", "操作"],
+  ];
+  function tableHead(showNodeCol, checkbox) {
+    return node("thead", {}, node("tr", {}, columns.map(([key, label]) => {
+      if (key === "node" && !showNodeCol) return null;
+      const title = key === "proto" ? "协议 / 内核" : label;
+      return node("th", { "data-column": label, className: "a-access-col-" + key }, key === "check" ? checkbox : title);
+    })));
+  }
+
   function renderLoadingState() {
-    const skRows = Array.from({ length: 6 }, () =>
-      node(
-        "tr",
-        { className: "a-skeleton-row" },
-        node("td", {}, node("i", { className: "a-skeleton" })),
-        node("td", {}, node("i", { className: "a-skeleton" })),
-        node("td", {}, node("i", { className: "a-skeleton" })),
-        node("td", {}, node("i", { className: "a-skeleton" })),
-        node("td", {}, node("i", { className: "a-skeleton" })),
-        node("td", {}, node("i", { className: "a-skeleton" })),
-      ),
-    );
-    const skTable = node(
-      "div",
-      { className: "a-table-scroll" },
-      node("table", { className: "a-access-table" }, node("tbody", {}, ...skRows)),
-    );
-    skTable.dataset.readPlaceholder = "";
-    skTable.setAttribute("aria-hidden", "true");
-    tableCard.replaceChildren(skTable);
+    categoryBar.replaceChildren(...Array.from({length:3}, () => node("i", {className:"a-skeleton", "aria-hidden":"true"})));
+    categoryBar.hidden = false;
+    const showNodeCol = groupSelect.value !== "node";
+    const rows = Array.from({ length: 6 }, () => node("tr", { className: "a-skeleton-row", "aria-hidden": "true" },
+      columns.map(([key, label]) => {
+        if (key === "node" && !showNodeCol) return null;
+        return node("td", { className: "a-access-col-" + key, "data-column": label }, node("i", { className: "a-skeleton" }));
+      })));
+    if (groupSelect.value !== "flat") {
+      const heading = node("div", {className:"a-access-group-head"}, node("i", {className:"a-skeleton"}));
+      rows.unshift(node("tr", {className:"a-access-group-row"}, node("td", {colSpan:rows[0].cells.length}, heading)));
+    }
+    tableCard.replaceChildren(node("div", { className: "a-access-records", "data-read-placeholder": "", "aria-hidden": "true", inert: true },
+      node("div", { className: "a-table-scroll" }, node("table", { className: "a-access-table" },
+        tableHead(showNodeCol), node("tbody", {}, rows)))));
+    workbench.classList.toggle("a-access-has-preview", previewOpen && isWidePreview());
     previewPanel.hidden = true;
     batchBar.hidden = true;
   }
@@ -986,21 +994,7 @@ export async function clientAccessPage(ctx) {
       draw();
     });
 
-    const thead = node(
-      "thead",
-      {},
-      node(
-        "tr",
-        {},
-        node("th", { "data-column": "选择", className: "a-access-col-check" }, selectAllChk),
-        showNodeCol && node("th", { "data-column": "节点", className: "a-access-col-node" }, "节点"),
-        node("th", { "data-column": "入站名称", className: "a-access-col-name" }, "入站名称"),
-        node("th", { "data-column": "端口", className: "a-access-col-port" }, "端口"),
-        node("th", { "data-column": "协议", className: "a-access-col-proto" }, "协议 / 内核"),
-        node("th", { "data-column": "操作", className: "a-access-col-actions" }, "操作"),
-      ),
-    );
-
+    const thead = tableHead(showNodeCol, selectAllChk);
     const tbody = node("tbody", {});
     if (mode === "flat") {
       for (const rec of visibleRecords) tbody.append(renderRow(rec, true));
@@ -1180,16 +1174,18 @@ export async function clientAccessPage(ctx) {
   formatSelect.addEventListener("change", () => {
     draw();
   });
+  function refreshLayout() {
+    if (loaded) draw();
+    else if (tableCard.querySelector("[data-read-placeholder]")) renderLoadingState();
+  }
   groupSelect.addEventListener("change", () => {
     pageIndex = 0;
-    draw();
+    refreshLayout();
   });
 
   bindPreferenceFields(ctx, "client-access", [search, agentFilter, format, groupField], {
     explicit: linked ? ["search", "agent"] : [],
-    restore: () => {
-      if (loaded) draw();
-    },
+    restore: refreshLayout,
   });
 
   // Keyboard navigation: ArrowUp / ArrowDown step through rows, Escape clears batch selection
@@ -1233,7 +1229,7 @@ export async function clientAccessPage(ctx) {
     }
   };
   compactTop.addEventListener("change", syncFormatHost, { signal: ctx.signal });
-  widePreviewMedia.addEventListener("change", () => { if (loaded) draw(); }, { signal: ctx.signal });
+  widePreviewMedia.addEventListener("change", refreshLayout, { signal: ctx.signal });
 
   const batchCopy = button('复制全部节点', (event) => void copyBatch('', event.currentTarget), { tone: 'primary', disabled: true });
   batchCopy.addEventListener('mutationend', () => {
@@ -1242,7 +1238,7 @@ export async function clientAccessPage(ctx) {
   ctx.pageActions?.(batchCopy);
 
   const entryRead = readRegion(ctx, "接入配置", reload, () => {}, {
-    view: workbench,
+    view: [workbench, categoryBar],
     clear() {
       loaded = false;
       entries = [];

@@ -42,14 +42,14 @@ export function apiDocsPage(ctx) {
     node('div', { className: 'a-api-doc-section-head' }, node('h3', {}, title), subtitle && muted(subtitle)), content);
   const disclosure = (title, content) => node('details', { className: 'a-disclosure' }, node('summary', {}, title), node('div', { className: 'a-disclosure-body a-stack' }, content));
   const opened = new Set();
-  function operationDetails({ path, method, operation }) {
+  function operationDetails({ path, method, operation }, auth) {
     const parameters = operation.parameters || [];
     const body = operation.requestBody?.content?.['application/json'];
     const responses = Object.entries(operation.responses || {});
     const success = responses.find(([status, response]) =>
       status.startsWith('2') && resolve(response).content?.['application/json']?.example != null);
     const detail = stack(
-      muted([authentication[operation['x-authentication']] || operation['x-authentication'], operation['x-effect'] === 'write' ? '写入 / 管理' : '读取'].filter(Boolean).join(' · ')),
+      muted([auth, operation['x-effect'] === 'write' ? '写入 / 管理' : '读取'].filter(Boolean).join(' · ')),
       operation.description && muted(operation.description),
       parameters.length ? table(['参数', '位置', '类型', '要求'], parameters.map(parameter => [
         stack(parameter.name, muted(parameter.description || '')), parameter.in, type(parameter.schema), parameter.required ? '必填' : '可选',
@@ -67,20 +67,22 @@ export function apiDocsPage(ctx) {
     const {path, method, operation} = item;
     const key = method.toUpperCase() + ' ' + path;
     const permission = operation['x-key-policy'] || operation['x-permissions'];
+    const auth = authentication[operation['x-authentication']] || operation['x-authentication'];
+    const required = permission?.permissions?.length ? permission.permissions.join(permission.any ? ' / ' : ' + ') : auth;
     const content = node('td', {colspan:4});
     const detail = node('tr', {className:'a-api-operation-detail', hidden:!opened.has(key)}, content);
     const toggle = button(path, () => {
       if (detail.hidden) opened.add(key); else opened.delete(key);
       detail.hidden = !opened.has(key);
       toggle.setAttribute('aria-expanded', String(!detail.hidden));
-      if (!detail.hidden && !content.hasChildNodes()) content.append(operationDetails(item));
+      if (!detail.hidden && !content.hasChildNodes()) content.append(operationDetails(item, required === auth ? null : auth));
     }, { className:'a-api-path', 'aria-expanded':String(!detail.hidden) });
-    if (!detail.hidden) content.append(operationDetails(item));
+    if (!detail.hidden) content.append(operationDetails(item, required === auth ? null : auth));
     const methodKey = String(method || '').toLowerCase();
     return [node('tr', {'data-operation':key},
       node('td', {'data-column':columns[0]}, node('span', {className:`a-badge a-api-method is-${methodKey}`}, methodKey.toUpperCase())),
       node('td', {'data-column':columns[1]}, toggle),
-      node('td', {'data-column':columns[2]}, permission?.permissions?.length ? permission.permissions.join(permission.any ? ' / ' : ' + ') : authentication[operation['x-authentication']] || '—'),
+      node('td', {'data-column':columns[2]}, required || '—'),
       node('td', {'data-column':columns[3]}, operation.summary)), detail];
   }
   const select = category.querySelector('select');

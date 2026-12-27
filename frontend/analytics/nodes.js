@@ -24,6 +24,7 @@ import { formatCoreVersion } from '../modules/core-version.js';
 import { createServiceActionGuard } from '../modules/agent-service-state.js';
 import { enrollmentInstallCommand } from '../modules/enrollment-command.js';
 import { formatSharedPorts } from '../modules/user-model.js';
+import { sharedVersionLabel } from './shared-instance-view.js';
 import { sharedInstancePresentation } from '../modules/shared-instance-model.js';
 import { copyText, node, icon, button, dragHandle, actions, stack, grid, section, table, field, code, badge, statusBadge, muted, notice, link, pathID, list } from './ui.js';
 import { date, status, actionName, taskDetail } from './operations.js';
@@ -652,13 +653,7 @@ export async function nodesPage(context) {
           const compact = runtime.installed !== true;
           const managesHost = agent.can_manage !== false && ctx.can('host.manage', agent);
           const rawVersion = runtime.version || '';
-          const version = instance
-            ? (instance.label === '正在运行' && instance.version === '运行'
-                ? '已部署'
-                : instance.label === '正在运行' && instance.version.startsWith('运行 · ')
-                  ? instance.version.slice('运行 · '.length)
-                  : instance.version)
-            : formatCoreVersion(rawVersion, engine);
+          const version = instance ? sharedVersionLabel(instance) : formatCoreVersion(rawVersion, engine);
           const versionTitle = !instance && rawVersion !== version && rawVersion.trim() && rawVersion.trim().toLowerCase() !== 'unknown' ? rawVersion : undefined;
           const discoveryIssue = managesHost && (compact || !agent.features?.includes('import-isolation-v1')) && runtime.existing_config_unsupported_reason;
           const serviceState = runtime.service_status === 'running' ? 'active' : runtime.service_status;
@@ -836,12 +831,22 @@ export async function nodesPage(context) {
       discard.disabled=back.disabled=close.disabled=isBusy;
       ctx.setDirty(Boolean(here || other));
     }
+    function revealPanel() {
+      if (navigation.scrollWidth <= navigation.clientWidth) return;
+      const tab = tabs.get(activePanel).getBoundingClientRect();
+      const rail = navigation.getBoundingClientRect();
+      navigation.scrollLeft += tab.left - rail.left + (tab.width - rail.width) / 2;
+    }
+    const navSize = new ResizeObserver(revealPanel);
+    navSize.observe(navigation);
+    lifetime.signal.addEventListener('abort', () => navSize.disconnect(), {once:true});
     function showPanel(id){
       activePanel=id;
       for(const [key,,panel] of panels){
         const selected=key===id,tab=tabs.get(key);
         panel.hidden=!selected;tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;
       }
+      revealPanel();
       if(id!=='maintenance')commandArea.replaceChildren();
       updateFooter();
     }
