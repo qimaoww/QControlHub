@@ -14,12 +14,17 @@ export function testSubStoreCardLayout() {
   assert.equal(Math.round(stats.getBoundingClientRect().height), touchTargets ? 44 : 34, "统计条未保持单行齐高");
   if (touchTargets) {
     for (const control of stats.querySelectorAll("button")) {
-      const { width, height } = control.getBoundingClientRect();
-      assert.ok(width >= 44 && height >= 38 && height <= 39, `同步组状态筛选按钮尺寸异常：${width}×${height}`);
+      control.scrollIntoView({block:'nearest', inline:'center'});
+      const { left, top, bottom, width, height } = control.getBoundingClientRect();
+      assert.ok(width >= 44 && height >= 44, `同步组状态筛选按钮尺寸异常：${width}×${height}`);
+      for (const y of [top + 1, bottom - 1]) {
+        assert.equal(document.elementFromPoint(left + width / 2, y)?.closest('button'), control, '统计按钮边缘不可点击');
+      }
       if (control.getAttribute("aria-pressed") === "true") {
         assert.ok(!getComputedStyle(control).boxShadow.includes("inset"), "移动端统计条激活项存在粗黑底边");
       }
     }
+    stats.scrollLeft = 0;
     assert.notEqual(getComputedStyle(stats).maskImage, "none", "移动端统计条缺少横向渐隐");
   }
   assert.equal(nodeActions.parentElement, nodes.firstElementChild, "保存和同步未放在节点卡头部");

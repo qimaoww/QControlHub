@@ -547,6 +547,14 @@ func diagnosticFailure(c core.DiagnosticCommand, message, stderr string, exit in
 		return name + " 域名解析失败；请检查节点 DNS 和查询服务网络，已获得的探测结果仍会保留"
 	case c.Parameters.Tool == "iperf3" && (strings.Contains(text, "timed out") || strings.Contains(text, "timeout")):
 		return "iperf3 连接或测试超时；请检查目标端口和 TCP 控制连接，UDP 测试也需要该连接"
+	case c.Parameters.Tool == "iperf3" && strings.Contains(text, "unable to receive parameters from client"):
+		return "iperf3 服务端未能接收客户端测速参数；请检查两端所选网卡地址、网络连通性、端口防火墙及 iperf3 版本兼容"
+	case c.Parameters.Tool == "iperf3" && strings.Contains(text, "unable to send parameters to server"):
+		return "iperf3 客户端未能向服务端发送测速参数；请检查两端所选网卡地址、网络连通性、端口防火墙及 iperf3 版本兼容"
+	case c.Parameters.Tool == "iperf3" && strings.Contains(text, "control socket has closed unexpectedly"):
+		return "iperf3 控制连接意外中断；请检查两端网络稳定性和端口防火墙"
+	case c.Parameters.Tool == "iperf3" && strings.Contains(text, "unable to connect to server"):
+		return "iperf3 无法连接测速服务端；请检查目标端口、防火墙和两端网络连通性"
 	case strings.HasPrefix(message, "工具退出码 "):
 		return fmt.Sprintf("%s 执行失败（退出码 %d）；请展开工具诊断查看详情", name, exit)
 	default:

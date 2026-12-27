@@ -56,6 +56,13 @@ export async function assertDialogFooter(dialog, labels) {
   return footer;
 }
 
+export function assertNeutralError(element) {
+  const style = getComputedStyle(element);
+  assert.equal(style.borderTopColor, 'rgb(228, 228, 231)', 'error border must use the neutral theme border');
+  assert.equal(style.backgroundColor, 'rgb(255, 255, 255)', 'error surface must use paper');
+  assert.equal(style.color, 'rgb(220, 38, 38)', 'error text must retain danger semantics');
+}
+
 export function centerHit(control) {
   const {left, top, width, height} = control.getBoundingClientRect();
   assert.equal(document.elementFromPoint(left + width / 2, top + height / 2)?.closest('button'), control,

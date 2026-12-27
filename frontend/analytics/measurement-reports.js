@@ -403,12 +403,42 @@ function mtr(out, request, masked, directions, options) {
     box('mr-section',heading,reading,directions,box('a-view-control',switches)),view];
 }
 
+// Older agents and archived reports can carry the raw iperf3 control error.
+// Only translate the summary; the separate diagnostic text stays verbatim.
+export function formatDiagnosticError(tool, message) {
+  if (tool !== 'iperf3' || !message) return message;
+  const text = String(message).toLowerCase();
+  if (text.includes('unable to receive parameters from client'))
+    return 'iperf3 服务端未能接收客户端测速参数；请检查两端所选网卡地址、网络连通性、端口防火墙及 iperf3 版本兼容';
+  if (text.includes('unable to send parameters to server'))
+    return 'iperf3 客户端未能向服务端发送测速参数；请检查两端所选网卡地址、网络连通性、端口防火墙及 iperf3 版本兼容';
+  if (text.includes('control socket has closed unexpectedly'))
+    return 'iperf3 控制连接意外中断；请检查两端网络稳定性和端口防火墙';
+  if (text.includes('unable to connect to server'))
+    return 'iperf3 无法连接测速服务端；请检查目标端口、防火墙和两端网络连通性';
+  return message;
+}
+
+function iperfServerFailed(session) {
+  return session.request?.parameters?.tool === 'iperf3' && session.request.target_mode !== 'ip' &&
+    session.results?.[session.id + '-server']?.state === 'failed';
+}
+
+// The controller keeps the session active until the client acknowledges cleanup.
+export function measurementRunState(session) {
+  if (['preparing','ready','running'].includes(session.state) && iperfServerFailed(session) && session.results[session.id + '-server'].cleaned)
+    return 'stopping';
+  return session.state;
+}
+
 export function measurementReport(session, options) {
   const {request} = session, p = request.parameters, masked = options.masked();
   const view = options.view || {};
   const results = Object.values(session.results || {}).filter(r => !r.id.endsWith('-server'));
   const body = box('mr-body mr-' + p.tool + '-body');
   const running = ['running','preparing','ready'].includes(session.state);
+  const serverFailed = iperfServerFailed(session);
+  const activeRun = running && !serverFailed;
   const byDirection = reverse => results.find(r => r.id.endsWith('-reverse') === reverse);
   const directions = request.bidirectional && p.tool !== 'ping' && box('a-view-control', ['去程','回程'].map((label,i) => button(label, () => {
     view.reverse = Boolean(i);
@@ -426,7 +456,7 @@ export function measurementReport(session, options) {
     const server = session.results?.[session.id+'-server'];
     for (const r of [server,...(p.tool === 'ping' ? results : [result])]) {
       const error = r?.error || r?.output?.error;
-      if (error && error !== '测量已停止') errors.add(measurementText(redactDiagnostic(error),masked));
+      if (error && error !== '测量已停止') errors.add(measurementText(redactDiagnostic(formatDiagnosticError(p.tool, error)),masked));
     }
     if (p.tool === 'iperf3' && request.target_mode !== 'ip' && session.state === 'failed' && !results.length && !errors.size)
       errors.add('接收端已结束，客户端未完成连接。');
@@ -437,8 +467,11 @@ export function measurementReport(session, options) {
         waiting:running && !result?.output?.sent && !result?.output?.received,
       }));
       content.push(ping(rows));
-    } else if (p.tool === 'iperf3' && (out || running)) {
-      content.push(...throughput(out || {},p.protocol === 'udp',running && p.duration,view));
+    } else if (p.tool === 'iperf3') {
+      // An error-only JSON envelope is not a partial measurement.
+      const measured = out && (!serverFailed || out.intervals?.length || out.end);
+      if (measured || activeRun) content.push(...throughput(out || {},p.protocol === 'udp',activeRun && p.duration,view));
+      else content.push(muted(running ? '服务端已异常退出，正在停止客户端' : '未产生测量数据'));
     } else if (!out || (running && p.tool === 'mtr' && !out.stats?.length)) {
       content.push(directions,muted(running ? '等待测量' : '未产生测量数据'));
     } else if (p.tool === 'traceroute') content.push(...trace(out,request,masked,directions));

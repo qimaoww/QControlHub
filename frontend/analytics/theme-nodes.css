@@ -704,7 +704,7 @@ details.a-batch-receipt > p { margin:.25rem 0; padding:.625rem .75rem; border:1p
 .nm-history-panel .nm-readings > :last-child b { font-size:14px; color:#334155; }
 .nm-history-panel .nm-readings b[data-no-value] { color:#a1a1aa; }
 .nm-history-panel .nm-readings .nm-unit { margin-inline-start:0; font-size:10.5px; color:#71717a; }
-.nm-history-panel .nm-readings .nm-sub { display:block; margin-top:2px; font-size:10.5px; line-height:1.4; color:#9ca3af; }
+.nm-history-panel .nm-readings .nm-sub { display:block; min-block-size:2lh; margin-top:2px; font-size:10.5px; line-height:1.4; color:#9ca3af; }
 .nm-history-panel .nm-time-axis { margin-top:-2px; }
 .nm-history .a-node-fold { padding-top:10px; border-top:1px solid #f1f5f9; }
 .nm-tile { display:flex; flex-direction:column; }

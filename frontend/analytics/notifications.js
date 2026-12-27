@@ -14,29 +14,58 @@ export function createNotifications(scope) {
     // clear even after mutate() releases aria-busy.
     const retry = dialog.querySelector('button[aria-busy=true]');
     const footers = [...dialog.querySelectorAll('.a-dialog-footer, .ns-footer, .a-dialog-body > .a-actions:last-child, form > .a-actions:last-child')];
+    const typedPosition = CSS.supports('bottom', 'attr(data-bottom type(<length>))');
+    function visibleRect(el) {
+      const {left, right, top, bottom} = el.getBoundingClientRect();
+      const rect = {left, right, top: Math.max(0, top), bottom: Math.min(innerHeight, bottom)};
+      // A scrolled editor can extend behind both the header and the footer.
+      // Only the part inside each scrollport is an obstacle.
+      for (let parent = el.parentElement; parent && parent !== dialog; parent = parent.parentElement) {
+        if (getComputedStyle(parent).overflowY === 'visible') continue;
+        const start = parent.getBoundingClientRect().top + parent.clientTop;
+        rect.top = Math.max(rect.top, start);
+        rect.bottom = Math.min(rect.bottom, start + parent.clientHeight);
+      }
+      return rect;
+    }
     function layout(event) {
       if (signal.aborted || (event?.type === 'focusin' && region.contains(event.target))) return;
       const inset = parseFloat(getComputedStyle(region).getPropertyValue('--toast-inset'));
       const bounds = region.getBoundingClientRect();
-      const focus = dialog.querySelector('input:focus, textarea:focus, select:focus, [contenteditable]:focus');
-      const overlaps = rect => rect.right > bounds.left && rect.left < bounds.right && rect.height && rect.bottom > 0 && rect.top < innerHeight;
-      const bars = footers.map(el => el.getBoundingClientRect()).filter(overlaps);
-      let bottom = Math.min(innerHeight, ...bars.map(rect => rect.top));
-      const action = dialog.querySelector('form button:focus') || retry;
-      const obstacles = [head, focus, action].filter(Boolean).map(el => el.getBoundingClientRect())
-        .filter(overlaps).sort((a, b) => b.top - a.top);
-      // Prefer the gap above the footer. On short sheets a focused field may
-      // leave more room above the header than inside the sheet itself.
-      let best = {bottom, height: 0};
-      for (const rect of [...obstacles, {top:0, bottom:0}]) {
-        const height = bottom - rect.bottom - 2 * inset;
-        if (height > best.height) best = {bottom, height};
-        if (height >= region.scrollHeight) break;
-        bottom = Math.min(bottom, rect.top);
+      const active = dialog.contains(document.activeElement) ? document.activeElement : null;
+      const focus = active?.matches('input, textarea, select, [contenteditable]') ? active : null;
+      const action = active?.matches('form button') ? active : retry;
+      const obstacles = [head, focus, action, ...footers].filter(Boolean).map(visibleRect)
+        .filter(rect => rect.right > bounds.left && rect.left < bounds.right && rect.bottom > rect.top)
+        .sort((a, b) => a.top - b.top);
+      // Merge overlapping intervals while sweeping from the top. Do not let
+      // a partially obscured field create a fictitious gap under the header.
+      const gaps = [];
+      let start = 0;
+      for (const rect of [...obstacles, {top: innerHeight, bottom: innerHeight}]) {
+        if (rect.top > start) gaps.push({top: start, bottom: rect.top, height: rect.top - start});
+        start = Math.max(start, rect.bottom);
       }
-      region.dataset.bottom = innerHeight - best.bottom + inset + 'px';
-      if (region.scrollHeight > best.height) region.dataset.maxHeight = best.height + 'px';
-      else delete region.dataset.maxHeight;
+      gaps.sort((a, b) => b.height - a.height || b.bottom - a.bottom);
+      const best = gaps[0];
+      if (!best) return;
+      const offset = Math.min(inset, Math.max(0, (best.height - region.scrollHeight) / 2));
+      if (typedPosition) {
+        region.dataset.bottom = innerHeight - best.bottom + offset + 'px';
+        if (region.scrollHeight > best.height) region.dataset.maxHeight = best.height + 'px';
+        else delete region.dataset.maxHeight;
+        return;
+      }
+      // Without typed attr(), use stylesheet positions and check their actual
+      // bounds (including safe areas) rather than assuming a footer height.
+      const slots = best.top === 0 ? ['top', 'above-footer', 'below-header', 'bottom']
+        : ['above-footer', 'below-header', 'top', 'bottom'];
+      for (const slot of slots) {
+        region.dataset.toastSlot = slot;
+        const rect = region.getBoundingClientRect();
+        if (gaps.some(gap => rect.top >= gap.top && rect.bottom <= gap.bottom)) return;
+      }
+      region.dataset.toastSlot = best.top === 0 ? 'top' : 'above-footer';
     }
     const observer = new ResizeObserver(layout);
     for (const el of [dialog, ...footers, ...region.children]) observer.observe(el);
@@ -54,6 +83,7 @@ export function createNotifications(scope) {
     return () => {
       controller.abort();
       observer.disconnect();
+      delete region.dataset.toastSlot;
       delete region.dataset.bottom;
       delete region.dataset.maxHeight;
     };

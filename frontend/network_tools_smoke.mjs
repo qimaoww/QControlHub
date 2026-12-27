@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { latencyCeiling, measurementOutput, tracePaths, throughputScale, recentMetric, pingDirections } from './analytics/measurement-reports.js';
+import { formatDiagnosticError, latencyCeiling, measurementOutput, tracePaths, throughputScale, recentMetric, pingDirections } from './analytics/measurement-reports.js';
 import { networkDiagnosticError, diagnosticStatus } from './analytics/network-tools.js';
 import { measurementText, validMeasurementIP } from './analytics/network-tools-privacy.js';
 import { createReadCoordinator, readsAffectedByWrite } from './modules/read-coordinator.js';
@@ -99,6 +99,23 @@ server.state='failed';
 assert.equal(diagnosticStatus(udpLive),'回收失败');
 server.cleaned=true;
 assert.equal(diagnosticStatus(udpLive),'已完成');
+assert.equal(diagnosticStatus({...udpLive,state:'running'}),'停止中');
+assert.equal(diagnosticStatus({...udpLive,state:'preparing'}),'停止中');
+assert.equal(diagnosticStatus({...udpLive,state:'failed'}),'测试失败');
+assert.equal(diagnosticStatus({...udpLive,state:'canceled'}),'已停止');
+assert.equal(diagnosticStatus({...udpLive,state:'running',request:{...udpLive.request,target_mode:'ip'}}),'测量中');
+for (const [raw, summary] of [
+  ['error - unable to receive parameters from client: Bad file descriptor', 'iperf3 服务端未能接收客户端测速参数；请检查两端所选网卡地址、网络连通性、端口防火墙及 iperf3 版本兼容'],
+  ['unable to send parameters to server', 'iperf3 客户端未能向服务端发送测速参数；请检查两端所选网卡地址、网络连通性、端口防火墙及 iperf3 版本兼容'],
+  ['control socket has closed unexpectedly', 'iperf3 控制连接意外中断；请检查两端网络稳定性和端口防火墙'],
+  ['Unable to connect to server', 'iperf3 无法连接测速服务端；请检查目标端口、防火墙和两端网络连通性'],
+]) {
+  assert.equal(formatDiagnosticError('iperf3', raw), summary);
+  assert.equal(formatDiagnosticError('iperf3', summary), summary);
+  assert.equal(formatDiagnosticError('mtr', raw), raw);
+}
+const unknownError = 'peer gateway.example.test: read timeout';
+assert.equal(formatDiagnosticError('iperf3', unknownError), unknownError);
 assert.equal(recentMetric({...udpLive,results:{client:{id:'diag-client',output:{end:{sum_received:{bits_per_second:1234000000}}}}}}),'1,234.0 Mbit/s');
 console.log('A.6 live measurements: stable scale, confirmed receiver statistics, cleanup and recent metrics passed');
 

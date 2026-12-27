@@ -99,7 +99,7 @@ export function skeletonBlock(lines = 3) {
     Array.from({length:lines}, () => node('i', {className:'a-skeleton'})));
 }
 
-export function readRegion(ctx, label, read, apply, { active = () => true, clear = () => {}, view, retry: allowRetry = true, blocking = true, keepFailureOnPoll = false } = {}) {
+export function readRegion(ctx, label, read, apply, { active = () => true, clear = () => {}, view, retry: allowRetry = true, blocking = true, keepFailureOnPoll = false, onRetry } = {}) {
   let lastError = '', dismissError;
   const retry = button('重新读取', () => void load(), { title:`重新读取${label}` });
   const element = node('div', {hidden:true, className:'a-read-error'});
@@ -122,6 +122,11 @@ export function readRegion(ctx, label, read, apply, { active = () => true, clear
   async function run(expected, background, signal) {
     const regions = [typeof view === 'function' ? view() : view].flat().filter(Boolean);
     if (!background && !element.hidden) {
+      if (!ready && onRetry) {
+        dismissError?.();
+        lastError = '';
+        onRetry();
+      }
       element.hidden = true;
       element.replaceChildren();
     }
@@ -141,9 +146,10 @@ export function readRegion(ctx, label, read, apply, { active = () => true, clear
       return value;
     } catch (error) {
       if (!current(expected) || signal.aborted || error.name === 'AbortError' || error.intentionalCancellation) return;
+      // Revoked data must not stay interactive while the failure is recorded.
+      if ([401, 403, 404].includes(error.status)) { ready = false; clear(); }
       await ctx.recordFailure?.(error, label, 'region_loading');
       if (!current(expected) || signal.aborted) return;
-      if ([401, 403, 404].includes(error.status)) { ready = false; clear(); }
       if (!ready) for (const root of regions) {
         root.setReadError?.();
         root.querySelectorAll('[data-reading-table]').forEach(table => table.setReadError?.());

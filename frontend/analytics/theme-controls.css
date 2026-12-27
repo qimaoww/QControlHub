@@ -19,7 +19,7 @@
 .a-trace-timeout { color: var(--soft-ink); }
 .a-badge.warn,
 .a-badge.bad { color: var(--soft-ink); background: transparent; border-color: transparent; }
-.a-notice.error { color: #a41a2b; background: #fff2f3; border-color: #f2cdd2; }
+.a-notice.error { color: var(--danger); background: var(--canvas); border-color: var(--border); }
 .a-notice { border: 1px solid var(--border); background: var(--tint); border-radius: 6px; padding: 10px 12px; font-size: var(--text-label); font-weight: 400; line-height: 1.65; white-space: pre-wrap; }
 .a-notice:empty { display: none; }
 .a-table-scroll { min-width: 0; max-width: 100%; overflow: auto; scrollbar-width: thin; }

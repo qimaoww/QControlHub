@@ -1,4 +1,4 @@
-import { assert, assertDialogFooter, waitFor } from "./assertions.mjs";
+import { assert, assertDialogFooter, waitFor, resizeViewport } from "./assertions.mjs";
 import { startAnalytics } from "../analytics/app.js";
 import { accountStorage } from "../modules/account-storage.js";
 
@@ -523,7 +523,8 @@ async function testTrafficDirectoryRevocationAndQuietOverlap() {
   const agents = [{ id: 'alpha', name: '节点 Alpha', status: 'online', region_code: 'US', capabilities: ['mihomo'] }];
   const policy = { id: 'pol-1', agent_id: 'alpha', engine: 'mihomo', port: 443, protocol: 'tcp', is_current_user: true, deployment_confirmed: true, received_bytes: 100, sent_bytes: 200, used_bytes: 300, last_collected_at: new Date().toISOString() };
   let denyAgents = false, failPolicies = false, failPorts = false, pageViewReads = 0, policyReads = 0;
-  let holdInitial, releaseInitial;
+  let holdInitial, releaseInitial, recovery;
+  const portResponses = [];
   const unhandled = [];
   const onUnhandled = event => unhandled.push(event.reason);
   window.addEventListener('unhandledrejection', onUnhandled);
@@ -536,6 +537,7 @@ async function testTrafficDirectoryRevocationAndQuietOverlap() {
     if (path === '/tasks/failures') return reply({ id: 'failure' });
     if (path === '/traffic-usage') return reply({ month: parsed.searchParams.get('month'), timezone: 'UTC', days: [] });
     if (path === '/traffic-endpoints') {
+      if (recovery) await new Promise(resolve => portResponses.push(resolve));
       if (failPorts) return reply({ error: '临时端口读取失败' }, 503);
       return reply([{ agent_id: policy.agent_id, engine: policy.engine, port: policy.port, protocol: policy.protocol, is_current_user: true }]);
     }
@@ -544,6 +546,7 @@ async function testTrafficDirectoryRevocationAndQuietOverlap() {
     }
     if (path === '/traffic-policies') {
       policyReads++;
+      if (recovery) await new Promise(resolve => recovery.push({resolve, signal:options.signal}));
       if (holdInitial) await new Promise(resolve => { releaseInitial = resolve; });
       if (failPolicies) return reply({ error: '临时流量读取失败' }, 503);
       if (parsed.searchParams.get('view') === 'page') {
@@ -601,7 +604,31 @@ async function testTrafficDirectoryRevocationAndQuietOverlap() {
     failedApp.querySelector('.a-page-refresh').click();
     await waitFor(() => failedApp.querySelector('[data-traffic-key="policy:pol-1"]'), 'traffic page did not recover on refresh');
     assert.ok(!failedApp.querySelector('.a-traffic-failure'), 'traffic recovery left an orphan retry');
+
+    if (matchMedia('(pointer:coarse)').matches) await resizeViewport(360, 800);
+    window.dispatchEvent(new Event('pagehide'));
+    failPorts = failPolicies = true;
+    const retryApp = document.createElement('div');
+    document.body.replaceChildren(retryApp);
+    startAnalytics({app:retryApp, session});
+    const control = await waitFor(() => retryApp.querySelector('.a-traffic-failure button'), 'traffic retry missing');
+    failPorts = failPolicies = false;
+    recovery = [];
+    await waitFor(() => recovery.length === 1, 'silent recovery never started');
+    assert.ok(control.checkVisibility(), 'silent recovery hid retry');
+    control.click();
+    await waitFor(() => recovery.length === 2 && portResponses.length === 2, 'manual retry reused stalled request');
+    assert.ok(recovery[0].signal.aborted && !recovery[1].signal.aborted, 'wrong recovery was cancelled');
+    const loading = await waitFor(() => retryApp.querySelector('.a-traffic-placeholder[data-loading-visible] .a-skeleton-block'), 'no retry skeleton');
+    assert.ok(loading.getBoundingClientRect().height > 0 && loading.checkVisibility(), 'retry rendered a blank page');
+    recovery[1].resolve();
+    portResponses[1]();
+    await waitFor(() => retryApp.querySelector('[data-traffic-key="policy:pol-1"]'), 'fresh retry did not publish');
+    assert.ok(!retryApp.querySelector('.a-traffic-failure,.a-traffic-placeholder'));
+
   } finally {
+    for (const request of recovery || []) request.resolve();
+    for (const release of portResponses) release();
     releaseInitial?.();
     window.removeEventListener('unhandledrejection', onUnhandled);
     window.dispatchEvent(new Event('pagehide'));

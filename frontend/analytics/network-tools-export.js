@@ -1,7 +1,7 @@
 import { panelTimeZone } from "./appearance.js";
 import { measurementNodeName, measurementText } from "./network-tools-privacy.js";
 
-import { measurementReport, measurementUnreached, pingDirections, unreached } from './measurement-reports.js';
+import { formatDiagnosticError, measurementReport, measurementRunState, measurementUnreached, pingDirections, unreached } from './measurement-reports.js';
 import { redactDiagnostic } from "../modules/errors.js";
 
 export function measurementTime(value) {
@@ -21,6 +21,8 @@ export async function downloadMeasurementImage(session, maskIPs, canContinue = (
   const tool = {ping:"Ping",traceroute:"NextTrace",mtr:"NextTrace MTR",iperf3:"iperf3"}[p.tool];
   const states = {running:"测量中",preparing:"准备中",ready:"已就绪",stopping:"停止中",cleanup_pending:"等待确认资源回收",succeeded:"已完成",failed:"失败",canceled:"已停止"};
   const state = value => states[value] || value;
+  const runState = measurementRunState(session);
+  const errorSummary = message => measurementText(redactDiagnostic(formatDiagnosticError(p.tool, message)), maskIPs);
   function endpointLines(ep) {
     return [measurementNodeName(ep, maskIPs), measurementText(ep.address, maskIPs)].filter(Boolean);
   }
@@ -31,7 +33,7 @@ export async function downloadMeasurementImage(session, maskIPs, canContinue = (
     return {type:"endpoints", items:[["来源", reverse ? second : first], ["目标", reverse ? first : second]]};
   }
   const blocks = [];
-  blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:measurementUnreached(session) ? "未到达" : state(session.state),time:archiveTime || measurementTime(session.created_at),private:maskIPs});
+  blocks.push({type:"heading",title:tool,detail:p.protocol.toUpperCase(),status:measurementUnreached(session) ? "未到达" : state(runState),time:archiveTime || measurementTime(session.created_at),private:maskIPs});
   const parameters = p.tool === "iperf3"
     ? [["测试时长",`${p.duration} s`],["并发流",String(p.streams)],["目标端口",String(p.port)],[p.protocol==="udp"?"UDP 数据报":"缓冲区",`${p.size} 字节`]]
     : [[p.tool==="mtr"?"轮数":p.tool==="traceroute"?"每跳探测":"探测次数",String(p.count)],["间隔",`${p.interval_ms} ms`],["单次超时",`${p.timeout_ms} ms`],[p.tool==="ping"?"ICMP 负载":"总包长",`${p.size} 字节`],
@@ -44,7 +46,8 @@ export async function downloadMeasurementImage(session, maskIPs, canContinue = (
   for (const [index, direction] of measurements.entries()) {
     const {reverse, first, second, result:r} = direction;
     const title = direction.label || (reverse ? '回程' : '去程');
-    const status = !r ? '尚无结果' : r.stage === 'installing' ? '正在安装诊断工具'
+    const status = !r ? '尚无结果' : runState !== session.state ? state(runState)
+      : r.stage === 'installing' ? '正在安装诊断工具'
       : r.state === 'succeeded' && unreached(r.output) ? '未到达' : state(r.state);
     blocks.push({type:'direction',title,status},endpoints(reverse,first,second));
     if (!r) continue;
@@ -61,7 +64,7 @@ export async function downloadMeasurementImage(session, maskIPs, canContinue = (
     const note = host.querySelector('.a-tools-foot');
     if (note) blocks.push({type:'note',parts:[{text:note.textContent,color:theme['soft-ink']}]});
     const error = r.error || r.output?.error;
-    if (error && session.state !== "canceled" && error !== "测量已停止") blocks.push({type:"note",parts:[{text:measurementText(redactDiagnostic(error),maskIPs),color:theme["soft-ink"]}]});
+    if (error && session.state !== "canceled" && error !== "测量已停止") blocks.push({type:"note",parts:[{text:errorSummary(error),color:theme["soft-ink"]}]});
     function table(title,headings,values) {
       const rows = values.map(row => row.map(cell => [{text:measurementText(String(cell),maskIPs),color:theme.ink}]));
       blocks.push({type:'table',title,headings,rows});
@@ -88,7 +91,8 @@ export async function downloadMeasurementImage(session, maskIPs, canContinue = (
   if(!measurements.length) blocks.push(endpoints(false), {type:"note",parts:[{text:session.state==="preparing"?"等待 Agent 执行":"尚无结果",color:theme["soft-ink"]}]});
   if(p.tool==="iperf3" && req.target_mode!=="ip") {
     const server=session.results?.[session.id+"-server"];
-    if(server?.error) blocks.push({type:"note",parts:[{text:measurementText(redactDiagnostic(server.error),maskIPs),color:theme["soft-ink"]}]});
+    const error = server?.error || server?.output?.error;
+    if (error) blocks.push({type:"note",parts:[{text:errorSummary(error),color:theme["soft-ink"]}]});
     if(server && !server.cleaned) blocks.push({type:"note",parts:[{text:["succeeded","failed","canceled","cleanup_pending","stopping"].includes(session.state)?"服务端回收尚未确认":server.state==="ready"?"服务端已就绪":"服务端准备中",color:theme["soft-ink"]}]});
   }
   await document.fonts.ready;

@@ -21,7 +21,7 @@ import { accountStorage } from "../modules/account-storage.js";
 import { sameReadValue } from "../modules/read-coordinator.js";
 import { segmentedField } from './preset-picker.js';
 import { nodeDialogContext, nodeName } from './node-region.js';
-import { patch } from './live-dom.js';
+import { listen, patch } from './live-dom.js';
 import {
   copyText,
   node,
@@ -63,6 +63,8 @@ export async function clientAccessPage(ctx) {
   let loaded = false;
   let activeCategory = "";
   let activeKey = "";
+  let currentRecords = [];
+  let currentRecordsByKey = new Map();
   let previewOpen = true;
   let previewDismissed = false;
   let previewSeq = 0;
@@ -106,7 +108,9 @@ export async function clientAccessPage(ctx) {
   const dialogFor = (entry) => nodeDialogContext(ctx, agentFor(entry)).dialog;
   const selectedFormat = () => formatSelect.value;
   const current = () => ctx.current() && !ctx.signal.aborted;
-  const isWidePreview = () => matchMedia("(min-width: 1080px)").matches;
+  const page = stack();
+  page.classList.add("a-access-page");
+  const isWidePreview = () => page.getBoundingClientRect().width >= 64 * parseFloat(getComputedStyle(document.documentElement).fontSize);
 
   const scopes = new Map();
   let readSequence = 0;
@@ -150,7 +154,10 @@ export async function clientAccessPage(ctx) {
   }
 
   async function authorizedEntries(signal) {
-    const received = list(await ctx.api("/client-access", { signal }));
+    const received = list(await ctx.api("/client-access", { signal }).catch(error => {
+      if (current() && !signal?.aborted && [401, 403, 404].includes(error.status)) clearEntries();
+      throw error;
+    }));
     if (!current() || signal?.aborted) throw Object.assign(new DOMException("接入范围已关闭", "AbortError"), { intentionalCancellation: true });
     return received;
   }
@@ -162,14 +169,8 @@ export async function clientAccessPage(ctx) {
   }
 
   async function validate(entry, item, scope) {
-    let received;
-    try {
-      received = await authorizedEntries(scope?.controller.signal);
-    } catch (failure) {
-      if (scope && [401, 403, 404].includes(failure.status)) invalidate(scope, false);
-      throw failure;
-    }
-    if (matching(received, entry, item)) return;
+    const received = await authorizedEntries(scope?.controller.signal);
+    if (loaded && matching(received, entry, item) && matching(entries, entry, item)) return;
     if (scope) invalidate(scope, received.some((candidate) => clientAccessRecordKey(candidate) === clientAccessRecordKey(entry)));
     throw new Error("接入配置已变更，请刷新后重试");
   }
@@ -484,7 +485,7 @@ export async function clientAccessPage(ctx) {
   const tableCard = node("section", { className: "a-card a-access-table-card" });
   const previewPanel = node("aside", { className: "a-card a-access-preview", "aria-label": "接入预览", hidden: true });
   const workbench = node("div", { className: "a-access-workbench" }, tableCard, previewPanel);
-  const batchBar = node("div", { className: "a-access-batch-bar", hidden: true });
+  const batchBar = node("div", { className: "a-access-batch-bar", "data-refresh-key": "access-batch", hidden: true });
 
   const emptyResult = (message) => node("p", { className: "a-empty a-access-empty", role: "status" }, message);
 
@@ -501,6 +502,7 @@ export async function clientAccessPage(ctx) {
   }
 
   function renderLoadingState() {
+    workbench.hidden = false;
     categoryBar.replaceChildren(...Array.from({length:3}, () => node("i", {className:"a-skeleton", "aria-hidden":"true"})));
     categoryBar.hidden = false;
     const showNodeCol = groupSelect.value !== "node";
@@ -524,7 +526,9 @@ export async function clientAccessPage(ctx) {
   function renderPreview(record) {
     previewSeq++;
     const seq = previewSeq;
-    if (!record || !previewOpen || !isWidePreview()) {
+    if (!loaded || !currentRecords.includes(record) || !previewOpen || !isWidePreview()) {
+      previewPanel.replaceChildren();
+      delete previewPanel.dataset.previewKey;
       previewPanel.hidden = true;
       workbench.classList.remove("a-access-has-preview");
       return;
@@ -671,9 +675,22 @@ export async function clientAccessPage(ctx) {
     workbench.classList.add("a-access-has-preview");
   }
 
-  let currentRecords = [];
-
-  function syncBatchBar() {
+  function syncSelection() {
+    // patch() preserves native input state. Selection here belongs to the
+    // current list, so reconcile the live controls, including reused headers.
+    const rows = tableCard.querySelectorAll("tr.a-access-row");
+    let checked = 0;
+    for (const row of rows) {
+      const selected = selectedKeys.has(row.dataset.accessKey);
+      row.querySelector(".a-access-check").checked = selected;
+      row.classList.toggle("is-checked", selected);
+      if (selected) checked++;
+    }
+    const header = tableCard.querySelector(".a-access-check-all");
+    if (header) {
+      header.checked = checked > 0 && checked === rows.length;
+      header.indeterminate = checked > 0 && checked < rows.length;
+    }
     const selectedRecords = currentRecords.filter((rec) => selectedKeys.has(rec.key));
     if (!selectedRecords.length) {
       batchBar.hidden = true;
@@ -698,6 +715,20 @@ export async function clientAccessPage(ctx) {
     );
   }
 
+  function openRecord(record, qrControl) {
+    if (!record || !loaded) return;
+    if (!isWidePreview()) {
+      if (qrControl) void qrCodes(record.entry, record.item, qrControl);
+      else details(record.entry, record.item);
+      return;
+    }
+    activeKey = record.key;
+    previewOpen = true;
+    previewDismissed = false;
+    highlightActiveRow();
+    renderPreview(record);
+  }
+
   function renderRow(record, showNodeCol) {
     const { entry, item, agent, available, key } = record;
     const exported = clientAccessExport(item, selectedFormat());
@@ -706,7 +737,7 @@ export async function clientAccessPage(ctx) {
     const hasQR = clientAccessExport(item, "url").outputs.some((output) => output.isURL);
     const canManage = ctx.can('agents.manage') && (entry.config_id || ctx.can('agents.manage', agent));
     const isSelected = selectedKeys.has(key);
-    const isActive = previewOpen && isWidePreview() && activeKey === key;
+    const isActive = previewOpen && activeKey === key && isWidePreview();
 
     const checkbox = node("input", {
       type: "checkbox",
@@ -714,18 +745,10 @@ export async function clientAccessPage(ctx) {
       checked: isSelected,
       "aria-label": `选择 ${name}`,
     });
-    checkbox.addEventListener("change", (event) => {
-      event.stopPropagation();
-      if (checkbox.checked) selectedKeys.add(key);
+    listen(checkbox, "change", (event) => {
+      if (event.currentTarget.checked) selectedKeys.add(key);
       else selectedKeys.delete(key);
-      tr.classList.toggle("is-checked", checkbox.checked);
-      syncBatchBar();
-      const headChk = tableCard.querySelector(".a-access-check-all");
-      if (headChk) {
-        const allBoxes = [...tableCard.querySelectorAll("tbody .a-access-check")];
-        headChk.checked = allBoxes.length > 0 && allBoxes.every((b) => b.checked);
-        headChk.indeterminate = !headChk.checked && allBoxes.some((b) => b.checked);
-      }
+      syncSelection();
     });
 
     const nodeCellContent = node("div", { className: "a-access-node-cell" }, nodeName(ctx, agent, available));
@@ -745,39 +768,28 @@ export async function clientAccessPage(ctx) {
       !exported.value && statusBadge("不可用", "warn"),
     );
 
+    // A row or an already open action menu can outlive the response that
+    // created it. Resolve its stable key at the instant of the action.
+    const withRecord = action => event => {
+      const latest = currentRecordsByKey.get(key);
+      if (latest) action(latest, event.currentTarget);
+    };
     const copyBtn = button(
       '复制',
-      (event) => {
-        event.stopPropagation();
-        void copy(exported.value, event.currentTarget, () => validate(entry, item), exported.error);
-      },
+      withRecord(({ entry, item }, control) => {
+        const output = clientAccessExport(item, selectedFormat());
+        void copy(output.value, control, () => validate(entry, item), output.error);
+      }),
       { title: '复制', 'aria-label': '复制', disabled:!exported.value, className: 'a-access-copy-btn' },
     );
-    const qrBtn =
-      hasQR &&
-      button(
-        "",
-        (event) => {
-          event.stopPropagation();
-          if (isWidePreview()) {
-            activeKey = key;
-            previewOpen = true;
-            previewDismissed = false;
-            highlightActiveRow();
-            renderPreview(record);
-          } else {
-            void qrCodes(entry, item, event.currentTarget);
-          }
-        },
-        { glyph: "qr", title: "二维码", "aria-label": "二维码", className: "a-access-icon" },
-      );
+    const qrBtn = hasQR && button("", withRecord(openRecord),
+      { glyph: "qr", title: "二维码", "aria-label": "二维码", className: "a-access-icon" });
     const menuItems = [
-      button('参数详情', () => details(entry, item)),
-      hasQR && isWidePreview() && button('独立弹窗扫码', (event) => void qrCodes(entry, item, event.currentTarget)),
-      canManage && button('修改显示参数', () => display(entry, item)),
+      button('参数详情', withRecord(({ entry, item }) => details(entry, item))),
+      hasQR && isWidePreview() && button('独立弹窗扫码', withRecord(({ entry, item }, control) => void qrCodes(entry, item, control))),
+      canManage && button('修改显示参数', withRecord(({ entry, item }) => display(entry, item))),
     ];
     const moreBtn = actionMenu("接入操作", menuItems);
-    moreBtn.addEventListener("click", (event) => event.stopPropagation());
 
     const tr = node(
       "tr",
@@ -795,24 +807,17 @@ export async function clientAccessPage(ctx) {
     tr.dataset.clientAgent = entry.agent_id;
     tr.dataset.accessKey = key;
     tr.dataset.refreshKey = key;
-    tr.addEventListener("click", (event) => {
+    listen(tr, "click", (event) => {
       if (event.target.closest("button,input,label,a,.a-action-menu")) return;
-      if (isWidePreview()) {
-        activeKey = key;
-        previewOpen = true;
-        previewDismissed = false;
-        highlightActiveRow();
-        renderPreview(record);
-      } else {
-        details(entry, item);
-      }
+      openRecord(currentRecordsByKey.get(key));
     });
     return tr;
   }
 
   function highlightActiveRow() {
+    const visible = previewOpen && isWidePreview();
     tableCard.querySelectorAll("tr.a-access-row").forEach((tr) => {
-      const hit = previewOpen && isWidePreview() && tr.dataset.accessKey === activeKey;
+      const hit = visible && tr.dataset.accessKey === activeKey;
       tr.classList.toggle("is-active", hit);
       tr.setAttribute("aria-selected", String(hit));
     });
@@ -923,15 +928,15 @@ export async function clientAccessPage(ctx) {
     }
 
     currentRecords = allRecords;
-    const validKeySet = new Set(allRecords.map((rec) => rec.key));
+    currentRecordsByKey = new Map(allRecords.map(rec => [rec.key, rec]));
     for (const k of [...selectedKeys]) {
-      if (!validKeySet.has(k)) selectedKeys.delete(k);
+      if (!currentRecordsByKey.has(k)) selectedKeys.delete(k);
     }
 
     // Keep or pick active preview record
     if (!allRecords.length) {
       activeKey = "";
-    } else if (!validKeySet.has(activeKey)) {
+    } else if (!currentRecordsByKey.has(activeKey)) {
       activeKey = allRecords[0].key;
       if (!previewDismissed) previewOpen = true;
     }
@@ -942,18 +947,18 @@ export async function clientAccessPage(ctx) {
 
     const renderSig = JSON.stringify([
       mode,
+      isWidePreview(),
       selectedFormat(),
       filters,
       pageIndex,
-      [...selectedKeys].sort(),
       [...collapsedGroups].sort(),
       allRecords.map((rec) => [rec.key, rec.agent.name, rec.agent.region_code, rec.entry.config_version, rec.item.client_name, rec.item.port, rec.item.protocol, rec.item.error, rec.item.mihomo_error, rec.item.mihomo_yaml?.length || 0]),
       diagnostics.map((d) => [d.group.agent_id, d.agent.name, d.agent.region_code, d.messages]),
     ]);
     if (renderSig === lastRenderSig && tableCard.children.length) {
       highlightActiveRow();
-      syncBatchBar();
-      const activeRecord = allRecords.find((rec) => rec.key === activeKey) || null;
+      syncSelection();
+      const activeRecord = currentRecordsByKey.get(activeKey);
       if (previewPanel.dataset.previewKey !== activeKey || previewPanel.hidden === (previewOpen && isWidePreview() && Boolean(activeRecord))) {
         renderPreview(activeRecord);
       }
@@ -964,7 +969,7 @@ export async function clientAccessPage(ctx) {
     if (!allRecords.length && !diagnostics.length) {
       tableCard.replaceChildren(emptyResult(copyable.size ? "没有符合条件的接入配置" : "暂无数据"));
       renderPreview(null);
-      syncBatchBar();
+      syncSelection();
       return;
     }
 
@@ -984,14 +989,12 @@ export async function clientAccessPage(ctx) {
       className: "a-access-check a-access-check-all",
       "aria-label": "全选当前列表",
     });
-    const allChecked = visibleRecords.length > 0 && visibleRecords.every((r) => selectedKeys.has(r.key));
-    const someChecked = visibleRecords.some((r) => selectedKeys.has(r.key));
-    selectAllChk.checked = allChecked;
-    selectAllChk.indeterminate = !allChecked && someChecked;
-    selectAllChk.addEventListener("change", () => {
-      if (selectAllChk.checked) visibleRecords.forEach((r) => selectedKeys.add(r.key));
-      else visibleRecords.forEach((r) => selectedKeys.delete(r.key));
-      draw();
+    listen(selectAllChk, "change", (event) => {
+      for (const row of tableCard.querySelectorAll("tr.a-access-row")) {
+        if (event.currentTarget.checked) selectedKeys.add(row.dataset.accessKey);
+        else selectedKeys.delete(row.dataset.accessKey);
+      }
+      syncSelection();
     });
 
     const thead = tableHead(showNodeCol, selectAllChk);
@@ -1131,9 +1134,9 @@ export async function clientAccessPage(ctx) {
       : null;
 
     patch(tableCard, node('section', { className: 'a-card a-access-table-card' }, ...[tableWrap, pager, diagNodes, batchBar].filter(Boolean)));
-    syncBatchBar();
+    syncSelection();
 
-    const activeRecord = allRecords.find((rec) => rec.key === activeKey) || null;
+    const activeRecord = currentRecordsByKey.get(activeKey);
     renderPreview(activeRecord);
   }
 
@@ -1145,14 +1148,14 @@ export async function clientAccessPage(ctx) {
 
   async function reload(signal) {
     const sequence = ++readSequence;
-    const received = await ctx.api("/client-access", { signal });
+    const received = signal ? await ctx.api("/client-access", { signal }) : await authorizedEntries();
     if (!ctx.current() || signal?.aborted || sequence !== readSequence) return;
-    // Row actions capture the profile. An address or export can change without
-    // changing the config version, display name or length of the export.
+    // Refresh the preview even for same-length edits under the same key.
     const nextEntries = list(received);
     if (!sameReadValue(entries, nextEntries)) lastRenderSig = "";
     entries = nextEntries;
     loaded = true;
+    workbench.hidden = false;
     updateOptions(agentFilter, agentOptions());
     const authorized = new Set(entries.map((entry) => clientAccessRecordKey(entry)));
     for (const scope of scopes.values()) {
@@ -1194,7 +1197,7 @@ export async function clientAccessPage(ctx) {
 
   // Keyboard navigation: ArrowUp / ArrowDown step through rows, Escape clears batch selection
   const onKeyDown = (event) => {
-    if (!current() || document.querySelector("dialog[open]")) return;
+    if (!current() || !loaded || document.querySelector("dialog[open]")) return;
     if (event.key === "Escape" && selectedKeys.size) {
       selectedKeys.clear();
       draw();
@@ -1206,12 +1209,8 @@ export async function clientAccessPage(ctx) {
       const idx = currentRecords.findIndex((rec) => rec.key === activeKey);
       const nextIdx = event.key === "ArrowDown" ? Math.min(currentRecords.length - 1, idx + 1) : Math.max(0, idx - 1);
       const next = currentRecords[nextIdx];
-      if (next) {
-        activeKey = next.key;
-        previewOpen = true;
-        previewDismissed = false;
-        highlightActiveRow();
-        renderPreview(next);
+      if (currentRecords.includes(next)) {
+        openRecord(next);
         tableCard.querySelector(`tr[data-access-key="${CSS.escape(next.key)}"]`)?.scrollIntoView({ block: "nearest" });
       }
     }
@@ -1220,7 +1219,17 @@ export async function clientAccessPage(ctx) {
 
   // Sync format switcher between topbar (desktop) and inline bar (compact/mobile)
   const compactTop = matchMedia("(max-width: 960px)");
-  const widePreviewMedia = matchMedia("(min-width: 1080px)");
+  let widePreview = isWidePreview();
+  let layoutFrame;
+  const previewSize = new ResizeObserver(() => {
+    const wide = isWidePreview();
+    if (wide === widePreview) return;
+    widePreview = wide;
+    // Reflowing the list changes the observed page height. Do it outside
+    // the observer delivery cycle, coalescing intermediate rail widths.
+    cancelAnimationFrame(layoutFrame);
+    layoutFrame = requestAnimationFrame(refreshLayout);
+  });
   const syncFormatHost = () => {
     if (compactTop.matches || !ctx.pageHeadingExtras) {
       ctx.pageHeadingExtras?.();
@@ -1233,7 +1242,11 @@ export async function clientAccessPage(ctx) {
     }
   };
   compactTop.addEventListener("change", syncFormatHost, { signal: ctx.signal });
-  widePreviewMedia.addEventListener("change", refreshLayout, { signal: ctx.signal });
+  previewSize.observe(page);
+  ctx.signal.addEventListener("abort", () => {
+    previewSize.disconnect();
+    cancelAnimationFrame(layoutFrame);
+  }, { once: true });
 
   const batchCopy = button('复制全部节点', (event) => void copyBatch('', event.currentTarget), { tone: 'primary', disabled: true });
   batchCopy.addEventListener('mutationend', () => {
@@ -1241,18 +1254,35 @@ export async function clientAccessPage(ctx) {
   });
   ctx.pageActions?.(batchCopy);
 
+  function hideUnavailable() {
+    categoryBar.hidden = true;
+    categoryBar.replaceChildren();
+    tableCard.replaceChildren();
+    workbench.hidden = true;
+  }
+  function clearEntries() {
+    readSequence++;
+    loaded = false;
+    entries = [];
+    currentRecords = [];
+    currentRecordsByKey.clear();
+    activeKey = "";
+    previewOpen = false;
+    previewDismissed = false;
+    renderPreview(null);
+    lastRenderSig = "";
+    batchCopy.disabled = true;
+    selectedKeys.clear();
+    syncSelection();
+    linkedBanner.hidden = true;
+    linkedBanner.replaceChildren();
+    updateOptions(agentFilter, agentOptions());
+    scopes.forEach((scope) => invalidate(scope, false));
+    hideUnavailable();
+  }
+  workbench.setReadError = hideUnavailable;
   const entryRead = readRegion(ctx, "接入配置", reload, () => {}, {
-    view: [workbench, categoryBar],
-    clear() {
-      loaded = false;
-      entries = [];
-      lastRenderSig = "";
-      batchCopy.disabled = true;
-      selectedKeys.clear();
-      updateOptions(agentFilter, agentOptions());
-      scopes.forEach((scope) => invalidate(scope, false));
-      renderLoadingState();
-    },
+    view: [workbench, categoryBar], clear: clearEntries, onRetry: renderLoadingState,
   });
   const nodeRead = readRegion(
     ctx,
@@ -1305,18 +1335,16 @@ export async function clientAccessPage(ctx) {
   syncFormatHost();
 
   renderLoadingState();
-  const page = stack(
-    entryRead.element,
-    ctx.can("agents.read") && nodeRead.element,
+  page.append(
+    ...(ctx.can("agents.read") ? [nodeRead.element] : []),
     orderRead.element,
     formatInlineHost,
     linkedBanner,
     toolbar,
+    entryRead.element,
     categoryBar,
     workbench,
   );
-  page.classList.add("a-access-page");
-
   void entryRead.load();
   if (ctx.can("agents.read")) void nodeRead.load();
   void orderRead.load();

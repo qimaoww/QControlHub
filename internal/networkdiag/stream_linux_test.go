@@ -62,5 +62,26 @@ func TestDiagnosticFailureMessages(t *testing.T) {
 		if got := diagnosticFailure(c, "工具退出码 1", tc[0], 1); !strings.Contains(got, tc[1]) {
 			t.Fatalf("%s: %s", tc[0], got)
 		}
+		if got := diagnosticFailure(c, "unable to connect to server", tc[0], 1); !strings.Contains(got, tc[1]) {
+			t.Fatalf("specific cause %q lost: %s", tc[0], got)
+		}
+	}
+	for _, tc := range []struct{ message, want string }{
+		{"error - unable to receive parameters from client: Bad file descriptor", "iperf3 服务端未能接收客户端测速参数；请检查两端所选网卡地址、网络连通性、端口防火墙及 iperf3 版本兼容"},
+		{"unable to send parameters to server", "iperf3 客户端未能向服务端发送测速参数；请检查两端所选网卡地址、网络连通性、端口防火墙及 iperf3 版本兼容"},
+		{"control socket has closed unexpectedly", "iperf3 控制连接意外中断；请检查两端网络稳定性和端口防火墙"},
+		{"Unable to connect to server", "iperf3 无法连接测速服务端；请检查目标端口、防火墙和两端网络连通性"},
+	} {
+		if got := diagnosticFailure(c, "工具退出码 1", tc.message, 1); got != tc.want {
+			t.Errorf("stderr %q: %s", tc.message, got)
+		}
+		if got := diagnosticFailure(c, tc.message, "", 1); got != tc.want {
+			t.Errorf("message %q: %s", tc.message, got)
+		}
+	}
+	c.Parameters.Tool = "mtr"
+	const other = "unable to connect to server"
+	if got := diagnosticFailure(c, other, "", 1); got != other {
+		t.Errorf("unrelated tool: %s", got)
 	}
 }

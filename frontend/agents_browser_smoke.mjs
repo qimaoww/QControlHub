@@ -316,7 +316,19 @@ async function driveSelectMenuInputs(send, display) {
       const env={...process.env,DISPLAY:display};
       assert.equal(spawnSync('xdotool',['windowfocus',pickerWindows.get(display).id],{env,timeout:3000}).status,0,'native input window lost focus');
       assert.equal(spawnSync('xdotool',['type','--clearmodifiers','--delay','20',request.text],{env,timeout:3000}).status,0,'native input typing failed');
-      for(let attempt=0;attempt<100;attempt++){const windows=spawnSync('xdotool',['search','--onlyvisible','--pid',pickerWindows.get(display).pid],{env,timeout:3000}).stdout?.toString().trim().split('\n')||[];if(windows.length>1)break;await delay(25)}
+      // Wait for the same popup to remain mapped through native input debounce.
+      // The DOM input event alone precedes the asynchronous browser UI.
+      const {id, pid} = pickerWindows.get(display);
+      let previous, visibleSince, ready = false;
+      for (let attempt = 0; attempt < 120; attempt++) {
+        const windows = spawnSync('xdotool', ['search', '--onlyvisible', '--pid', pid], {env, timeout:3000});
+        const popup = windows.stdout?.toString().trim().split('\n').find(value => value && value !== id);
+        if (popup !== previous) visibleSince = performance.now();
+        if (popup && performance.now() - visibleSince >= 600) { ready = true; break; }
+        previous = popup;
+        await delay(50);
+      }
+      assert.ok(ready, 'native datalist popup did not appear');
     } else if (request.action === 'click') {
       const point = await inputPoint(send, request.point);
       await send('Input.dispatchMouseEvent', {type:'mousePressed',...point,button:'left',buttons:1,clickCount:1});
@@ -513,7 +525,7 @@ export async function observeSmokeResult(webSocketURL, navigateURL, mobile, redu
         error => { diagnostics.cdp.subscriptions[method] = diagnosticText(error.message || error); },
       );
     }
-    if (mode.startsWith('shared-node') || ['node-task-lifecycle-mobile', 'motion-cards-mobile', 'ports-mobile'].includes(mode))
+    if (mode.startsWith('shared-node') || mode.startsWith('client-layout') || ['node-task-lifecycle-mobile', 'motion-cards-mobile', 'ports-mobile', 'shell-layout-mobile', 'traffic-layout-dense-mobile'].includes(mode))
       await send('Runtime.addBinding', {name:'__resizeSmokeViewport'});
     const enrollmentKeys = ['enrollment', 'enrollment-mobile', 'admin'].includes(mode);
     const selectMenuInputs = mode.startsWith('select-menus');

@@ -162,10 +162,10 @@ export async function trafficPage(ctx) {
     pending = work;
     return work;
   }
-  async function readTraffic({ quiet = false, initial = false } = {}) {
+  async function readTraffic({ quiet = false, initial = false, signal: callerSignal } = {}) {
     readController?.abort(); readController = new AbortController();
     const expected = ++readSequence;
-    const signal = AbortSignal.any([ctx.signal, readController.signal]);
+    const signal = AbortSignal.any([ctx.signal, readController.signal, callerSignal].filter(Boolean));
     // Promise.all reports only the first failure. A later denial or longer
     // server cooldown from a sibling read must still take effect.
     function failed(error) {
@@ -253,11 +253,11 @@ export async function trafficPage(ctx) {
           return null;
         }), value => { if (value !== null) acceptAgents(value); }) : [],
       ]);
-      if (!ctx.current() || expected !== readSequence) return false;
+      if (!ctx.current() || signal.aborted || expected !== readSequence) return false;
       if (!cached && canReadNodes && nodes === null) {
         canReadNodes = false;
         page = await read(ctx.api('/traffic-policies?view=page', { signal }), acceptPolicies);
-        if (!ctx.current() || expected !== readSequence) return false;
+        if (!ctx.current() || signal.aborted || expected !== readSequence) return false;
         nodes = [];
       }
       if (!progressive) {
@@ -266,7 +266,7 @@ export async function trafficPage(ctx) {
         if (cached || canReadNodes) acceptAgents(nodes);
       }
       publish();
-      if (!ctx.current() || expected !== readSequence) return false;
+      if (!ctx.current() || signal.aborted || expected !== readSequence) return false;
       if (!cached) data.analyticsTrafficSnapshot = { data, session, canRead: canReadNodes, epoch, at: Date.now(),
         agents: list(canReadNodes ? nodes : page.agents), policies: list(canReadNodes ? page : page.policies), endpoints: list(ports) };
       if (pollingDenied) { pollingDenied = false; poller.start(); }
@@ -445,8 +445,9 @@ export async function trafficPage(ctx) {
     ] };
   }
   // Partial results replace the placeholder before the node and policy reads settle.
-  const initialRead = readRegion(ctx, '端口流量', () => reload({ initial: true }), () => {}, {
+  const initialRead = readRegion(ctx, '端口流量', signal => reload({ initial: true, fresh: true, signal }), () => {}, {
     view: () => [firstRegion, results.root], keepFailureOnPoll: true,
+    onRetry: () => showPlaceholder(pageSize.element.hidden ? 'cards' : 'list'),
   });
   const advanced = node('div', { className: 'a-filter-fields a-traffic-filters a-compact-filters', hidden: true }, scope, engineFilter, statusFilter);
   const manage = actions();

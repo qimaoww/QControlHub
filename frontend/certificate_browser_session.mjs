@@ -322,6 +322,29 @@ try {
     'certificate refresh inserted a retry row or discarded the last valid data');
   await click(b, '.a-page-refresh');
   await wait(b, `!document.querySelector('[aria-busy=true],.a-toast.error')`);
+  await evaluate(b, `(() => {
+    const fetch = window.fetch;
+    window.fetch = (input, options) => {
+      if (!String(input).endsWith('/api/v1/certificates')) return fetch(input, options);
+      window.fetch = fetch;
+      return Response.json({error:'权限已撤销'}, {status:403});
+    };
+    document.querySelector('.a-page-refresh').click();
+  })()`);
+  await wait(b, `document.querySelector('.a-certificate-inventory [data-read-failed]') && !document.querySelector('[aria-busy=true]')`);
+  const searchCertificates = value => evaluate(b, `(() => {
+    const field = document.querySelector('.a-certificate-page [name=search]');
+    field.value = ${JSON.stringify(value)};
+    field.dispatchEvent(new Event('input', {bubbles:true}));
+  })()`);
+  await searchCertificates('失权后搜索');
+  assert.ok(await evaluate(b, `(() => {
+    const inventory = document.querySelector('.a-certificate-inventory');
+    return inventory.innerText.includes('尚未读取到数据') && !inventory.innerText.includes('暂无记录') && !inventory.querySelector('[data-certificate-detail]');
+  })()`), 'search replaced revoked certificate state with normal empty inventory');
+  await searchCertificates('');
+  await click(b, '.a-certificate-page .a-read-error button');
+  await wait(b, `!!document.querySelector('[data-certificate-detail="${cert.id}"]') && !document.querySelector('.a-certificate-inventory [data-read-failed]')`);
   await evaluate(b,`location.hash='#live-config?agent=${fixture.shared}&engine=mihomo'`);await wait(b,"Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='添加入站')");
   await evaluate(b,"Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='添加入站').click()");await wait(b,"!!document.querySelector('dialog.a-dialog select')");
   await evaluate(b,"(() => {const s=document.querySelector('dialog.a-dialog [name=protocol]');s.value='trojan';s.dispatchEvent(new Event('change',{bubbles:true}));})()");
