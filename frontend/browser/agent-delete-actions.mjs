@@ -1,4 +1,4 @@
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, assertNeutralError, waitFor, delay } from './assertions.mjs';
 import { openNodeSettings, startNativeNodes } from './agent-detail-actions.mjs';
 
 export async function testAgentDeleteActions({ testAPI, onlineAgent }) {
@@ -16,6 +16,7 @@ export async function testAgentDeleteActions({ testAPI, onlineAgent }) {
     remove().click();
     await waitFor(() => modal()?.querySelector('h2')?.textContent === '删除节点', '删除缺少确认');
     assert.ok(modal().textContent.includes('主机上的 QAgent 会保留') && modal().querySelector('.a-confirm-facts .a-probe-name'), '删除确认误导远程卸载');
+    assertNeutralError(modal().querySelector('.a-danger-confirm .a-dialog-head > .a-icon'));
     return modal();
   };
   const before = writes();

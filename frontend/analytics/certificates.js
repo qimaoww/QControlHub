@@ -27,7 +27,7 @@ const certStatus = value => statusBadge(...(Object.hasOwn(certStates,value) ? ce
 const sourceName = value => ({ acme: "ACME", import: "导入", "self-signed": "自签", caddy: "Caddy", node: "节点证书" })[value] || value;
 
 export async function certificatesPage(ctx) {
-  let resource = { items: [] }, loaded = false, currentTab = 'list';
+  let resource = { items: [] }, loaded = false, readFailed = false, currentTab = 'list';
   const columns = ['名称 / 域名','来源节点','签发方式','归属','状态','到期时间','操作'];
   const results = node('div', {className:'a-certificate-inventory'}, loadingTable(columns, '证书'));
   const search = field("搜索证书", "search", "", { type: "search", "aria-label": "搜索证书", placeholder: "证书名称、域名、来源或节点" });
@@ -67,7 +67,16 @@ export async function certificatesPage(ctx) {
   }
   let modalRead = 0, accountManager;
   let listRead = 0;
-  async function reload() { const request = ++listRead; const value = await ctx.api("/certificates"); if (ctx.current() && request === listRead) { resource = value; loaded = true; draw(true); syncCreate(); } }
+  async function reload() {
+    const request = ++listRead;
+    const value = await ctx.api("/certificates");
+    if (!ctx.current() || request !== listRead) return;
+    resource = value;
+    loaded = true;
+    readFailed = false;
+    draw(true);
+    syncCreate();
+  }
   // A confirmed write must not become a failed mutation if a subsequent
   // read fails. Keep independent reads independent, including grant changes.
   async function afterWrite(message, reads) {
@@ -505,7 +514,7 @@ export async function certificatesPage(ctx) {
     content.prepend(sourceRead.element); void sourceRead.load();
   }
   function draw(refresh = false) {
-    if (!loaded) return;
+    if (!loaded || readFailed) return;
     const q = search.querySelector("input").value.toLowerCase();
     const scope = list(resource.items).filter(cert => [cert.name, cert.source_agent, cert.agent_name, sourceName(cert.source), ...(cert.domains || [])].join(' ').toLowerCase().includes(q));
     stats.update({all:scope.length,...Object.fromEntries(['valid','expiring','failed'].map(state=>[state,scope.filter(item=>classify(item)===state).length]))},selectedStatus);
@@ -535,8 +544,16 @@ export async function certificatesPage(ctx) {
   const initialRead = readRegion(ctx, '证书', reload, () => {}, {
     view: results, retry: 'initial',
     clear() {
-      resource = { items: [] }; loaded = true; draw(true); syncCreate();
-      results.firstElementChild.setReadError();
+      bindingsController?.abort();
+      bindingRead++;
+      expanded = '';
+      bindingRows = null;
+      resource = { items: [] };
+      stats.update({all:0, valid:0, expiring:0, failed:0}, selectedStatus);
+      subviews.select(currentTab, [], true);
+      syncCreate();
+      readFailed = true;
+      results.firstElementChild.updateRows([], false, true);
     },
   });
   bindPreferenceFields(ctx, "certificates", [search], { restore: draw });

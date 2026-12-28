@@ -1,6 +1,6 @@
 import { clientAccessExport } from "../modules/client-access-model.js";
 import { startAnalytics } from "../analytics/app.js";
-import { assert, waitFor, delay, toast } from "./assertions.mjs";
+import { assert, waitFor, delay, toast, resizeViewport, centerHit } from "./assertions.mjs";
 
 // Client exports shaped like a real fleet: several engines per node, long names,
 // single-line YAML, an offline node and a node that still needs an address.
@@ -164,7 +164,7 @@ export async function testClientLayoutRuntime({ testAPI }) {
     assert.ok(Math.abs(group.getBoundingClientRect().width - available) <= 1, 'grouping must span the toolbar');
     assert.ok(buttons.every(button => Math.abs(button.width - buttons[0].width) <= 1), 'unequal grouping buttons');
   }
-  if (available <= 64 * rem) {
+  if (available > 38 * rem && available < 64 * rem) {
     assert.equal(getComputedStyle(catBar).maskImage, 'none', 'wrapped categories should not fade');
     assert.ok(catBar.scrollWidth <= catBar.clientWidth && catBar.clientWidth <= available, 'protocol categories overflow');
     for (const protocol of ['Snell', 'Mieru']) {
@@ -174,6 +174,12 @@ export async function testClientLayoutRuntime({ testAPI }) {
   } else {
     assert.notEqual(getComputedStyle(catBar).maskImage, 'none', 'protocol category bar lacks soft edge fade');
     assert.ok(parseFloat(getComputedStyle(catBar).paddingInlineEnd) >= 16, 'protocol category bar lacks trailing end padding');
+    for (const protocol of ['Snell', 'Mieru']) {
+      const pill = catBar.querySelector(`[data-category="${protocol}"]`);
+      pill.scrollIntoView({block:'nearest', inline:'center'});
+      assert.ok(pill.checkVisibility() && pill.getBoundingClientRect().right <= catBar.getBoundingClientRect().right + 1, `${protocol} is unreachable`);
+    }
+    catBar.scrollLeft = 0;
   }
   const firstRow = rows()[0];
   const label = firstRow.querySelector('.a-access-entry strong');
@@ -208,20 +214,20 @@ export async function testClientLayoutRuntime({ testAPI }) {
 
   // Test desktop right preview panel & mobile QR dialog
   const qrItem = rows().find(item=>button('二维码',item));
-  if (innerWidth >= 1080) {
+  if (available >= 64 * rem) {
     const preview = document.querySelector('.a-access-preview');
     assert.ok(preview && !preview.hidden, 'desktop right preview panel did not open');
     await waitFor(() => preview.querySelector('canvas')?.width > 100, 'desktop preview QR canvas missing');
     assert.equal(preview.querySelector('.a-access-preview-code').textContent, '••••••••••••••••••••••••', 'preview export started unmasked');
     button('独立弹窗扫码', qrItem).click();
     const qrBox = await waitFor(()=>document.querySelector('dialog[open][data-client-qr]'),'local QR dialog missing');
-    assert.ok(qrBox.querySelector('canvas').width>100,'QR canvas has no matrix');
+    assert.ok(qrBox.querySelector('canvas').width>100 && qrBox.querySelector('canvas').getBoundingClientRect().width > 0,'QR canvas has no visible matrix');
     assert.ok(qrBox.querySelector('.a-probe-name'),'QR dialog lacks its node');
     qrBox.querySelector('[aria-label=关闭]').click();
   } else {
     button('二维码',qrItem).click();
     const qrBox = await waitFor(()=>document.querySelector('dialog[open][data-client-qr]'),'local QR dialog missing');
-    assert.ok(qrBox.querySelector('canvas').width>100,'QR canvas has no matrix');
+    assert.ok(qrBox.querySelector('canvas').width>100 && qrBox.querySelector('canvas').getBoundingClientRect().width > 0,'QR canvas has no visible matrix');
     assert.ok(qrBox.querySelector('.a-probe-name'),'QR dialog lacks its node');
     qrBox.querySelector('[aria-label=关闭]').click();
   }
@@ -310,6 +316,172 @@ export async function testClientLayoutRuntime({ testAPI }) {
   try{await refresh();assert.ok(card.isConnected&&card.textContent.includes('第 2 / 2 页'),'读取失败清空有效客户端列表');}
   finally{window.fetch=previousFetch;}
   await refresh();assert.ok(card.isConnected&&card.textContent.includes('第 2 / 2 页'),'恢复读取重置页码');
+  if (matchMedia('(pointer:coarse)').matches) await testClientColdRetry(testAPI);
+  else await testClientRefreshAndPreview({testAPI, refresh, button, rows, close, dialog, select});
+}
+
+async function testClientRefreshAndPreview({testAPI, refresh, button, rows, close, dialog, select}) {
+  const resource = testAPI.clientAccessEntries[0];
+  testAPI.clientAccessEntries = [resource];
+  resource.profiles.at(-1).protocol = 'Trojan';
+  select('format', 'url');
+  select('group_by', 'flat');
+  await refresh();
+  const header = () => document.querySelector('.a-access-check-all');
+  const selected = () => rows().filter(row => row.querySelector('input').checked);
+  const bar = document.querySelector('.a-access-batch-bar');
+  assert.equal(rows().length, 25);
+  button('下一页').click();
+  assert.equal(rows().length, 1);
+  header().click();
+  assert.equal(bar.querySelector('.a-access-batch-count').textContent, '已选 1 条');
+  assert.equal(selected()[0].querySelector('.a-access-port').textContent, '22025');
+  assert.ok(header().checked && !header().indeterminate);
+  button('上一页').click();
+  assert.ok(!header().checked && !header().indeterminate && selected().length === 0);
+  rows()[0].querySelector('input').click();
+  assert.ok(header().indeterminate && !header().checked);
+  document.querySelector('[data-category="Trojan"]').click();
+  assert.ok(header().checked && !header().indeterminate && selected().length === 1);
+  button('清空', bar).click();
+  assert.ok(!header().checked && !header().indeterminate && !selected().length && bar.hidden);
+  document.querySelector('[data-category=""]').click();
+
+  const page = document.querySelector('.a-access-page');
+  const preview = page.querySelector('.a-access-preview');
+  const layout = document.querySelector('.a-layout');
+  const settle = async () => {
+    await Promise.allSettled(document.getAnimations().filter(a => Number.isFinite(a.effect.getTiming().iterations)).map(a => a.finished));
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  };
+  for (const width of [1079, 1080, 1200, 1280, 1314, 1366]) {
+    await resizeViewport(width, 900);
+    for (const collapsed of [false, true]) {
+      if (layout.classList.contains('a-collapsed') !== collapsed) document.querySelector('.a-nav-toggle').click();
+      await settle();
+      assert.equal(layout.classList.contains('a-collapsed'), collapsed);
+      assert.ok(!toast('操作未完成'), 'sidebar toggle raised a layout error');
+      const wide = page.getBoundingClientRect().width >= 64 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const row = rows()[0];
+      button('二维码', row).click();
+      const target = await waitFor(() => wide ? preview.querySelector('canvas') : dialog()?.querySelector('canvas'), `${width}: QR target missing`);
+      await settle();
+      assert.ok(target.getBoundingClientRect().width > 0 && target.checkVisibility(), `${width}: invisible QR result`);
+      assert.equal(preview.hidden, !wide);
+      if (wide) {
+        centerHit(preview.querySelector('[aria-label=关闭预览]'));
+        button('独立弹窗扫码', row).click();
+        await waitFor(() => dialog()?.querySelector('canvas')?.getBoundingClientRect().width > 0, 'standalone QR inaccessible');
+        await close();
+      } else {
+        centerHit(dialog().querySelector('[aria-label=关闭]'));
+        await close();
+        row.querySelector('.a-access-entry').click();
+        assert.ok(dialog()?.querySelector('[name=export]')?.getBoundingClientRect().width > 0, 'row did not open details');
+        await close();
+      }
+    }
+  }
+  const row = rows()[0];
+  row.querySelector('.a-access-entry').click();
+  const canvas = () => preview.querySelector('canvas');
+  await waitFor(canvas, 'missing initial QR');
+  const before = canvas().toDataURL();
+  const item = resource.profiles[0];
+  item.address = '203.0.113.18';
+  item.profile.uri = item.profile.uri.replace('203.0.113.17', item.address);
+  item.profile.fields.find(field => field.label === '服务器').value = item.address;
+  await refresh();
+  assert.equal(rows()[0], row, 'same-key row was not retained');
+  row.querySelector('.a-access-entry strong').click();
+  await waitFor(canvas, 'missing refreshed QR');
+  const after = canvas().toDataURL();
+  assert.notEqual(after, before, 'row click restored stale QR');
+  preview.querySelector('.a-access-preview-toggle').click();
+  await waitFor(() => preview.querySelector('.a-access-preview-code').textContent === item.profile.uri, 'row click restored stale export');
+  button('参数详情', row).click();
+  assert.ok([...dialog().querySelectorAll('[name=export]')].some(control => control.value === item.profile.uri), 'details showed stale export');
+  await close();
+  button('独立弹窗扫码', row).click();
+  await waitFor(() => dialog()?.querySelector('canvas'), 'QR dialog failed after refresh');
+  assert.equal(dialog().querySelector('canvas').toDataURL(), after);
+  await close();
+  const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  let copied;
+  Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText:async value => { copied = value; }}});
+  const fetch = window.fetch;
+  try {
+    button('复制', row).click();
+    await waitFor(() => copied === item.profile.uri, 'copied outdated export');
+    row.querySelector('input').click();
+    window.fetch = (input, options) => String(input).endsWith('/client-access')
+      ? Response.json({error:'权限已撤销'}, {status:403}) : fetch(input, options);
+    await refresh();
+    document.activeElement.blur();
+    document.body.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowDown', bubbles:true}));
+    await settle();
+    assert.ok(!rows().length && preview.hidden && !preview.textContent && !canvas() && bar.hidden, '403 restored protected access data');
+  } finally {
+    window.fetch = fetch;
+    if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor);
+    else delete navigator.clipboard;
+  }
+}
+
+async function testClientColdRetry(testAPI) {
+  await resizeViewport(360, 800);
+  const protocols = ['Shadowsocks', 'VLESS', 'Trojan', 'Hysteria 2', 'TUIC', 'Snell', 'AnyTLS', 'Mieru', 'WireGuard', 'VMess', 'SOCKS5'];
+  const resource = testAPI.clientAccessEntries[0];
+  resource.profiles = protocols.map((protocol, index) => ({...resource.profiles[index], protocol}));
+  testAPI.clientAccessEntries = [resource];
+  testAPI.uiPreferences = {revision:1, values:{'client-access':{group_by:'protocol', format:'mihomo'}}};
+  const fetch = window.fetch;
+  let reads = 0, release;
+  window.fetch = async (input, options) => {
+    if (String(input).endsWith('/client-access')) {
+      reads++;
+      await new Promise(resolve => { release = resolve; });
+      if (reads === 1) return Response.json({error:'读取失败'}, {status:503});
+    }
+    return fetch(input, options);
+  };
+  try {
+    const started = startNativeClients();
+    const loading = () => release && document.querySelector('.a-access-workbench[data-loading-visible] .a-access-group-row');
+    await waitFor(loading, 'cold group skeleton unavailable');
+    const categories = document.querySelector('.a-access-categories');
+    const geometry = () => {
+      const group = document.querySelector('.a-access-group-row');
+      return [categories.getBoundingClientRect().height, group.getBoundingClientRect().top, group.nextElementSibling.getBoundingClientRect().top];
+    };
+    const initial = geometry();
+    release();
+    release = null;
+    const retry = await waitFor(() => document.querySelector('[title=重新读取接入配置]'), 'missing access retry');
+    assert.equal(categories.getBoundingClientRect().height, 0, 'failed categories occupied space');
+    assert.ok(toast('接入配置'));
+    centerHit(retry);
+    retry.click();
+    assert.ok(!toast('接入配置'), 'stale failure covered the format picker during retry');
+    assert.equal(document.querySelectorAll('.a-access-table .a-skeleton-row').length, 6, 'retry did not immediately rebuild the table');
+    await waitFor(loading, 'group skeleton unavailable');
+    assert.equal(document.querySelector('[name=format]').value, 'mihomo');
+    const cold = geometry();
+    release();
+    await started;
+    assert.equal(categories.children.length, 12);
+    for (const before of [initial, cold]) {
+      geometry().forEach((value, i) => assert.ok(Math.abs(value - before[i]) <= 1, `categories shifted ${before[i]} → ${value}`));
+    }
+    assert.ok(categories.scrollWidth > categories.clientWidth && getComputedStyle(categories).maskImage !== 'none');
+    categories.scrollLeft = categories.scrollWidth;
+    assert.ok(categories.lastElementChild.getBoundingClientRect().right <= categories.getBoundingClientRect().right - 16);
+    centerHit(categories.lastElementChild);
+  } finally {
+    release?.();
+    window.fetch = fetch;
+  }
+
 }
 
 async function testNativeClientClipboard(box,input,copy){

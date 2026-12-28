@@ -126,6 +126,38 @@ func TestDiagnosticWaitsForDispatchedClient(t *testing.T) {
 	}
 }
 
+func TestDiagnosticIperfPeerCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		state, target, server, client, want string
+	}{
+		{"preparing", "", "failed", "canceled", "failed"},
+		{"running", "", "failed", "canceled", "failed"},
+		{"stopping", "", "failed", "canceled", "canceled"},
+		{"running", "", "canceled", "succeeded", "succeeded"},
+		{"running", "ip", "failed", "canceled", "canceled"},
+	} {
+		t.Run(tc.state+"/"+tc.server+"/"+tc.want, func(t *testing.T) {
+			d := core.DiagnosticSession{
+				ID: "ndg_test", State: tc.state, ClientDispatched: true,
+				Request: core.DiagnosticRequest{TargetMode: tc.target, Parameters: core.DiagnosticParameters{Tool: "iperf3", Reverse: true}},
+				Results: map[string]core.DiagnosticResult{
+					"ndg_test-server": {State: tc.server, Cleaned: true},
+					"ndg_test-client": {State: tc.client, Cleaned: false},
+				},
+			}
+			diagnosticComplete(&d)
+			if d.State != tc.state {
+				t.Fatalf("finished before client cleanup: %s", d.State)
+			}
+			d.Results["ndg_test-client"] = core.DiagnosticResult{State: tc.client, Cleaned: true}
+			diagnosticComplete(&d)
+			if d.State != tc.want {
+				t.Fatalf("after client cleanup: got %s, want %s", d.State, tc.want)
+			}
+		})
+	}
+}
+
 func TestDiagnosticExpiryWaitsForCleanup(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
 	for _, state := range []string{"preparing", "running", "stopping", "cleanup_pending", "succeeded", "failed", "canceled"} {

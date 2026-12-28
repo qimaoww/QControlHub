@@ -1,4 +1,4 @@
-import { measurementReport, measurementUnreached, recentMetric } from './measurement-reports.js';
+import { measurementReport, measurementRunState, measurementUnreached, recentMetric } from './measurement-reports.js';
 import { measurementArchive, measurementMenu, measurementParameters, measurementRow } from './measurement-records.js';
 import { diagnosticAddresses, matchDiagnosticAddresses } from "../modules/agent-address-model.js";
 import { resourceField } from './resource-picker.js';
@@ -40,7 +40,8 @@ export function diagnosticStatus(session) {
   if (server && !server.cleaned && (server.state === 'failed' || server.error && terminal(session.state))) return '回收失败';
   if (session.state === 'cleanup_pending' || (server && !server.cleaned && terminal(session.state))) return '等待回收';
   if (measurementUnreached(session)) return '未到达';
-  if (session.state === 'stopping' || terminal(session.state)) return labels[session.state];
+  if (terminal(session.state)) return labels[session.state];
+  if (measurementRunState(session) === 'stopping') return labels.stopping;
   if (Object.values(session.results || {}).some(r=>r.stage === 'installing' && !terminal(r.state))) return '安装中';
   if (session.state === 'preparing' && session.request.parameters.tool === 'iperf3' && session.request.target_mode !== 'ip') return '服务端准备中';
   return labels[session.state] || session.state;
@@ -619,12 +620,12 @@ export function networkToolsPage(ctx) {
     }
     capability.replaceChildren(...notes);
     capability.hidden = !notes.length;
-    const busy = [...active.values()].some(session => {
+    const busy = [...active.values()].find(session => {
       const ids = [session.request.node1.agent_id,session.request.node2.agent_id,...(session.reserved_agents || [])];
       return pair.some(n => n && ids.includes(n.agent_id));
     });
-    forward.textContent = busy ? '测量中...' : '开始测试';
-    forward.disabled = both.disabled = busy || denied || !nodes || creating || blocked || sameNode || !sourceAddress ||
+    forward.textContent = !busy ? '开始测试' : measurementRunState(busy) === 'stopping' ? '停止中...' : '测量中...';
+    forward.disabled = both.disabled = Boolean(busy) || denied || !nodes || creating || blocked || sameNode || !sourceAddress ||
       !targetAddress || invalidIP || Boolean(addressIssue) || !ctx.can("tasks.execute");
   }
   controls.get("tool").addEventListener("change", () => {
@@ -830,7 +831,7 @@ export function networkToolsPage(ctx) {
     const retry = ['failed','canceled'].includes(session.state);
     if (!retry && (terminal(session.state) || session.state === 'cleanup_pending')) return null;
     const id = encodeURIComponent(session.id);
-    const stopping = session.state === 'stopping';
+    const stopping = measurementRunState(session) === 'stopping';
     return button(retry ? '重试' : '停止',async event => {
       const control = event.currentTarget;
       if (pendingActions.has(session.id)) return;
@@ -846,7 +847,7 @@ export function networkToolsPage(ctx) {
       } catch (error) { reportError(error); }
       finally {
         pendingActions.delete(session.id);
-        if (displayed?.id === session.id && displayed.state !== 'stopping') {
+        if (displayed?.id === session.id && measurementRunState(displayed) !== 'stopping') {
           const current = head.querySelector('.a-tools-action');
           if (current) current.disabled = !ctx.can('tasks.execute');
         }
@@ -892,7 +893,7 @@ export function networkToolsPage(ctx) {
     const short = stamp.slice(0,10) === today ? stamp.slice(11) : stamp.slice(5,16);
     const title = tool === 'iperf3' ? `iperf3 ${p.protocol.toUpperCase()}` : controls.get('tool').selectedOptions[0].text;
     const status = diagnosticStatus(session);
-    const state = status === '回收失败' ? 'failed' : status === '等待回收' ? 'cleanup_pending' : status === '未到达' ? 'unreached' : session.state;
+    const state = status === '回收失败' ? 'failed' : status === '等待回收' ? 'cleanup_pending' : status === '未到达' ? 'unreached' : measurementRunState(session);
     const time = node('time',{datetime:session.created_at,title:stamp},short);
     const header = [node('h2',{},title,tool !== 'iperf3' && muted(p.protocol.toUpperCase())),
       node('div',{className:'mr-endpoints'},endpoints(session)),
@@ -1070,7 +1071,7 @@ export function networkToolsPage(ctx) {
     const regions = item => [regionOf(item.request.node1.agent_id),regionOf(item.request.node2.agent_id)];
     const items = data.map(item => ({
       id:item.id,created_at:item.created_at,request:item.request,regions:regions(item),
-      status:measurementUnreached(item) ? 'unreached' : item.state, core:item.state === 'succeeded' ? recentMetric(item) : diagnosticStatus(item),
+      status:measurementUnreached(item) ? 'unreached' : measurementRunState(item), core:item.state === 'succeeded' ? recentMetric(item) : diagnosticStatus(item),
     }));
     const signature = JSON.stringify([t,maskAddresses,selected?.id,items]);
     if (signature !== recordOptions) {

@@ -1,5 +1,5 @@
 import { startAnalytics } from '../analytics/app.js';
-import { assert, waitFor } from './assertions.mjs';
+import { assert, assertNeutralError, waitFor } from './assertions.mjs';
 
 export async function testLogSourceStates() {
   window.dispatchEvent(new Event('pagehide'));
@@ -14,7 +14,7 @@ export async function testLogSourceStates() {
     const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
     if (path === '/api/v1/auth/session') return Promise.resolve(reply(session));
     if (path === '/api/v1/settings') return Promise.resolve(reply(settings));
-    if (path === '/api/v1/core-log-sources') return Promise.resolve(reply(sources));
+    if (path === '/api/v1/core-log-sources') return Promise.resolve(sources ? reply(sources) : Response.json({error:'来源不可用'}, {status:503}));
     if (path === '/api/v1/core-logs') return Promise.resolve(reply(records));
     return nativeFetch(input, options);
   };
@@ -44,6 +44,11 @@ export async function testLogSourceStates() {
   };
   try {
     const privateToken = 'fixture-secret';
+    sources = null;
+    await boot();
+    const failedSource = await waitFor(() => main().querySelector('[data-log-source-status][data-tone=bad]'), 'source failure missing');
+    await Promise.allSettled(failedSource.getAnimations().map(animation => animation.finished));
+    assertNeutralError(failedSource);
     sources = [source('ss-rust')];
     records = [row({message:'read failed token=' + privateToken})];
     await boot();
@@ -60,7 +65,7 @@ export async function testLogSourceStates() {
     assert.ok(details.querySelector('.a-dialog-head .a-probe-flag') && details.querySelector('.a-dialog-head .a-badge.bad'));
     assert.ok(details.querySelector('.a-log-full').textContent.includes('[redacted]') && !details.textContent.includes(privateToken));
     assert.equal(details.querySelector('.a-log-full').dataset.tone, 'bad');
-    assert.equal(getComputedStyle(details.querySelector('.a-log-full')).borderColor, 'rgb(254, 202, 202)');
+    assertNeutralError(details.querySelector('.a-log-full'));
     await Promise.resolve();
     const detailFooterButtons = [...details.querySelectorAll('.a-dialog-footer button')];
     assert.equal(detailFooterButtons.length, 2, 'log detail footer must group copy and close buttons');

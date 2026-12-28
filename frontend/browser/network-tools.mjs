@@ -3,7 +3,7 @@ import { networkToolsPage } from '../analytics/network-tools.js';
 import { downloadMeasurementImage } from '../analytics/network-tools-export.js';
 import { bindResourcePickers } from '../analytics/resource-picker.js';
 import { node, button } from '../analytics/ui.js';
-import { assert, waitFor, testNotifications, toast } from './assertions.mjs';
+import { assert, assertNeutralError, waitFor, testNotifications, toast } from './assertions.mjs';
 import { createReadCoordinator, readsAffectedByWrite } from '../modules/read-coordinator.js';
 
 async function checkHistoryRaces(ctx, host, refresh, records) {
@@ -54,6 +54,7 @@ async function checkHistoryRaces(ctx, host, refresh, records) {
     await refresh();
     assert.equal(selected(), previous, '500 错误清空了有效记录');
     assert.ok(toast('历史服务故障') && !host.querySelector('.a-tools-results-body .a-notice'), '读取失败未浮动提示或插入了横幅');
+    assertNeutralError(toast('历史服务故障'));
     failure = false;
     await refresh();
     await waitFor(() => !toast('历史服务故障'), '重新读取未恢复');
@@ -123,6 +124,68 @@ async function exportText(record, masked) {
     return lines;
   } finally {
     prototype.fillText = original;
+  }
+}
+
+async function checkIperfServerFailure(record, live, refresh, start) {
+  const original = structuredClone(record);
+  const raw = 'error - unable to receive parameters from client: Bad file descriptor';
+  const summary = 'iperf3 服务端未能接收客户端测速参数；请检查两端所选网卡地址、网络连通性、端口防火墙及 iperf3 版本兼容';
+  const server = {id:record.id + '-server', state:'failed', cleaned:true, error:raw,
+    stderr:raw + ' [fd42::33]:5201 token=fixture-secret'};
+  const client = {id:record.id + '-client', state:'running'};
+  record.state = 'running';
+  record.results = {[server.id]:server, [client.id]:client};
+  Object.assign(record.request.parameters, {protocol:'tcp', reverse:true, duration:10});
+  record.request.node1.name = 'Home CT';
+  record.request.node2.name = 'Joysol JP';
+  try {
+    await refresh();
+    const head = live.querySelector('.a-tools-result-head');
+    assert.equal(head.querySelector('.mr-family').textContent, 'IPv6');
+    assert.ok(head.textContent.includes('Joysol JP→Home CT'), '反向测速端点顺序错误');
+    const badge = head.querySelector('.mr-status');
+    assert.equal(badge.textContent, '停止中');
+    assert.equal(badge.dataset.state, 'stopping');
+    assert.ok(head.querySelector('.a-tools-stop').disabled, '自动收尾期间仍可改写为手动取消');
+    assert.ok(start.disabled && start.textContent === '停止中...');
+    const body = live.querySelector('.mr-body');
+    const notice = body.querySelector('.a-notice.error');
+    assert.equal(notice.textContent, summary);
+    const style = getComputedStyle(notice);
+    assert.equal(style.backgroundColor, 'rgb(250, 250, 251)');
+    assert.equal(style.borderTopColor, 'rgb(228, 228, 231)');
+    assert.equal(style.color, 'rgb(220, 38, 38)');
+    assert.ok(body.textContent.includes('服务端已异常退出，正在停止客户端'));
+    assert.ok(!body.querySelector('.mr-band') && !/等待测量|已测时长|测量中/.test(body.textContent));
+    const details = live.querySelector('details.a-query-options');
+    assert.equal(details.querySelector('summary').textContent, '服务端诊断');
+    details.open = true;
+    const stderr = details.querySelector('pre');
+    assert.ok(stderr.checkVisibility() && stderr.textContent.includes(raw));
+    assert.ok(stderr.textContent.includes('[fd42:****::33]:5201') && !stderr.textContent.includes('fixture-secret'));
+    details.open = false;
+    const image = (await exportText(record, true)).join('');
+    assert.ok(image.includes(summary) && image.includes('停止中') && !image.includes(raw) && !image.includes('测量中'));
+
+    client.output = {intervals:original.results.client.output.intervals.slice(0, 2)};
+    await refresh();
+    assert.equal(live.querySelectorAll('.mr-detail tbody tr').length, 2, '服务端异常后丢失已测分段');
+    assert.ok(!live.querySelector('.mr-tail') && !live.querySelector('.mr-body').textContent.includes('已测时长'));
+    delete client.output;
+    Object.assign(client, {state:'canceled', cleaned:true, error:'测量已停止'});
+    record.state = 'failed';
+    await refresh();
+    const failed = head.querySelector('.mr-status[data-state=failed]');
+    assert.equal(failed.textContent, '测试失败');
+    assertNeutralError(failed);
+    assert.equal(head.querySelector('.a-tools-action:not(:disabled)').textContent, '重试');
+    assert.ok(live.querySelector('.mr-body').textContent.includes('未产生测量数据'));
+    assert.ok(!live.querySelector('.mr-band') && !live.textContent.includes('等待测量'));
+    assert.equal(live.querySelector('.a-notice.error').textContent, summary);
+  } finally {
+    Object.assign(record, original);
+    await refresh();
   }
 }
 
@@ -654,6 +717,9 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(live.querySelectorAll('tbody tr').length,10);
     assert.ok(!live.querySelector('.mr-detail .mr-scroll').hidden);
     live.querySelector('[aria-controls=diagnostic-params]').click();
+    mask();
+    await checkIperfServerFailure(liveTCP, live, refresh, start);
+    mask();
     Object.assign(liveTCP,completed);
     choose('tool','mtr');
     await refresh();
@@ -969,6 +1035,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
       assert.ok(host.querySelector('.a-tools-result-head').textContent.includes(label),'缺少状态 '+label);
       assert.equal(checkBadges()[0].textContent, label);
       const buttons = [...host.querySelectorAll('.a-tools-result-head button')];
+      if (state==='failed') assertNeutralError(host.querySelector('.a-tools-result-head .mr-status[data-state=failed]'));
       if (state==='stopping') assert.ok(buttons.find(b=>b.textContent==='停止')?.disabled);
       if (state==='failed'||state==='canceled') assert.ok(buttons.some(b=>b.textContent==='重试'));
       if (state==='canceled') assert.ok(!host.querySelector('.a-tools-results .a-notice-error'));

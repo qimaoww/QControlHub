@@ -211,6 +211,7 @@ body:has(.a-top) > .a-toast-region {
   }
 }
 @media (max-width: 40rem), (pointer: coarse) {
+  body:has(.a-access-page > .a-read-error:not([hidden])) > .a-toast-region,
   body[data-page="node-settings"] > .a-toast-region:has(.a-toast.ok) {
     top: auto; bottom: max(var(--toast-inset), env(safe-area-inset-bottom));
   }
@@ -243,12 +244,20 @@ dialog.a-dialog > .a-toast-region[data-max-height] {
   max-height: attr(data-max-height type(<length>));
   overflow-y: auto;
 }
+dialog.a-dialog > .a-toast-region[data-toast-slot="top"] { top:max(env(safe-area-inset-top), var(--toast-inset)); bottom:auto; }
+dialog.a-dialog > .a-toast-region[data-toast-slot="below-header"] { top:max(5rem, 25dvh); bottom:auto; }
+dialog.a-dialog > .a-toast-region[data-toast-slot="above-footer"] { bottom:max(5rem, 25dvh); }
+dialog.a-dialog > .a-toast-region[data-toast-slot="bottom"] { bottom:max(env(safe-area-inset-bottom), var(--toast-inset)); }
 dialog.a-dialog .a-toast { flex: none; }
 @media (max-height: 480px) {
+  dialog.a-dialog > .a-toast-region { --toast-inset: 6px; }
   dialog.a-dialog .a-toast { padding-block: 2px; }
+  dialog.a-dialog .a-toast-message:has(button) { display:flex; align-items:center; gap:8px; }
+  dialog.a-dialog .a-toast-message > br { display:none; }
+  dialog.a-dialog .a-toast-message > button { flex:none; }
   dialog.a-dialog .a-toast-message { max-height: max(15dvh, calc(1.5em + 44px)); }
 }
-.a-toast.a-notice.error { border-color: #e4c9cd; color: #a41a2b; }
+.a-toast.a-notice.error { border-color: var(--border); color: var(--danger); }
 .a-toast-close:hover { color: var(--ink); background: var(--tint); }
 
 .a-probe-toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }

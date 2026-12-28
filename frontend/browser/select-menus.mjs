@@ -3,7 +3,7 @@ import { bindResourcePickers, resourceField } from '../analytics/resource-picker
 import { bindAnalyticsCertificateSelector } from '../analytics/certificate-selector.js';
 import { patch } from '../analytics/live-dom.js';
 import { node, field, button, stack, openDialog } from '../analytics/ui.js';
-import { assert, waitFor, delay, testNotifications, toast } from './assertions.mjs';
+import { assert, waitFor, testNotifications, toast } from './assertions.mjs';
 
 const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 async function input(request) {
@@ -87,7 +87,12 @@ export async function testSelectMenusRuntime() {
   const freshInput=domain.cloneNode(true);patch(domain,freshInput);
   assert.equal(domain.value,'beta','refresh overwrote typed suggestion query');
   assert.equal(domain.getAttribute('list'),listID,'refresh lost datalist association');
-  domain.value='';await input({action:'text',text:'beta'});await delay(300);
+  await waitFor(() => document.activeElement === domain && domain.list?.options.length === 2, 'domain datalist was not ready');
+  let typed = false;
+  domain.addEventListener('input', () => { typed = domain.value === 'beta'; });
+  domain.value = '';
+  await input({action:'text', text:'beta'});
+  await waitFor(() => typed && document.activeElement === domain && domain.value === 'beta', 'native domain typing did not settle');
   await input({keys:['ArrowDown','Enter'],native:true});
   await waitFor(()=>domain.value==='beta.example.test','domain suggestion did not commit');
   domain.value='custom.example.test';domain.dispatchEvent(new Event('input',{bubbles:true}));

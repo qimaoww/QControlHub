@@ -5,18 +5,33 @@ import {historyPoint,markArchiveGaps,plot,percent,historyRateScale,binaryBytes,u
 
 // Keep narrow spikes visible when several samples occupy one screen pixel.
 function displayPoints(points) {
-  if(points.length<=360)return points;
-  const result=[];
-  for(let start=0;start<points.length;start+=Math.ceil(points.length/60)){
-    const bin=points.slice(start,start+Math.ceil(points.length/60));
-    const extrema=new Set([bin[0],bin.at(-1)]);
-    for(const key of ['cpu','mem','rx','tx']) {
-      const available=bin.filter(p=>Number.isFinite(p[key]));
-      if(available.length)extrema.add(available.reduce((a,b)=>a[key]>b[key]?a:b));
-      // A discarded gap would join unrelated stretches of the curve.
-      if (available.length && available.length < bin.length) extrema.add(bin.find(p => !Number.isFinite(p[key])));
+  if (points.length <= 360) return points;
+  const result = [];
+  const size = Math.ceil(points.length / 60);
+  for (let start = 0; start < points.length; start += size) {
+    const bin = points.slice(start, start + size);
+    const keep = new Set([bin[0], bin.at(-1)]);
+    for (const key of ['cpu', 'mem', 'rx', 'tx']) {
+      let peak;
+      for (let i = 0; i < bin.length; i++) {
+        const point = bin[i];
+        if (!Number.isFinite(point[key])) continue;
+        // Keep both sides of every break, even if a channel has several
+        // disjoint runs in the same pixel bucket.
+        if (!peak) {
+          keep.add(point);
+          if (i > 0) keep.add(bin[i - 1]);
+        }
+        if (!peak || point[key] >= peak[key]) peak = point;
+        if (!Number.isFinite(bin[i + 1]?.[key])) {
+          keep.add(peak);
+          keep.add(point);
+          if (i + 1 < bin.length) keep.add(bin[i + 1]);
+          peak = undefined;
+        }
+      }
     }
-    result.push(...[...extrema].sort((a,b)=>a.time-b.time));
+    result.push(...bin.filter(point => keep.has(point)));
   }
   return result;
 }
@@ -54,7 +69,6 @@ function readingSlot(label, legendClass, unit) {
       valueEl.toggleAttribute('data-no-value', text === '—');
       if (unitEl) unitEl.hidden = text === '—';
       if (subEl.textContent !== (sub || '')) subEl.textContent = sub || '';
-      subEl.hidden = !sub;
     },
   };
 }

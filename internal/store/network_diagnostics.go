@@ -841,7 +841,13 @@ func diagnosticComplete(d *core.DiagnosticSession) {
 			all = false
 		}
 		failed = failed || r.State == "failed"
-		canceled = canceled || r.State == "canceled" && !(c.Role == "server" && d.Results[d.ID+"-client"].State == "succeeded")
+		// Stopping the peer is cleanup, not a user cancellation. Keep the
+		// outcome of the command that triggered it in either direction.
+		if r.State == "canceled" {
+			serverCleanup := c.Role == "server" && d.Results[d.ID+"-client"].State == "succeeded"
+			clientCleanup := c.Role == "client" && d.Request.TargetMode != "ip" && d.Results[d.ID+"-server"].State == "failed"
+			canceled = canceled || (!serverCleanup && !clientCleanup)
+		}
 	}
 	if len(d.RevokedAgents) == 0 && d.Request.Parameters.Tool == "iperf3" && d.Request.TargetMode != "ip" {
 		_, client := d.Results[d.ID+"-client"]

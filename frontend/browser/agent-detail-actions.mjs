@@ -665,6 +665,24 @@ async function checkHistoryRanges(history, refresh, testAPI, samples, touch) {
     assert.ok(history.querySelector('.a-telemetry-tip').textContent.includes(unit), '回看与摘要速率单位不一致');
     plot.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}));
   }
+  const start = Date.now() - 420 * 60000;
+  const dense = Array.from({length:420}, (_, i) => ({
+    sampled_at:new Date(start + i * 60000).toISOString(), cpu_percent:i === 2 ? 96 : 12,
+    cpu_available:i !== 1 && i !== 4, memory_percent:50, rx_rate_bps:2048, tx_rate_bps:1024,
+  }));
+  testAPI.metricSamples.set('runtime-parity', dense);
+  refresh.click();
+  await waitFor(() => !refresh.disabled, '密集历史未完成');
+  const load = history.querySelector('[data-mode=load]');
+  const firstBin = load.points.filter(point => point.time < start + 7 * 60000);
+  assert.equal(firstBin.map(point => (point.time - start) / 60000).join(), '0,1,2,3,4,5,6');
+  assert.equal(firstBin.map(point => point.cpu).join(), '12,,96,12,,12,12', '同桶多段缺测或峰值丢失');
+  const curves = load.shadowRoot.querySelectorAll('g[data-wave] path[fill="none"][stroke-width="2"]');
+  assert.equal(curves.length, 2, 'CPU 第 2–3 点与后续曲线跨缺测相连');
+  assert.equal((curves[0].getAttribute('d').match(/C/g) || []).length, 1);
+  testAPI.metricSamples.set('runtime-parity', samples);
+  refresh.click();
+  await waitFor(() => !refresh.disabled, '历史样本还原失败');
   if (!touch) return;
   const previous = [...history.querySelectorAll('button')].find(control => control.textContent === '上一页');
   previous.click();
@@ -672,6 +690,12 @@ async function checkHistoryRanges(history, refresh, testAPI, samples, touch) {
   Object.assign(samples.at(-1), {rx_rate_bps:1211 * 2**20, tx_rate_bps:971 * 2**20});
   refresh.click();
   await waitFor(() => !refresh.disabled, '明细刷新未完成');
+  const net = history.querySelector('[data-mode=net]');
+  const top = net.getBoundingClientRect().top;
+  for (const key of ['ArrowLeft', 'Escape']) {
+    net.dispatchEvent(new KeyboardEvent('keydown', {key}));
+    assert.equal(net.getBoundingClientRect().top, top, `${key} 导致网络图位置变化`);
+  }
   history.querySelector('details').open = true;
   await waitFor(() => history.querySelector('tbody tr'), '未展开明细');
   const original = document.documentElement.style.fontSize;

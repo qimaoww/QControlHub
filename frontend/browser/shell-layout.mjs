@@ -1,4 +1,4 @@
-import { assert, waitFor, delay } from './assertions.mjs';
+import { assert, centerHit, resizeViewport, waitFor, delay } from './assertions.mjs';
 import { startNativeNodes } from './agent-detail-actions.mjs';
 
 export async function testShellLayoutRuntime({ mode }) {
@@ -42,7 +42,55 @@ export async function testShellLayoutRuntime({ mode }) {
     create.click();
     await waitFor(() => document.querySelector('dialog[open] textarea[name=content]'), '配置编辑器未打开');
     assert.ok(document.querySelector('dialog[open]').scrollWidth <= document.querySelector('dialog[open]').clientWidth + 1, '配置编辑器横向溢出');
+    if (mobile) await checkEditorToasts(document.querySelector('dialog[open]'));
     document.querySelector('dialog[open] [aria-label=关闭]').click();
     await delay(20);
   } finally { root.style.fontSize = original; }
+}
+
+async function checkEditorToasts(dialog) {
+  await resizeViewport(667, 375);
+  const editor = dialog.querySelector('textarea[name=content]');
+  const check = [...dialog.querySelectorAll('button')].find(button => button.textContent === '校验与部署已保存配置');
+  const head = dialog.querySelector('.a-dialog-head');
+  const footer = dialog.querySelector('.a-dialog-footer');
+  const supports = CSS.supports;
+  const initial = editor.value;
+  try {
+    editor.value = Array.from({length:31}, (_, i) => `line ${i + 1}: [MATCH, DIRECT]`).join('\n');
+    for (const fallback of [false, true]) {
+      if (fallback) CSS.supports = (...args) => args[1]?.includes('attr(data-bottom') ? false : supports.apply(CSS, args);
+      check.focus();
+      check.click();
+      const toast = await waitFor(() => dialog.querySelector('.a-toast.error'), '配置未保存提示缺失');
+      const region = toast.parentElement;
+      editor.focus();
+      editor.setSelectionRange(editor.value.length, editor.value.length);
+      editor.scrollTop = editor.scrollHeight;
+      editor.scrollIntoView({block:'end'});
+      await Promise.allSettled(dialog.getAnimations({subtree:true}).filter(a => Number.isFinite(a.effect.getTiming().iterations)).map(a => a.finished));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      assert.equal(document.activeElement, editor);
+      assert.ok(toast.textContent.includes('请先保存配置'));
+      if (fallback) assert.ok(region.dataset.toastSlot && !region.dataset.bottom, '未使用非 typed attr 回退');
+      const rect = toast.getBoundingClientRect();
+      const header = head.getBoundingClientRect(), bar = footer.getBoundingClientRect();
+      const field = editor.getBoundingClientRect();
+      const visible = {top:Math.max(header.bottom, field.top), bottom:Math.min(bar.top, field.bottom)};
+      assert.ok(visible.bottom - visible.top > 4 * parseFloat(getComputedStyle(editor).lineHeight), '未覆盖末尾四行编辑区');
+      assert.ok(rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight);
+      for (const obstacle of [header, bar, visible]) {
+        assert.ok(rect.bottom <= obstacle.top || rect.top >= obstacle.bottom, `短横屏提示遮挡标题、输入区或底栏: ${fallback} ${rect.top}–${rect.bottom} vs ${obstacle.top}–${obstacle.bottom}, ${JSON.stringify(region.dataset)} focus ${field.top}–${field.bottom}`);
+      }
+      centerHit(head.querySelector('[aria-label=关闭]'));
+      centerHit(footer.querySelector('[type=submit]'));
+      const close = toast.querySelector('.a-toast-close');
+      centerHit(close);
+      close.click();
+      assert.ok(!region.matches('[data-toast-slot],[data-bottom],[data-max-height],[style]'), '通知定位未清理');
+    }
+  } finally {
+    CSS.supports = supports;
+    editor.value = initial;
+  }
 }
