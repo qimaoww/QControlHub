@@ -145,6 +145,7 @@ async function editUserAllocationsLoaded(ctx, user) {
     form.lastElementChild.prepend(reload, cancel);
     content.replaceChildren(navigation.element, stack(muted(`接收用户 · ${user.display_name || user.username}`), form));
     box.querySelector('.a-dialog-head h2').replaceChildren(mode === 'invite' ? '重新邀请' : share ? '编辑分配' : '分配节点', ...(share ? [' · ', grantName(share)] : []));
+    if (content.lastElementChild) content.lastElementChild.scrollTop = 0;
     box.querySelector('.a-prepared-content').scrollTop = 0;
     updateConsent(); remember();
   }

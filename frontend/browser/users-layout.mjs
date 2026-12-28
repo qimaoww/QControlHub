@@ -33,6 +33,14 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
     const split = dialog().querySelector('.a-panel-split');
     const nav = split?.querySelector(':scope > .a-panel-nav');
     const pane = split?.querySelector(':scope > .a-stack');
+    const prepared = dialog().querySelector('.a-prepared-content');
+    if (split && prepared) {
+      const splitRect = split.getBoundingClientRect(), preparedRect = prepared.getBoundingClientRect();
+      assert.ok(Math.abs(splitRect.height - preparedRect.height) <= 1, `分栏未铺满弹窗正文高度：${splitRect.height} vs ${preparedRect.height}`);
+      if (nav && preparedRect.width > 960) {
+        assert.ok(Math.abs(nav.getBoundingClientRect().height - splitRect.height) <= 1, '桌面分栏侧边导航未通高贴底');
+      }
+    }
     if (split && nav && pane && innerWidth <= 767) {
       assert.equal(getComputedStyle(split).gridTemplateColumns.trim().split(/\s+/).length, 1, '窄屏弹窗分栏未折单列');
       assert.equal(getComputedStyle(nav).flexDirection, 'row', '窄屏弹窗导航未转为横向滚动条');

@@ -1268,12 +1268,19 @@ body.analytics .a-substore-nodes td .a-field :is(input,select) {
   .a-dialog .a-share-editor .a-disclosure-body .a-actions { grid-template-columns:minmax(0,1fr); }
   .a-dialog .a-form-grid > .a-check { margin-top:0; }
 }
-.a-dialog[data-dialog-layout=split] .a-prepared-content { container:allocation / inline-size; padding:var(--sheet-pad); overflow:auto; }
-.a-dialog[data-dialog-layout=split] .a-prepared-content > .a-panel-split { flex:none; padding:0; overflow:clip; }
+.a-dialog[data-dialog-layout=split] .a-prepared-content { container:allocation / inline-size; padding:0; overflow:hidden; }
+.a-dialog[data-dialog-layout=split] .a-prepared-content > .a-panel-split {
+  flex:1 1 auto; min-height:0; padding:0; border:0; border-radius:0; overflow:hidden;
+}
+.a-dialog[data-dialog-layout=split] .a-prepared-content > .a-panel-split > :first-child { min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+.a-dialog[data-dialog-layout=split] .a-prepared-content > .a-panel-split > .a-skeleton-block { background:#fafafb; border-right:1px solid var(--line); }
+.a-dialog[data-dialog-layout=split] .a-prepared-content > .a-panel-split > :last-child { min-height:0; overflow-y:auto; overscroll-behavior:contain; align-content:start; }
+.a-dialog[data-dialog-layout=split] .a-prepared-content > .a-panel-split > .a-table-scroll { margin:var(--sheet-pad); border:1px solid var(--frame); border-radius:14px; }
 @container allocation (max-width:960px) {
-  .a-dialog[data-user-allocation] .a-panel-split { grid-template-columns:minmax(0,1fr); }
-  .a-dialog[data-user-allocation] .a-panel-nav { flex-flow:row nowrap; min-width:0; overflow-x:auto; border:0; border-bottom:1px solid var(--line); }
-  .a-dialog[data-user-allocation] .a-panel-nav .a-button { flex:none; }
+  .a-dialog[data-dialog-layout=split] .a-prepared-content > .a-panel-split { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+  .a-dialog[data-dialog-layout=split] .a-panel-nav { flex-flow:row nowrap; min-width:0; overflow-x:auto; overflow-y:hidden; border:0; border-bottom:1px solid var(--line); padding:6px 20px 6px 12px; gap:4px; mask-image:linear-gradient(to right,#000 calc(100% - 18px),transparent); }
+  .a-dialog[data-dialog-layout=split] .a-panel-nav .a-button { flex:none; white-space:nowrap; }
+  .a-dialog[data-dialog-layout=split] .a-panel-nav .a-button::before { content:none; }
 }
 @media (pointer:coarse), (max-width:767px) {
   .a-dialog { --close-size:44px; --action-size:44px; }
