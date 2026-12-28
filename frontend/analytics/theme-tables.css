@@ -1,9 +1,30 @@
-.a-dialog { width: min(680px, calc(100% - 32px)); max-height: calc(100dvh - 32px); padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--paper); color: var(--ink); box-shadow: 0 20px 70px #18181b35; }
-.a-dialog.wide { width: min(1120px, calc(100% - 32px)); }
+/* Geometry is shared with the inert retirement surface. Only the live dialog
+   sets its own dimensions; the tail is pinned to the painted rectangle. */
+.a-dialog {
+  --sheet-width:680px; --sheet-limit:86dvh; --sheet-pad:20px;
+  --head-height:56px; --foot-height:56px; --close-size:32px; --action-size:36px;
+  padding:0; border:1px solid #e1e5eb; border-radius:14px; background:var(--paper); color:var(--ink);
+  box-shadow:0 14px 48px rgb(24 24 27 / 15%);
+}
+.a-dialog[data-dialog-size=sm] { --sheet-width:480px; }
+.a-dialog[data-dialog-size=lg] { --sheet-width:880px; }
+.a-dialog[data-dialog-size=xl], .a-dialog.wide:not([data-dialog-size]) { --sheet-width:1120px; --sheet-limit:90dvh; }
+.a-dialog:is(.a-source-dialog,.a-archive-editor,.a-full-source-dialog) { --sheet-limit:min(92dvh,100dvh - 32px); }
+dialog.a-dialog:not(.a-drawer) { width:min(var(--sheet-width),100vw - 32px); max-height:var(--sheet-limit); }
+:is(dialog.a-dialog[open],.a-modal-tail > .a-dialog):not(.a-drawer) { display:flex; flex-direction:column; overflow:hidden; }
+.a-dialog:modal { transition:filter 180ms ease-out; }
+.a-dialog-head {
+  position:relative; display:flex; flex:none; align-items:center; gap:10px; min-height:var(--head-height);
+  padding:5px var(--sheet-pad); background:var(--paper); border-bottom:1px solid #e1e5eb; z-index:1;
+}
+.a-dialog-head h2 { min-width:0; font-size:16px; font-weight:600; overflow-wrap:anywhere; }
+.a-dialog-head h2[tabindex="-1"]:focus { outline:none; }
+.a-dialog .a-dialog-head > .a-icon-button {
+  flex:none; margin-inline-start:auto; width:var(--close-size); min-width:var(--close-size);
+  height:var(--close-size); min-height:var(--close-size); border:0; background:#f4f4f5; border-radius:8px;
+}
+.a-dialog-body { padding:var(--sheet-pad); min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; }
 .a-dialog::backdrop { position: fixed; inset: 0; background: rgb(24 24 27 / 14%); }
-.a-dialog-head { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 64px; padding: 12px var(--card-gutter); background: var(--paper); border-bottom: 1px solid var(--border); z-index: 1; }
-.a-dialog-body { padding: var(--card-gutter); }
-.a-dialog.a-task-dialog { width: min(880px, calc(100% - 32px)); }
 .a-task-dialog .a-notice { max-height: min(280px, 36dvh); overflow: auto; overflow-wrap: anywhere; }
 .a-chart-container { min-width: 0; width: 100%; overflow: hidden; }
 .a-chart { width: 100%; display: block; height: 240px; }
@@ -37,7 +58,7 @@
 @media (max-width: 480px) { .a-login-card { padding: 28px 24px; } .a-login { gap: 24px; } }
 @media (min-width: 1800px) { :root { --page-gutter: 32px; } }
 @media (max-width: 1200px) {
-  .a-grid { grid-template-columns: minmax(0, 1fr); }
+  .a-grid:not(.a-dialog *) { grid-template-columns: minmax(0, 1fr); }
   .a-stat-grid,
   .a-form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -78,12 +99,11 @@
 .a-dialog:modal:has(~ .a-dialog:modal) { filter: brightness(.96); }
 .a-motion-tail[popover] { display: block; position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; padding: 0; background: transparent; color: var(--ink); overflow: clip; pointer-events: none; }
 .a-motion-tail[popover] > [data-surface-color] {
-  display:block; position:fixed; inset:auto; margin:0; max-height:none; transform:none;
+  position:fixed; inset:auto; margin:0; max-height:none; transform:none;
   background-color:var(--paper); color:var(--ink);
   background-color:attr(data-surface-color type(<color>),var(--paper)); color:attr(data-ink-color type(<color>),var(--ink));
 }
 .a-motion-tail [data-row-preview] { overflow:hidden; }
-.a-motion-tail [data-departed] { visibility:hidden; }
 .a-motion-tail::backdrop { background: transparent; pointer-events: none; }
 .a-motion-tail * { pointer-events: none !important; }
 .a-tooltip[popover] { position: fixed; inset: auto; margin: 0; max-width: min(280px, calc(100vw - 16px)); padding: 6px 10px; border: 0; border-radius: 6px; background: #27272a; color: white; font-size: var(--text-caption); line-height: 1.6; pointer-events: none; }
@@ -114,14 +134,15 @@ body.analytics details:not(.a-traffic-accounting) > summary:hover::before { back
 
 /* Native scrolling and form semantics, with this theme's presentation. */
 :root { scrollbar-color: #a1a1aa transparent; scrollbar-width: thin; scrollbar-gutter: stable; }
-:root:has(dialog:modal, .a-modal-tail) { overflow: hidden; scrollbar-gutter: auto; padding-inline-end: var(--a-modal-scrollbar-gap, 0px); }
+/* Keep the existing root gutter when the document is locked. */
+:root:has(dialog:modal, .a-modal-tail) { overflow:hidden; }
 * { scrollbar-width: thin; }
 *::-webkit-scrollbar { width: 8px; height: 8px; }
 *::-webkit-scrollbar-track { background: transparent; }
 *::-webkit-scrollbar-thumb { background: #a1a1aa; border: 2px solid transparent; border-radius: 8px; background-clip: padding-box; }
 *::-webkit-scrollbar-thumb:hover { background-color: #71717a; }
 *::-webkit-scrollbar-corner { background: transparent; }
-.a-rail nav, .a-dialog, .a-code, .a-table-scroll, .a-field textarea { scrollbar-gutter: stable; }
+.a-rail nav, .a-code, .a-table-scroll, .a-field textarea { scrollbar-gutter:stable; }
 .a-field select { appearance: none; padding-inline-end: 36px; text-overflow: ellipsis; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%2371717a' stroke-width='1.5' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
 .a-field select:hover:not(:disabled) { border-color: #a1a1aa; }
 .a-field select option { font: inherit; color: var(--ink); background: var(--paper); }

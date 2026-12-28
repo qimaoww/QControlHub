@@ -1,4 +1,4 @@
-import { assert, centerHit, resizeViewport, waitFor, delay } from './assertions.mjs';
+import { assert, assertDialogFooter, centerHit, resizeViewport, waitFor, delay } from './assertions.mjs';
 import { startNativeNodes } from './agent-detail-actions.mjs';
 
 export async function testShellLayoutRuntime({ mode }) {
@@ -42,10 +42,35 @@ export async function testShellLayoutRuntime({ mode }) {
     create.click();
     await waitFor(() => document.querySelector('dialog[open] textarea[name=content]'), '配置编辑器未打开');
     assert.ok(document.querySelector('dialog[open]').scrollWidth <= document.querySelector('dialog[open]').clientWidth + 1, '配置编辑器横向溢出');
+    if (mobile) await checkCompactEditor(document.querySelector('dialog[open]'));
     if (mobile) await checkEditorToasts(document.querySelector('dialog[open]'));
     document.querySelector('dialog[open] [aria-label=关闭]').click();
     await delay(20);
   } finally { root.style.fontSize = original; }
+}
+
+async function checkCompactEditor(dialog) {
+  for (const [width, height] of [[390,844],[360,800],[320,700],[844,390],[667,375]]) {
+    await resizeViewport(width, height);
+    const footer = await assertDialogFooter(dialog, ['更多','取消','保存配置']);
+    const rect = dialog.getBoundingClientRect();
+    if (width < height) {
+      assert.equal(getComputedStyle(dialog).borderRadius, '16px 16px 0px 0px');
+      assert.equal(rect.bottom, height);
+      assert.ok(rect.height <= height * .86 + 1 && footer.offsetHeight === 68);
+    } else {
+      assert.ok(Math.abs(rect.height - height + 12) <= 1 && footer.offsetHeight === 52);
+    }
+    for (const part of [dialog,...dialog.querySelectorAll('form,fieldset,.a-dialog-footer')]) {
+      assert.ok(part.scrollWidth <= part.clientWidth, `${width} 弹窗横向溢出 ${part.tagName}`);
+    }
+    const more = footer.querySelector('.a-footer-more');
+    more.click();
+    const menu = footer.querySelector('.a-action-menu:popover-open');
+    assert.equal([...menu.children].map(control => control.textContent).join('|'), '导入文件|保留草稿并关闭|校验与部署已保存配置');
+    assert.ok(!menu.hasAttribute('style') && menu.getBoundingClientRect().bottom <= more.getBoundingClientRect().top);
+    menu.hidePopover();
+  }
 }
 
 async function checkEditorToasts(dialog) {
@@ -60,6 +85,11 @@ async function checkEditorToasts(dialog) {
     editor.value = Array.from({length:31}, (_, i) => `line ${i + 1}: [MATCH, DIRECT]`).join('\n');
     for (const fallback of [false, true]) {
       if (fallback) CSS.supports = (...args) => args[1]?.includes('attr(data-bottom') ? false : supports.apply(CSS, args);
+      const more = footer.querySelector('.a-footer-more');
+      assert.ok(more && !more.hidden, '短横屏未收纳配置工具');
+      more.click();
+      const menu = footer.querySelector('.a-action-menu:popover-open');
+      assert.ok(menu?.contains(check) && !menu.hasAttribute('style'), '配置部署入口未在菜单内或违反 CSP');
       check.focus();
       check.click();
       const toast = await waitFor(() => dialog.querySelector('.a-toast.error'), '配置未保存提示缺失');

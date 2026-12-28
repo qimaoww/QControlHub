@@ -349,6 +349,7 @@ export async function clientAccessPage(ctx) {
       chooser,
       outputs,
     );
+    content.dataset.sensitive = "";
     const scope = track(dialogFor(entry)(`${item.protocol || entry.engine} · 参数详情`, content, { surface: "a-access-detail-dialog" }), entry, item, content);
     function renderOutputs() {
       const exported = clientAccessExport(item, choice.value);
@@ -399,7 +400,7 @@ export async function clientAccessPage(ctx) {
         return stack(output.name && node("strong", {}, output.name), drawQrCanvas(qr, output.name || "接入二维码"));
       });
       const content = stack(...codes);
-      const box = dialogFor(entry)("接入二维码", content);
+      const box = dialogFor(entry)("接入二维码", content, {size:"sm"});
       box.dataset.clientQr = "";
       const scope = track(box, entry, item, content);
     });

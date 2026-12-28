@@ -1,5 +1,5 @@
 import { startAnalytics } from '../analytics/app.js';
-import { assert, delay, waitFor, toast } from './assertions.mjs';
+import { assert, assertDialogGrid, delay, waitFor, toast } from './assertions.mjs';
 
 export async function testUsersLayoutRuntime({ mode, testAPI }) {
   const listPreview = location.hash === '#users?preview=list' && new URLSearchParams(location.search).has('preview');
@@ -88,6 +88,7 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
   for (const trigger of [button('创建用户'), editUser]) {
     trigger.click();
     const editor = await waitFor(() => document.querySelector('dialog[open] form:has([name=username])'), '用户表单未打开');
+    await assertDialogGrid(editor, '.a-grid');
     const field = name => editor.elements.namedItem(name).closest('.a-field');
     assert.equal(field('role').closest('.a-grid'), field('password').closest('.a-grid'));
     if (innerWidth > 640) {

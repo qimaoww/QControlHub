@@ -71,7 +71,7 @@ export function forwardTaskReceipt(ctx, signal, active) {
     confirming = true;
     const version = ++revision;
     try {
-      const accepted = await ctx.confirm(stack('继续部署失败节点和未部署的上游节点？',rows(steps)), '继续部署');
+      const accepted = await ctx.confirm(stack('继续部署失败节点和未部署的上游节点？',rows(steps)), '继续部署', {size:'md'});
       if (!accepted || !active() || version !== revision) return;
       await ctx.mutate(retry, async () => {
         try {

@@ -59,7 +59,7 @@ export function tcpBatch(ctx, {agents, rules, editable, reason, observe, reload,
     });
     if (targets.length !== ids.size) throw new Error('目标节点状态已变化，请重新选择。');
     const facts = table(['Sysctl 参数','目标值'],Object.entries(preset().settings),{paginate:0,label:'即将应用的调优参数'});
-    if (!await ctx.confirm(stack(actions(targets.map(({agent})=>nodeName(ctx,agent))),facts),'确认批量下发') || !active()) return;
+    if (!await ctx.confirm(stack(actions(targets.map(({agent})=>nodeName(ctx,agent))),facts),'确认批量下发', {size:'lg'}) || !active()) return;
     pending = true;
     try {
       if (!await reload() || !active()) return;
@@ -147,7 +147,7 @@ export function tcpBatch(ctx, {agents, rules, editable, reason, observe, reload,
   choices.addEventListener('change',selectionCount);
   form.querySelector('button[type=submit]').addEventListener('mutationend',draw);
   picker.addEventListener('change',showPreset);
-  const box = ctx.dialog('批量 TCP 调优',form,{wide:true,surface:'a-batch-sheet a-tcp-batch'});
+  const box = ctx.dialog('批量 TCP 调优',form,{size:'lg',surface:'a-batch-sheet a-tcp-batch'});
   showPreset();
   observe(() => {
     if (!draw()) return false;

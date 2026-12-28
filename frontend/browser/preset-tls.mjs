@@ -74,7 +74,8 @@ export async function testManagedTLSRuntime() {
         let release;test.planGate=new Promise(resolve=>{release=resolve;});
         const domain=control('tls_server_name').value,port=control('port').value,credential=control('credential').value;
         const start=test.calls.filter(call=>call.path.endsWith('/plans')).length;
-        (all ? [...form().querySelectorAll('button')].find(button=>button.textContent==='重新生成凭据') : control('port').closest('.a-field').querySelector('[aria-label="生成监听端口"]')).click();
+        if (all) test.clickButton('重新生成凭据', form());
+        else control('port').closest('.a-field').querySelector('[aria-label="生成监听端口"]').click();
         await waitFor(()=>test.calls.filter(call=>call.path.endsWith('/plans')).length>start,'local regeneration did not start');
         edit('tls_server_name','temporary.example.test');edit('tls_server_name',domain);release();
         await waitFor(()=>!test.root.hasAttribute('aria-busy'),'edit-and-restore generation did not release lock');

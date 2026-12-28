@@ -36,6 +36,31 @@ export async function resizeViewport(width, height) {
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 }
 
+// Exercise both grid families inside real MD forms, including browsers where
+// the document breakpoint would normally collapse a three-column page grid.
+export async function assertDialogGrid(form, selector) {
+  const dialog = form.closest('dialog');
+  const footer = form.querySelector('.a-dialog-footer');
+  const grid = form.querySelector(selector);
+  const original = [innerWidth, innerHeight];
+  const desktop = innerWidth >= 1024;
+  try {
+    for (const [width, height] of desktop ? [[1440, 900], [1024, 768]] : [original]) {
+      if (width !== innerWidth || height !== innerHeight) await resizeViewport(width, height);
+      assert.equal(dialog.offsetWidth, desktop ? 680 : width, 'unexpected form tier');
+      assert.equal(getComputedStyle(grid).gridTemplateColumns.split(' ').length, desktop ? 2 : 1, `grid columns at ${width}`);
+      for (const part of [dialog, form, ...form.querySelectorAll('fieldset'), footer]) {
+        assert.ok(part.scrollWidth <= part.clientWidth, `${width} ${part.tagName} overflows`);
+      }
+      const end = footer.querySelector('[type=submit]').getBoundingClientRect().right;
+      assert.ok(Math.abs(grid.getBoundingClientRect().right - end) <= 1, 'misaligned fields and actions');
+      assert.equal(footer.offsetWidth, dialog.clientWidth, 'inset footer separator');
+    }
+  } finally {
+    if (desktop) await resizeViewport(...original);
+  }
+}
+
 export async function assertDialogFooter(dialog, labels) {
   const footer = await waitFor(() => dialog.querySelector('.a-dialog-footer'), 'missing dialog footer');
   await Promise.all(dialog.getAnimations().map(animation => animation.finished.catch(() => {})));

@@ -4,14 +4,14 @@ import { outboundFallbackPicker } from './outbound-fallbacks.js';
 import { bindJSONEditor } from './json-editor.js';
 import { readableConfigSource } from '../modules/code-format.js';
 import { formatCoreVersion } from '../modules/core-version.js';
-import { preparedDialog, loadingForm, dialogContext, readRegion } from "./loading.js";
+import { preparedDialog, dialogContext, readRegion } from "./loading.js";
 import { recoverConfigInstance } from "./config-status-recovery.js";
 import { labels, numeric, booleans, multiline } from "./inbound-fields.js";
 import { bindAnalyticsCertificateSelector } from "./certificate-selector.js";
 import { bindInboundTransport } from "./inbound-tls.js";
 import { bindForwardTarget } from './forward-target.js';
 import { readServerPlanInput, generatedFieldActions, isXHTTPGroup, isCompatibleMethodCredential } from "../modules/inbound-options-model.js";
-import { actionMenu } from './action-menu.js';
+import { actionMenu, compactFooter } from './action-menu.js';
 import { inboundPresetPicker, segmentedField } from "./preset-picker.js";
 import { protocolOptions, outboundPresetFields } from "./inbound-options.js";
 import { editInboundAccess } from "./access-control.js";
@@ -225,7 +225,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     }
   }
   function restrictions(target, selection) {
-    return preparedDialog(ctx, '访问限制', ['禁止访问大陆目标', '禁止大陆来源连接'], local => restrictionsLoaded(local, target, selection));
+    return preparedDialog(ctx, '入站访问限制', ['禁止访问大陆目标', '禁止大陆来源连接'], local => restrictionsLoaded(local, target, selection),
+      {size:'sm', surface:'a-inbound-policy-dialog', skeleton:'switches'});
   }
   async function restrictionsLoaded(ctx, target, selection) {
     if (current.snapshot_task_id) throw new Error('读取的节点配置尚未保存，请先保存并部署，再设置访问限制。');
@@ -317,7 +318,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   }
   function inboundEdit(row, operation = 'modify', selection) {
     const title = operation === 'add' ? '新增入站' : row.tag ? `修改入站 · ${row.tag}` : '修改入站';
-    return preparedDialog(ctx, title, ['协议', '入站标签', '监听地址', '监听端口', '传输与 TLS'], local => inboundEditLoaded(local, row, operation, selection, title));
+    return preparedDialog(ctx, title, ['协议', '入站标签', '监听地址', '监听端口', '传输与 TLS'], local => inboundEditLoaded(local, row, operation, selection, title),
+      {size:'xl', surface:'a-inbound-dialog'});
   }
   async function inboundEditLoaded(ctx, row, operation, selection, title) {
     if (!await latest(ctx, selection)) return;
@@ -657,27 +659,21 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       catch (error) { form.elements.protocol.value = protocol.key; syncPicker(); ctx.announce(error.message, 'error'); return; }
       void choose();
     });
-    box=ctx.dialog(title,form,{wide:true});
-    box.classList.add('a-inbound-dialog');
+    const tools = actions(regenerate, native);
+    tools.classList.add('a-dialog-footer-tools');
+    const bindFooter = compactFooter(form, tools);
+    box = ctx.dialog(title, form, {wide:true});
+    bindFooter(box);
     form.querySelector('button[type=submit]').addEventListener('mutationend', () => syncSubmit(form, box));
     regenerate.addEventListener('mutationend', syncCredentialControls);
     const head = box.querySelector('.a-dialog-head');
     const version = agent.runtime?.[engine]?.instance?.version || formatCoreVersion(agent.runtime?.[engine]?.version, engine);
     head?.lastElementChild?.before(badge([engine, version].filter(Boolean).join(' ')), docs);
-    const footer = form.querySelector(':scope > .a-actions');
-    const cancel = !footer?.querySelector('.a-form-cancel') && button('取消', () => box.querySelector('[aria-label=关闭]')?.click());
-    const toolButtons = [regenerate, native].filter(Boolean);
-    if (footer && toolButtons.length) {
-      const tools = actions(...toolButtons);
-      tools.classList.add('a-dialog-footer-tools');
-      footer.prepend(tools, ...(cancel ? [cancel] : []));
-    } else if (footer && cancel) {
-      footer.prepend(cancel);
-    }
     track(form,box); await choose();
   }
   function inboundSource(target,parent,selection,restoreDirty) {
-    return preparedDialog(ctx, `${target.tag} · 入站源码`, ['入站源码'], local => inboundSourceLoaded(local, target, parent, selection, restoreDirty));
+    return preparedDialog(ctx, `原生源码 · ${target.tag}`, ['入站源码'], local => inboundSourceLoaded(local, target, parent, selection, restoreDirty),
+      {size:'lg', surface:'a-inbound-source-dialog', skeleton:'editor'});
   }
   async function inboundSourceLoaded(ctx,target,parent,selection,restoreDirty) {
     if (!await latest(ctx, selection) || !current.config) return;
@@ -686,7 +682,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     child?.addEventListener('close',()=>{if(parent?.isConnected&&parent.open)restoreDirty?.();},{once:true});
   }
   function files(selection) {
-    return preparedDialog(ctx, '编辑配置源码', ['完整配置'], local => filesLoaded(local, selection), {submit:editable ? '保存并部署' : null, surface:'a-full-source-dialog'});
+    return preparedDialog(ctx, '编辑配置源码', ['完整配置'], local => filesLoaded(local, selection), {size:'xl', skeleton:'editor', submit:editable ? '保存并部署' : null, surface:'a-full-source-dialog'});
   }
   async function filesLoaded(ctx, selection) {
     if(!await latest(ctx, selection)||!current.config)return;
@@ -705,7 +701,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
 
   }
   function commonEditor(inbound, selection) {
-    return preparedDialog(ctx, inbound ? `${inbound.tag} · 端口配置项` : '通用配置项', ['操作', '配置项', '字段片段'], local => commonEditorLoaded(local, inbound, selection));
+    return preparedDialog(ctx, inbound ? `${inbound.tag} · 端口配置项` : '通用配置项', ['操作', '配置项', '字段片段'], local => commonEditorLoaded(local, inbound, selection), {size:'xl', skeleton:'editor'});
   }
   async function commonEditorLoaded(ctx, inbound, selection) {
     if (!await latest(ctx, selection) || !current.config) return;
@@ -769,18 +765,20 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       const chosen = list(current.managed_objects).find(item => !item.inbound && item.tag === binding);
       if (['modify', 'delete'].includes(operation) && !chosen) throw new Error('当前入站尚未绑定可编辑出站');
       await outboundObjectLoaded(local, ['modify', 'delete'].includes(operation) ? chosen : null, operation, inbound, true);
-    }, {showSubject: operation !== 'modify'});
+    }, outboundLayout(operation));
   }
   function outboundBinding(inbound) {
     if(current.outbound_bindings)return current.outbound_bindings[inbound.tag]||'';
     return engine==='mihomo'?'':inboundOutbound(current.config.content,engine,inbound);
   }
   function outboundObject(object, operation = 'modify', inbound, loaded = false) {
-    return preparedDialog(ctx, outboundTitles[operation], ['出站类型', '名称', '出站配置', '绑定目标'], local => outboundObjectLoaded(local, object, operation, inbound, loaded), {showSubject: operation !== 'modify'});
+    return preparedDialog(ctx, outboundTitles[operation], ['出站类型', '名称', '出站配置', '绑定目标'], local => outboundObjectLoaded(local, object, operation, inbound, loaded), outboundLayout(operation));
+  }
+  function outboundLayout(operation) {
+    return {size:operation === 'bind' ? 'md' : 'xl', surface:'a-outbound-dialog', skeleton:'editor', showSubject:operation !== 'modify'};
   }
   async function outboundObjectLoaded(ctx,object,operation='modify',inbound,loaded=false) {
-    const box=ctx.dialog(outboundTitles[operation],loadingForm(['出站类型', '名称', '出站配置', '绑定目标']),{wide:true});
-    box.classList.add('a-outbound-dialog');
+    const box = ctx.dialog(outboundTitles[operation]);
     let preset;
     box.addEventListener('close',()=>preset?.dispose(),{once:true});
     try {
@@ -788,7 +786,6 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       const selection = current, config = selection.config || {version:0};
       const snapshot = selection.snapshot_task_id, snapshotQuery = snapshot ? `?snapshot=${pathID(snapshot)}` : '';
       const selecting=operation==='bind', deleting=operation==='delete';
-      if (selecting) box.classList.remove('wide');
       const sections=engine==='mihomo'?[['proxies','代理'],['proxy-groups','代理组']]:[['outbounds','出站']];
       const sectionName=object?.section||sections[0][0];
       let initialObject, content=engine==='mihomo'?`name: ${inbound?`exit-${inbound.port}`:'new-exit'}\ntype: direct\n`:JSON.stringify({tag:inbound?`exit-${inbound.port}`:'new-exit',[engine==='xray'?'protocol':'type']:engine==='xray'?'freedom':'direct'},null,2);
@@ -866,8 +863,8 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     }catch(error){if(ctx.current()&&box.isConnected&&error.name!=='AbortError')throw error;}
   }
   function removeInbound(target, selection) {
-    return preparedDialog(ctx, '删除入站', ['入站', '监听端口'], local => removeInboundLoaded(local, target, selection), {
-      wide: false, submit: '删除入站', surface: 'a-workspace-confirm a-confirm-sheet a-danger-confirm', glyph: 'shield',
+    return preparedDialog(ctx, '删除入站', ['入站', '内核', '端口'], local => removeInboundLoaded(local, target, selection), {
+      size:'sm', skeleton:'confirm', submit: '删除入站', surface: 'a-workspace-confirm a-confirm-sheet a-danger-confirm', glyph: 'shield',
     });
   }
   async function removeInboundLoaded(ctx, target, selection) {
@@ -955,7 +952,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
             await committed(result, box);
           });
         const box = local.dialog(title, form); track(form, box);
-      }));
+      }, {size:'md', skeleton:'confirm'}));
     };
     const controls=writable&&button('添加入站',()=>inboundEdit(null,'add'),{tone:'primary', glyph:'plus'});
     const status=deployment.element;

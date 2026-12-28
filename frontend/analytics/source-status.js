@@ -29,7 +29,7 @@ export function sourceStatus(ctx) {
   function open() {
     if (dialog?.open) return;
     render();
-    dialog = ctx.dialog("来源采集状态", content, { subject:scope, surface:"a-log-source-dialog", wide:true });
+    dialog = ctx.dialog("来源采集状态", content, { subject:scope, surface:"a-log-source-dialog", size:"lg" });
     dialog.dataset.logSources = "";
     if (!placeholder) finish = beginRead(dialogContext(ctx, dialog), '来源状态', view.root);
   }
@@ -89,7 +89,7 @@ export function connectionSources(ctx) {
   function open() {
     if (dialog?.open || trigger.disabled) return;
     render();
-    dialog = ctx.dialog("来源采集状态", content, { subject: scope, surface: "a-connection-sources-dialog", wide: true });
+    dialog = ctx.dialog("来源采集状态", content, { subject: scope, surface: "a-connection-sources-dialog", size:"lg" });
     dialog.dataset.connectionSources = "";
   }
   ctx.signal.addEventListener("abort", () => dialog?.close(), { once: true });

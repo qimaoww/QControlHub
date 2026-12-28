@@ -193,19 +193,46 @@ export function loadingForm(labels, submit = '保存') {
   return form;
 }
 
-// Keep a single business dialog alive while its required baseline is read.
-// The builder receives a dialog-bound context; its first dialog() fills this
-// box, so closing during a read cannot open a second, late dialog.
-export function preparedDialog(ctx, title, labels, build, { wide = true, submit = '保存并部署', closeWhilePending = false, ...presentation } = {}) {
-  const content = stack(loadingForm(labels, submit));
+function dialogPlaceholder(kind, labels, title, submit, cancel) {
+  if (kind === 'split') {
+    return node('div', {className:'a-panel-split'}, skeletonBlock(3), loadingTable(labels, title));
+  }
+  if (kind === 'table') return stack(loadingTable(labels, title), skeletonBlock());
+  const placeholder = loadingForm(labels, submit);
+  const fields = placeholder.firstElementChild;
+  if (kind === 'switches') {
+    fields.replaceChildren(node('div', {className:'a-policy-summary'}, node('i', {className:'a-skeleton'})),
+      node('div', {className:'a-policy-switches'}, labels.map(label =>
+        field(label, '', false, {type:'checkbox', role:'switch', disabled:true}))));
+  } else if (kind === 'confirm') {
+    fields.replaceChildren(node('dl', {className:'a-confirm-facts'}, labels.map(label =>
+      node('div', {}, node('dt', {}, label), node('dd', {}, node('i', {className:'a-skeleton'}))))));
+  } else if (kind === 'form' && labels.length > 2) {
+    fields.replaceChildren(node('div', {className:'a-form-grid'}, [...fields.children]));
+  }
+  const footer = placeholder.lastElementChild;
+  footer.classList.add('a-dialog-footer');
+  footer.prepend(button('取消', cancel, {className:'a-form-cancel'}));
+  return placeholder;
+}
+
+// The initial shell owns size and focus. The builder replaces only its payload.
+export function preparedDialog(ctx, title, labels, build, {
+  size = 'md', skeleton = 'form', submit = '保存并部署', closeWhilePending = false, ...presentation
+} = {}) {
+  const cancel = () => box.querySelector('.a-dialog-head [aria-label=关闭]').click();
+  const content = stack(dialogPlaceholder(skeleton, labels, title, submit, cancel));
   const body = stack(content);
-  body.classList.add("a-prepared-dialog");
-  content.classList.add("a-prepared-content");
-  const box = ctx.dialog(title, body, { wide, closeWhilePending, ...presentation });
-  const placeholder = content.firstElementChild;
-  placeholder.lastElementChild.prepend(button('取消', () => box.querySelector('[aria-label=关闭]').click()));
-  box.prepareActions?.(placeholder);
-  box.setContent = element => { content.replaceChildren(element); box.prepareActions?.(element); };
+  body.classList.add('a-prepared-dialog');
+  content.classList.add('a-prepared-content');
+  const box = ctx.dialog(title, body, {size, layout:skeleton, wide:size === 'xl', closeWhilePending, ...presentation});
+  box.setContent = element => {
+    if (!box.open) return;
+    const restoreCancel = content.contains(document.activeElement) && document.activeElement.matches('.a-form-cancel');
+    box.prepareActions?.(element);
+    content.replaceChildren(element);
+    if (restoreCancel) (content.querySelector('.a-form-cancel') || box.querySelector('h2')).focus({preventScroll:true});
+  };
   const local = dialogContext(ctx, box);
   let filled = false;
   local.dialog = (heading, element, options) => {
@@ -216,7 +243,7 @@ export function preparedDialog(ctx, title, labels, build, { wide = true, submit 
     box.applyDialogOptions?.(options);
     if (box.setHeading) box.setHeading(heading);
     else box.querySelector('.a-dialog-head h2').textContent = heading;
-    box.setContent(element);
+    if (element) box.setContent(element);
     return box;
   };
   const read = readRegion(local, title, () => { filled = false; return build(local); }, () => { if (!filled && box.open) box.close(); }, {view:content});

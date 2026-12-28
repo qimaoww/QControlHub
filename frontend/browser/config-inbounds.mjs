@@ -525,6 +525,15 @@ export async function testInboundRecoveryRuntime() {
     native.click('modify');
     if (checkLoading) {
       const box = globalThis.document.querySelector('dialog[open].a-full-source-dialog');
+      const started = performance.now();
+      const width = box.offsetWidth, title = box.querySelector('h2');
+      assert(box.dataset.dialogSize === 'xl', 'complete source opened at the wrong tier');
+      const cancel = box.querySelector('.a-form-cancel');
+      cancel.focus();
+      for (const ms of [100,150,300,800]) {
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, ms - (performance.now() - started))));
+        assert(box.offsetWidth === width && title.isConnected && box.querySelector('textarea:disabled'), `loading surface changed at ${ms}ms`);
+      }
       await waitFor(() => box.querySelector('.a-dialog-head[data-loading-visible]'), 'missing editor progress');
       await Promise.all(box.getAnimations().filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation=>animation.finished));
       assert(box.querySelector('textarea:disabled').rows === 24, 'complete source reserves its full height');
@@ -533,6 +542,7 @@ export async function testInboundRecoveryRuntime() {
     }
     await waitFor(()=>editor()?.elements.content,'custom configuration editor missing');
     if (checkLoading) {
+      assert(globalThis.document.activeElement.matches('.a-form-cancel'), 'prepared content lost keyboard focus');
       const readyBounds = measure();
       assert(pendingBounds.every((value,index)=>Math.abs(value-readyBounds[index]) <= 1), `editor loading shift: ${pendingBounds} -> ${readyBounds}`);
     }
@@ -772,7 +782,7 @@ async function testNodeConfigHistory(){
     const source=test.root.querySelector('form:has([name=content])');
     test.confirm=true;test.sourceFailure={status:409};source.elements.content.value='{}';source.elements.content.dispatchEvent(new Event('input',{bubbles:true}));source.requestSubmit();
     await waitFor(()=>source.querySelector('[type=submit]').disabled&&!source.hasAttribute('aria-busy'),'source conflict did not block pending recovery');test.sourceFailure=null;test.confirm=false;
-    test.click('history');await waitFor(()=>test.topDialog()?.querySelector('tbody tr'),'history missing');
+    test.click('history');await waitFor(()=>test.topDialog()?.querySelector('tbody tr button'),'history preview action missing');
     const rows=[...test.topDialog().querySelectorAll('tbody tr')];test.clickButton('预览',rows.at(-1));await waitFor(()=>test.topDialog()?.querySelector('pre'),'history preview missing');
     assert(!test.topDialog().querySelector('textarea'),'historical preview is editable');test.clickButton('恢复此档案',test.topDialog());await pause();assert(!test.restores.length,'canceled restore wrote data');
     test.confirm=true;test.restoreError=409;test.clickButton('恢复此档案',test.topDialog());await waitFor(()=>[...document.querySelectorAll('.a-toast[role=alert]')].some(message=>message.textContent.includes('冲突')),'restore conflict hidden');assert(test.saved().version===2,'conflict changed saved source');
@@ -780,10 +790,10 @@ async function testNodeConfigHistory(){
     test.restoreError=null;let release;test.restoreGate=new Promise(resolve=>{release=resolve;});test.clickButton('恢复此档案',test.topDialog());test.clickButton('恢复此档案',test.topDialog());await pause();assert(test.topDialog()?.open,'pending restore closed early');release();await waitFor(()=>test.saved().version===3&&!test.topDialog(),'restore failed');
     assert(test.restores.length===1&&test.restores[0].expected_version===2&&test.revisions.size===3,'restore replaced history or used historical CAS');assert(!test.calls.some(call=>call.path==='/tasks'),'restore implicitly deployed');
     assert(!source.querySelector('[type=submit]').disabled&&!source.textContent.includes('测试源码保存失败')&&source.elements.content.value===(engine==='mihomo'?test.saved().content:formatConfigContent(test.saved().content,"JSON"))&&test.root.querySelector('.a-save-state').textContent.includes('已保存'),'successful restore retained the old source conflict or draft');
-    test.click('history');await waitFor(()=>test.topDialog()?.querySelector('tbody tr'),'restored history missing');test.clickButton('预览',test.topDialog().querySelector('tbody tr'));await waitFor(()=>test.topDialog()?.querySelector('pre'),'current archive preview missing');assert(![...test.topDialog().querySelectorAll('button')].some(button=>button.textContent==='恢复此档案'),'current revision permits duplicate restore');test.dispose();
+    test.click('history');await waitFor(()=>test.topDialog()?.querySelector('tbody tr button'),'restored history missing');test.clickButton('预览',test.topDialog().querySelector('tbody tr'));await waitFor(()=>test.topDialog()?.querySelector('pre'),'current archive preview missing');assert(![...test.topDialog().querySelectorAll('button')].some(button=>button.textContent==='恢复此档案'),'current revision permits duplicate restore');test.dispose();
   }
-  const readonly=await fixture('xray',{history:true,readonly:true});readonly.click('history');await waitFor(()=>readonly.topDialog()?.querySelector('tbody tr'),'readonly history missing');readonly.clickButton('预览',[...readonly.topDialog().querySelectorAll('tbody tr')].at(-1));await waitFor(()=>readonly.topDialog()?.querySelector('pre'),'readonly preview missing');assert(![...readonly.topDialog().querySelectorAll('button')].some(button=>button.textContent==='恢复此档案'),'readonly restore exposed');readonly.dispose();
-  const stale=await fixture('xray',{history:true});stale.click('history');await waitFor(()=>stale.topDialog()?.querySelector('tbody tr'),'stale history missing');let release;stale.revisionGate=new Promise(resolve=>{release=resolve;});stale.clickButton('预览',[...stale.topDialog().querySelectorAll('tbody tr')].at(-1));stale.dispose();const next=await fixture('sing-box');release();await pause();assert(!document.querySelector('dialog[open]'),'previous account preview entered new target');next.dispose();
+  const readonly=await fixture('xray',{history:true,readonly:true});readonly.click('history');await waitFor(()=>readonly.topDialog()?.querySelector('tbody tr button'),'readonly history missing');readonly.clickButton('预览',[...readonly.topDialog().querySelectorAll('tbody tr')].at(-1));await waitFor(()=>readonly.topDialog()?.querySelector('pre'),'readonly preview missing');assert(![...readonly.topDialog().querySelectorAll('button')].some(button=>button.textContent==='恢复此档案'),'readonly restore exposed');readonly.dispose();
+  const stale=await fixture('xray',{history:true});stale.click('history');await waitFor(()=>stale.topDialog()?.querySelector('tbody tr button'),'stale history missing');let release;stale.revisionGate=new Promise(resolve=>{release=resolve;});stale.clickButton('预览',[...stale.topDialog().querySelectorAll('tbody tr')].at(-1));stale.dispose();const next=await fixture('sing-box');release();await pause();assert(!document.querySelector('dialog[open]'),'previous account preview entered new target');next.dispose();
 }
 
 async function testCopyInboundConnections() {

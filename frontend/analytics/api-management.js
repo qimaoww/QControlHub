@@ -129,8 +129,9 @@ function apiKeysPanel(ctx) {
             ["业务权限", payload.permissions.length ? permissionBadges(payload.permissions) : "未授予业务权限"],
             ["来源 IP / CIDR", payload.ip_allowlist.join("、") || "不限制"],
           ].map(([name,value]) => node("div", {}, node("dt", {}, name), node("dd", {}, value)))),
-          actions(button("我已保存", () => revealed.close(), {tone:"primary"}))));
-        revealed.classList.add("a-api-key-receipt");
+          actions(button("我已保存", () => revealed.close()))), {
+          surface:"a-api-key-receipt",
+        });
         revealed.addEventListener("close", () => { secret.textContent = ""; }, { once: true });
       }
       await load();
@@ -145,7 +146,7 @@ function apiKeysPanel(ctx) {
     }
     form.classList.add("a-api-key-form");
     form.elements.mode.addEventListener("change", syncMode); syncMode();
-    const box = ctx.dialog(key ? "编辑 API 密钥" : "创建 API 密钥", form, { wide: true });
+    const box = ctx.dialog(key ? "编辑 API 密钥" : "创建 API 密钥", form, { size:"lg" });
   }
   function draw() {
     results.hidden = false;

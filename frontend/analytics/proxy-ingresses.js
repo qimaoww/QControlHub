@@ -31,7 +31,7 @@ export function settingsProxyPanel(ctx) {
   function open(agent) {
     const local = nodeDialogContext(ctx, agent);
     const host = stack();
-    const box = local.dialog('代理组件', host, { wide: true });
+    const box = local.dialog('代理组件', host, { size:'lg' });
     const manager = nodeProxyManager(local, agent, () => ctx.current() && box.open, () => box.close(), { framed: false });
     host.replaceChildren(manager.element);
     box.addEventListener('close', manager.dispose, { once: true });

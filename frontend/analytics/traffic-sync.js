@@ -35,7 +35,7 @@ export function trafficSync(ctx, { agentByID, trafficFilter, onSaved }) {
     ctx.announce(refreshed ? '端口已同步' : '端口已同步，列表刷新失败，请重试。', refreshed ? '' : 'error');
   });
   form.querySelector('button[type=submit]').addEventListener('mutationend', selection);
-  const box = ctx.dialog('同步配置端口', form, { wide: true });
+  const box = ctx.dialog('同步配置端口', form, { size:'lg' });
   box.setAttribute('data-traffic-sync', '');
   const local = dialogContext(ctx, box);
   async function load() {

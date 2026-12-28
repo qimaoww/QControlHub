@@ -1,4 +1,4 @@
-import { assert, assertDialogFooter, waitFor, resizeViewport } from "./assertions.mjs";
+import { assert, assertDialogFooter, assertDialogGrid, waitFor, resizeViewport } from "./assertions.mjs";
 import { startAnalytics } from "../analytics/app.js";
 import { accountStorage } from "../modules/account-storage.js";
 
@@ -295,6 +295,7 @@ async function testTrafficScopeAndFormContracts(testAPI) {
   button('添加配额').click();
   let box = document.querySelector('dialog[open]'), form = box.querySelector('form');
   await assertDialogFooter(box, ['取消', '保存']);
+  await assertDialogGrid(form, '.a-form-grid');
   const agent = form.elements.agent_id;
   const first = agent.value;
   const other = [...agent.options].find(option => option.value !== first).value;

@@ -105,7 +105,15 @@ export async function testForwardChain(scene) {
     assert(control && !control.disabled,`missing forward action ${selector}`);
     control.click();
   };
-  const wait = selector => waitFor(() => find(selector) && !test.root.hasAttribute('aria-busy'), `forward view missing: ${selector}`);
+  const wait = async selector => {
+    await waitFor(() => find(selector) && !test.root.hasAttribute('aria-busy'), `forward view missing: ${selector}`);
+    const box = test.topDialog();
+    if (box.hasAttribute('data-forward-view')) {
+      const drawer = matchMedia('(max-width:767px) and (orientation:portrait)').matches;
+      assert(box.offsetWidth === (drawer ? innerWidth : Math.min(880, innerWidth - 32)), `chain changed width at ${selector}`);
+      assert(!find('.a-footer-more'), 'forward actions must stay directly accessible');
+    }
+  };
   const primary = '.a-dialog-footer .primary';
   const point = i => `[data-index="${i}"] .a-forward-point`;
   async function add(id, index) {

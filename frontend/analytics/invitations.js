@@ -57,14 +57,15 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
   function open(share) {
     if (!current() || !actionable(share) || model.pending || loading) return;
     model.openID = share.id;
-    const detail = stack();
-    box = ctx.dialog(share.status === 'pending' ? '共享邀请' : '共享详情', detail, { subject: shareNode(share), subjectName: share.agent_name, surface:'a-invite-detail' });
-    box.onRequestClose = close;
     function draw() {
       if (!current() || !box?.isConnected) return;
       const latest = own().find(item => item.id === share.id);
       if (!actionable(latest)) { model.openID = null; box.close(); box = null; return; }
       share = latest;
+      patch(detail, contents());
+      box.prepareActions(detail);
+    }
+    function contents() {
       const facts = [
         ['邀请人', share.owner_username || '管理员'], ['授权节点', shareNode(share)], ['状态', badge(agentShareStatus(share), share.status === 'pending' ? 'warn' : 'ok')],
         ['可用内核', list(share.engines).join(' / ') || '未分配'], ['授权端口', sharedPortsLabel(share.ports)], ['托管入口', proxyIngressLabel(share)],
@@ -76,10 +77,12 @@ export function quotaInvitations(ctx, onAccess = () => {}) {
       const reload = button('重新读取', () => void read(draw), { disabled: model.pending || loading });
       const accept = share.status === 'pending' && button('接受邀请', () => void respond('accept', share, draw), { tone: 'primary', disabled: model.pending || loading || !list(share.engines).length });
       const reject = button(share.status === 'pending' ? '拒绝邀请' : '退出共享', () => void respond('reject', share, draw), { tone: 'danger', disabled: model.pending || loading });
-      patch(detail, stack(terms, actions(reload, reject, accept, share.status==='accepted' && ctx.can('agents.read') && node('a',{className:'a-button primary',href:'#node-settings?instance='+pathID(share.agent_id)},'打开本人实例'))));
+      return stack(stack(terms), actions(reload, reject, accept, share.status==='accepted' && ctx.can('agents.read') && node('a',{className:'a-button primary',href:'#node-settings?instance='+pathID(share.agent_id)},'打开本人实例')));
     }
+    const detail = contents();
+    box = ctx.dialog(share.status === 'pending' ? '共享邀请' : '共享详情', detail, { subject: shareNode(share), subjectName: share.agent_name, surface:'a-invite-detail' });
+    box.onRequestClose = close;
     drawDetails = draw;
-    draw();
   }
   function drawCards() {
     if (!current()) return;

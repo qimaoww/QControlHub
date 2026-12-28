@@ -1,3 +1,4 @@
+import { positionElement } from './motion.js';
 import { node, icon, field, statusBadge } from './ui.js';
 import { anchoredPopover } from './action-menu.js';
 
@@ -145,7 +146,8 @@ export function bindResourcePickers(signal) {
     }
     render();
     const width = anchor.getBoundingClientRect().width;
-    panel.style.setProperty('--picker-width', (select.dataset.resourceKind === 'address' ? width : Math.max(240, width)) + 'px');
+    if (panel.classList.contains('a-node-picker')) positionElement(panel, {minWidth:Math.min(Math.max(width, 320), innerWidth - 24)});
+    else positionElement(panel, {width:select.dataset.resourceKind === 'address' ? width : Math.max(240, width)});
     const close = anchoredPopover(anchor,panel);
     open = {select,panel};
     function choose(index) {
