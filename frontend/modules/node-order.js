@@ -10,7 +10,7 @@ const cached = storage => {
 // share a queue so a slow poll cannot overwrite a later gesture.
 export function createNodeOrderSync(api, storage, isCurrent = () => true, canMigrate = true, { endpoint = "/preferences/node-order", key = nodeCardOrderKey, migrationIDs = (ids, value) => ids.filter(id => value.ids.includes(id)) } = {}) {
   let order = null, queue = Promise.resolve(), reading = null;
-  const current = () => { if (!isCurrent()) throw new DOMException("Account changed", "AbortError"); };
+  const current = () => { if (!isCurrent()) throw Object.assign(new DOMException("Account changed", "AbortError"), { intentionalCancellation: true }); };
   const apply = value => {
     current();
     if (!value || !Array.isArray(value.ids) || !Number.isSafeInteger(value.revision) || value.revision < 0)

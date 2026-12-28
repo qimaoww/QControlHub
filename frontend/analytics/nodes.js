@@ -831,7 +831,9 @@ export async function nodesPage(context) {
     }
     function revealPanel() {
       if (navigation.scrollWidth <= navigation.clientWidth) return;
-      const tab = tabs.get(activePanel).getBoundingClientRect();
+      const active = tabs.get(activePanel);
+      if (!active) return;
+      const tab = active.getBoundingClientRect();
       const rail = navigation.getBoundingClientRect();
       navigation.scrollLeft += tab.left - rail.left + (tab.width - rail.width) / 2;
     }

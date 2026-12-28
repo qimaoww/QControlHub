@@ -69,7 +69,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
   surface.previewSnapshot = async (id,isCurrent=ctx.current) => {
     const previous = current, sequence = ++snapshotRead;
     const fresh = await ctx.api(`${base}/workspace/snapshots/${pathID(id)}`);
-    if (!ctx.current() || !isCurrent() || sequence !== snapshotRead) throw new DOMException('配置目标已变化', 'AbortError');
+    if (!ctx.current() || !isCurrent() || sequence !== snapshotRead) throw Object.assign(new DOMException('配置目标已变化', 'AbortError'), { intentionalCancellation: true });
     if (!sameSelection(current, previous) || !sameInstance(fresh.agent, previous.agent, engine) || (fresh.config?.id || '') !== (previous.config?.id || '') || (fresh.config?.version || 0) !== (previous.config?.version || 0)) throw new Error('配置已变化，请重新读取后编辑');
     const savedContent = previous.snapshot_task_id ? previous.saved_content : previous.config?.content;
     current = {...fresh,snapshot_task_id:id,saved_content:savedContent}; draw();
@@ -251,7 +251,7 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
     if (peerKey) query.set('wireguard_client',peerKey);
     if (workspace.snapshot_task_id) query.set('snapshot',workspace.snapshot_task_id);
     const result = await readCtx.api(`${base}/client-access?${query}`,{signal});
-    if (!readCtx.current() || current !== workspace || draft !== getDraft()) throw new DOMException('配置目标已变化','AbortError');
+    if (!readCtx.current() || current !== workspace || draft !== getDraft()) throw Object.assign(new DOMException('配置目标已变化','AbortError'), { intentionalCancellation: true });
     if (!result.content?.trim()) throw new Error('暂无可用客户端配置');
     return result;
   }

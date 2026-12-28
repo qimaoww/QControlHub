@@ -81,18 +81,28 @@ export function createResponsiveSVG(hostClass, signal, { height, fallbackWidth =
   };
 
   if (typeof ResizeObserver === "function") {
+    let resizeFrame = 0;
     const observer = new ResizeObserver((entries) => {
       const next = Math.round(entries[0]?.contentRect?.width || 0);
       if (next > 0) {
         observedWidth = next;
         if (Math.abs(next - width) >= 2 || !drawn) {
           width = next;
-          paintNow();
+          // Mutating the observed host synchronously inside ResizeObserver can
+          // trigger browser "ResizeObserver loop" notifications when SVG height settles.
+          cancelAnimationFrame(resizeFrame);
+          resizeFrame = requestAnimationFrame(() => {
+            resizeFrame = 0;
+            if (!signal?.aborted) paintNow();
+          });
         }
       }
     });
     observer.observe(host);
-    signal?.addEventListener("abort", () => observer.disconnect(), { once: true });
+    signal?.addEventListener("abort", () => {
+      cancelAnimationFrame(resizeFrame);
+      observer.disconnect();
+    }, { once: true });
   }
 
   return {

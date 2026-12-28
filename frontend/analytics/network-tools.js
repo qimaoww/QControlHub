@@ -1087,7 +1087,7 @@ export function networkToolsPage(ctx) {
         const {node1,node2,parameters} = entry.request;
         const stamp = measurementTime(entry.created_at);
         const row = measurementRow({...entry,tool:t,protocol:parameters.protocol},stamp.slice(5,16),endpoints(data[i]),entry.core,selected.id === entry.id,() => {
-          picker.hidePopover();
+          if (picker.matches(':popover-open')) picker.hidePopover();
           saveRecordField('record',t,i === 0 ? '' : entry.id);
           if (data[i].summary_only) void loadResults(false,true);
           else {

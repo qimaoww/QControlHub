@@ -935,13 +935,21 @@ export function createDashboardTopologySection(ctx, {
   });
 
   let historyPlot = null;
+  let historyResizeFrame = 0;
   const historyObserver = typeof ResizeObserver === "function" ? new ResizeObserver(([entry]) => {
     const width = entry?.contentRect.width;
     if (entry?.target !== historyPlot || !(width > 8) || width === historyChartWidth) return;
     historyChartWidth = width;
-    schedulePaint(true);
+    cancelAnimationFrame(historyResizeFrame);
+    historyResizeFrame = requestAnimationFrame(() => {
+      historyResizeFrame = 0;
+      if (canViewSurface() && ctx.current()) schedulePaint(true);
+    });
   }) : null;
-  ctx.signal.addEventListener("abort", () => historyObserver?.disconnect(), { once: true });
+  ctx.signal.addEventListener("abort", () => {
+    cancelAnimationFrame(historyResizeFrame);
+    historyObserver?.disconnect();
+  }, { once: true });
 
   const patchBody = children => {
     patchChildren(bodyHost, children);

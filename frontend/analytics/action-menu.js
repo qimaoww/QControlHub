@@ -5,12 +5,24 @@ import { button, node } from './ui.js';
 export function anchoredPopover(anchor, panel, { alignEnd = false } = {}) {
   const lifetime = new AbortController();
   const owner = anchor.closest('dialog') || document.body;
+  if (!anchor.isConnected || !owner.isConnected) return () => {};
   panel.setAttribute('popover', 'auto');
   panel.returnFocus = anchor;
   const attached = panel.isConnected;
   if (!attached) owner.append(panel);
+  function cleanup() {
+    anchor.setAttribute('aria-expanded', 'false');
+    lifetime.abort();
+    if (!attached) panel.remove();
+  }
+  function close() {
+    if (panel.isConnected && panel.matches(':popover-open')) {
+      try { panel.hidePopover(); return; } catch { /* Detached or closing. */ }
+    }
+    cleanup();
+  }
   function position() {
-    if (!anchor.isConnected || !anchor.getClientRects().length) { panel.hidePopover(); return; }
+    if (!anchor.isConnected || !anchor.getClientRects().length || !panel.isConnected) { close(); return; }
     const rect = anchor.getBoundingClientRect(), margin = 8;
     const bounds = panel.getBoundingClientRect();
     const left = alignEnd ? rect.right - bounds.width : rect.left;
@@ -22,23 +34,20 @@ export function anchoredPopover(anchor, panel, { alignEnd = false } = {}) {
     });
   }
   panel.addEventListener(attached ? 'beforetoggle' : 'toggle', event => {
-    if (event.newState === 'closed') {
-      anchor.setAttribute('aria-expanded', 'false');
-      lifetime.abort();
-      if (!attached) panel.remove();
-    }
+    if (event.newState === 'closed') cleanup();
   }, { signal: lifetime.signal });
-  owner.addEventListener('close', () => panel.hidePopover(), { signal: lifetime.signal });
-  window.addEventListener('hashchange', () => panel.hidePopover(), { signal: lifetime.signal });
+  owner.addEventListener('close', close, { signal: lifetime.signal });
+  window.addEventListener('hashchange', close, { signal: lifetime.signal });
   window.addEventListener('resize', position, { signal: lifetime.signal });
   document.addEventListener('scroll', event => { if (!panel.contains(event.target)) position(); }, { capture: true, signal: lifetime.signal });
   const observer = new ResizeObserver(position);
   observer.observe(panel); observer.observe(anchor);
   lifetime.signal.addEventListener('abort', () => observer.disconnect(), {once:true});
   anchor.setAttribute('aria-expanded', 'true');
-  panel.showPopover({source:anchor});
+  try { panel.showPopover({source:anchor}); }
+  catch { cleanup(); return () => {}; }
   position();
-  return () => panel.hidePopover();
+  return close;
 }
 
 export function actionMenu(title, controls) {

@@ -48,7 +48,7 @@ export function configDeployConfirmation(agent, engine, action = "deploy") {
 
 export async function prepareConfigDeployment(ctx, base, agent, engine) {
   const fresh = await ctx.api(`${base}/workspace`);
-  if (!ctx.current()) throw new DOMException("目标已变化", "AbortError");
+  if (!ctx.current()) throw Object.assign(new DOMException("目标已变化", "AbortError"), { intentionalCancellation: true });
   if (fresh.agent?.id !== agent.id || (fresh.agent.shared_allocation?.id || "") !== (agent.shared_allocation?.id || ""))
     throw new Error("目标实例已变化，草稿已保留，请重新选择节点。" );
   Object.assign(agent, fresh.agent);

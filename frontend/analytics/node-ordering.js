@@ -32,7 +32,7 @@ export function bindNodeOrdering(ctx, root, { enabled, order, save, redraw, save
         ordered.forEach((item, index) => {
           const before = parent.children[index] || null;
           if (item !== before) {
-            if (parent.moveBefore) parent.moveBefore(item, before);
+            if (parent.moveBefore && parent.isConnected && item.isConnected) parent.moveBefore(item, before);
             else parent.insertBefore(item, before);
           }
         });

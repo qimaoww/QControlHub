@@ -35,7 +35,7 @@ export function createThemePreference({ api, isCurrent = () => true }) {
       const requestEpoch = epoch;
       const sequence = ++readSequence;
       const value = await api("/preferences/theme");
-      if (requestEpoch !== epoch || sequence !== readSequence || !isCurrent()) throw new DOMException("会话或请求已切换", "AbortError");
+      if (requestEpoch !== epoch || sequence !== readSequence || !isCurrent()) throw Object.assign(new DOMException("会话或请求已切换", "AbortError"), { intentionalCancellation: true });
       confirmed = value;
       return value;
     },
@@ -49,7 +49,7 @@ export function createThemePreference({ api, isCurrent = () => true }) {
       const request = Promise.resolve().then(() => api("/preferences/theme", {
         method: "PUT", body: JSON.stringify({ theme_id: id, revision }),
       })).then(value => {
-        if (requestEpoch !== epoch || !isCurrent()) throw new DOMException("会话已切换", "AbortError");
+        if (requestEpoch !== epoch || !isCurrent()) throw Object.assign(new DOMException("会话已切换", "AbortError"), { intentionalCancellation: true });
         confirmed = value;
         return value;
       }).finally(() => { if (pending === request) pending = null; });

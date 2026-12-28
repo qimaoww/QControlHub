@@ -174,8 +174,22 @@ export function startAnalytics({ app, session }) {
   };
   const captureRuntimeFailure=event=> {
     const cause=event.reason ?? event.error;
+    // Browsers report deferred resize deliveries and opaque third-party script
+    // errors (e.g. extensions or analytics beacons) without a thrown value.
+    // Keep the native diagnostic, but don't turn them into failed tasks.
+    if (event.type === "error" && cause == null &&
+        (event.message === "ResizeObserver loop completed with undelivered notifications." ||
+         event.message === "ResizeObserver loop limit exceeded" ||
+         event.message === "ResizeObserver loop limit exceeded." ||
+         ((event.message === "Script error." || event.message === "Script error") &&
+          !event.filename && !event.lineno && !event.colno))) return;
     const error=cause instanceof Error ? cause : new Error(typeof cause === "string" ? cause : event.message || "页面运行失败，浏览器未提供具体原因。", {cause});
-    if (!error.intentionalCancellation) void recordFailure(error,`页面 ${route}`,"browser_runtime").then(()=>showFailure(error));
+    const failureSession = state.session;
+    if (!error.intentionalCancellation) {
+      void recordFailure(error,`页面 ${route}`,"browser_runtime").then(recorded => {
+        if (state.session === failureSession && !lifetime.signal.aborted) showFailure(recorded || error);
+      });
+    }
   };
   window.addEventListener("unhandledrejection",captureRuntimeFailure,{signal:lifetime.signal});
   window.addEventListener("error",captureRuntimeFailure,{signal:lifetime.signal});
@@ -440,7 +454,7 @@ export function startAnalytics({ app, session }) {
     const host = layout.querySelector(inRail ? ".a-rail-head" : ".a-top-inner");
     if (host && host !== navigationToggle.parentNode) {
       const before = inRail ? null : host.firstChild;
-      if (host.moveBefore) host.moveBefore(navigationToggle, before);
+      if (host.moveBefore && host.isConnected && navigationToggle.isConnected) host.moveBefore(navigationToggle, before);
       else host.insertBefore(navigationToggle, before);
     }
     const label = expanded ? "收起侧栏" : "展开侧栏";

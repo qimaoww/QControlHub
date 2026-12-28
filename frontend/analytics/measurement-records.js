@@ -123,13 +123,13 @@ export function measurementArchive(ctx, options) {
   }
   choices.append(clear);
   function changeFilters() {
-    choices.hidePopover();
+    if (choices.matches(':popover-open')) choices.hidePopover();
     selected = undefined;
     void refresh();
   }
   function chooseDay(index) {
     if (!days[index]) return;
-    dates.hidePopover();
+    if (dates.matches(':popover-open')) dates.hidePopover();
     pinnedDate = index === 0 ? '' : days[index].date;
     remember('archive_date', pinnedDate);
     day = days[index].date;
@@ -237,7 +237,7 @@ export function measurementArchive(ctx, options) {
   function recordRow(entry) {
     const core = entry.status !== 'succeeded' ? statuses[entry.status] : entry.nodes?.length > 2 ? `${entry.nodes.length - 1} 段` : metricValue(entry);
     return measurementRow(entry,time(entry).slice(0,5),endpoints(entry),core,selected?.id === entry.id,() => {
-      rows.hidePopover();
+      if (rows.matches(':popover-open')) rows.hidePopover();
       selected = entry;
       picked = true;
       for (const row of rows.querySelectorAll('.mr-row')) row.setAttribute('aria-current',String(row.dataset.recordId === entry.id));
