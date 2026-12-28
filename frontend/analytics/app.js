@@ -174,6 +174,11 @@ export function startAnalytics({ app, session }) {
   };
   const captureRuntimeFailure=event=> {
     const cause=event.reason ?? event.error;
+    // Browsers report deferred resize deliveries without a thrown value.
+    // Keep the native diagnostic, but don't turn it into a failed task.
+    if (event.type === "error" && cause == null &&
+        (event.message === "ResizeObserver loop completed with undelivered notifications." ||
+         event.message === "ResizeObserver loop limit exceeded")) return;
     const error=cause instanceof Error ? cause : new Error(typeof cause === "string" ? cause : event.message || "页面运行失败，浏览器未提供具体原因。", {cause});
     if (!error.intentionalCancellation) void recordFailure(error,`页面 ${route}`,"browser_runtime").then(()=>showFailure(error));
   };

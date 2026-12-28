@@ -3,7 +3,8 @@ import { assert, assertDialogFooter, waitFor, delay, toast } from './assertions.
 // Exercise the shipped shell and transport with isolated HTTP responses.
 export async function testSessionErrors(preview = '') {
   const app = document.querySelector('#app');
-  let session = null, failure = null, loginFailure = null, logoutReply = null, holds = [], failures = 0, loginCalls = 0, logoutCalls = 0;
+  let session = null, failure = null, loginFailure = null, logoutReply = null, holds = [], loginCalls = 0, logoutCalls = 0;
+  const failures = [];
   const identity = id => ({ user_id: id, username: id, role: 'user', csrf_token: `fixture-${id}`, permissions: ['tasks.read', 'settings.read'] });
   const expired = { error: '登录已过期，请重新登录。', detail: 'session expired' };
   const reply = (body, status = 200) => Response.json(body, { status });
@@ -12,7 +13,10 @@ export async function testSessionErrors(preview = '') {
     if (path === '/auth/login') { loginCalls++; if (loginFailure) return reply(loginFailure.body, loginFailure.status); session = identity('second'); return reply(session); }
     if (path === '/auth/logout') { logoutCalls++; session = null; return logoutReply || new Response(null, { status: 204 }); }
     if (path === '/auth/session') return session ? reply(session) : reply(expired, 401);
-    if (path === '/tasks/failures') { failures++; return reply({ id: 'tsk_unexpected' }); }
+    if (path === '/tasks/failures') {
+      failures.push(JSON.parse(options.body));
+      return reply({ id: 'tsk_fixture' });
+    }
     if (path === '/site-branding') return reply({});
     if (failure && ['/tasks', '/settings', '/preferences/ui'].includes(path)) {
       if (failure === 'hold') return new Promise(resolve => holds.push({ resolve, signal: options.signal }));
@@ -40,7 +44,18 @@ export async function testSessionErrors(preview = '') {
     await waitFor(login, 'preview login missing');
     return;
   }
+  const resizeMessage = 'ResizeObserver loop completed with undelivered notifications.';
+  async function checkResizeNotifications() {
+    for (const message of [resizeMessage, 'ResizeObserver loop limit exceeded']) {
+      const event = new ErrorEvent('error', { message, cancelable: true });
+      assert.ok(window.dispatchEvent(event), 'browser diagnostics should not be canceled');
+    }
+    await delay();
+    assert.ok(!document.querySelector('.a-toast.error'), 'resize notification was shown as a page failure');
+    assert.equal(failures.length, 0, 'resize notification created a failed task');
+  }
   start(null);
+  await checkResizeNotifications();
   assert.equal(app.querySelector('.a-login').textContent.includes('过期'), false, 'initial visit claims expiration');
   for (const [status, body, expected] of [
     [401, { error: 'invalid admin token' }, '用户名、密码或管理员令牌不正确'],
@@ -59,6 +74,19 @@ export async function testSessionErrors(preview = '') {
   await waitFor(() => app.querySelector('.a-main'), 'login recovery did not show shell');
   assert.equal(loginCalls, 7, 'login submits were duplicated');
   assert.ok(!document.body.textContent.includes('登录失败次数过多'), 'successful login retained an old error');
+  await checkResizeNotifications();
+  for (const event of [
+    new ErrorEvent('error', { message: resizeMessage, error: new Error(resizeMessage) }),
+    new PromiseRejectionEvent('unhandledrejection', { promise: Promise.resolve(), reason: resizeMessage }),
+    new ErrorEvent('error', { message: `${resizeMessage} Application error` }),
+  ]) {
+    window.dispatchEvent(event);
+    const card = await waitFor(() => document.querySelector('.a-toast-region > .a-toast.error'), 'a real runtime failure was hidden');
+    const report = failures.shift();
+    assert.equal(report?.stage, 'browser_runtime', 'runtime failure was not retained');
+    assert.equal(report.summary, event.message ?? event.reason, 'wrong runtime diagnostic');
+    card.querySelector('.a-toast-close').click();
+  }
   const logoutButton = app.querySelector('[title="退出登录"]');
   logoutButton.click(); logoutButton.click();
   await waitFor(login, 'logout did not show login');
@@ -99,7 +127,7 @@ export async function testSessionErrors(preview = '') {
     await delay(100);
     assert.ok(!login() && app.textContent.includes('second') && !document.body.textContent.includes('登录已过期'), 'late 401 expired the replacement account');
   }
-  assert.equal(failures, 0, 'authentication failures created failed tasks');
+  assert.equal(failures.length, 0, 'authentication failures created failed tasks');
   failure = { body: { error: '权限不足', detail: '仅节点所有者可以修改。', request_id: 'req_permission_fixture' }, status: 403 };
   start(identity('reader'));
   const denied = await waitFor(() => toast('权限不足'), 'permission failure was not visible');
