@@ -29,7 +29,7 @@ async function waitTask(ctx, id) {
     const task = await ctx.api(`/tasks/${pathID(id)}?view=status`);
     if (terminal.has(task.status)) return task;
     await new Promise((resolve, reject) => {
-      const abort = () => { clearTimeout(timer); reject(new DOMException("已取消", "AbortError")); };
+      const abort = () => { clearTimeout(timer); reject(Object.assign(new DOMException("已取消", "AbortError"), { intentionalCancellation: true })); };
       const timer = setTimeout(() => { ctx.signal.removeEventListener("abort", abort); resolve(); }, attempt < 5 ? 250 : 600);
       if (ctx.signal.aborted) abort();
       else ctx.signal.addEventListener("abort", abort, { once: true });
@@ -251,7 +251,7 @@ export async function liveConfigPage(ctx) {
     const result = await requestConfigSnapshot({ api, waitForTask: id => waitTask(ctx, id) }, agent, engine, readAction, {
       preferCached, isCurrent: ctx.current, existingSourceID,
     });
-    if (!result || !ctx.current()) throw new DOMException("目标已切换", "AbortError");
+    if (!result || !ctx.current()) throw Object.assign(new DOMException("目标已切换", "AbortError"), { intentionalCancellation: true });
     if (importSource && (!canImport || existingSourceID !== selectedSourceID)) throw new Error("系统服务来源已变化，请重新读取配置。");
     return { ...result, existingSourceID };
   };
@@ -423,7 +423,7 @@ export async function liveConfigPage(ctx) {
     const draft = JSON.stringify([form.elements.name.value,form.elements.description.value,form.elements.content.value]);
     try { await recoverConfigInstance(ctx,agent,error.recoveryEngine); }
     finally { if (ctx.current()) syncDraft(); }
-    if (!ctx.current()) throw new DOMException("目标已切换", "AbortError");
+    if (!ctx.current()) throw Object.assign(new DOMException("目标已切换", "AbortError"), { intentionalCancellation: true });
     if (draft !== JSON.stringify([form.elements.name.value,form.elements.description.value,form.elements.content.value]))
       throw new Error("核对期间配置已修改，已保留当前草稿，请再次提交。");
     return true;
@@ -472,7 +472,7 @@ export async function liveConfigPage(ctx) {
         syncDraft();
         liveNotice.textContent = `已读取 · ${date(source.readAt)}`;
       } catch (error) {
-        if (error.name === "AbortError" || !ctx.current()) throw new DOMException("目标已切换", "AbortError");
+        if (error.name === "AbortError" || !ctx.current()) throw Object.assign(new DOMException("目标已切换", "AbortError"), { intentionalCancellation: true });
         liveNotice.textContent = saved ? `已保存 · ${compactDate(saved.updated_at)}` : "尚未保存";
         throw new Error(diagnosticError(error.message), { cause: error });
       }

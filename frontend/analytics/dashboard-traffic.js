@@ -757,9 +757,21 @@ function observeWidths(stage) {
     applyPlot(stage.plotHost.clientWidth || 640);
     return;
   }
-  const observer = new ResizeObserver(([entry]) => applyPlot(entry.contentRect.width));
+  let resizeFrame = 0;
+  let pendingWidth = 0;
+  const observer = new ResizeObserver(([entry]) => {
+    pendingWidth = entry.contentRect.width;
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = 0;
+      if (!stage.ctx.signal.aborted) applyPlot(pendingWidth);
+    });
+  });
   observer.observe(stage.plotHost);
-  stage.ctx.signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+  stage.ctx.signal.addEventListener("abort", () => {
+    cancelAnimationFrame(resizeFrame);
+    observer.disconnect();
+  }, { once: true });
 }
 
 function bindStage(stage) {

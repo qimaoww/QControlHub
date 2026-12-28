@@ -3,7 +3,7 @@ import { assert, assertDialogFooter, waitFor, delay, toast } from './assertions.
 // Exercise the shipped shell and transport with isolated HTTP responses.
 export async function testSessionErrors(preview = '') {
   const app = document.querySelector('#app');
-  let session = null, failure = null, loginFailure = null, logoutReply = null, holds = [], loginCalls = 0, logoutCalls = 0;
+  let session = null, failure = null, loginFailure = null, logoutReply = null, holds = [], failureHold = null, loginCalls = 0, logoutCalls = 0;
   const failures = [];
   const identity = id => ({ user_id: id, username: id, role: 'user', csrf_token: `fixture-${id}`, permissions: ['tasks.read', 'settings.read'] });
   const expired = { error: '登录已过期，请重新登录。', detail: 'session expired' };
@@ -15,7 +15,15 @@ export async function testSessionErrors(preview = '') {
     if (path === '/auth/session') return session ? reply(session) : reply(expired, 401);
     if (path === '/tasks/failures') {
       failures.push(JSON.parse(options.body));
+      if (failureHold) {
+        const wait = failureHold;
+        failureHold = null;
+        await wait;
+      }
       return reply({ id: 'tsk_fixture' });
+    }
+    if (path === '/tasks/tsk_fixture') {
+      return reply({ id: 'tsk_fixture', action: 'browser_runtime', status: 'failed', operation: '页面 tasks', error: 'DOMException diagnostic preserved' });
     }
     if (path === '/site-branding') return reply({});
     if (failure && ['/tasks', '/settings', '/preferences/ui'].includes(path)) {
@@ -26,6 +34,8 @@ export async function testSessionErrors(preview = '') {
     return reply({});
   };
   const { startAnalytics } = await import('../analytics/app.js');
+  const { anchoredPopover } = await import('../analytics/action-menu.js');
+  const { createResponsiveSVG, createSVGEl } = await import('../analytics/dashboard-panel.js');
   const start = authenticated => {
     session = authenticated;
     history.replaceState(null, '', `${location.pathname}${location.search}#tasks`);
@@ -45,17 +55,23 @@ export async function testSessionErrors(preview = '') {
     return;
   }
   const resizeMessage = 'ResizeObserver loop completed with undelivered notifications.';
-  async function checkResizeNotifications() {
-    for (const message of [resizeMessage, 'ResizeObserver loop limit exceeded']) {
+  async function checkBenignBrowserNotifications() {
+    for (const message of [
+      resizeMessage,
+      'ResizeObserver loop limit exceeded',
+      'ResizeObserver loop limit exceeded.',
+      'Script error.',
+      'Script error',
+    ]) {
       const event = new ErrorEvent('error', { message, cancelable: true });
       assert.ok(window.dispatchEvent(event), 'browser diagnostics should not be canceled');
     }
     await delay();
-    assert.ok(!document.querySelector('.a-toast.error'), 'resize notification was shown as a page failure');
-    assert.equal(failures.length, 0, 'resize notification created a failed task');
+    assert.ok(!document.querySelector('.a-toast.error'), 'benign browser notification was shown as a page failure');
+    assert.equal(failures.length, 0, 'benign browser notification created a failed task');
   }
   start(null);
-  await checkResizeNotifications();
+  await checkBenignBrowserNotifications();
   assert.equal(app.querySelector('.a-login').textContent.includes('过期'), false, 'initial visit claims expiration');
   for (const [status, body, expected] of [
     [401, { error: 'invalid admin token' }, '用户名、密码或管理员令牌不正确'],
@@ -74,11 +90,14 @@ export async function testSessionErrors(preview = '') {
   await waitFor(() => app.querySelector('.a-main'), 'login recovery did not show shell');
   assert.equal(loginCalls, 7, 'login submits were duplicated');
   assert.ok(!document.body.textContent.includes('登录失败次数过多'), 'successful login retained an old error');
-  await checkResizeNotifications();
+  await checkBenignBrowserNotifications();
   for (const event of [
     new ErrorEvent('error', { message: resizeMessage, error: new Error(resizeMessage) }),
     new PromiseRejectionEvent('unhandledrejection', { promise: Promise.resolve(), reason: resizeMessage }),
     new ErrorEvent('error', { message: `${resizeMessage} Application error` }),
+    new ErrorEvent('error', { message: 'Script error.', error: new Error('Script error.') }),
+    new ErrorEvent('error', { message: 'Script error.', filename: `${location.origin}/assets/analytics/app.js`, lineno: 10, colno: 2 }),
+    new PromiseRejectionEvent('unhandledrejection', { promise: Promise.resolve(), reason: 'Script error.' }),
   ]) {
     window.dispatchEvent(event);
     const card = await waitFor(() => document.querySelector('.a-toast-region > .a-toast.error'), 'a real runtime failure was hidden');
@@ -87,9 +106,34 @@ export async function testSessionErrors(preview = '') {
     assert.equal(report.summary, event.message ?? event.reason, 'wrong runtime diagnostic');
     card.querySelector('.a-toast-close').click();
   }
+  // A DOMException has a non-writable message getter; recordFailure wraps it,
+  // and captureRuntimeFailure must pass the wrapped error so failureTaskID survives.
+  window.dispatchEvent(new ErrorEvent('error', {
+    message: 'DOMException diagnostic preserved',
+    error: new DOMException('DOMException diagnostic preserved', 'DataError'),
+  }));
+  const domCard = await waitFor(() => document.querySelector('.a-toast-region > .a-toast.error'), 'DOMException failure was hidden');
+  const domReport = failures.shift();
+  assert.equal(domReport?.stage, 'browser_runtime', 'DOMException failure was not retained');
+  assert.ok(!domCard.textContent.includes('未能保存到任务'), 'saved DOMException erroneously claimed retention failure');
+  domCard.querySelector('.a-toast-message button').click();
+  const taskDialog = await waitFor(() => document.querySelector('dialog[open]'), 'saved DOMException did not open task detail');
+  assert.ok(taskDialog.textContent.includes('tsk_fixture'), 'saved DOMException lost its task ID');
+  taskDialog.querySelector('[aria-label="关闭"]').click();
+  await waitFor(() => !document.querySelector('dialog[open]'), 'task detail did not close');
+  domCard.querySelector('.a-toast-close')?.click();
+  // A runtime failure retained asynchronously before logout must not leak a toast onto the login screen.
+  let releaseFailureHold;
+  failureHold = new Promise(resolve => { releaseFailureHold = resolve; });
+  window.dispatchEvent(new ErrorEvent('error', { message: 'stale pre-logout failure', error: new Error('stale pre-logout failure') }));
+  await waitFor(() => failures.length === 1, 'pre-logout failure did not start retention');
+  failures.shift();
   const logoutButton = app.querySelector('[title="退出登录"]');
   logoutButton.click(); logoutButton.click();
   await waitFor(login, 'logout did not show login');
+  releaseFailureHold();
+  await delay(80);
+  assert.ok(!document.querySelector('.a-toast.error'), 'pre-logout runtime failure leaked onto login screen');
   assert.ok(!document.body.textContent.includes('过期'), 'logout claims expiration');
 
   failure = 'hold'; holds = []; start(identity('leaving'));
@@ -141,6 +185,45 @@ export async function testSessionErrors(preview = '') {
     'diagnostic actions misaligned with output');
   footer.lastElementChild.click();
   assert.ok(!details.open, 'failure details did not close');
+  // Detached popovers and height-settling responsive SVGs must not raise runtime
+  // DOMExceptions or emit browser ResizeObserver loop errors.
+  const detachedAnchor = document.createElement('button');
+  const detachedPanel = document.createElement('div');
+  const closeDetached = anchoredPopover(detachedAnchor, detachedPanel);
+  closeDetached();
+  const modal = document.createElement('dialog');
+  const modalAnchor = document.createElement('button');
+  const modalPanel = document.createElement('div');
+  modal.append(modalAnchor);
+  document.body.append(modal);
+  modal.showModal();
+  modal.addEventListener('close', () => modal.remove(), { once: true });
+  anchoredPopover(modalAnchor, modalPanel);
+  modal.close();
+  await delay(40);
+  assert.ok(!modalPanel.isConnected, 'closing modal leaked anchored popover');
+  const nativeResizeLoops = [];
+  const onNativeResizeLoop = event => {
+    if (event.type === 'error' && event.error == null && String(event.message || '').startsWith('ResizeObserver loop'))
+      nativeResizeLoops.push(event.message);
+  };
+  window.addEventListener('error', onNativeResizeLoop);
+  const svgAbort = new AbortController();
+  const svgBox = document.createElement('div');
+  svgBox.style.width = '300px';
+  const responsive = createResponsiveSVG('', svgAbort.signal, {
+    height: 160,
+    draw: ({ width, height }) => createSVGEl('svg', { width, height, viewBox: `0 0 ${width} ${height}` }),
+  });
+  svgBox.append(responsive.element);
+  document.body.append(svgBox);
+  for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+  assert.ok(responsive.element.querySelector('svg'), 'responsive SVG did not render after resize');
+  svgAbort.abort();
+  svgBox.remove();
+  window.removeEventListener('error', onNativeResizeLoop);
+  assert.equal(nativeResizeLoops.length, 0, `responsive SVG emitted native ResizeObserver loop: ${nativeResizeLoops.join(', ')}`);
+  assert.equal(failures.length, 0, 'popover or responsive SVG regression created failed tasks');
   failure = 'hold'; holds = []; start(identity('closing'));
   await waitFor(() => holds.length >= 3, 'page-lifetime reads were not started');
   window.dispatchEvent(new Event('pagehide'));

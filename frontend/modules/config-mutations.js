@@ -36,8 +36,9 @@ export function createConfigMutations({ api, state }, { onTask, waitForTerminal,
       persist(records);
     }).catch(() => { /* Retain the address for the next page visit. */ });
   }
+  const canceled = message => Object.assign(new DOMException(message, "AbortError"), { intentionalCancellation: true });
   function finishRequest(result, record, owner, records, id) {
-    if (state.data !== owner) throw new DOMException("Aborted", "AbortError");
+    if (state.data !== owner) throw canceled("Aborted");
     track(result, record, owner, records, id);
     if (result.config?.version > result.task?.config_version) {
       throw Object.assign(new Error("配置已保存且任务已提交，之后又有新的配置保存，请重新读取后继续。"), {
@@ -84,7 +85,7 @@ export function createConfigMutations({ api, state }, { onTask, waitForTerminal,
       const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(operation)));
       record.fingerprint = [...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,"0")).join("");
     }
-    if (state.data !== owner) throw new DOMException("目标已变化", "AbortError");
+    if (state.data !== owner) throw canceled("目标已变化");
     // A refresh or an interrupted response must not allocate another operation
     // for the same instance while the durable receipt is still unresolved.
     let reusableID;
@@ -103,7 +104,7 @@ export function createConfigMutations({ api, state }, { onTask, waitForTerminal,
         }
         throw Object.assign(new Error("上次提交结果尚未确认，草稿已保留，请在任务页核对后重试。"), {deployPreflight:true});
       }
-      if (state.data !== owner) throw new DOMException("目标已变化", "AbortError");
+      if (state.data !== owner) throw canceled("目标已变化");
       if (!["succeeded", "failed", "canceled"].includes(receipt.task.status))
         throw Object.assign(new Error("当前实例已有配置任务正在执行，草稿已保留，请等待结果后重试。"), {deployPreflight:true});
       delete records[existingID]; persist(records);
@@ -130,7 +131,7 @@ export function createConfigMutations({ api, state }, { onTask, waitForTerminal,
           throw error;
         }
         if (!recovered) throw error;
-        if (state.data !== owner) throw new DOMException("Aborted", "AbortError");
+        if (state.data !== owner) throw canceled("Aborted");
         result = await submit();
       }
     } catch (error) {
@@ -155,7 +156,7 @@ export function createConfigMutations({ api, state }, { onTask, waitForTerminal,
       if (!result) {
         error.recoverConfigSubmission = async () => {
           const recovered = await readReceipt(id, record);
-          if (state.data !== owner) throw new DOMException("Aborted", "AbortError");
+          if (state.data !== owner) throw canceled("Aborted");
           return finishRequest(recovered, record, owner, records, id);
         };
         throw error;

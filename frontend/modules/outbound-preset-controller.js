@@ -172,7 +172,7 @@ export function bindOutboundPresetController({ form, input, engine, agentId, api
         const previous = JSON.stringify(chosenPeer()?.outbound);
         await loadPeers();
         if (chosenPeer()?.outbound && JSON.stringify(chosenPeer().outbound) !== previous) throw Error("目标连接参数已变化，请核对更新后的内容再提交");
-        if (!active()) throw new DOMException("目标已切换", "AbortError");
+        if (!active()) throw Object.assign(new DOMException("目标已切换", "AbortError"), { intentionalCancellation: true });
         if (!chosenPeer()?.outbound) throw Error("目标入站已变化或不再获授权，请重新选择");
       }
       return mode.value === "json" ? input.value : generatedContent();

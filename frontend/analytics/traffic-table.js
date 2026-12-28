@@ -69,7 +69,7 @@ export function trafficTable(columns, { describe, view = 'cards', onViewChange =
         rows.set(item.key, { row, snapshot: content.snapshot });
       }
       if (container.children[index] !== row) {
-        if (container.moveBefore && row.parentNode === container) container.moveBefore(row, container.children[index] || null);
+        if (container.moveBefore && row.parentNode === container && container.isConnected) container.moveBefore(row, container.children[index] || null);
         else container.insertBefore(row, container.children[index] || null);
       }
     });

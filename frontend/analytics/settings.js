@@ -205,7 +205,9 @@ export async function settingsPage(ctx) {
   function revealTab() {
     const rail = nav.element;
     if (rail.scrollWidth <= rail.clientWidth) return;
-    const tab = rail.querySelector('[aria-pressed=true]').getBoundingClientRect();
+    const active = rail.querySelector('[aria-pressed=true]');
+    if (!active) return;
+    const tab = active.getBoundingClientRect();
     const bounds = rail.getBoundingClientRect();
     rail.scrollLeft += tab.left - bounds.left + (tab.width - bounds.width) / 2;
   }

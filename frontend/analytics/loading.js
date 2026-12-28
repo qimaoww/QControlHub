@@ -26,7 +26,7 @@ function readHeader(header) {
     const slow = visible.find(read => read.slow && read.label);
     hint.hidden = true;
     if (!slow || innerWidth < 768) return;
-    const left = Math.max(title.getBoundingClientRect().right, extras.getBoundingClientRect().right);
+    const left = Math.max(title?.getBoundingClientRect().right || 0, extras?.getBoundingClientRect().right || 0);
     const right = actions.getBoundingClientRect().left - 12;
     hint.textContent = `正在读取${slow.label}…`;
     positionElement(hint, {right:header.getBoundingClientRect().right - right});

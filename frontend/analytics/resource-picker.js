@@ -86,8 +86,8 @@ export function bindResourcePickers(signal) {
   // Cloning an option for a picker does not copy the original flag's error listener.
   document.addEventListener('error',event => {
     if (document.body.dataset.page === 'node-settings') return;
-    const flag = event.target.parentElement;
-    if (event.target.tagName === 'IMG' && flag?.matches('.a-probe-flag[data-region-code]')) flag.replaceChildren(flag.dataset.regionCode);
+    const flag = event.target?.parentElement;
+    if (event.target?.tagName === 'IMG' && flag?.matches('.a-probe-flag[data-region-code]')) flag.replaceChildren(flag.dataset.regionCode);
   }, {capture:true,signal});
   document.addEventListener('reset',event => queueMicrotask(() => {
     for (const select of event.target.querySelectorAll('.a-field select[hidden]')) select.dispatchEvent(new Event('resource-reset'));
@@ -149,7 +149,7 @@ export function bindResourcePickers(signal) {
     if (panel.classList.contains('a-node-picker')) positionElement(panel, {minWidth:Math.min(Math.max(width, 320), innerWidth - 24)});
     else positionElement(panel, {width:select.dataset.resourceKind === 'address' ? width : Math.max(240, width)});
     const close = anchoredPopover(anchor,panel);
-    open = {select,panel};
+    open = {select,panel,close};
     function choose(index) {
       const option = visible[index];
       if (!option || !select.contains(option) || option.matches(':disabled') || select.matches(':disabled')) return;
@@ -197,7 +197,7 @@ export function bindResourcePickers(signal) {
     const select = target(event);
     if (select && ['Enter',' ','ArrowDown','ArrowUp'].includes(event.key)) { event.preventDefault(); show(select); }
   }, {capture:true,signal});
-  signal.addEventListener('abort',()=>open?.panel.hidePopover(),{once:true});
+  signal.addEventListener('abort',()=>open?.close(),{once:true});
 }
 
 // Older native selects paint option text only. Put the selected flag over the
