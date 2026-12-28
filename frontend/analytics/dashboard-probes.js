@@ -546,7 +546,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     fieldsScroll.append(fields);
     const submit = form.querySelector('button[type="submit"]');
     submit.disabled = true;
-    box = ctx.dialog(isEdit ? `编辑监测分组 · ${pair.group_name || pair.name}` : "新建监测分组", form, { surface: "a-probe-group-dialog" });
+    box = ctx.dialog(isEdit ? `编辑监测分组 · ${pair.group_name || pair.name}` : "新建监测分组", form, { size:"lg", surface: "a-probe-group-dialog" });
     activeFormDialog = box;
     box.addEventListener("close", () => {
       if (activeFormDialog === box) activeFormDialog = null;

@@ -119,6 +119,7 @@ async function testNodeDialogBackdrop(reduced) {
   const backdrop = dialog => getComputedStyle(dialog, '::backdrop').backgroundColor;
   await settle();
   const base = backdrop(settings);
+  assert.ok(!settings.querySelector('[aria-label=关闭][title]') && !document.querySelector('.a-tooltip'), '打开后意外提示关闭');
   const alpha = /^rgba\([^)]*,\s*([\d.]+)\)$/.exec(base);
   assert.ok(alpha && Number(alpha[1]) > 0 && Number(alpha[1]) <= .2, `节点设置遮罩盖住背景：${base}`);
 
@@ -143,12 +144,54 @@ async function testNodeDialogBackdrop(reduced) {
     }
     await settle();
   }
+  assert.equal(document.activeElement, btn('取消', confirm), '放弃草稿应聚焦取消');
+  await settle();
+  await waitFor(() => getComputedStyle(settings).filter === 'brightness(0.96)', '确认未降低父层明度');
   await closeAndCheckBackdrop(btn('取消', confirm), clear);
+  await waitFor(() => getComputedStyle(settings).filter === 'none', '关闭确认后父层明度未恢复');
   assert.equal(modal(), settings, '取消确认后未返回设置弹窗');
   assert.equal(backdrop(settings), base, '取消确认后页面遮罩改变');
   name.value = original; emit(name);
   await closeAndCheckBackdrop(close, base);
   assert.equal(modal(), undefined, '设置弹窗未关闭');
+}
+
+async function checkRetirement(reduced) {
+  const canvas = node('canvas', {width:8, height:8});
+  canvas.getContext('2d').fillRect(0, 0, 8, 8);
+  const title = node('h2', {id:'retirement-heading'}, '详情');
+  const first = button('第一项', () => {}), last = button('末项', () => {});
+  const box = node('dialog', {className:'a-dialog', 'data-dialog-size':'sm', 'data-batch-phase':'result', 'data-private-id':'local'},
+    node('div', {className:'a-dialog-head'}, title, first), node('div', {className:'a-dialog-body'}, canvas, last));
+  document.body.append(box);
+  for (const ms of [30, 100, 200]) {
+    openDialog(box);
+    assert.equal(document.activeElement, title, '阅读弹窗未聚焦标题');
+    assert.equal(document.querySelector('.a-modal-tail'), null, '重开后仍有残影');
+    for (const shiftKey of [false, true]) {
+      title.focus();
+      title.dispatchEvent(new KeyboardEvent('keydown', {key:'Tab', shiftKey, bubbles:true, cancelable:true}));
+      assert.equal(document.activeElement, shiftKey ? last : first, '标题焦点循环异常');
+    }
+    await delay(ms);
+    const rect = box.getBoundingClientRect(), paint = getComputedStyle(box);
+    const opacity = Number(paint.opacity), corners = paint.borderRadius;
+    box.close();
+    const copy = document.querySelector('.a-modal-tail > .a-dialog');
+    if (reduced) { assert.equal(copy, null); continue; }
+    const style = getComputedStyle(copy), placed = copy.getBoundingClientRect();
+    assert.ok(copy.inert && !copy.querySelector('[id],[autofocus],[popover]') && !copy.hasAttribute('data-private-id'));
+    assert.equal(copy.dataset.dialogSize, 'sm');
+    assert.equal(copy.dataset.batchPhase, 'result');
+    assert.equal(style.display, 'flex'); assert.equal(style.flexDirection, 'column');
+    assert.equal(style.borderRadius, corners);
+    assert.ok(Math.abs(Number(style.opacity) - opacity) < .02, `关闭时闪白 ${ms}ms`);
+    for (const key of ['left','top','width','height']) assert.ok(Math.abs(rect[key] - placed[key]) <= 1, `关闭重复变换 ${ms}ms ${key}`);
+    assert.equal(copy.querySelector('canvas').getContext('2d').getImageData(0,0,1,1).data[3], 255, '画布退场变白');
+  }
+  title.dataset.sensitive = '';
+  openDialog(box); box.close(); box.remove();
+  assert.equal(document.querySelector('.a-modal-tail'), null, '退场复制了敏感内容');
 }
 
 export async function testNativePopups(fixture,preview){
@@ -160,6 +203,12 @@ export async function testNativePopups(fixture,preview){
   for(let i=0;i<4;i++){
     launcher.focus();launcher.click();const box=await waitFor(()=>modal()?.querySelector('input[name=name]')&&modal(),'接入弹窗未打开');
     assert.ok(box.contains(document.activeElement),'弹窗未立即取得焦点');background.focus();assert.ok(box.contains(document.activeElement),'背景可抢夺模态焦点');
+    const width = box.offsetWidth;
+    const records = box.querySelector('details');
+    records.open = true;
+    assert.equal(box.offsetWidth, width, '展开添加记录不应改变弹窗宽度');
+    assert.equal(width, innerWidth < 768 ? innerWidth : 480);
+    records.open = false;
     const rect=box.getBoundingClientRect();assert.ok(rect.left>=-1&&rect.right<=innerWidth+1&&rect.top>=-1&&rect.bottom<=innerHeight+1);
     box.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,clientX:rect.left+8,clientY:rect.top+8}));box.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:-10,clientY:-10}));
     assert.ok(box.open,'从内容拖到背景错误关闭弹窗');
@@ -171,6 +220,7 @@ export async function testNativePopups(fixture,preview){
     if(reduced)assert.equal(tails.length,0,'减少动态效果仍保留退出图层');
     await settle();assert.equal(document.querySelector('.a-modal-tail'),null,'退出动效未清理');
   }
+  await checkRetirement(reduced);
   // Presentation retirement preserves current values and scroll paint, then
   // releases the whole surface even when finish events are lost.
   const select=field('选项','choice','one',{options:[['one','已保存'],['two','未保存']]});

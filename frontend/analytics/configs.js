@@ -1,7 +1,7 @@
 import { readBatch, submitWithReceipt } from './batch-receipts.js';
 import { bindPreferenceFields } from './preferences.js';
 import { resourceField } from './resource-picker.js';
-import { actionMenu } from './action-menu.js';
+import { actionMenu, compactFooter } from './action-menu.js';
 import { segmentedField } from './preset-picker.js';
 import { nodeName, nodeDialogContext } from './node-region.js';
 import { summaryStrip } from './summary-strip.js';
@@ -154,7 +154,6 @@ export async function archivePage(ctx) {
     const updateSource = bindSourceEditorTools(ctx, form, () => activeEngine, () => draft.sources.get(activeEngine).original,
       syncDraft, ctx.can("configs.write"));
     syncDraft();
-    const editorActions = form.querySelector(":scope > .a-actions");
     const footerTools = actions();
     footerTools.classList.add('a-dialog-footer-tools');
     if (!config && ctx.can('configs.write')) {
@@ -174,7 +173,8 @@ export async function archivePage(ctx) {
         } catch (error) { if (box.open) ctx.announce(error.message,'error'); }
         finally { file.value = ''; }
       });
-      footerTools.append(importFile,file);
+      footerTools.append(importFile);
+      form.querySelector('fieldset').append(file);
     }
     if (ctx.can("tasks.execute")) footerTools.append(button("校验与部署已保存配置", () => {
       if (!config) { ctx.announce("请先保存配置。", "error"); return; }
@@ -183,9 +183,12 @@ export async function archivePage(ctx) {
       deliver(config);
     }));
     const keepDraft = button("保留草稿并关闭", () => { capture(); ctx.setDirty(false); box.close(); });
-    editorActions.prepend(...(footerTools.childElementCount ? [footerTools] : []), keepDraft);
+    const bindFooter = compactFooter(form, footerTools, [keepDraft]);
     const local = config?.agent_id ? nodeDialogContext(ctx,agentFor(config)) : ctx;
-    const box = local.dialog(config?.name || "新建配置", form, { wide: true, fixedFooter: true });
+    const box = local.dialog(config?.name || "新建配置", form, {
+      wide: true, fixedFooter: true, surface:"a-archive-editor",
+    });
+    bindFooter(box);
     box.onRequestClose = requestClose;
     async function requestClose() {
       capture();
@@ -202,8 +205,9 @@ export async function archivePage(ctx) {
     const preview = node('div', {}, muted('选择一份记录预览'));
     const content = stack(recordsView, preview);
     const owner = config.agent_id ? nodeDialogContext(ctx,agentFor(config)) : ctx;
-    const box = owner.dialog(`${config.name} · 保存历史`, content, { wide: true });
-    box.classList.add('a-revision-history');
+    const box = owner.dialog(`${config.name} · 保存历史`, content, {
+      wide:true, surface:'a-revision-history',
+    });
     const local = dialogContext(ctx, box);
     let previewRead;
     const recordsRead = readRegion(local, '配置历史', signal => local.api(`/configs/${pathID(config.id)}/revisions?limit=100&view=summary`, { signal }), records => {
@@ -289,8 +293,9 @@ export async function archivePage(ctx) {
       intent.value = 'validate'; form.requestSubmit();
     }));
     const owner = config.agent_id ? nodeDialogContext(ctx,agentFor(config)) : ctx;
-    const box = owner.dialog(`${config.name} · 校验与部署`, eligible.length ? form : empty("没有当前账号可用且支持此内核的节点"));
-    box.classList.add('a-archive-deploy-dialog');
+    const box = owner.dialog(`${config.name} · 校验与部署`, eligible.length ? form : empty("没有当前账号可用且支持此内核的节点"), {
+      surface:"a-archive-deploy-dialog",
+    });
   }
   function drawTemplates() {
     patch(templateResults, node("div", {className:'a-template-inventory'}, table(templateColumns, templates.map(template => [

@@ -155,7 +155,8 @@ export async function certificatesPage(ctx) {
       if (openDetail) detail(certificate.id);
       await afterWrite(acme ? '证书申请已提交' : '证书已保存', {列表:reload});
     });
-    const box = ctx.dialog('新建证书', form, {wide:true, fixedFooter:true, surface:'a-certificate-create'});
+    form.dataset.sensitive = '';
+    const box = ctx.dialog('新建证书', form, {size:'md', fixedFooter:true, surface:'a-certificate-create'});
     const local = dialogContext(ctx, box);
     const fill = (root, items, placeholder, isNode = false) => {
       const control = root.querySelector('select'), old = control.value;
@@ -203,7 +204,7 @@ export async function certificatesPage(ctx) {
     placeholder.dataset.readPlaceholder = '';
     const detailView = stack(placeholder);
     const body = stack(detailView);
-    const box = ctx.dialog('证书详情', body, { wide:true, surface:'a-cert-detail' });
+    const box = ctx.dialog('证书详情', body, { size:'lg', surface:'a-cert-detail' });
     box.dataset.certificateId = id;
     const local = dialogContext(ctx, box);
     function pollDelay() {
@@ -287,7 +288,8 @@ export async function certificatesPage(ctx) {
             replace.close();
             await afterWrite('证书已替换', {详情:() => read({fresh:true}), 列表:reload});
           });
-          const replace = ctx.dialog("替换证书", form, { wide: true });
+          form.dataset.sensitive = "";
+          const replace = ctx.dialog("替换证书", form);
         }),
         control('删除证书', '', 'DELETE', undefined, '删除此证书及其历史记录？正在使用的证书可能无法删除。'),
       ]);
@@ -309,7 +311,7 @@ export async function certificatesPage(ctx) {
         return [
           date(order.created_at), statusBadge(presentation.label, presentation.tone), presentation.info,
           stack(presentation.error && node("span", { className: "a-inline-diagnostic" }, presentation.error), presentation.cleanupError && node("span", { className: "a-inline-diagnostic warn" }, presentation.cleanupError)),
-          actions(list(order.challenges).length > 0 && order.status !== "waiting_dns" && button("查看认证记录", () => ctx.dialog("域名认证记录", challengeDetails(order), { wide: true })),
+          actions(list(order.challenges).length > 0 && order.status !== "waiting_dns" && button("查看认证记录", () => ctx.dialog("域名认证记录", challengeDetails(order), { size:"lg" })),
             owned && order.status === "waiting_dns" && control("继续认证", `/orders/${pathID(order.id)}/continue`, "POST"),
             owned && !["succeeded", "failed", "canceled"].includes(order.status) && control("取消订单", `/orders/${pathID(order.id)}`, "DELETE", undefined, "取消此签发订单？")),
         ];
@@ -401,7 +403,7 @@ export async function certificatesPage(ctx) {
         node('div', { className: 'a-dialog-section-head' }, node('h3', {}, 'HTTP-01 授权')),
         grantRows, form));
     document.querySelectorAll('dialog[data-certificate-accounts]').forEach(box => box.close());
-    const box = ctx.dialog('证书账号与认证授权', body, { wide: true }); box.dataset.certificateAccounts = '';
+    const box = ctx.dialog('证书账号与认证授权', body, { size:"lg" }); box.dataset.certificateAccounts = '';
     const local = dialogContext(ctx, box);
     const accountRead = readRegion(local, '证书账号', signal => local.api('/certificate-accounts', { signal }), items => {
       accountRows.updateRows(list(items).map(account => [account.name, account.kind === 'acme' ? 'ACME' : 'DNS', ({ cloudflare: 'Cloudflare', alidns: '阿里云 DNS', dnspod: 'DNSPod', letsencrypt: "Let's Encrypt", 'letsencrypt-staging': "Let's Encrypt 测试环境", zerossl: 'ZeroSSL' })[account.ca || account.provider] || account.ca || account.provider,
@@ -484,13 +486,14 @@ export async function certificatesPage(ctx) {
       form.elements.eab_key.addEventListener("input", syncEAB);
       syncEAB();
     }
+    form.dataset.sensitive = "";
     form.dataset.certificateAccount = kind;
     const box = ctx.dialog(account ? "更新 DNS 凭据" : `添加 ${kind === "acme" ? "ACME" : "DNS"} 账号`, form);
   }
   function sources() {
     const records = loadingTable(['节点', '域名', '内核', '状态', '最近同步', '操作'], '节点证书来源', {rowKey:row => row.id});
     const content = stack(records);
-    const box = ctx.dialog('节点证书来源', content, { wide: true });
+    const box = ctx.dialog('节点证书来源', content, { size:"lg" });
     box.dataset.certificateSources = '';
     const local = dialogContext(ctx, box);
     const sourceRead = readRegion(local, '节点证书来源', signal => local.api('/certificate-managed-sources', { signal }), value => {

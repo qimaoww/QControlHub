@@ -1,5 +1,5 @@
 import { startAnalytics } from '../analytics/app.js';
-import { assert, delay, waitFor, toast } from './assertions.mjs';
+import { assert, assertDialogGrid, delay, waitFor, toast } from './assertions.mjs';
 
 export async function testUsersLayoutRuntime({ mode, testAPI }) {
   const listPreview = location.hash === '#users?preview=list' && new URLSearchParams(location.search).has('preview');
@@ -33,6 +33,14 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
     const split = dialog().querySelector('.a-panel-split');
     const nav = split?.querySelector(':scope > .a-panel-nav');
     const pane = split?.querySelector(':scope > .a-stack');
+    const prepared = dialog().querySelector('.a-prepared-content');
+    if (split && prepared) {
+      const splitRect = split.getBoundingClientRect(), preparedRect = prepared.getBoundingClientRect();
+      assert.ok(Math.abs(splitRect.height - preparedRect.height) <= 1, `分栏未铺满弹窗正文高度：${splitRect.height} vs ${preparedRect.height}`);
+      if (nav && preparedRect.width > 960) {
+        assert.ok(Math.abs(nav.getBoundingClientRect().height - splitRect.height) <= 1, '桌面分栏侧边导航未通高贴底');
+      }
+    }
     if (split && nav && pane && innerWidth <= 767) {
       assert.equal(getComputedStyle(split).gridTemplateColumns.trim().split(/\s+/).length, 1, '窄屏弹窗分栏未折单列');
       assert.equal(getComputedStyle(nav).flexDirection, 'row', '窄屏弹窗导航未转为横向滚动条');
@@ -88,6 +96,7 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
   for (const trigger of [button('创建用户'), editUser]) {
     trigger.click();
     const editor = await waitFor(() => document.querySelector('dialog[open] form:has([name=username])'), '用户表单未打开');
+    await assertDialogGrid(editor, '.a-grid');
     const field = name => editor.elements.namedItem(name).closest('.a-field');
     assert.equal(field('role').closest('.a-grid'), field('password').closest('.a-grid'));
     if (innerWidth > 640) {

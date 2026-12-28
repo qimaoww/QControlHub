@@ -73,7 +73,7 @@ export function trafficBatch(ctx, policies, resolveAgent, onSaved) {
   });
   const sync=()=>{const enabled=form.elements.action.value==='quota';ctx.visible(quota,enabled);for(const key of ['limit_bytes','cycle','cycle_anchor','auto_block']){const toggle=form.elements.namedItem(`patch:${key}`),control=toggle.parentElement.parentElement.querySelector('.a-field input,.a-field select');control.disabled=!enabled||!toggle.checked;control.required=!control.disabled;}};
   operation.querySelector('select').addEventListener('change',sync);sync();
-  const box=ctx.dialog('流量批量操作',form,{wide:true,surface:'a-batch-sheet'});
+  const box=ctx.dialog('流量批量操作',form,{size:'lg',surface:'a-batch-sheet'});
   const close=()=>box.close();
   ctx.signal.addEventListener('abort',close,{once:true});
   box.addEventListener('close',()=>ctx.signal.removeEventListener('abort',close),{once:true});

@@ -363,10 +363,8 @@ export async function copyText(value, isCurrent = () => true) {
   }
 }
 
-// Lock the document without shifting its content when a native modal opens.
+// Pick the initial focus target before the native modal enters the top layer.
 export function openDialog(box) {
-  if (!document.querySelector('dialog:modal,.a-modal-tail'))
-    document.documentElement.style.setProperty('--a-modal-scrollbar-gap', `${innerWidth - document.documentElement.getBoundingClientRect().width}px`);
   const focusScope = new AbortController();
   const outside = event => {
     const rect = box.getBoundingClientRect();
@@ -383,9 +381,22 @@ export function openDialog(box) {
     const controls = [...box.querySelectorAll('a[href],button,input,select,textarea,summary,[tabindex]')]
       .filter(control => control.tabIndex >= 0 && !control.matches(':disabled,[inert]') && control.getClientRects().length && getComputedStyle(control).visibility !== 'hidden');
     const first = controls[0], last = controls.at(-1);
-    if (first && event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    if (first && document.activeElement === box.querySelector('.a-dialog-head h2')) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    } else if (first && event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (last && !event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   }, { signal: focusScope.signal });
   box.addEventListener('close', () => focusScope.abort(), { once: true });
+  const heading = box.querySelector('.a-dialog-head h2');
+  const initial = box.querySelector('[autofocus]:not(:disabled, [hidden], [hidden] *, [inert], [inert] *, [type=hidden])');
+  if (!initial && heading) {
+    heading.tabIndex = -1;
+    heading.autofocus = true;
+  }
   box.showModal();
+  if (!initial && heading) {
+    heading.autofocus = false;
+    if (document.activeElement !== heading) heading.focus({preventScroll:true});
+  }
 }

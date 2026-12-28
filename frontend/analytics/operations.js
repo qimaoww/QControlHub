@@ -488,8 +488,15 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
   };
   const content = stack(heading,
     context, timing, failure, diagnosis, previousAttempts, output);
-  const box = ctx.dialog(title, content, { wide: true });
-  box.classList.add("a-task-dialog", "a-task-receipt");
+  const refresh = button("刷新结果", () => void initialRead.load());
+  refresh.addEventListener('mutationend', () => { refresh.disabled = task.status === 'denied'; });
+  const retry = button('重试任务', event => retryTask(ctx, task, event.currentTarget, taskAgent(ctx, task, targetAgent)), {tone:'primary', hidden:true});
+  const copy = button("复制日志", event => void ctx.mutate(event.currentTarget, async () => {
+    await copyText([taskID, failure.textContent, output.textContent].filter(Boolean).join("\n\n"));
+    ctx.announce("日志已复制");
+  }));
+  const footer = node('footer', {className:'a-actions a-ops-footer a-dialog-footer'}, refresh, copy, retry);
+  const box = ctx.dialog(title, content, {size:'lg', surface:'a-task-dialog a-task-receipt', footer});
   let reading = false;
   const local = dialogContext(ctx, box);
   const access = new AbortController();
@@ -513,14 +520,6 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
     }
     await chain.read(value);
   }
-  const refresh = button("刷新结果", () => void initialRead.load());
-  refresh.addEventListener('mutationend', () => { refresh.disabled = task.status === 'denied'; });
-  const retry = button('重试任务', event => retryTask(ctx, task, event.currentTarget, taskAgent(ctx, task, targetAgent)), {tone:'primary', hidden:true});
-  const copy = button("复制日志", event => void ctx.mutate(event.currentTarget, async () => {
-    await copyText([taskID, failure.textContent, output.textContent].filter(Boolean).join("\n\n"));
-    ctx.announce("日志已复制");
-  }));
-  box.append(node('footer', {className:'a-actions a-ops-footer'}, refresh, copy, retry));
   function clearDetail(label, message) {
     chain?.clear();
     for (const history of historyDialogs) history.close();
@@ -591,8 +590,9 @@ export function taskDetail(ctx, taskID, {title = "任务详情", targetAgent, ma
           if (!active()) return;
           requireMatch(task);
           const detail=[`领取次数：${item.attempt}`,`来源：${previous.source}`,previous.error,previous.output].filter(Boolean).join("\n\n");
-          const history=ctx.dialog(`任务记录 · 第 ${item.attempt} 次`,stack(code(detail),actions(button("复制诊断",event=>void ctx.mutate(event.currentTarget,()=>copyText(detail))))),{wide:true});
-          history.classList.add('a-task-dialog');
+          const history=ctx.dialog(`任务记录 · 第 ${item.attempt} 次`,stack(code(detail),actions(button("复制诊断",event=>void ctx.mutate(event.currentTarget,()=>copyText(detail))))),{
+            size:'lg', surface:'a-task-dialog',
+          });
           historyDialogs.add(history);
           history.addEventListener('close',()=>historyDialogs.delete(history),{once:true});
           box.addEventListener('close',()=>history.close(),{once:true});
@@ -758,7 +758,10 @@ export async function tasksPage(context) {
   results.append(taskTable);
   function editRetry(task) {
     const agent = taskAgent(ctx, task);
-    return preparedDialog(agent ? nodeDialogContext(ctx,agent) : ctx, '编辑后重试', ['当前配置'], local => editRetryLoaded(local, task, ctx), { submit: '保存并重试' });
+    return preparedDialog(agent ? nodeDialogContext(ctx,agent) : ctx, '编辑后重试', ['当前配置'], local => editRetryLoaded(local, task, ctx), {
+      size:'lg', skeleton:'editor', surface:'a-task-dialog',
+      submit:task.action === 'deploy' ? '保存并重试部署' : '保存并重试校验',
+    });
   }
   async function editRetryLoaded(ctx, task, parentContext) {
     const resource = await ctx.api(`/tasks/${pathID(task.id)}/retry-editor`);
@@ -780,8 +783,7 @@ export async function tasksPage(context) {
     const syncDraft = () => ctx.setDirty(form.elements.content.value !== config.content);
     form.addEventListener("input", syncDraft);
     bindSourceEditorTools(ctx, form, () => config.engine, () => config.content, syncDraft, true);
-    const box = ctx.dialog("编辑后重试", form, { wide: true });
-    box.classList.add("a-task-dialog");
+    const box = ctx.dialog("编辑后重试", form, {size:"lg"});
     box.onRequestClose = async () => {
       if (form.elements.content.value !== config.content && !await ctx.confirm("放弃未保存的配置修改？", "放弃更改") || !ctx.current()) return;
       ctx.setDirty(false); box.close();

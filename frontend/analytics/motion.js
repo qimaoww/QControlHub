@@ -27,7 +27,7 @@ export function createAnalyticsMotion(scope) {
   const ease = "cubic-bezier(.16,1,.3,1)", exitEase = "cubic-bezier(.4,0,.7,.2)";
   let tooltip, tooltipOwner, tooltipAnchor, tipTimer;
   function stop(element) { active.get(element)?.(); }
-  function play(element, frames, { duration = 220, delay = 0, name = "component", easing = ease, settled = () => {} } = {}) {
+  function play(element, frames, { duration = 220, delay = 0, name = "component", easing = ease, hold = false, settled = () => {} } = {}) {
     if (!element?.isConnected || !scope.enabled() || !element.animate) { settled(); return () => {}; }
     // Reverse from the currently painted values rather than jumping to frame 0.
     if (active.has(element)) {
@@ -44,7 +44,7 @@ export function createAnalyticsMotion(scope) {
       if (done) return;
       done = true; scope.clearTimer(timer);
       animation.onfinish = animation.oncancel = null;
-      try { animation.cancel(); } catch { /* Native target may already be gone. */ }
+      if (!hold) animation.cancel();
       active.delete(element); settled();
     };
     active.set(element, finish);
@@ -77,17 +77,21 @@ export function createAnalyticsMotion(scope) {
   function clearTails() { tails.forEach(tail => { stopTail(tail); tail.remove(); }); tails.clear(); }
   function floatingCopy(element, modal = false) {
     if (!element.isConnected) return;
-    if (element.matches('[data-sensitive]') || element.querySelector('[data-sensitive]')) return;
+    if (element.matches('[data-sensitive]') || element.querySelector('[data-sensitive], input[type=password]')) return;
     const rect = element.getBoundingClientRect();
     if (!rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight) return;
     let clone = element.cloneNode(true);
     if (element.tagName === "DIALOG") {
       const surface = document.createElement("div"); surface.className = clone.className;
+      // Copy only layout state. Identity markers must not expose resource IDs.
+      for (const name of ['dialogSize', 'forwardView', 'batchPhase', 'dialogLayout']) {
+        if (name in element.dataset) surface.dataset[name] = element.dataset[name];
+      }
+      for (const marker of ['data-user-allocation', 'data-traffic-details', 'data-traffic-sync']) {
+        surface.toggleAttribute(marker, element.hasAttribute(marker));
+      }
       surface.append(...clone.childNodes); clone = surface;
     }
-    clone.querySelectorAll('script,iframe,object,embed').forEach(item => item.remove());
-    clone.querySelectorAll('[autofocus]').forEach(item => item.removeAttribute('autofocus'));
-    clone.removeAttribute("id"); clone.querySelectorAll("[id]").forEach(item => item.removeAttribute("id"));
     // A retired dialog is a DIV, so it must keep its painted surface rather
     // than relying on the browser's default DIALOG background.
     const paint = getComputedStyle(element);
@@ -95,14 +99,26 @@ export function createAnalyticsMotion(scope) {
     clone.dataset.inkColor = paint.color;
     const originalParts = [element, ...element.querySelectorAll('*')];
     const cloneParts = [clone, ...clone.querySelectorAll('*')];
+    // Match before pruning subtrees so copying never shifts values into another field.
     originalParts.forEach((part, index) => {
       const copy = cloneParts[index];
       if (!copy) return;
-      if ('value' in part && 'value' in copy) copy.value = part.value;
+      if (part.tagName === 'CANVAS') {
+        try { copy.getContext('2d')?.drawImage(part, 0, 0); }
+        catch { copy.hidden = true; }
+      }
+      if (part.localName === 'qch-telemetry' && part.shadowRoot && copy.shadowRoot) {
+        copy.shadowRoot.replaceChildren(...Array.from(part.shadowRoot.childNodes, child => child.cloneNode(true)));
+      }
+      if (part.type !== 'file' && 'value' in part && 'value' in copy) copy.value = part.value;
       if ('checked' in part && 'checked' in copy) copy.checked = part.checked;
       if (part.tagName === 'SELECT' && copy.tagName === 'SELECT') [...part.options].forEach((option, index) => { if (copy.options[index]) copy.options[index].selected = option.selected; });
     });
-    clone.querySelectorAll('.a-toast-region').forEach(region=>region.remove());
+    clone.querySelectorAll('script,iframe,object,embed,.a-toast-region,[popover]').forEach(item => item.remove());
+    for (const attr of ['id', 'autofocus', 'popover']) {
+      clone.removeAttribute(attr);
+      clone.querySelectorAll(`[${attr}]`).forEach(item => item.removeAttribute(attr));
+    }
     if (element.tagName === 'TR') {
       // Keep native table/column styling around a lifted row. A bare TR in
       // the top layer loses cell layout and inherits a transparent surface.
@@ -177,14 +193,14 @@ export function createAnalyticsMotion(scope) {
       // The surface leaves against a held scrim; the scrim clears last. Never
       // fade the full host, which would double-paint a form over the live page.
       const drawer = element.classList.contains("a-drawer");
-      // Preserve the current paint when closing during the entrance.
-      const translate = paint.translate, scale = paint.scale;
+      // rect already includes the entrance transform. Do not apply it twice.
+      const opacity = paint.opacity;
       // Clear text before fading the white surface. Two readable forms must
       // never blend together, even halfway through a large editor's exit.
       if (!drawer) for (const content of clone.children)
-        play(content, [{ opacity: 1 }, { opacity: 0 }], { duration: 100, name: "dialog-content-exit", easing: "ease-out", settled() { content.dataset.departed = ''; } });
-      play(clone, [{ opacity: 1, translate, scale }, { opacity: 1, offset: .6 }, { opacity: drawer ? 1 : 0, translate: drawer ? "-100% 0" : "0 8px", scale: drawer ? "1" : ".98" }],
-        { duration: drawer ? 220 : 180, name: "dialog-exit", easing: exitEase, settled() { clone.dataset.departed = ''; } });
+        play(content, [{ opacity: 1 }, { opacity: 0 }], { duration: 100, name: "dialog-content-exit", easing: "ease-out", hold: true });
+      play(clone, [{ opacity, translate: "0 0", scale: "1" }, { opacity, offset: .6 }, { opacity: drawer ? opacity : 0, translate: drawer ? "-100% 0" : "0 8px", scale: drawer ? "1" : ".98" }],
+        { duration: drawer ? 220 : 180, name: "dialog-exit", easing: exitEase, hold: true });
       const backdrop = getComputedStyle(element, "::backdrop").backgroundColor;
       play(host, [{ backgroundColor: backdrop }, { backgroundColor: "transparent" }],
         { delay: drawer ? 100 : 120, duration: 140, name: "exit", easing: "ease-out", settled() { [...clone.children].forEach(stop); stop(clone); host.remove(); tails.delete(host); } });
@@ -247,7 +263,7 @@ export function createAnalyticsMotion(scope) {
     }
     const text = overflowTitle ?? owner?.getAttribute("title");
     if (!text || !owner.isConnected || owner.closest('[hidden],[inert]')) return;
-    const modal = document.querySelector('dialog:modal');
+    const modal = [...document.querySelectorAll('dialog:modal')].at(-1);
     if (modal && !modal.contains(owner)) return;
     tooltipOwner = owner; owner.dataset.aMotionTitle = text; owner.removeAttribute("title");
     if (!owner.hasAttribute("aria-description")) { owner.setAttribute("aria-description", text); owner.dataset.aMotionDescription = "true"; }

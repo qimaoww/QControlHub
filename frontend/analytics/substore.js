@@ -223,7 +223,7 @@ export async function substorePage(ctx) {
     ctx.dialog("同步回执", stack(
       statusBadge(item.last_sync_status === "success" ? "同步成功" : "同步失败", item.last_sync_status === "success" ? "ok" : "bad"),
       table(["项目", "内容"], [["同步组", groupName(item)], ["同步时间", date(item.last_synced_at)], ["已选配置", item.selection_count || 0]]),
-      item.last_sync_error && notice(item.last_sync_error)));
+      item.last_sync_error && notice(item.last_sync_error)), {size:"sm"});
   }
 
   function drawScopes() {
@@ -377,7 +377,7 @@ export async function substorePage(ctx) {
         await reload(saved.id);
       });
     });
-    const box = ctx.dialog(target ? "编辑同步组" : "新建同步组", form);
+    const box = ctx.dialog(target ? "编辑同步组" : "新建同步组", form, {size:"sm"});
   }
 
   function openRemote() {
@@ -399,7 +399,7 @@ export async function substorePage(ctx) {
       });
       if (!choices.length) form.querySelector('[type=submit]').disabled = true;
       const box = local.dialog('关联远端现有组', form);
-    }, {wide:false, submit:selectedTarget ? '更换关联组' : '加入同步组'});
+    }, {size:"sm", submit:selectedTarget ? '更换关联组' : '加入同步组'});
   }
   function connection() {
     if (dirty) { ctx.announce('请先保存同步选择。', 'error'); return; }
@@ -419,7 +419,8 @@ export async function substorePage(ctx) {
       });
     });
     form.querySelector(':scope > .a-actions').prepend(test);
-    const box = ctx.dialog("Sub-Store 连接设置", form);
+    form.dataset.sensitive = "";
+    const box = ctx.dialog("Sub-Store 连接设置", form, {size:"sm"});
   }
 
   const resourceRead = readRegion(ctx, "订阅同步", async signal => {

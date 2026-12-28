@@ -97,6 +97,11 @@ export async function testArchiveEnginesRuntime(preview = false) {
   const button = (label, scope = document) => {
     const find = root => [...root.querySelectorAll('button')].find(control => control.textContent === label);
     const direct = find(scope);
+    const panel = direct?.closest('.a-dialog-footer .a-action-menu');
+    if (panel && !panel.matches(':popover-open')) {
+      panel.parentElement.querySelector('.a-footer-more').click();
+      assert.ok(panel.matches(':popover-open') && direct.getClientRects().length, `missing menu item ${label}`);
+    }
     if (direct || !scope.matches?.('tr')) return direct;
     const more = scope.querySelector('.a-row-more');
     if (!more) return;

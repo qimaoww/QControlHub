@@ -80,7 +80,9 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
   const content = node('div', {className:'a-forward-content'});
   const footer = actions();
   footer.classList.add('a-dialog-footer');
+  box.classList.remove('a-inbound-dialog');
   box.classList.add('a-forward-dialog');
+  box.dataset.dialogSize = 'lg';
   box.setContent(node('div', {className:'a-forward-shell'}, content, footer));
   header.replaceChildren(heading, close);
   docs.textContent = '内核 Wiki';

@@ -316,7 +316,7 @@ export async function trafficPage(ctx) {
     let changed = false;
     const form = ctx.form([
       node('div', { className: 'a-form-grid' }, agentSelect, engineSelect,
-        field('端口', 'port', target?.port || '', { type: 'number', min: 1, max: 65535, required: true }),
+        field('端口', 'port', target?.port || '', { type: 'number', autofocus: !policy && !matchMedia('(pointer:coarse)').matches, min: 1, max: 65535, required: true }),
         field('名称', 'name', target?.name || '', { required: true, maxlength: 100 }),
         field('协议', 'protocol', target?.protocol || 'both', { options: [['both', 'TCP + UDP'], ['tcp', 'TCP'], ['udp', 'UDP']] }),
         field('周期', 'cycle', policy?.cycle || 'monthly', { options: [['monthly', '每月'], ['yearly', '每年']] }),

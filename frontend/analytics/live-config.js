@@ -512,7 +512,7 @@ export async function liveConfigPage(ctx) {
       syncDraft();
     } catch(error) { void ctx.recordFailure?.(error,`${agent.name || agent.id} · ${engine} JSON 格式化`,"format_validation");ctx.announce(`JSON 格式无效，请检查配置。\n${error.message}`,"error"); }
   });
-  const readHistory = ctx.can("configs.read") && button("保存历史", () => preparedDialog(ctx, "节点配置历史", ["保存时间", "状态", "操作", "配置预览"], async ctx => {
+  const readHistory = ctx.can("configs.read") && button("保存历史", () => preparedDialog(ctx, "节点配置历史", ["保存时间", "状态", "操作"], async ctx => {
     if (!saved) return;
     const records = list(await ctx.api(`/configs/${pathID(saved.id)}/revisions?limit=100&view=summary`));
     const preview = node("div", {}, muted("选择一份记录预览"));
@@ -547,8 +547,7 @@ export async function liveConfigPage(ctx) {
         preview.prepend(previewRead.element); void previewRead.load();
       }),
     ]), { label: "节点配置历史" }), preview), { wide: true });
-    historyBox.classList.add('a-revision-history');
-  }));
+  }, {size:'xl', surface:'a-revision-history', skeleton:'table', submit:null}));
   if (readHistory) readHistory.disabled = !saved;
   const inbounds = configStudio(ctx, {
     onAgent(fresh) {
@@ -574,12 +573,14 @@ export async function liveConfigPage(ctx) {
   if (importSource) {
     syncImportAvailability(agent);
   }
-  const editor=stack(actions(read,reset,format),form);
+  form.querySelector('fieldset').prepend(actions(read,reset,format));
+  const editor = form;
   editor.hidden=true;
   const openEditor=()=>{
-    const box=ctx.dialog(importSource?'系统配置快照':editable?'编辑配置源码':'查看配置源码',editor,{wide:true});
     editor.hidden=false;form.querySelector('fieldset').append(liveNotice);
-    box.classList.add('a-source-dialog');
+    const box=ctx.dialog(importSource?'系统配置快照':editable?'编辑配置源码':'查看配置源码',editor, {
+      wide:true, surface:'a-source-dialog',
+    });
     box.onRequestClose=async()=>{
       if(dirty()){
         if(!await ctx.confirm('放弃未保存的源码修改？','放弃修改')||!ctx.current())return;

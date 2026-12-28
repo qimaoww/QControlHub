@@ -168,11 +168,12 @@ export function nodeMetrics(ctx,agent) {
   const ranges=[[1,'1 小时'],[6,'6 小时'],[24,'24 小时'],[168,'7 天']];
   const tabs=node('div',{className:'nm-tabs a-view-control',role:'group','aria-label':'历史时间范围'});
   const content=node('div',{className:'nm-history'});
-  const box=ctx.dialog(agent.name+' · 指标历史',stack(tabs,content),{surface:'a-node-sheet a-history-sheet'});
+  const refresh = button('刷新指标', () => void read());
+  const footer = actions(refresh);
+  footer.classList.add('a-dialog-footer');
+  const box = ctx.dialog(agent.name+' · 指标历史', stack(tabs,content), {size:'lg', surface:'a-node-sheet a-history-sheet', footer});
   const local=dialogContext(ctx,box);
   let hours=24,loadedHours,controller,view;
-  const refresh=button('刷新指标',()=>void read());
-  box.querySelector('.a-dialog-body').append(actions(refresh));
   box.addEventListener('close',()=>controller?.abort(),{once:true});
   for(const [n,label] of ranges)tabs.append(button(label,()=>{hours=n;void read();},{'data-hours':n}));
   async function read(){

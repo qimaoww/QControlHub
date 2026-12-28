@@ -429,12 +429,10 @@ export async function nodesPage(context) {
   function command(created) {
     const value = enrollmentInstallCommand(created);
     const body = stack(muted('在目标节点的终端执行以下命令。'), node('div', { className: 'nm-install' }, code(value)));
-    const box = ctx.dialog('QAgent 安装命令', body, { surface: 'a-node-sheet a-command-sheet', glyph: 'terminal' });
-    box.querySelector('.a-dialog-body').append(
-      node('div', { className: 'a-actions a-command-footer' },
-        button('关闭', () => box.close()),
-        copyCommandButton(value, { primary: true })),
-    );
+    body.dataset.sensitive = '';
+    const footer = node('div', { className: 'a-actions a-command-footer' },
+      button('关闭', () => box.close()), copyCommandButton(value, {primary:true}));
+    const box = ctx.dialog('QAgent 安装命令', body, {surface:'a-node-sheet a-command-sheet', glyph:'terminal', footer});
   }
   async function enrollment() {
     const records = node('div', {}, loadingTable(['节点', '添加时间', '状态', '操作'], '节点添加记录'));
@@ -467,8 +465,8 @@ export async function nodesPage(context) {
       changed = false; ctx.setDirty(false); box.close(); command(created);
     });
     for (const type of ['input', 'change']) form.addEventListener(type, () => { changed = Boolean(form.elements.name.value || form.elements.admin_hidden.checked); ctx.setDirty(changed); });
-    const box = ctx.dialog('添加节点', form, {surface:'a-node-sheet a-enroll-sheet',glyph:'plus'});
     form.lastElementChild.prepend(button('取消', () => box.onRequestClose()));
+    const box = ctx.dialog('添加节点', form, {size:'sm', surface:'a-node-sheet a-enroll-sheet'});
     box.onRequestClose = async () => {
       if (changed && !await ctx.confirm('放弃未保存的节点添加信息？', '放弃更改', {surface:'a-node-sheet a-confirm-sheet',glyph:'plus'})) return;
       ctx.setDirty(false); box.close();
@@ -482,7 +480,7 @@ export async function nodesPage(context) {
     let entries = [];
     const content = node('div', {}, loadingTable(['节点', '所有者', '状态', '内核', '操作'], '节点目录'));
     const body = stack(content);
-    const box = ctx.dialog('节点目录', body, {surface:'a-node-sheet a-directory-sheet', glyph:'server'});
+    const box = ctx.dialog('节点目录', body, {size:'lg', surface:'a-node-sheet a-directory-sheet', glyph:'server'});
     const local = dialogContext(ctx, box);
     function drawDirectory() {
       content.replaceChildren(table(['节点', '所有者', '状态', '内核', '操作'], entries.map(entry => [
@@ -811,7 +809,7 @@ export async function nodesPage(context) {
     const headerName=node('span',{className:'ns-heading'});
     const metadata=muted('');
     const box=pageContext.dialog(headerName,node('div',{className:'ns-shell'},layout,footer),
-      {surface:'ns-dialog',subject:metadata});
+      {size:'lg', surface:'ns-dialog',subject:metadata});
     box.setAttribute('aria-label','节点设置');
     function updateHeading(){
       patch(headerName,node('span',{className:'ns-heading'},nodeName(ctx,agent),status(agent.status)));
@@ -974,7 +972,7 @@ export async function nodesPage(context) {
       openedDeep = true;
       const agent = agents.find(agent => agent.id === deepID);
       if (agent) void readSettings(agent);
-      else ctx.dialog('节点不可用', notice('节点不存在或当前账号没有访问权限。'));
+      else ctx.dialog('节点不可用', notice('节点不存在或当前账号没有访问权限。'), {size:'sm'});
     }
   }, {view:results});
   const preferenceRead = readRegion(ctx, '视图偏好', signal => ctx.api('/preferences/node-view', { signal }), value => {
@@ -1001,7 +999,7 @@ export async function nodesPage(context) {
     renderSignature=undefined;draw(true);
   },{glyph:'eye',title:'隐藏公网 IP',className:'nm-ip-visibility','aria-label':'隐藏公网 IP','aria-pressed':'false'});
   const more=button('更多操作',()=>{
-    const menu=stack(), box=ctx.dialog('节点操作',menu,{surface:'a-node-sheet a-node-menu',glyph:'more'});
+    const menu=stack(), box=ctx.dialog('节点操作',menu,{size:'sm', surface:'a-node-sheet a-node-menu',glyph:'more'});
     const item = (label, hint, glyph, run) => button([stack(node('strong',{},label),muted(hint)),icon('chevron')],
       () => {box.addEventListener('close',run,{once:true});box.close();}, {glyph,'aria-label':label});
     if (!ipVisibility.getClientRects().length) menu.append(item(ipVisibility.title,'切换地址脱敏显示',hideAddresses?'eye-off':'eye',()=>ipVisibility.click()));

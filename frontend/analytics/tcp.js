@@ -133,7 +133,7 @@ export async function tcpPage(ctx) {
         const diff = table(['Sysctl 参数', '当前值', '目标值'], Object.entries(changes).map(([key, value]) => [key, baseline[key], value]), {label:'参数变更', paginate:0});
         const memory = Object.keys(changes).some(key => /rmem|wmem/.test(key) && normalizeTCPValue(changes[key]) !== baseline[key]);
         const summary = stack(diff, muted(tcpPersistencePath), memory && notice('缓冲区上限请结合节点内存与并发连接数评估。','warn'));
-        if (!await confirmFor(id, summary, '确认下发', {title:'确认应用 TCP 参数', surface:'a-tcp-confirm'})) return;
+        if (!await confirmFor(id, summary, '确认下发', {title:'确认应用 TCP 参数', size:'md', surface:'a-tcp-confirm'})) return;
       }
       if (!ctx.current()) return;
       const refreshed = confirmedBaseline || await reload();
@@ -233,7 +233,7 @@ export async function tcpPage(ctx) {
     form.addEventListener('change', () => { capture(); });
     const liveStatus = muted('');
     form.querySelector('fieldset').prepend(liveStatus);
-    const box = nodeDialogContext(ctx,agent).dialog("TCP 参数调优", form, { wide: true, surface:"a-tcp-editor" });
+    const box = nodeDialogContext(ctx,agent).dialog("TCP 参数调优", form, { size:"lg", surface:"a-tcp-editor" });
     function reconcile() {
       if (!ctx.current() || !box.isConnected) return false;
       const fresh = currentAgent(id);
@@ -269,7 +269,7 @@ export async function tcpPage(ctx) {
     capture(); observe(reconcile);
   }
   function parameters(id) {
-    const content = stack(), box = nodeDialogContext(ctx,currentAgent(id)).dialog('系统参数', content, {wide:true, surface:'a-tcp-system'});
+    const content = stack(), box = nodeDialogContext(ctx,currentAgent(id)).dialog('系统参数', content, {size:'lg', surface:'a-tcp-system'});
     const edit = button('去参数调优', () => { box.close(); editor(id); });
     const collected = muted('');
     const body = stack();

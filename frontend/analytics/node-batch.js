@@ -220,7 +220,7 @@ export function openNodeBatch(ctx, getAgents) {
       if (names.length > 3) targetsList.append(node('details',{className:'a-node-fold'},
         node('summary',{},'其余 ' + (names.length-3) + ' 个节点'),node('div',{className:'a-stack'},names.slice(3))));
       if (!await ctx.confirm(stack(facts,targetsList,hint && notice(hint,'warn')), '执行批量操作', {
-        title:'确认批量操作', glyph:'list', surface:'a-node-sheet a-confirm-sheet',
+        size:'md', title:'确认批量操作', glyph:'list', surface:'a-node-sheet a-confirm-sheet',
       }) || !active()) return;
       if (!await refresh()) return;
       recovering = false;
@@ -345,14 +345,13 @@ export function openNodeBatch(ctx, getAgents) {
     operationFields.hidden = targetsHead.hidden = submit.hidden = result;
     summary.hidden = back.hidden = !result;
     dismiss.textContent = result ? '返回列表' : '取消';
-    dismiss.classList.toggle('primary',result);
     controls();
-    if (!result) all.focus();
-    else dismiss.focus();
+    if (result) dismiss.focus();
+    else if (document.activeElement !== box.querySelector('h2')) all.focus();
   }
   for (const control of [engine, action, channel, source]) element(control).addEventListener('change', controls);
   form.querySelector('[type=submit]').addEventListener('mutationend', controls);
-  box = ctx.dialog('批量操作', form, {surface:'a-node-sheet a-batch-sheet',glyph:'list'});
+  box = ctx.dialog('批量操作', form, {size:'lg', surface:'a-node-sheet a-batch-sheet',glyph:'list'});
   showPhase(false);
   syncCandidates();
   async function refreshReceipts() {

@@ -52,8 +52,7 @@ export function editInboundAccess(ctx, { agent, engine, entry, siblings, beforeD
   });
   if (!editable) form.querySelector('button[type="submit"]').remove();
   form.addEventListener("input", () => ctx.setDirty(true));
-  const box = ctx.dialog("入站访问限制", form);
-  box.classList.add("a-inbound-policy-dialog");
+  const box = ctx.dialog("入站访问限制", form, {size:"sm"});
   box.onRequestClose = async () => {
     if (form.getAttribute("aria-busy") === "true") return;
     const changed = form.elements.block_mainland_destination.checked !== entry.block_mainland_destination ||

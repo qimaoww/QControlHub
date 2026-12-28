@@ -469,6 +469,11 @@ export async function createConfigFixture(engine, options = {}) {
       const menu=rowMenu(scope);
       if(menu){control=findButton(menu,label);if(!control)menu.hidePopover();}
     }
+    const menu = control?.closest('.a-dialog-footer .a-action-menu');
+    if (menu && !menu.matches(':popover-open')) {
+      menu.parentElement.querySelector('.a-footer-more').click();
+      assert(menu.matches(':popover-open') && control.getClientRects().length && !menu.hasAttribute('style'), `inaccessible footer tool: ${label}`);
+    }
     control?.click();return control;
   };
   const click = kind => {

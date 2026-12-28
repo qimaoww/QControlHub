@@ -10,7 +10,7 @@ import { parseSharedPorts, sharedLimitBytes, sharedLimitGiB, formatSharedPorts, 
 import { node, button, actions, stack, grid, field, muted, pathID, list, table, badge } from './ui.js';
 
 export function editUserAllocations(ctx, user) {
-  return preparedDialog(ctx, `${user.username} · 用户权限与共享额度`, ['节点', '授权范围', '已用 / 总额度', '状态', '操作'], local => editUserAllocationsLoaded(local, user), { submit: '分配节点', closeWhilePending: true });
+  return preparedDialog(ctx, `${user.username} · 用户权限与共享额度`, ['节点', '授权范围', '已用 / 总额度', '状态', '操作'], local => editUserAllocationsLoaded(local, user), { size:'xl', skeleton:'split', submit: '分配节点', closeWhilePending: true });
 }
 async function editUserAllocationsLoaded(ctx, user) {
   const data = ctx.state.data;
@@ -61,7 +61,7 @@ async function editUserAllocationsLoaded(ctx, user) {
     content.querySelector('form')?.clearFailure();
     editor = null;
     content.classList.add("a-panel-split");
-    content.replaceChildren(navigation.element, stack(directoryRead.element, savedView)); box.classList.add('wide');
+    content.replaceChildren(navigation.element, stack(directoryRead.element, savedView));
     box.querySelector('.a-dialog-head h2').textContent = `${user.username} · 用户权限与共享额度`;
     if (discard) drafts.delete(user.id);
     ctx.setDirty(false);
@@ -145,7 +145,8 @@ async function editUserAllocationsLoaded(ctx, user) {
     form.lastElementChild.prepend(reload, cancel);
     content.replaceChildren(navigation.element, stack(muted(`接收用户 · ${user.display_name || user.username}`), form));
     box.querySelector('.a-dialog-head h2').replaceChildren(mode === 'invite' ? '重新邀请' : share ? '编辑分配' : '分配节点', ...(share ? [' · ', grantName(share)] : []));
-    box.scrollTop = 0;
+    if (content.lastElementChild) content.lastElementChild.scrollTop = 0;
+    box.querySelector('.a-prepared-content').scrollTop = 0;
     updateConsent(); remember();
   }
   async function reloadSaved(expected = editor) {

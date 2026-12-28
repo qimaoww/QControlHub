@@ -8,7 +8,7 @@ import { bytes } from "./traffic-format.js";
 
 export function editAgentSharing(ctx, agent) {
   if (agent.can_manage === false || !ctx.can('agents.manage', agent)) return;
-  return preparedDialog(ctx, '共享设置', ['用户名', '可用内核', '端口', '总额度 · GiB', 'HTTP-01 允许域名'], local => editAgentSharingLoaded(local, agent), { submit:'保存共享设置', closeWhilePending:true, surface:'a-share-dialog', subject:nodeName(ctx,agent), subjectName:agent.name });
+  return preparedDialog(ctx, '共享设置', ['用户名', '可用内核', '端口', '总额度 · GiB', 'HTTP-01 允许域名'], local => editAgentSharingLoaded(local, agent), { size:'lg', submit:'保存共享设置', closeWhilePending:true, surface:'a-share-dialog', subject:nodeName(ctx,agent), subjectName:agent.name });
 }
 async function editAgentSharingLoaded(ctx, agent) {
   if (agent.can_manage === false || !ctx.can('agents.manage', agent)) return;
@@ -130,7 +130,8 @@ async function editAgentSharingLoaded(ctx, agent) {
   form.addEventListener('change', markChanged);
   submit.addEventListener('mutationend', () => markChanged());
   markChanged();
-  const box = ctx.dialog('共享设置', stack(sharedAddresses(agent), !supported && notice('请先升级 Agent，再启用共享'), form), { wide: true });
+  form.querySelector('.a-form-fields').prepend(sharedAddresses(agent), ...(!supported ? [notice('请先升级 Agent，再启用共享')] : []));
+  const box = ctx.dialog('共享设置', form, {size:'lg'});
   box.onRequestClose = () => {
     if (saving) { ctx.announce('正在提交，请稍候。', 'warn'); return; }
     markChanged(); ctx.setDirty(false); box.close();

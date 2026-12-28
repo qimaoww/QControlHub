@@ -73,7 +73,6 @@ const routeModules = createRouteModuleLoader({
 export function startAnalytics({ app, session }) {
   const presentation = mountTheme("analytics", createAnalyticsMotion);
   const motion = presentation.motion;
-  presentation.own(() => document.documentElement.style.removeProperty("--a-modal-scrollbar-gap"));
   const state = { session, data: {} };
   setStorageAccount(session);
   const can = createPermissionChecker(state);
@@ -209,13 +208,13 @@ export function startAnalytics({ app, session }) {
     const card = tone === "error" ? showFailure(new Error(message)) : notifications.show(message, tone);
     return () => notifications.dismiss(card);
   };
-  function dialog(title, content, { wide = false, fixedFooter = false, closeWhilePending = false, subject, subjectName, showSubject = true, glyph, surface = "" } = {}) {
+  function dialog(title, content, { wide = false, size = wide ? "xl" : "md", fixedFooter = false, footer, layout, closeWhilePending = false, subject, subjectName, showSubject = true, glyph, surface = "" } = {}) {
     const active = document.activeElement?.closest(".a-action-menu")?.returnFocus || document.activeElement;
     const closeButton = button("", () => {
       if (pending && !box.closeWhilePending) { announce("正在提交，请稍候。", "warn"); return; }
       if (box.onRequestClose) void box.onRequestClose();
       else box.close();
-    }, { glyph: "close", title: "关闭", className: "a-icon-button" });
+    }, { glyph: "close", className: "a-icon-button" });
     closeButton.setAttribute("aria-label", "关闭");
     const heading = node("h2", { id: `a-dialog-title-${++dialogSequence}` });
     const setHeading = value => {
@@ -223,31 +222,45 @@ export function startAnalytics({ app, session }) {
       heading.replaceChildren(typeof value==="string" && prefix && value.startsWith(prefix) ? value.slice(prefix.length) : value);
     };
     setHeading(title);
-    const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""} ${surface}`.trim(), "aria-labelledby": heading.id },
+    const box = node("dialog", { className: `a-dialog ${wide ? "wide" : ""} ${surface}`.trim(), "aria-labelledby": heading.id, "data-dialog-size": size, "data-dialog-layout":layout },
       node("div", { className: "a-dialog-head" }, glyph && icon(glyph), showSubject && subject ? stack(heading,subject) : heading, closeButton),
-      node("div", { className: "a-dialog-body" }, content));
+      node("div", { className: "a-dialog-body" }, content), footer);
     if (fixedFooter) box.classList.add("a-fixed-footer");
-    const workspace = fixedFooter || document.body.dataset.page !== "node-settings";
+    const workspace = !box.classList.contains("a-node-sheet") && !box.classList.contains("ns-dialog");
     function prepareActions(root) {
-      if (!workspace) return;
+      if (!workspace || !root?.querySelector) return;
       const form = root.tagName === "FORM" ? root : root.querySelector(":scope > form:only-of-type");
-      const footer = (form || root).lastElementChild;
-      if (!footer?.matches(".a-actions")) return;
+      const footer = (form || root).querySelector(":scope > .a-actions:last-child");
+      if (!footer) return;
       footer.classList.add("a-dialog-footer");
       if (form && ![...footer.querySelectorAll("button")].some(b => /^(取消|关闭|返回)$/.test(b.textContent.trim()))) {
         const cancel = button("取消", () => closeButton.click(), {className:"a-form-cancel"});
-        footer.insertBefore(cancel, fixedFooter ? footer.querySelector(':scope > button[type="submit"]') : footer.firstChild);
+        footer.insertBefore(cancel, footer.querySelector(':scope > button[type="submit"]'));
+      }
+      // Keep the native form owner. A plain block is a reliable scrollport
+      // even for fieldsets with an anonymous content box in Chromium.
+      if (root === form && !box.matches('.a-tcp-editor,.a-probe-group-dialog')) {
+        const fields = form.querySelector(':scope > .a-form-fields');
+        if (fields) {
+          const scroll = node('div', {className:'a-sheet-fields-scroll'});
+          fields.before(scroll);
+          scroll.append(fields);
+        }
+      }
+      if (!form && root.matches('.a-stack') && !root.matches('.a-loading-form') &&
+          !box.matches('.a-log-source-dialog,.a-log-detail-dialog,.a-fixed-footer')) {
+        if (root.childElementCount > 2) {
+          const body = stack(...[...root.children].filter(child => child !== footer));
+          root.prepend(body);
+        }
+        box.classList.add('a-fixed-footer');
       }
     }
     if (workspace) box.classList.add("a-workspace-dialog");
     box.prepareActions = prepareActions;
-    // Editors can add secondary actions immediately after constructing the dialog.
-    // Fixed footers are complete here and must be measured when notifications attach.
-    if (fixedFooter) prepareActions(content);
-    else queueMicrotask(() => { if (box.open) prepareActions(content); });
+    prepareActions(content);
     box.applyDialogOptions = options => {
       if (!options) return;
-      if (options.wide !== undefined) box.classList.toggle("wide",options.wide);
       if (options.surface) box.classList.add(...options.surface.split(/\s+/).filter(Boolean));
       if (options.subject !== undefined || options.glyph !== undefined) {
         subject = options.subject ?? subject;
@@ -275,7 +288,7 @@ export function startAnalytics({ app, session }) {
       const restore = document.activeElement === document.body || box.contains(document.activeElement);
       box.querySelectorAll("form").forEach(form => form.clearFailure?.());
       notifications.position(); box.remove();
-      if (restore && active?.isConnected) active.focus();
+      if (restore && active?.isConnected) active.focus({preventScroll:true});
     }, { once: true });
     openDialog(box);
     notifications.position();
@@ -283,26 +296,25 @@ export function startAnalytics({ app, session }) {
   }
   async function confirm(message, label = "确认", options) {
     return new Promise(resolve => {
-      const inWorkspace = true;
       const danger = options?.tone === "danger";
       const facts = [...(options?.facts || [])];
       let mirror;
-      if (inWorkspace && options?.subject && !facts.some(([key]) => key === "目标节点" || key === "节点")) {
+      if (options?.subject && !facts.some(([key]) => key === "目标节点" || key === "节点")) {
         const copy = options.subject.cloneNode(true);
         facts.unshift(["目标节点",copy]);
         mirror = new MutationObserver(() => copy.replaceChildren(...[...options.subject.childNodes].map(child => child.cloneNode(true))));
         mirror.observe(options.subject,{childList:true,subtree:true,attributes:true,characterData:true});
       }
       const body = message instanceof Node ? message : node("p", {}, message);
-      const details = inWorkspace && (facts.length || danger)
-        ? node("dl", {className:"a-confirm-facts"}, [...facts, ["影响说明",body]].map(([key,value]) =>
+      const details = facts.length || danger
+        ? node("dl", {className:facts.some(([key]) => key.length > 6) ? "a-confirm-facts a-long-labels" : "a-confirm-facts"}, [...facts, ["影响说明",body]].map(([key,value]) =>
           node("div", {}, node("dt", {}, key), node("dd", {}, value))))
         : body;
       const box = dialog(options?.title || label, stack(details, actions(
         button(options?.cancelLabel || "取消", () => box.close(), { autofocus: true }),
-        button(label, () => { resolve(true); box.close(); }, { tone: options?.tone || "primary" }),
-      )), inWorkspace ? {...options, subject:options?.subject,
-        glyph:danger ? "shield" : options?.glyph, surface:[options?.surface,"a-workspace-confirm",danger && "a-confirm-sheet a-danger-confirm"].filter(Boolean).join(" ")} : options);
+        button(label, () => { resolve(true); box.close(); }, { tone: danger ? "primary danger" : "primary" }),
+      )), {size:"sm", ...options,
+        glyph:danger ? "shield" : options?.glyph, surface:[options?.surface,"a-workspace-confirm",danger && "a-confirm-sheet a-danger-confirm"].filter(Boolean).join(" ")});
       if (mirror) box.addEventListener("close", () => mirror.disconnect(), { once:true });
       box.addEventListener("close", () => resolve(false), { once: true });
     });

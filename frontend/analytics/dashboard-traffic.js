@@ -691,14 +691,14 @@ function openNodeDialog(stage, agentID) {
   const id = pathID(agentID);
   const footer = actions(link("流量", `#traffic?agent=${id}`),
     stage.canNodes && link("节点", `#node-settings?agent=${id}`), button("关闭", () => box.close()));
-  const box = stage.ctx.dialog(`${name} · 流量详情`, stack(stage.nodeDialogBody, footer), { surface: "a-flux-dialog", fixedFooter: true });
+  const box = stage.ctx.dialog(`${name} · 流量详情`, stack(stage.nodeDialogBody, footer), { size:"lg", surface: "a-flux-dialog", fixedFooter: true });
   stage.nodeDialog = box;
   paintNodeDialog(stage);
 }
 
 function trafficDialog(stage, title, content) {
   const footer = actions(button("关闭", () => box.close()), link("流量管理", "#traffic", "primary"));
-  const box = stage.ctx.dialog(title, stack(content, footer), { wide: true, surface: "a-flux-dialog", fixedFooter: true });
+  const box = stage.ctx.dialog(title, stack(content, footer), { wide: true, size:"lg", surface: "a-flux-dialog", fixedFooter: true });
   return box;
 }
 
