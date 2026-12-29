@@ -61,6 +61,7 @@ func (s *Store) DashboardProbeRoutes(ctx context.Context, pairID string, hopInde
 		       changed_from_previous, previous_backbone, previous_hop_count, previous_avg_ms, document, captured_at
 		FROM dashboard_probe_route_snapshots
 		WHERE pair_id=$1 AND owner_id=$2 AND hop_index=$3 AND direction=$4
+		  AND captured_at >= (SELECT `+probeSeriesStartSQL+` FROM dashboard_probe_pairs WHERE id=$1)
 		ORDER BY captured_at DESC, id DESC
 		LIMIT $5`, pairID, ownerID, hopIndex, direction, core.DashboardProbeRouteMaxSnapshotsPerDir)
 	if err != nil {
@@ -108,6 +109,7 @@ func (s *Store) DashboardProbeRoutes(ctx context.Context, pairID string, hopInde
 	err = s.pool.QueryRow(ctx, `
 		SELECT document FROM network_diagnostic_sessions
 		WHERE owner_id=$1
+		  AND created_at >= (SELECT `+probeSeriesStartSQL+` FROM dashboard_probe_pairs WHERE id=$2)
 		  AND state IN ('preparing','running','stopping','cleanup_pending')
 		  AND document->'topology_route'->>'pair_id'=$2
 		  AND (document->'topology_route'->>'hop_index')::int=$3
@@ -131,25 +133,39 @@ func (s *Store) StartDashboardProbeRouteTrace(ctx context.Context, pairID string
 	if err := req.NormalizeAndValidate(); err != nil {
 		return core.DiagnosticSession{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	return s.startDashboardProbeRouteTrace(ctx, pairID, req, "manual")
+	return s.startDashboardProbeRouteTrace(ctx, pairID, req, "")
 }
 
-func (s *Store) startDashboardProbeRouteTrace(ctx context.Context, pairID string, req core.DashboardProbeRouteTraceRequest, trigger string) (core.DiagnosticSession, error) {
+func (s *Store) startDashboardProbeRouteTrace(ctx context.Context, pairID string, req core.DashboardProbeRouteTraceRequest, anomalySessionID string) (core.DiagnosticSession, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return core.DiagnosticSession{}, err
 	}
 	defer tx.Rollback(ctx)
+	ownerID := scopeForConfig(ctx).OwnerID
+	if anomalySessionID != "" {
+		ctx, err = dashboardProbeWorkContext(ctx, tx, pairID, ownerID)
+		if err != nil {
+			return core.DiagnosticSession{}, err
+		}
+	}
 	if err := lockAgentUser(ctx, tx); err != nil {
 		return core.DiagnosticSession{}, err
 	}
 	if err := requireTaskPermission(ctx, tx, core.ActionStatus, false); err != nil {
 		return core.DiagnosticSession{}, err
 	}
-	ownerID := scopeForConfig(ctx).OwnerID
-	pair, err := scanDashboardProbePairTx(ctx, tx, pairID, ownerID, " FOR SHARE")
+	// Serialize admission with manual traces, other captures and group edits.
+	pair, err := scanDashboardProbePairTx(ctx, tx, pairID, ownerID, " FOR NO KEY UPDATE")
 	if err != nil {
 		return core.DiagnosticSession{}, err
+	}
+	trigger := "manual"
+	if anomalySessionID != "" {
+		if !pair.CaptureRouteOnAnomaly || pair.LastSessionID != anomalySessionID {
+			return core.DiagnosticSession{}, ErrConflict
+		}
+		trigger = "anomaly"
 	}
 	eps := pairEndpoints(pair)
 	if req.HopIndex < 0 || req.HopIndex >= len(eps)-1 {
@@ -383,13 +399,16 @@ func syncDashboardProbeRouteSnapshotTx(ctx context.Context, tx pgx.Tx, d core.Di
 	if rc == nil || rc.PairID == "" {
 		return nil
 	}
-	// Ensure parent pair still exists before persisting snapshot.
-	var pairOwner string
-	if err := tx.QueryRow(ctx, `SELECT owner_id FROM dashboard_probe_pairs WHERE id=$1`, rc.PairID).Scan(&pairOwner); err != nil {
+	// A trace stopped by a topology edit may still deliver a final report.
+	var params storedProbeParameters
+	if err := tx.QueryRow(ctx, `SELECT parameters FROM dashboard_probe_pairs WHERE id=$1 AND owner_id=$2`, rc.PairID, d.OwnerID).Scan(&params); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		return err
+	}
+	if params.SeriesStart != nil && d.CreatedAt.Before(*params.SeriesStart) {
+		return nil
 	}
 	res, ok := d.Results[d.ID+"-forward"]
 	if !ok {
@@ -422,8 +441,9 @@ func syncDashboardProbeRouteSnapshotTx(ctx context.Context, tx pgx.Tx, d core.Di
 		SELECT path_fingerprint, backbone, hop_count, target_avg_ms
 		FROM dashboard_probe_route_snapshots
 		WHERE pair_id=$1 AND hop_index=$2 AND direction=$3
+		  AND ($4::timestamptz IS NULL OR captured_at >= $4)
 		ORDER BY captured_at DESC, id DESC
-		LIMIT 1`, rc.PairID, rc.HopIndex, rc.Direction).Scan(&prevFingerprint, &prevBackbone, &prevHopCount, &prevAvgMS)
+		LIMIT 1`, rc.PairID, rc.HopIndex, rc.Direction, params.SeriesStart).Scan(&prevFingerprint, &prevBackbone, &prevHopCount, &prevAvgMS)
 	if err == nil {
 		hasPrev = true
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -471,7 +491,7 @@ func syncDashboardProbeRouteSnapshotTx(ctx context.Context, tx pgx.Tx, d core.Di
 			changed_from_previous, previous_backbone, previous_hop_count, previous_avg_ms, document, captured_at
 		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
 		ON CONFLICT (pair_id, session_id, hop_index, direction) WHERE session_id <> '' DO NOTHING`,
-		snapID, rc.PairID, pairOwner, rc.HopIndex, rc.Direction, mode, protocol, port, trigger, d.ID,
+		snapID, rc.PairID, d.OwnerID, rc.HopIndex, rc.Direction, mode, protocol, port, trigger, d.ID,
 		fingerprint, backbone, hopCount, reached, stopReason, targetAvgMS, targetLoss,
 		changed, prevBackbone, prevHopCount, prevAvgMS, docRaw, capturedAt,
 	); err != nil {
@@ -788,106 +808,108 @@ func detectRouteBackbone(hops []core.DashboardProbeRouteHop) string {
 	return ""
 }
 
-// maybeTriggerAnomalyRouteCapture best-effort snapshots the route via single
-// NextTrace traceroute when a monitoring group has capture_route_on_anomaly
-// enabled and a segment enters an anomalous state (loss/unreachable).
-func (s *Store) maybeTriggerAnomalyRouteCapture(ctx context.Context, d core.DiagnosticSession) {
-	type candidate struct {
-		pairID    string
-		ownerID   string
-		hopIndex  int
-		direction string
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	rows, err := s.pool.Query(checkCtx, `
-		SELECT p.id, p.owner_id, s.hops
-		FROM dashboard_probe_pairs p
-		JOIN dashboard_probe_samples s ON s.pair_id=p.id AND s.session_id=$1
-		WHERE p.capture_route_on_anomaly`, d.ID)
-	if err != nil {
+// Reused probes can finish on admission, and an expired run may still have
+// conclusive results for other hops. Always inspect the committed sample.
+func (s *Store) captureProbeAnomalyAfterCommit(ctx context.Context, d core.DiagnosticSession) {
+	if !isTopologyProbe(d) || d.Request.Parameters.Tool != "ping" || (d.State != "succeeded" && d.State != "failed") {
 		return
 	}
-	var targets []candidate
-	for rows.Next() {
-		var pairID, ownerID string
-		var hopsRaw []byte
-		if rows.Scan(&pairID, &ownerID, &hopsRaw) != nil {
-			continue
+	runAfterCommit(ctx, func() {
+		// Resolve the group's current owner and key, not the receipt sender's
+		// identity or a request transaction which has already been committed.
+		checkCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		s.maybeTriggerAnomalyRouteCapture(checkCtx, d)
+	})
+}
+
+func (s *Store) maybeTriggerAnomalyRouteCapture(ctx context.Context, d core.DiagnosticSession) {
+	var pairID string
+	var hops []core.DashboardProbeHopMetrics
+	if err := s.pool.QueryRow(ctx, `
+		SELECT p.id, s.hops FROM dashboard_probe_pairs p
+		JOIN dashboard_probe_samples s ON s.pair_id=p.id AND s.session_id=p.last_session_id
+		WHERE p.last_session_id=$1 AND p.owner_id=$2 AND p.capture_route_on_anomaly`, d.ID, d.OwnerID).Scan(&pairID, &hops); err != nil {
+		return
+	}
+	type segment struct {
+		hop       int
+		direction string
+	}
+	var targets []segment
+	for _, hop := range hops {
+		if isAnomalousDirection(hop.Forward) {
+			targets = append(targets, segment{hop.HopIndex, "forward"})
 		}
-		var hops []core.DashboardProbeHopMetrics
-		if json.Unmarshal(hopsRaw, &hops) != nil {
-			continue
-		}
-		for _, hop := range hops {
-			if isAnomalousDirection(hop.Forward) {
-				targets = append(targets, candidate{pairID: pairID, ownerID: ownerID, hopIndex: hop.HopIndex, direction: "forward"})
-				break
-			}
-			if isAnomalousDirection(hop.Reverse) {
-				targets = append(targets, candidate{pairID: pairID, ownerID: ownerID, hopIndex: hop.HopIndex, direction: "reverse"})
-				break
-			}
+		if isAnomalousDirection(hop.Reverse) {
+			targets = append(targets, segment{hop.HopIndex, "reverse"})
 		}
 	}
-	rows.Close()
 	if len(targets) == 0 {
 		return
 	}
 
+	// Only one trace may run per group. Prefer the least recently captured
+	// direction so sustained loss on the first hop cannot starve later hops.
+	// A failed trace without usable output must also respect the cooldown.
+	rows, err := s.pool.Query(ctx, `
+		SELECT hop_index, direction, max(captured_at) FROM (
+			SELECT hop_index, direction, captured_at FROM dashboard_probe_route_snapshots
+			WHERE pair_id=$1 AND owner_id=$2
+			UNION ALL
+			SELECT (document->'topology_route'->>'hop_index')::int,
+			       document->'topology_route'->>'direction', created_at
+			FROM network_diagnostic_sessions
+			WHERE owner_id=$2 AND state IN ('succeeded','failed','canceled') AND created_at >= $3
+			  AND document->'topology_route'->>'pair_id'=$1 AND document->'topology_route'->>'trigger'='anomaly'
+		) attempts
+		WHERE captured_at >= (SELECT `+probeSeriesStartSQL+` FROM dashboard_probe_pairs WHERE id=$1)
+		GROUP BY hop_index, direction`, pairID, d.OwnerID, time.Now().Add(-anomalyRouteCaptureCooldown))
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	last := make(map[segment]time.Time)
+	for rows.Next() {
+		var key segment
+		var at time.Time
+		if rows.Scan(&key.hop, &key.direction, &at) != nil {
+			return
+		}
+		last[key] = at
+	}
+	if rows.Err() != nil {
+		return
+	}
+	slices.SortStableFunc(targets, func(a, b segment) int { return last[a].Compare(last[b]) })
+	scoped := WithConfigScope(ctx, d.OwnerID, d.OwnerID == "")
 	for _, target := range targets {
-		// Enforce per-(pair, hop, direction) cooldown so sustained outages never spam traces.
-		var recent bool
-		if err := s.pool.QueryRow(checkCtx, `
-			SELECT EXISTS(
-				SELECT 1 FROM dashboard_probe_route_snapshots
-				WHERE pair_id=$1 AND hop_index=$2 AND direction=$3 AND captured_at > now() - $4::interval
-			)`, target.pairID, target.hopIndex, target.direction, fmt.Sprintf("%d seconds", int(anomalyRouteCaptureCooldown.Seconds()))).Scan(&recent); err != nil || recent {
-			continue
+		if time.Since(last[target]) < anomalyRouteCaptureCooldown || ctx.Err() != nil {
+			return
 		}
-		admin, authorized := target.ownerID == "", true
-		if target.ownerID != "" && !strings.HasPrefix(target.ownerID, "token_") {
-			var role core.Role
-			var disabled bool
-			var permRaw []byte
-			if err := s.pool.QueryRow(checkCtx, `SELECT role, disabled, permissions FROM panel_users WHERE id=$1`, target.ownerID).Scan(&role, &disabled, &permRaw); err != nil {
-				continue
-			}
-			admin = role == core.RoleAdmin
-			authorized = !disabled
-			if authorized && !admin {
-				var perms []core.Permission
-				_ = json.Unmarshal(permRaw, &perms)
-				authorized = core.HasPermission(perms, core.PermissionAgentsRead) &&
-					core.HasPermission(perms, core.PermissionTasksRead) &&
-					core.HasPermission(perms, core.PermissionTasksExecute)
-			}
-		}
-		if !authorized {
-			continue
-		}
-		scoped := WithConfigScope(checkCtx, target.ownerID, admin)
-		keyCtx, keyErr := apiKeyWorkContext(scoped, s.pool, "dashboard-probe", target.pairID)
-		if keyErr != nil {
-			continue
-		}
-		scoped = keyCtx
 		req := core.DashboardProbeRouteTraceRequest{
-			HopIndex:  target.hopIndex,
-			Direction: target.direction,
-			Mode:      "traceroute",
-			Count:     core.DashboardProbeRouteDefaultTraceCount,
+			HopIndex: target.hop, Direction: target.direction,
+			Mode: "traceroute", Count: core.DashboardProbeRouteDefaultTraceCount,
 		}
-		_ = req.NormalizeAndValidate()
-		_, _ = s.startDashboardProbeRouteTrace(scoped, target.pairID, req, "anomaly")
+		if _, err := s.startDashboardProbeRouteTrace(scoped, pairID, req, d.ID); err == nil || errors.Is(err, ErrForbidden) {
+			return
+		}
 	}
 }
 
 func isAnomalousDirection(dir *core.DashboardProbeDirectionMetrics) bool {
-	if dir == nil {
-		return false
+	switch dir.MeasurementOutcome() {
+	case core.DashboardProbeUnreachable:
+		return true
+	case core.DashboardProbeReachable:
+		// Match isHighLatency and isHighJitter in dashboard-model.js.
+		if dir.LossPercent > 0 || dir.AvgMS != nil && *dir.AvgMS >= 600 {
+			return true
+		}
+		if dir.StdevMS != nil {
+			jitter := *dir.StdevMS
+			return jitter >= 50 || jitter >= 15 && dir.AvgMS != nil && *dir.AvgMS > 0 && jitter / *dir.AvgMS >= 0.35
+		}
 	}
-	outcome := dir.MeasurementOutcome()
-	return outcome == core.DashboardProbeUnreachable || (outcome == core.DashboardProbeReachable && dir.LossPercent > 0)
+	return false
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 	"time"
@@ -8,8 +9,8 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
-func TestDashboardProbeTCPPortOverrideAndReuseIsolation(t *testing.T) {
-	db, ctx, _ := isolatedConfigScopeStore(t)
+func topologyTestEndpoints(t *testing.T, ctx context.Context, db *Store) []core.DiagnosticEndpoint {
+	t.Helper()
 	var points []core.DiagnosticEndpoint
 	for i := range 2 {
 		a, _ := enrollTaskTestAgent(t, ctx, db)
@@ -39,7 +40,12 @@ func TestDashboardProbeTCPPortOverrideAndReuseIsolation(t *testing.T) {
 		}
 		points = append(points, core.DiagnosticEndpoint{AgentID: a.ID, Address: address})
 	}
+	return points
+}
 
+func TestDashboardProbeTCPPortOverrideAndReuseIsolation(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	points := topologyTestEndpoints(t, ctx, db)
 	// Node 2 overrides the TCP port to 8443 while Node 1 falls back to group port 443.
 	tcpNodes := []core.DiagnosticEndpoint{
 		points[0],
@@ -439,5 +445,134 @@ func TestAnomalyRouteCaptureHonorsRevokedPermissions(t *testing.T) {
 	}
 	if routes.ActiveSession != nil {
 		t.Fatalf("expected revoked user permission to block anomaly auto-capture, got active session %+v", routes.ActiveSession)
+	}
+}
+
+func TestAnomalyRouteCaptureRotatesAndResetsOnProtocolChange(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	points := topologyTestEndpoints(t, ctx, db)
+	req := core.DashboardProbePairRequest{GroupName: "route-quality", Nodes: points, Bidirectional: true, CaptureRouteOnAnomaly: true}
+	pair, err := db.CreateDashboardProbePair(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := func(source int, tool, output string) {
+		t.Helper()
+		agentID := points[source].AgentID
+		cmds, err := db.AgentDiagnosticCommands(ctx, agentID)
+		if err != nil || len(cmds) != 1 || cmds[0].Parameters.Tool != tool {
+			t.Fatalf("expected %s on node %d, got %+v, %v", tool, source, cmds, err)
+		}
+		if err := db.CompleteDiagnosticCommand(ctx, agentID, core.DiagnosticResult{
+			ID: cmds[0].ID, State: "succeeded", Cleaned: true, Output: json.RawMessage(output),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func() {
+		t.Helper()
+		if _, err := db.RunDashboardProbePair(ctx, pair.ID); err != nil {
+			t.Fatal(err)
+		}
+		finish(0, "ping", `{"sent":5,"received":5,"avg_ms":600}`)
+		finish(1, "ping", `{"sent":5,"received":5,"avg_ms":40,"stdev_ms":15}`)
+	}
+	const trace = `{"Hops":[[{"TTL":1,"Success":true,"Address":"192.0.2.22","RTT":3000000}]],"StopReason":{"reason":"destination_reached"}}`
+	for i, direction := range []string{"forward", "reverse"} {
+		run()
+		routes, err := db.DashboardProbeRoutes(ctx, pair.ID, 0, direction)
+		if err != nil || routes.ActiveSession == nil || routes.ActiveSession.TopologyRoute.Trigger != "anomaly" {
+			t.Fatalf("expected capture for %s: %+v, %v", direction, routes, err)
+		}
+		finish(i, "traceroute", trace)
+	}
+	run()
+	for _, direction := range []string{"forward", "reverse"} {
+		routes, err := db.DashboardProbeRoutes(ctx, pair.ID, 0, direction)
+		if err != nil || routes.ActiveSession != nil || len(routes.Snapshots) != 1 {
+			t.Fatalf("cooldown failed for %s: %+v, %v", direction, routes, err)
+		}
+	}
+
+	// Editing the label preserves the series. Changing protocol or the TCP
+	// destination starts a new one, including the route comparison baseline.
+	req.Revision, req.GroupName = pair.Revision, "renamed"
+	pair, err = db.UpdateDashboardProbePair(ctx, pair.ID, req)
+	if err != nil || len(pair.History) != 3 {
+		t.Fatalf("rename lost samples: %+v, %v", pair, err)
+	}
+	if _, err := db.StartDashboardProbeRouteTrace(ctx, pair.ID, core.DashboardProbeRouteTraceRequest{Mode: "traceroute"}); err != nil {
+		t.Fatal(err)
+	}
+	for i, port := range []int{443, 8443} {
+		req.Revision = pair.Revision
+		req.Parameters = core.DiagnosticParameters{Protocol: "tcp", Port: port}
+		pair, err = db.UpdateDashboardProbePair(ctx, pair.ID, req)
+		if err != nil || pair.Latest != nil || len(pair.History) != 0 || pair.LastSessionID != "" || pair.LastRunAt != nil {
+			t.Fatalf("stale measurement after edit: %+v, %v", pair, err)
+		}
+		if i == 0 {
+			finish(0, "traceroute", trace) // late receipt from the stopped ICMP trace
+		}
+		routes, err := db.DashboardProbeRoutes(ctx, pair.ID, 0, "forward")
+		if err != nil || routes.ActiveSession != nil || len(routes.Snapshots) != 0 {
+			t.Fatalf("stale route: %+v, %v", routes, err)
+		}
+		history, err := db.DashboardProbeHistory(ctx, pair.ID, "1h", nil)
+		if err != nil || history.Summary.SampleCount != 0 {
+			t.Fatalf("mixed probe series: %+v, %v", history.Summary, err)
+		}
+		run()
+		finish(0, "traceroute", trace)
+		routes, err = db.DashboardProbeRoutes(ctx, pair.ID, 0, "forward")
+		if err != nil || len(routes.Snapshots) != 1 || routes.Snapshots[0].Port != port || routes.Snapshots[0].PreviousHopCount != 0 {
+			t.Fatalf("new series did not start independently: %+v, %v", routes, err)
+		}
+	}
+}
+
+func TestAnomalyRouteCaptureReusedSampleAndFailedTraceCooldown(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	points := topologyTestEndpoints(t, ctx, db)
+	req := core.DashboardProbePairRequest{GroupName: "source", Nodes: points}
+	create := func() core.DashboardProbePair {
+		t.Helper()
+		pair, err := db.CreateDashboardProbePair(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, err = db.RunDashboardProbePair(ctx, pair.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pair
+	}
+	complete := func(tool string, result core.DiagnosticResult) {
+		t.Helper()
+		cmds, err := db.AgentDiagnosticCommands(ctx, points[0].AgentID)
+		if err != nil || len(cmds) != 1 || cmds[0].Parameters.Tool != tool {
+			t.Fatalf("expected %s, got %+v, %v", tool, cmds, err)
+		}
+		result.ID, result.Cleaned = cmds[0].ID, true
+		if err := db.CompleteDiagnosticCommand(ctx, points[0].AgentID, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create()
+	loss := core.DiagnosticResult{State: "succeeded", Output: json.RawMessage(`{"sent":8,"received":7,"avg_ms":21}`)}
+	complete("ping", loss)
+	req.GroupName, req.CaptureRouteOnAnomaly = "consumer", true
+	pair := create()
+	if pair.Latest == nil || pair.Latest.Forward.LossPercent != 12.5 {
+		t.Fatalf("expected full reuse, got %+v", pair.Latest)
+	}
+	complete("traceroute", core.DiagnosticResult{State: "failed", Error: "trace unavailable"})
+	if _, err := db.RunDashboardProbePair(ctx, pair.ID); err != nil {
+		t.Fatal(err)
+	}
+	complete("ping", loss)
+	routes, err := db.DashboardProbeRoutes(ctx, pair.ID, 0, "forward")
+	if err != nil || routes.ActiveSession != nil || len(routes.Snapshots) != 0 {
+		t.Fatalf("failed trace retried inside cooldown: %+v, %v", routes, err)
 	}
 }

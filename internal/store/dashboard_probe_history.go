@@ -47,6 +47,7 @@ func (s *Store) DashboardProbeHistory(ctx context.Context, id, period string, ho
 			END
 		FROM dashboard_probe_samples
 		WHERE pair_id=$1 AND sampled_at >= $2 AND sampled_at <= $3
+		  AND sampled_at >= (SELECT `+probeSeriesStartSQL+` FROM dashboard_probe_pairs WHERE id=$1)
 		ORDER BY sampled_at DESC, id DESC LIMIT $4`, pair.ID, now.Add(-window), now, dashboardProbeMaxRetainedSamples, hop, chain)
 	if err != nil {
 		return empty, err

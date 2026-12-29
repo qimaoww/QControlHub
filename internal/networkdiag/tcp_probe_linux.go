@@ -68,10 +68,13 @@ func measureTCPProbe(ctx context.Context, c core.DiagnosticCommand, round func(c
 			} else if report.VerifiedLoss {
 				r.State, r.Error, r.ExitCode = "succeeded", "", 0
 				report.TCPStatus = "timeout"
+			} else {
+				report.TCPStatus = "error"
 			}
 		}
 	}
 	if ctx.Err() != nil {
+		report.TCPStatus, report.VerifiedLoss = "error", false
 		r.State, r.ExitCode, r.At = "canceled", 1, time.Now().UTC()
 		r.Error = "测量已停止"
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -80,7 +83,9 @@ func measureTCPProbe(ctx context.Context, c core.DiagnosticCommand, round func(c
 		}
 	}
 	report.Protocol = "tcp"
-	report.Port = c.Parameters.Port
+	if report.Port == 0 {
+		report.Port = c.Parameters.Port
+	}
 	if report.Sent > 0 {
 		report.Loss = 100 * float64(report.Sent-report.Received) / float64(report.Sent)
 	}
@@ -94,8 +99,15 @@ func measureTCPProbe(ctx context.Context, c core.DiagnosticCommand, round func(c
 }
 
 func completeTCPRound(r core.DiagnosticResult, report pingReport, count int) bool {
-	return report.Sent == count && (r.State == "succeeded" ||
+	return report.Sent == count && (r.State == "succeeded" && r.Error == "" ||
 		(r.State == "failed" && r.Error == core.DiagnosticTCPRefusedError))
+}
+
+type tcpProbeOutcome struct {
+	connected bool
+	refused   bool
+	rttMS     float64
+	err       error
 }
 
 func tcpProbeRound(ctx context.Context, c core.DiagnosticCommand, count int) (core.DiagnosticResult, pingReport) {
@@ -125,14 +137,7 @@ func tcpProbeRound(ctx context.Context, c core.DiagnosticCommand, count int) (co
 	timeout := time.Duration(c.Parameters.TimeoutMS) * time.Millisecond
 	localAddr := &net.TCPAddr{IP: net.IP(srcAddr.AsSlice()), Port: 0}
 
-	type probeOutcome struct {
-		connected bool
-		refused   bool
-		timeout   bool
-		rttMS     float64
-		err       error
-	}
-	outcomes := make([]probeOutcome, count)
+	outcomes := make([]tcpProbeOutcome, count)
 	var wg sync.WaitGroup
 	sent := 0
 
@@ -170,40 +175,33 @@ func tcpProbeRound(ctx context.Context, c core.DiagnosticCommand, count int) (co
 			if dialErr == nil {
 				rttMS := readTCPHandshakeRTT(conn, elapsedMS)
 				abortCloseTCP(conn)
-				outcomes[idx] = probeOutcome{connected: true, rttMS: rttMS}
+				outcomes[idx] = tcpProbeOutcome{connected: true, rttMS: rttMS}
 				return
 			}
 			if errors.Is(dialErr, syscall.ECONNREFUSED) {
-				outcomes[idx] = probeOutcome{refused: true, rttMS: elapsedMS}
-				return
-			}
-			if errors.Is(probeCtx.Err(), context.DeadlineExceeded) {
-				outcomes[idx] = probeOutcome{timeout: true}
+				outcomes[idx] = tcpProbeOutcome{refused: true}
 				return
 			}
 			var netErr net.Error
-			if errors.As(dialErr, &netErr) && netErr.Timeout() {
-				outcomes[idx] = probeOutcome{timeout: true}
+			if errors.Is(dialErr, context.DeadlineExceeded) || errors.As(dialErr, &netErr) && netErr.Timeout() {
 				return
 			}
-			if ctx.Err() != nil {
-				return
-			}
-			outcomes[idx] = probeOutcome{err: dialErr}
+			outcomes[idx] = tcpProbeOutcome{err: dialErr}
 		}()
 	}
 	wg.Wait()
+	return summarizeTCPRound(r, port, outcomes[:sent])
+}
 
+func summarizeTCPRound(r core.DiagnosticResult, port int, outcomes []tcpProbeOutcome) (core.DiagnosticResult, pingReport) {
 	report := pingReport{
-		Sent:     sent,
+		Sent:     len(outcomes),
 		Protocol: "tcp",
 		Port:     port,
 	}
 	var sum, sum2 float64
 	var firstLocalErr error
-	var timedOut int
-	for i := 0; i < sent; i++ {
-		o := outcomes[i]
+	for _, o := range outcomes {
 		switch {
 		case o.connected:
 			ms := o.rttMS
@@ -220,9 +218,8 @@ func tcpProbeRound(ctx context.Context, c core.DiagnosticCommand, count int) (co
 			report.Reached = true
 		case o.refused:
 			report.Refused++
-		case o.timeout:
-			timedOut++
 		case o.err != nil:
+			report.Sent--
 			if firstLocalErr == nil {
 				firstLocalErr = o.err
 			}
@@ -232,6 +229,15 @@ func tcpProbeRound(ctx context.Context, c core.DiagnosticCommand, count int) (co
 		report.Avg = sum / float64(report.Received)
 		report.Stddev = math.Sqrt(math.Max(0, sum2/float64(report.Received)-report.Avg*report.Avg))
 		report.P95 = percentileMS(report.samples, 95)
+	}
+	// A local dial failure is not a missing response. Even a simultaneous
+	// timeout or successful handshake cannot validate this round's loss rate.
+	if firstLocalErr != nil {
+		report.TCPStatus = "error"
+		r.State = "failed"
+		r.Error = "TCP 探测本地失败：" + firstLocalErr.Error()
+		r.ExitCode = 1
+	} else if report.Received > 0 {
 		report.TCPStatus = "connected"
 		r.State = "succeeded"
 		r.ExitCode = 0
@@ -239,11 +245,6 @@ func tcpProbeRound(ctx context.Context, c core.DiagnosticCommand, count int) (co
 		report.TCPStatus = "refused"
 		r.State = "failed"
 		r.Error = core.DiagnosticTCPRefusedError
-		r.ExitCode = 1
-	} else if firstLocalErr != nil && timedOut == 0 {
-		report.TCPStatus = "error"
-		r.State = "failed"
-		r.Error = "TCP 探测本地失败：" + firstLocalErr.Error()
 		r.ExitCode = 1
 	} else {
 		report.TCPStatus = "timeout"

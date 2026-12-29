@@ -71,13 +71,14 @@ func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticS
 	defer rows.Close()
 
 	needed := make(map[dashboardProbeHop]string)
+	latest := make(map[string]time.Time)
 	for _, target := range plannedDiagnosticCommands(*d) {
 		needed[dashboardHopOf(target, *d)] = target.ID
 	}
 	for rows.Next() {
 		var raw []byte
-		var freshnessSeconds int
-		if err := rows.Scan(&raw, &freshnessSeconds); err != nil {
+		var since time.Time
+		if err := rows.Scan(&raw, &since); err != nil {
 			return err
 		}
 		var previous core.DiagnosticSession
@@ -87,24 +88,27 @@ func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticS
 		if !sameProbeReuseParameters(previous.Request.Parameters, d.Request.Parameters) {
 			continue
 		}
-		since := d.CreatedAt.Add(-time.Duration(freshnessSeconds) * time.Second)
 		for _, cmd := range plannedDiagnosticCommands(previous) {
 			id, matches := needed[dashboardHopOf(cmd, previous)]
 			if !matches || !slices.Contains(previous.DispatchedHops, cmd.ID) {
 				continue
 			}
 			result := previous.Results[cmd.ID]
-			if result.State != "succeeded" || !result.Cleaned ||
-				!result.At.After(since) || result.At.After(d.CreatedAt) ||
-				!result.At.After(d.Results[id].At) {
+			if !result.At.After(since) || result.At.After(d.CreatedAt) || result.At.Before(latest[id]) {
 				continue
 			}
-			if extractPingDirectionMetrics(result, true, previous.State, cmd.Parameters).Outcome == core.DashboardProbeInconclusive {
+			// Never fall back to an older success after a failed or incomplete
+			// physical attempt. Re-probe this direction instead.
+			if result.At.Equal(latest[id]) || result.State != "succeeded" || !result.Cleaned ||
+				extractPingDirectionMetrics(result, true, previous.State, cmd.Parameters).Outcome == core.DashboardProbeInconclusive {
+				latest[id] = result.At
+				delete(d.Results, id)
 				continue
 			}
 			// Preserve the original measurement timestamp. Reused IDs are not
 			// dispatched or eligible as sources for another reuse.
 			result.ID = id
+			latest[id] = result.At
 			d.Results[id] = result
 		}
 	}
@@ -114,17 +118,24 @@ func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticS
 // Keep the indexed lookups in group -> fresh samples -> session order, including
 // cached generic plans. OFFSET 0 preserves each dependency without discarding
 // any eligible receipt. A flat join can instead walk every retained session and
-// repeatedly scan each group's history to match its session ID.
+// repeatedly scan each group's history to match its session ID. A receiving
+// group must not keep resampling the same receipt from a slower group.
 const dashboardProbeReuseSQL = `
-	SELECT ds.document, freshness.seconds
+	SELECT ds.document, freshness.since
 	FROM dashboard_probe_pairs p
+	JOIN dashboard_probe_pairs target ON target.id=$2 AND target.owner_id=$1
+	LEFT JOIN dashboard_probe_samples prior ON prior.pair_id=target.id AND prior.session_id=target.last_session_id
 	CROSS JOIN LATERAL (
-		SELECT CASE WHEN p.auto_enabled THEN GREATEST($6, p.auto_interval_seconds+$7) ELSE $6 END AS seconds
+		SELECT GREATEST(target.last_run_at, prior.sampled_at, (target.parameters->>'series_start')::timestamptz,
+			(p.parameters->>'series_start')::timestamptz,
+			$4::timestamptz - make_interval(secs => LEAST(
+				CASE WHEN p.auto_enabled THEN GREATEST($6, p.auto_interval_seconds+$7) ELSE $6 END,
+				CASE WHEN target.auto_enabled THEN target.auto_interval_seconds+$7 END))) AS since
 	) freshness
 	CROSS JOIN LATERAL (
 		SELECT session_id FROM dashboard_probe_samples
 		WHERE pair_id=p.id
-		  AND sampled_at>$4::timestamptz-make_interval(secs=>freshness.seconds)
+		  AND sampled_at>freshness.since
 		OFFSET 0
 	) sample
 	CROSS JOIN LATERAL (

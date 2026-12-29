@@ -1150,9 +1150,7 @@ func (s *Store) completeDiagnosticCommand(ctx context.Context, agentID string, r
 	if (r.State == "ready" || r.Terminal()) && (r.State != old.State || r.Cleaned != old.Cleaned) {
 		s.signalDiagnosticRequestParticipantsAfterCommit(ctx, d.Request)
 	}
-	if isTopologyProbe(d) && d.TopologyRoute == nil && d.Request.Parameters.Tool == "ping" && slices.Contains([]string{"succeeded", "failed"}, d.State) {
-		s.maybeTriggerAnomalyRouteCapture(context.WithoutCancel(ctx), d)
-	}
+	s.captureProbeAnomalyAfterCommit(ctx, d)
 	return nil
 }
 
