@@ -66,6 +66,7 @@ type hostMetricsSampler interface {
 
 type Client struct {
 	handshakeTimeout         time.Duration
+	sessionResponsive        bool // Written by the ping worker, read by Run after the worker exits.
 	diagnostics              *networkdiag.Manager
 	diagnosticRefreshMu      sync.Mutex
 	diagnosticCapabilitiesMu sync.RWMutex
