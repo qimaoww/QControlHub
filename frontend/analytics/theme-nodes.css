@@ -847,8 +847,8 @@ qch-telemetry::part(ripple) { transform-box:fill-box; transform-origin:center; a
 .ns-region-selection .a-button { min-height:30px; padding:3px 8px; font-size:12px; }
 .ns-region-picker { grid-column:1/-1; display:grid; gap:7px; }
 .ns-region-options { display:grid; grid-template-columns:repeat(auto-fill,minmax(134px,1fr)); gap:4px; max-height:152px; overflow:auto; overscroll-behavior:contain; }
-.ns-region-options .a-button { min-width:0; justify-content:flex-start; padding:4px 7px; font-size:12px; gap:5px; }
-.ns-region-options .a-button .a-muted { margin-left:auto; }
+.ns-region-options .a-button { min-width:0; justify-content:flex-start; padding:4px 7px; font-size:12px; gap:5px; white-space:normal; text-align:start; }
+.ns-region-options .a-button .a-muted { flex:none; margin-left:auto; }
 .ns-region-options [aria-pressed=true] { border-color:#71717a; background:#f4f4f5; }
 .ns-observations { padding:10px 12px; background:#fafafa; border:1px solid #ececef; border-radius:7px; font-size:12px; overflow-wrap:anywhere; }
 .ns-observations strong { display:block; margin-bottom:5px; font-size:12px; }

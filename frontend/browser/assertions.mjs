@@ -36,6 +36,18 @@ export async function resizeViewport(width, height) {
   await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
 }
 
+export function assertOverlayClearance(scroller, selector) {
+  // Exclude any space already taken by a classic scrollbar from this measurement.
+  const reserved = scroller.offsetWidth - scroller.clientWidth - scroller.clientLeft;
+  const edge = scroller.getBoundingClientRect().right - reserved;
+  const items = [...scroller.querySelectorAll(selector)].filter(item => item.checkVisibility());
+  assert.ok(items.length, `没有可测量的滚动内容：${selector}`);
+  assert.ok(scroller.scrollWidth <= scroller.clientWidth + 1, `${selector} 横向溢出`);
+  for (const item of items) {
+    assert.ok(edge - item.getBoundingClientRect().right >= 8, `浮动滚动条遮挡 ${selector}`);
+  }
+}
+
 // Exercise both grid families inside real MD forms, including browsers where
 // the document breakpoint would normally collapse a three-column page grid.
 export async function assertDialogGrid(form, selector) {

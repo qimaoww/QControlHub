@@ -1,4 +1,4 @@
-import { assert, delay, waitFor, toast } from './assertions.mjs';
+import { assert, assertOverlayClearance, delay, waitFor, toast } from './assertions.mjs';
 import { nativeBatchButton, openNativeBatch, selectBatch } from './agent-batch-actions.mjs';
 
 export async function testAgentBatchLayout(fixture) {
@@ -40,6 +40,9 @@ export async function testAgentBatchLayout(fixture) {
   const longName = '节点名称'.repeat(24) + '<img src=x onerror=alert(1)>';
   testAPI.agents.push(...Array.from({ length: 34 }, (_, index) => ({ ...onlineAgent(`extra-${index}`), name: `${longName}-${index}` })));
   form = await openNativeBatch(fixture); change('action', 'upgrade-agent');
+  const list = form.querySelector('.a-batch-targets .a-table-scroll');
+  assert.ok(list.scrollHeight > list.clientHeight, '大量节点未触发滚动');
+  assertOverlayClearance(list, 'td:nth-child(2) > span');
   check(form.closest('dialog')); assert.equal(form.querySelector('td img:not(.a-probe-flag > img),td [onerror]'), null, '长节点名称未转义');
   form.requestSubmit();
   const confirm = await waitFor(() => [...document.querySelectorAll('dialog[open]')].find(box => box !== form.closest('dialog')), '大量节点缺少确认');
@@ -48,6 +51,8 @@ export async function testAgentBatchLayout(fixture) {
   assert.equal(targets.querySelectorAll(':scope > .a-probe-name').length, 3, '确认应预览三个目标');
   const remaining = targets.querySelector('details');
   assert.ok(!remaining.open && remaining.querySelectorAll('.a-probe-name').length === 33, '其余目标应可按需展开');
+  remaining.open = true;
+  assertOverlayClearance(targets, '.a-probe-name');
   assert.ok(!targets.querySelector('img:not(.a-probe-flag > img)'), '节点名称被解释为 HTML');
   const accept = nativeBatchButton('执行批量操作', confirm).getBoundingClientRect();
   assert.ok(accept.top >= 0 && accept.bottom <= innerHeight, '大量节点遮挡确认按钮');

@@ -1,4 +1,4 @@
-import { assert, waitFor, delay, toast } from './assertions.mjs';
+import { assert, assertOverlayClearance, waitFor, delay, toast } from './assertions.mjs';
 import { openNodeSettings, startNativeNodes } from './agent-detail-actions.mjs';
 import { nodeRegionFlag } from '../analytics/node-region.js';
 
@@ -43,6 +43,9 @@ export async function testRegionRuntime({ testAPI }) {
   await waitFor(() => flag(cardFlag(), 'cn'), '自动旗帜未显示');
   const initialHash = location.hash;
   await open(); await picker(); assert.equal(location.hash, initialHash, '打开地区设置改变节点路由');
+  assertOverlayClearance(form().querySelector('.ns-region-options'), '[data-region-choice]');
+  const longRegion = choice('FK');
+  assert.ok(longRegion.scrollWidth <= longRegion.clientWidth + 1, '地区长名称挤出按钮边界');
   const title = modal().querySelector('h2'), closeButton = modal().querySelector('[aria-label=关闭]');
   assert.ok(title.scrollWidth <= title.clientWidth + 1 && title.getBoundingClientRect().right <= closeButton.getBoundingClientRect().left, '标题被挤压或遮挡关闭操作');
   for (const [code, name] of [['BO','玻利维亚'],['ES','西班牙'],['MX','墨西哥'],['RS','塞尔维亚'],['SV','萨尔瓦多']]) {
@@ -104,6 +107,7 @@ export async function testRegionRuntime({ testAPI }) {
   await waitFor(() => choice('SG'), '目录失败无法重试');
   assert.equal(choice('SG').getAttribute('aria-pressed'), 'true', '重试丢失选择');
   if (new URLSearchParams(location.search).has('preview')) {
+    choice('FK').scrollIntoView({block:'center'});
     document.documentElement.dataset.regionPreview = 'ready';
     await new Promise(() => {});
   }
