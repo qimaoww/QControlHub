@@ -47,6 +47,14 @@ func TestWebSocketAppliesShortManagedMetricsIntervals(t *testing.T) {
 			if err := wsjson.Write(ctx, conn, core.WireMessage{Type: core.WireAgentPolicy, AgentPolicy: &policy}); err != nil {
 				return err
 			}
+			if seconds == 3 {
+				// A log-only policy refresh must not defer the pending sample.
+				time.Sleep(2 * time.Second)
+				policy.CoreLogMaxMiB = 1
+				if err := wsjson.Write(ctx, conn, core.WireMessage{Type: core.WireAgentPolicy, AgentPolicy: &policy}); err != nil {
+					return err
+				}
+			}
 			for {
 				var message core.WireMessage
 				if err := wsjson.Read(ctx, conn, &message); err != nil {
