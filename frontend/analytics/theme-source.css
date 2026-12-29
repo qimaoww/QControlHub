@@ -887,7 +887,9 @@ body.analytics :is(.a-topo-strip-bar .a-view-control, .a-topo-route-seg, .a-prob
 
 .a-con-link { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .a-topo-rail-shell { position: relative; min-width: 0; min-height: 0; background: var(--paper); overflow: hidden; }
-.a-con-link-list { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-width: 0; max-height: 320px; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; background: var(--paper); }
+.a-topo-rail-frame { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--paper); }
+.a-con-link-overview { flex: none; background: var(--paper); border-bottom: 1px solid var(--dash-track); }
+.a-con-link-list { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; min-width: 0; min-height: 0; max-height: 320px; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; background: var(--paper); }
 .a-con-link-item {
   appearance: none;
   box-sizing: border-box;
@@ -926,11 +928,8 @@ body.analytics :is(.a-topo-strip-bar .a-view-control, .a-topo-route-seg, .a-prob
   font-weight: 600;
 }
 .a-con-link-item.is-overview {
-  position: sticky;
-  top: 0;
-  z-index: 2;
   background: var(--paper);
-  border-bottom: 1px solid var(--dash-track);
+  border-bottom: 0;
 }
 .a-con-link-item.is-overview.is-active { background: var(--dash-quiet); }
 .a-con-link-item.is-overview.is-active .a-topo-dot { background: var(--dash-ink); }
@@ -1337,7 +1336,8 @@ body.analytics[data-page="dashboard"] .a-lm { transform: translateZ(0); }
 @container workspace (width >= 64rem) {
   .a-con-link:not(.is-compact) { grid-template-columns: var(--con-rail-l, 16rem) minmax(0, 1fr) var(--con-rail-r, 14rem); }
   .a-con-link > .a-topo-rail-shell { border-right: 1px solid var(--dash-border); }
-  .a-con-link > .a-topo-rail-shell > .a-con-link-list { position: absolute; inset: 0; max-height: none; border-right: 0; }
+  .a-con-link > .a-topo-rail-shell > .a-topo-rail-frame { position: absolute; inset: 0; }
+  .a-con-link > .a-topo-rail-shell .a-con-link-list { max-height: none; border-right: 0; }
   .a-con-link > .a-topo-rail-shell::after {
     content: "";
     position: absolute;
@@ -1353,7 +1353,9 @@ body.analytics[data-page="dashboard"] .a-lm { transform: translateZ(0); }
 }
 
 /* Embedded dashboard inspector; standalone topology retains its own deck. */
-:is(.a-dash-console,.a-topo-console) .a-con-link-list { padding: 8px 10px; gap: 2px; }
+:is(.a-dash-console,.a-topo-console) .a-con-link-overview { padding: 8px 12px 6px 10px; }
+:is(.a-dash-console,.a-topo-console) .a-con-link-list { padding: 8px 12px 8px 10px; gap: 2px; }
+:is(.a-dash-console,.a-topo-console) .a-con-link-overview + .a-con-link-list { padding-block-start: 6px; }
 :is(.a-dash-console,.a-topo-console) .a-con-link-item { min-height: 36px; padding: 5px 9px; border: 1px solid transparent; border-radius: 8px; }
 :is(.a-dash-console,.a-topo-console) .a-con-link-item.is-active { border-color: var(--dash-border); background: var(--dash-track); box-shadow: none; }
 .a-dash-console .a-con-link-item-metric:not(.is-warn,.is-bad) { color: var(--dash-slate); }
@@ -1431,17 +1433,12 @@ body.analytics .a-topo-strip-bar .a-view-control > .a-button {
 }
 .a-topo-console-grid.is-compact { grid-template-columns: minmax(0, 1fr); }
 .a-topo-console-grid:not(.is-compact) > .a-topo-rail-shell { border-right: 1px solid var(--dash-track); }
-.a-topo-console-grid:not(.is-compact) > .a-topo-rail-shell > .a-con-link-list {
+.a-topo-console-grid:not(.is-compact) > .a-topo-rail-shell > .a-topo-rail-frame {
   position: absolute;
   inset: 0;
-  max-height: none;
 }
-.a-topo-console .a-con-link-item.is-overview { margin-block-end: 6px; overflow: visible; }
-.a-topo-console .a-con-link-item.is-overview::after {
-  content: "";
-  position: absolute;
-  inset: auto 3px -5px;
-  border-bottom: 1px solid var(--dash-track);
+.a-topo-console-grid:not(.is-compact) > .a-topo-rail-shell .a-con-link-list {
+  max-height: none;
 }
 .a-topo-console .a-con-link-item.is-overview:not(.is-active) .a-con-link-item-metric { color: var(--dash-muted); }
 .a-topo-globe-stage {
@@ -1901,6 +1898,7 @@ body.analytics:is([data-page="users"],[data-page="certificates"],[data-page="my-
 }
 
 @media (max-width: 40rem), (max-width: 767px), (max-width: 960px) and (max-height: 520px) {
+  .a-dialog[data-user-allocation] { --alloc-pad: 12px; }
   .a-dialog .a-panel-split { grid-template-columns: minmax(0, 1fr); }
   .a-dialog .a-panel-split > .a-stack { padding: 12px; }
   .a-dialog .a-panel-split > .a-panel-nav {

@@ -1521,22 +1521,25 @@ export function createDashboardTopologySection(ctx, {
     showGroupColors = false,
     onHoverGroup = null,
   }) => {
+    const overviewWrap = includeFleetOverview
+      ? node("div", {
+          className: "a-con-link-overview",
+          "data-refresh-key": `${keyPrefix}-rail-overview`,
+        }, node("button", {
+          type: "button",
+          className: `a-con-link-item is-overview${fleetActive ? " is-active" : ""}`,
+          role: "tab",
+          "aria-selected": String(fleetActive),
+          "data-refresh-key": `${keyPrefix}-overview`,
+          onclick: () => onSelectFleet?.(),
+        },
+        node("span", { className: "a-con-link-item-main" },
+          node("span", { className: `a-topo-dot ${fleetActive ? "is-accent" : "is-ok"}`, "aria-hidden": "true" }),
+          node("span", { className: "a-con-link-item-name" }, "同图全景"),
+        ),
+        node("span", { className: "a-con-link-item-metric" }, `${groups.length} 组`)))
+      : null;
     const rows = [];
-    if (includeFleetOverview) {
-      rows.push(node("button", {
-        type: "button",
-        className: `a-con-link-item is-overview${fleetActive ? " is-active" : ""}`,
-        role: "tab",
-        "aria-selected": String(fleetActive),
-        "data-refresh-key": `${keyPrefix}-overview`,
-        onclick: () => onSelectFleet?.(),
-      },
-      node("span", { className: "a-con-link-item-main" },
-        node("span", { className: `a-topo-dot ${fleetActive ? "is-accent" : "is-ok"}`, "aria-hidden": "true" }),
-        node("span", { className: "a-con-link-item-name" }, "同图全景"),
-      ),
-      node("span", { className: "a-con-link-item-metric" }, `${groups.length} 组`)));
-    }
     const pinnedSlotMap = new Map();
     if (lastFleetActive && fleetPinnedNodeID) {
       let slot = 0;
@@ -1580,19 +1583,25 @@ export function createDashboardTopologySection(ctx, {
 
     const listEl = node("div", {
       className: "a-con-link-list",
-      role: "tablist",
-      "aria-orientation": "vertical",
-      "aria-label": "监测分组列表",
+      role: "presentation",
       "data-refresh-key": `${keyPrefix}-rail-list`,
     }, rows);
 
+    const frameEl = node("div", {
+      className: "a-topo-rail-frame",
+      role: "tablist",
+      "aria-orientation": "vertical",
+      "aria-label": "监测分组列表",
+      "data-refresh-key": `${keyPrefix}-rail-frame`,
+    }, overviewWrap, listEl);
+
     if (onHoverGroup) {
-      listen(listEl, "pointerleave", () => onHoverGroup("", { immediate: true }));
+      listen(frameEl, "pointerleave", () => onHoverGroup("", { immediate: true }));
     }
 
-    listen(listEl, "keydown", (event) => {
+    listen(frameEl, "keydown", (event) => {
       if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-      const items = [...listEl.querySelectorAll('[role="tab"]')];
+      const items = [...frameEl.querySelectorAll('[role="tab"]')];
       if (!items.length) return;
       const cur = items.indexOf(event.target.closest?.('[role="tab"]'));
       if (cur < 0) return;
@@ -1607,7 +1616,7 @@ export function createDashboardTopologySection(ctx, {
       target?.click();
     });
 
-    return node("div", { className: "a-topo-rail-shell", "data-refresh-key": `${keyPrefix}-rail-shell` }, listEl);
+    return node("div", { className: "a-topo-rail-shell", "data-refresh-key": `${keyPrefix}-rail-shell` }, frameEl);
   };
 
   const renderCompactGroupSelect = (groups, {
