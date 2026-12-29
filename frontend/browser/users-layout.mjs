@@ -63,6 +63,18 @@ export async function testUsersLayoutRuntime({ mode, testAPI }) {
       const submit = form().querySelector('[type=submit]'); submit.scrollIntoView({ block: 'nearest' });
       const bounds = submit.getBoundingClientRect();
       assert.ok(bounds.left >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight + 1, '分配保存操作不可达');
+      if (pane) {
+        assert.equal(getComputedStyle(pane).paddingBottom, '0px', '分配表单滚动区底部存在多余留白缝隙');
+        assert.ok(pane.scrollWidth <= pane.clientWidth + 1, '分配表单底栏造成横向溢出');
+        const footer = form().querySelector(':scope > .a-actions:last-child');
+        if (footer && pane.scrollHeight > pane.clientHeight) {
+          const prev = pane.scrollTop;
+          pane.scrollTop = Math.min(80, pane.scrollHeight - pane.clientHeight);
+          const gap = pane.getBoundingClientRect().bottom - footer.getBoundingClientRect().bottom;
+          assert.ok(Math.abs(gap) <= 1, `分配表单黏底栏下方渗出缝隙：${gap}px`);
+          pane.scrollTop = prev;
+        }
+      }
     }
   };
   const save = async () => {

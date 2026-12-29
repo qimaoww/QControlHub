@@ -236,6 +236,7 @@ export async function testClientLayoutRuntime({ testAPI }) {
   rows()[1].querySelector('.a-access-check').click();
   const batchBar = document.querySelector('.a-access-batch-bar');
   assert.ok(batchBar && !batchBar.hidden && batchBar.textContent.includes('已选 2 条'), 'batch selection bar did not appear');
+  assert.ok(Number(getComputedStyle(document.querySelector('.a-top')).zIndex) > Number(getComputedStyle(batchBar).zIndex), 'batch selection bar paints above top bar');
   button('清空', batchBar).click();
   assert.ok(batchBar.hidden, 'batch selection clear failed');
 

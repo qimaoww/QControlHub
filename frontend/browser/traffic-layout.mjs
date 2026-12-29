@@ -134,6 +134,15 @@ export async function testTrafficLayoutRuntime({ testAPI }) {
     policy.last_collected_at = original.last_collected_at;
     monthInput.dispatchEvent(new Event('change', { bubbles: true }));
     await waitFor(() => dayPane.querySelectorAll('tbody tr').length, 'returning to the current month did not reload daily rows');
+    {
+      const dayScroll = detailDialog.querySelector('.a-traffic-days .a-table-scroll');
+      const dayTable = dayScroll?.querySelector('table');
+      const dayHeader = dayScroll?.querySelector('th');
+      assert.ok(dayTable && dayHeader, 'daily traffic table header missing');
+      assert.equal(getComputedStyle(dayTable).borderCollapse, 'separate', 'daily sticky table must use separate borders to prevent header bleed');
+      assert.ok(Number(getComputedStyle(dayHeader).zIndex) >= 1, 'daily sticky header lacks positive z-index');
+      assert.notEqual(getComputedStyle(dayHeader).borderBottomWidth, '0px', 'daily sticky header lacks a persistent bottom divider');
+    }
     delete policy.accounting; Object.assign(policy, original);
     await close(detailDialog);
     assert.equal(document.activeElement, detailTrigger, 'closing the detail dialog must restore focus to its trigger');

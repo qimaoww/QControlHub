@@ -445,6 +445,19 @@ export async function testDiagnosticNodeFlags(preview = false) {
     const latest = recentRows()[0].textContent;
     recent.click();
     await waitFor(()=>host.querySelector('.a-tools-picker:popover-open'),'近期记录面板未展示');
+    {
+      const pop = host.querySelector('.a-tools-picker:popover-open');
+      const searchBox = pop.querySelector('input');
+      const rowsPane = pop.querySelector('.a-tools-recent-rows');
+      assert.ok(searchBox && rowsPane && !rowsPane.contains(searchBox), '近期记录搜索框未独立固定于滚动区外');
+      assert.ok(rowsPane.getBoundingClientRect().top >= searchBox.getBoundingClientRect().bottom - 1, '近期记录滚动区与搜索框重叠');
+      assert.equal(getComputedStyle(rowsPane).overflowY, 'auto', '近期记录未启用独立纵向滚动');
+      const reserved = rowsPane.offsetWidth - rowsPane.clientWidth - rowsPane.clientLeft;
+      const edge = rowsPane.getBoundingClientRect().right - reserved;
+      for (const row of recentRows()) {
+        assert.ok(edge - row.getBoundingClientRect().right >= 8, '近期记录项被浮动滚动条遮挡');
+      }
+    }
     assert.equal(new Set(recentRows().map(row=>row.children[4].getBoundingClientRect().x)).size,1,'近期记录方向箭头未对齐');
     assert.ok(recentRows().every(row=>row.children.length===7 && row.scrollWidth<=row.clientWidth+1),'记录列溢出');
     host.querySelector('.a-tools-picker').hidePopover();

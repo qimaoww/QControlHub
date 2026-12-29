@@ -1567,7 +1567,20 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(isDefaultCamera, "panorama did not restore its full sphere");
   checkBottomVeil(false);
   if (wideWorkspace) {
-    assert(columns(".a-topo-console-grid") === 3 && find(".a-topo-rail-shell", topology()), "wide topology lost the monitoring group column");
+    const railShell = find(".a-topo-rail-shell", topology());
+    assert(columns(".a-topo-console-grid") === 3 && railShell, "wide topology lost the monitoring group column");
+    const overview = find(".a-con-link-overview", railShell);
+    const railList = find(".a-con-link-list", railShell);
+    assert(overview && railList && !railList.contains(overview), "fleet overview must stay pinned outside the scrollable group list");
+    const ovRect = overview.getBoundingClientRect(), listRect = railList.getBoundingClientRect();
+    assert(listRect.top >= ovRect.bottom - 1, `scrollable group list overlaps pinned fleet overview: ${listRect.top} < ${ovRect.bottom}`);
+    const reserved = railList.offsetWidth - railList.clientWidth - railList.clientLeft;
+    const edge = listRect.right - reserved;
+    for (const item of all(".a-con-link-item", railList)) {
+      assert(edge - item.getBoundingClientRect().right >= 8, "group rail item collides with overlay scrollbar");
+    }
+    const topZ = Number(getComputedStyle(document.querySelector(".a-top")).zIndex || 0);
+    assert(topZ >= 10, `top bar z-index too low to stay above topology overlays: ${topZ}`);
   } else {
     assert(find('select[name="topo_group_picker"]', topology()), "compact topology lost the group picker");
   }

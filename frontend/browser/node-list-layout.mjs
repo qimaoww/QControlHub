@@ -431,7 +431,7 @@ export async function testNodeListLayout({ testAPI }) {
     if (!phoneList) {
       const style = getComputedStyle(scroller);
       assert.equal(style.maxHeight, 'none', '节点列表仍有高度上限');
-      assert.equal(style.overflowY, 'visible', '节点列表仍有内部纵向滚动');
+      assert.ok(['visible', 'clip'].includes(style.overflowY), `节点列表仍有内部纵向滚动：${style.overflowY}`);
       assert.ok(scroller.scrollHeight <= scroller.clientHeight + 1, '节点列表未随内容展开');
       const thead = scroller.querySelector('thead');
       assert.equal(getComputedStyle(thead).position, 'sticky', '列表表头未吸顶');
@@ -440,6 +440,8 @@ export async function testNodeListLayout({ testAPI }) {
         await waitFor(() => window.scrollY > 0 && Math.abs(box(thead).top - box(document.querySelector('.a-top')).bottom) <= 1, '表头未贴合顶部栏');
         const {left, top, width, height} = box(thead);
         assert.equal(document.elementFromPoint(left + width / 2, top + height / 2)?.closest('thead'), thead, '滚动行盖住了表头');
+        assert.equal(document.elementFromPoint(left + 2, top + 2)?.closest('thead'), thead, '滚动行从表头左上角穿出');
+        assert.equal(document.elementFromPoint(left + width - 2, top + 2)?.closest('thead'), thead, '滚动行从表头右上角穿出');
         window.scrollTo({top: 0, behavior: 'instant'});
       }
       if (!compact) {

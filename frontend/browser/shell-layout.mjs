@@ -17,6 +17,9 @@ export async function testShellLayoutRuntime({ mode }) {
   assert.equal(document.querySelector('.a-layout'), layout, '导航重建页面外壳');
   assert.equal(document.querySelector('.a-main'), main, '导航替换稳定的内容容器');
   assert.equal(document.querySelector('.a-top'), top, '导航重建顶栏');
+  assert.ok(Number(getComputedStyle(top).zIndex) >= 10, '顶栏层级低于页内悬浮控件');
+  const rail = document.querySelector('.a-layout > .a-rail');
+  if (rail) assert.ok(Number(getComputedStyle(rail).zIndex) > Number(getComputedStyle(top).zIndex), '侧栏层级未高于顶栏');
   assert.equal(document.querySelector('.a-layout > .a-rail a[href="#client-access"]')?.getAttribute('aria-current'), 'page', '导航未更新选中状态');
   const root = document.documentElement, original = root.style.fontSize;
   try {
