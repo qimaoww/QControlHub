@@ -1,9 +1,10 @@
 import { resourceField, selectMenuOpen } from "./resource-picker.js";
 import { bindPreferenceFields } from "./preferences.js";
+import { pageNavigation, recordPages } from "./page-size.js";
 import { readRegion, loadingTable, preparedDialog } from "./loading.js";
 import { poll } from "./live-dom.js";
 import { formatDate as date, captureReadTimes } from "./appearance.js";
-import { subStoreSelectionPayload, subStoreAddressChoices, groupSubStoreProfiles, filterSubStoreProfiles } from "../modules/substore-model.js";
+import { subStoreSelectionPayload, subStoreAddressChoices, subStoreAddressModeLabel, groupSubStoreProfiles, filterSubStoreProfiles } from "../modules/substore-model.js";
 import { savedNodeOrder } from "../modules/node-order.js";
 import { summaryStrip } from "./summary-strip.js";
 import { nodeName } from "./node-region.js";
@@ -11,6 +12,7 @@ import { bindSelectionSurface, node, button, actions, stack, section, table, bad
 
 const groupColumns = ["同步组名称", "目标端点", "关联范围", "最近同步", "状态", "操作"];
 const nodeColumns = ["选择", "节点", "内核与入站", "同步名称", "地址", "状态"];
+const compactPageSize = 6;
 const groupStates = {
   success: ["正常", "ok"],
   failed: ["同步异常", "bad"],
@@ -30,12 +32,25 @@ function flatField(label, name, value, attrs) {
 }
 
 function updateOptions(select, choices, selected = select.value) {
-  const options = choices.map(([value, label]) => node("option", { value }, label));
+  const options = choices.map(([value, label, disabled]) => node("option", { value, disabled }, label));
   if (select.options.length !== options.length || options.some((option, i) => !option.isEqualNode(select.options[i]))) {
     select.replaceChildren(select.firstElementChild, ...options);
   }
   const value = options.some(option => option.value === selected) ? selected : "";
   if (select.value !== value) select.value = value;
+}
+
+function missingAddress(profile) {
+  return !profile.addressChoices.some(choice => choice.value === (profile.address_mode || "auto"));
+}
+
+function addressOptions(profile) {
+  const choices = profile.addressChoices.map(item => [item.value, item.label]);
+  if (missingAddress(profile)) {
+    const label = profile.address_mode === "both" ? "双栈" : subStoreAddressModeLabel(profile.address_mode);
+    choices.push([profile.address_mode, `${label}（不可用）`, true]);
+  }
+  return choices;
 }
 
 export async function substorePage(ctx) {
@@ -44,7 +59,7 @@ export async function substorePage(ctx) {
   const readTimes = captureReadTimes();
   let resource, target, resourceSignature, profiles = [], agents = [], order = savedNodeOrder();
   let sourceStatus = "all", dirty = false, baseline = "[]", serial = 0, switching = false, accessDenied = false;
-  let visibleProfiles = [];
+  let visibleProfiles = [], pageAnchor = 0;
 
   const counts = summaryStrip([["all", "全部"], ["success", "正常", "ok"], ["failed", "异常", "bad"], ["never", "尚未同步", "neutral"]], value => {
     sourceStatus = value;
@@ -89,7 +104,7 @@ export async function substorePage(ctx) {
   selectAgent.setAttribute("aria-describedby", agentTrigger.firstElementChild.id);
   const onlySelected = button("仅看已选", () => {
     onlySelected.setAttribute("aria-pressed", String(onlySelected.getAttribute("aria-pressed") !== "true"));
-    drawRows();
+    filterRows();
   }, { "aria-pressed": "false" });
   const nodeFilters = node("div", { className: "a-substore-node-filters a-compact-filters" }, groupFilter, search, agentFilter, onlySelected);
 
@@ -104,10 +119,14 @@ export async function substorePage(ctx) {
   const sync = writable && button("立即同步", event => void runSync(event.currentTarget), { disabled: true });
   const selectedCount = node("span", { className: "a-muted", "aria-live": "polite" });
   const nodeActions = node("div", { className: "a-actions a-substore-node-actions" }, save, sync);
+  const paging = recordPages(renderNodeRows, compactPageSize);
+  const pages = pageNavigation(paging);
+  pages.element.firstElementChild.setAttribute("aria-live", "polite");
   const nodes = loadingTable(nodeColumns, "同步节点", {
-    paginate: 6, rowKey: (_, index) => profileKey(visibleProfiles[index]), motion: false, emptyText: "没有匹配的同步节点",
+    paginate: false, rowKey: row => row.key, motion: false, emptyText: "没有匹配的同步节点",
   });
-  const selectionFields = node("fieldset", { className: "a-form-fields", disabled: true }, nodes);
+  const body = nodes.querySelector("tbody");
+  const selectionFields = node("fieldset", { className: "a-form-fields", disabled: true }, nodes, pages.element);
   const nodeCard = node("section", { className: "a-card a-substore-nodes" },
     node("div", { className: "a-card-head" },
       node("div", { className: "a-substore-node-heading" }, node("h2", {}, "同步节点"), selectedCount), nodeActions),
@@ -116,13 +135,36 @@ export async function substorePage(ctx) {
   const root = stack(toolbar, scopeCard, nodeCard);
   root.classList.add("a-substore-page");
   bindSelectionSurface(nodes, { selector: "tbody tr[data-refresh-key]", preserveControls: true, signal: ctx.signal });
-  bindPreferenceFields(ctx, "substore", [search, agentFilter], { restore: drawRows });
-  searchInput.addEventListener("input", drawRows);
-  selectAgent.addEventListener("change", drawRows);
-  nodes.addEventListener("click", event => {
-    if (event.target.closest(".a-pagination button")) syncRowControls();
+  bindPreferenceFields(ctx, "substore", [search, agentFilter], { restore: filterRows });
+  searchInput.addEventListener("input", filterRows);
+  selectAgent.addEventListener("change", filterRows);
+  pages.element.addEventListener("click", event => {
+    if (!event.target.closest("button")) return;
+    pageAnchor = paging.start - 1;
+    if (nodes.getBoundingClientRect().top < ctx.readHeader.getBoundingClientRect().bottom) {
+      nodes.scrollIntoView({ block: "start" });
+    }
   });
+  const resize = new ResizeObserver(fitNodeRows);
+  for (const part of [toolbar, scopeCard, nodeCard.firstElementChild, nodeFilters]) resize.observe(part);
+  window.addEventListener("resize", fitNodeRows, { signal: ctx.signal });
+  ctx.signal.addEventListener("abort", () => resize.disconnect(), { once: true });
   for (const control of [save, sync, selectTarget].filter(Boolean)) control.addEventListener("mutationend", updateControls);
+
+  function fitNodeRows() {
+    if (!resource || !root.isConnected) return;
+    // Use document coordinates so scrolling and tall diagnostic rows cannot change the page size.
+    const rowHeight = parseFloat(getComputedStyle(nodeCard).getPropertyValue("--record-height"));
+    const bottom = parseFloat(getComputedStyle(root.closest("main")).paddingBottom);
+    const available = innerHeight - (body.getBoundingClientRect().top + scrollY) - bottom;
+    const footer = pages.element.offsetHeight || rowHeight;
+    const size = getComputedStyle(body).display === "grid" ? compactPageSize
+      : Math.max(compactPageSize, Math.floor((available - footer) / rowHeight));
+    if (paging.size === size) return;
+    const focused = document.activeElement?.closest("tr[data-refresh-key]");
+    if (body.contains(focused)) pageAnchor = paging.start - 1 + focused.sectionRowIndex;
+    paging.setSize(size, pageAnchor);
+  }
 
   function orderedProfiles() {
     return groupSubStoreProfiles(profiles, agents, order).flatMap(group => group.profiles);
@@ -151,9 +193,14 @@ export async function substorePage(ctx) {
     remote.toggleAttribute("disabled", !resource?.settings?.configured);
     disconnect.hidden = !target;
     disconnect.toggleAttribute("disabled", !target || disconnect.hasAttribute("aria-busy"));
-    if (!save.hasAttribute("aria-busy")) save.toggleAttribute("disabled", !target || !dirty);
+    const invalid = selected.find(profile => !profile.available || missingAddress(profile));
+    for (const control of [save, sync]) {
+      if (invalid) control.title = `请先处理不可同步的配置：${invalid.agent_name || invalid.agent_id} · ${invalid.profile_tag}`;
+      else control.removeAttribute("title");
+    }
+    if (!save.hasAttribute("aria-busy")) save.toggleAttribute("disabled", !target || !dirty || Boolean(invalid));
     if (!sync.hasAttribute("aria-busy")) sync.toggleAttribute("disabled",
-      !target || !resource?.settings?.configured || dirty || selected.some(unavailable) || !(selected.length || target?.last_synced_at));
+      !target || !resource?.settings?.configured || dirty || invalid || selected.some(unavailable) || !(selected.length || target?.last_synced_at));
   }
 
   function syncDraft() {
@@ -167,8 +214,8 @@ export async function substorePage(ctx) {
     const editable = Boolean(writable && target && !blocked);
     const editing = editable && profile.selected;
     const name = profile.custom_name || profile.default_name || "";
-    const addressChoices = subStoreAddressChoices(profile);
-    const address = addressChoices.find(item => item.value === (profile.address_mode || "auto"))?.label || "自动选择";
+    const addressChoices = addressOptions(profile);
+    const [, address] = addressChoices.find(([value]) => value === (profile.address_mode || "auto"));
     const pick = node("input", { type: "checkbox", name: "selected", checked: profile.selected, disabled: !editable,
       "aria-label": `选择 ${profile.agent_name || profile.agent_id} · ${profile.profile_tag}`,
       onchange: event => { profile.selected = event.target.checked; syncDraft(); drawRows(); } });
@@ -177,8 +224,8 @@ export async function substorePage(ctx) {
       : node("span", { className: "a-ellipsis", title: name }, name || "—");
     const syncAddress = editing
       ? flatField("地址", "address", profile.address_mode || "auto", {
-        options: addressChoices.map(item => [item.value, item.label]),
-        onchange: event => { profile.address_mode = event.target.value; syncDraft(); },
+        options: addressChoices,
+        onchange: event => { profile.address_mode = event.target.value; syncDraft(); renderNodeRows(); },
       })
       : node("span", { className: "a-muted a-ellipsis", title: address }, address);
     const status = blocked
@@ -188,16 +235,20 @@ export async function substorePage(ctx) {
         writable && target && profile.selected && button("移除选择", () => {
           profile.selected = false; syncDraft(); drawRows(); searchInput.focus({ preventScroll: true });
         }))
-      : statusBadge("可同步", "ok");
-    return [pick, nodeLabel(profile.agent_id, profile.agent_name), node("div", { className: "a-record-line" },
+      : missingAddress(profile) ? statusBadge("不可同步", "warn") : statusBadge("可同步", "ok");
+    const inbound = node("div", { className: "a-record-line" },
       node("span", { className: "a-substore-engine" }, profile.engine),
-      node("span", { className: "a-ellipsis", title: profile.profile_tag }, profile.profile_tag)), syncName, syncAddress, status];
+      node("span", { className: "a-ellipsis", title: profile.profile_tag }, profile.profile_tag));
+    const cells = [pick, nodeLabel(profile.agent_id, profile.agent_name), inbound, syncName, syncAddress, status];
+    return Object.assign(cells, { key: profileKey(profile) });
   }
 
-  function syncRowControls() {
-    const byKey = new Map(visibleProfiles.map(profile => [profileKey(profile), profile]));
-    for (const row of nodes.querySelectorAll("tbody tr[data-refresh-key]")) {
-      const profile = byKey.get(row.dataset.refreshKey);
+  function renderNodeRows() {
+    const pageProfiles = paging.slice(visibleProfiles);
+    nodes.updateRows(pageProfiles.map(nodeCells));
+    pages.update(paging.last > 1);
+    for (const row of body.rows) {
+      const profile = pageProfiles[row.sectionRowIndex];
       const pick = row.querySelector('input[name="selected"]');
       if (pick.checked !== Boolean(profile.selected)) pick.checked = Boolean(profile.selected);
       if (pick.disabled) row.removeAttribute("tabindex");
@@ -206,17 +257,22 @@ export async function substorePage(ctx) {
       const value = profile.custom_name ?? profile.default_name ?? "";
       if (name && name.value !== value) name.value = value;
       const address = row.querySelector('select[name="address"]');
-      if (address) updateOptions(address, subStoreAddressChoices(profile).map(item => [item.value, item.label]), profile.address_mode || "auto");
+      if (address) updateOptions(address, addressOptions(profile), profile.address_mode || "auto");
     }
   }
 
-  function drawRows() {
+  function filterRows() {
+    drawRows(true);
+  }
+
+  function drawRows(reset = false) {
     if (!resource) return;
     const selected = onlySelected.getAttribute("aria-pressed") === "true";
     visibleProfiles = filterSubStoreProfiles(orderedProfiles(), selectAgent.value, searchInput.value)
       .filter(profile => !selected || profile.selected);
-    nodes.updateRows(visibleProfiles.map(profile => () => nodeCells(profile)));
-    syncRowControls();
+    if (reset) pageAnchor = 0;
+    if (reset && paging.page !== 1) paging.setPage(1);
+    else renderNodeRows();
   }
 
   function receipt(item) {
@@ -255,12 +311,17 @@ export async function substorePage(ctx) {
     }));
   }
 
-  function drawAgentOptions() {
+  function drawAgentOptions(reset = false) {
     const available = new Map(orderedProfiles().map(profile => [profile.agent_id, profile.agent_name]));
     if (!selectMenuOpen(selectAgent)) {
+      const previous = selectAgent.value;
       updateOptions(selectAgent, [allNodes, ...[...available].map(([id, name]) => [id, nodeLabel(id, name)])]);
+      if (previous && !selectAgent.value) {
+        ctx.preferences?.patch("substore", { agent: "" });
+        reset = true;
+      }
     }
-    drawRows();
+    drawRows(reset);
   }
 
   function canRefresh() {
@@ -289,13 +350,15 @@ export async function substorePage(ctx) {
     if (quiet && signature === resourceSignature) return;
     accessDenied = false;
     resourceSignature = signature;
+    const targetChanged = resource?.target_id !== value.target_id;
     resource = value;
     target = list(resource.targets).find(item => item.id === resource.target_id);
-    profiles = list(resource.profiles).map(profile => ({ ...profile }));
+    profiles = list(resource.profiles).map(profile => ({ ...profile, addressChoices: subStoreAddressChoices(profile) }));
     baseline = JSON.stringify(subStoreSelectionPayload(profiles));
     updateOptions(selectTarget, [firstGroup, ...list(resource.targets).map(item => [item.id, groupName(item)])], resource.target_id || "");
     drawScopes();
-    drawAgentOptions();
+    drawAgentOptions(targetChanged);
+    fitNodeRows();
     syncDraft();
     if (quiet) selectionFields.disabled = false;
     if (remember) ctx.preferences?.patch("substore", { target: resource.target_id || "" });
@@ -434,7 +497,8 @@ export async function substorePage(ctx) {
     baseline = "[]";
     selectionFields.disabled = true;
     scopes.updateRows([]);
-    nodes.updateRows([]);
+    visibleProfiles = [];
+    paging.setPage(1);
     updateOptions(selectTarget, [firstGroup], "");
     updateOptions(selectAgent, [allNodes], "");
     drawScopes();

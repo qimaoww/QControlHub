@@ -43,7 +43,12 @@ export function recordPages(onChange, initialSize = 30) {
     get last() { return Math.max(1, Math.ceil(total / size)); },
     get start() { return total ? (page - 1) * size + 1 : 0; },
     get end() { return Math.min(page * size, total); },
-    setSize(value) { page = Math.floor((page - 1) * size / value) + 1; size = value; this.clamp(); onChange(); },
+    setSize(value, anchor = (page - 1) * size) {
+      page = Math.floor(anchor / value) + 1;
+      size = value;
+      this.clamp();
+      onChange();
+    },
     setPage(value) { page = value; this.clamp(); onChange(); },
     clamp() { page = Math.max(1, Math.min(this.last, page)); },
     slice(values) { total = values.length; this.clamp(); return values.slice((page - 1) * size, page * size); },

@@ -1,4 +1,104 @@
-import { assert } from "./assertions.mjs";
+import { assert, resizeViewport, waitFor } from "./assertions.mjs";
+
+export async function testSubStorePagination(fixture) {
+  const card = document.querySelector(".a-substore-nodes");
+  const rows = () => [...card.querySelectorAll("tbody tr[data-refresh-key]")];
+  const id = row => JSON.parse(row.dataset.refreshKey)[3];
+  const find = number => rows().find(row => id(row) === `cfg_${number}`);
+  const next = () => card.querySelector(".a-pagination:not([hidden]) button:last-child");
+  const save = card.querySelector('[aria-label="保存所选节点"]');
+  const sync = card.querySelector(".a-substore-node-actions button:last-child");
+  const search = card.querySelector('[name="search"]');
+  function filter(term) {
+    search.value = term;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  await document.fonts.ready;
+  await waitFor(() => fixture.preferences.values.substore.agent === "", "stale node preference was not cleared");
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  const initialSize = [innerWidth, innerHeight];
+  if (window.__resizeSmokeViewport) {
+    await resizeViewport(1920, 1080);
+    const capacity = rows().length;
+    assert.ok(capacity > 6, "tall desktop still limits the list to six profiles");
+    assert.ok(card.getBoundingClientRect().bottom <= innerHeight, "node pager below the desktop viewport");
+    const groups = document.querySelector('[name="source-search"]');
+    groups.value = "我的 URL";
+    groups.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => rows().length > capacity, "filtering groups did not recover available height");
+    groups.value = "";
+    groups.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitFor(() => rows().length === capacity, "clearing the group filter did not restore capacity");
+  } else if (getComputedStyle(rows()[0]).display === "grid") {
+    assert.equal(rows().length, 6, "compact cards should remain paged");
+  }
+  assert.ok(sync.disabled, "a missing IPv6 address remains syncable");
+  const name = find(2).querySelector('[name="name"]');
+  name.value = "跨页草稿";
+  name.dispatchEvent(new Event("input", { bubbles: true }));
+  assert.ok(save.disabled, "unavailable address can be saved from another page");
+  if (!find(8)) next().click();
+  const address = find(8).querySelector('[name="address"]');
+  assert.equal(address.value, "ipv6", "lost the unavailable family");
+  assert.ok(address.selectedOptions[0].disabled && address.selectedOptions[0].text.includes("不可用"));
+  const label = address.querySelector("selectedcontent");
+  assert.ok(label.clientWidth > 0 && label.scrollWidth <= label.clientWidth + 1, "unavailable address is clipped");
+  if (window.__resizeSmokeViewport) {
+    const editor = find(8).querySelector('[name="name"]');
+    editor.focus();
+    editor.setSelectionRange(1, 3);
+    for (const [width, height] of [[3840, 2160], [1280, 720], [882, 900], [715, 900], initialSize]) {
+      await resizeViewport(width, height);
+      assert.equal(document.activeElement, editor, "resizing lost the focused profile");
+      assert.equal(editor.selectionEnd, 3, "resizing lost the text selection");
+      assert.ok(label.clientWidth > 0 && label.scrollWidth <= label.clientWidth + 1, `address clipped at ${width}`);
+      if (width === 3840) assert.ok(rows().length > 24, "large screen did not gain rows");
+    }
+  }
+  address.value = "ipv4";
+  address.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.ok(!save.disabled && find(8).querySelector(".a-status-badge.ok"), "address repair did not unlock saving");
+  filter("tcp");
+  assert.equal(id(rows()[0]), "cfg_2", "search skipped the first matching profile");
+  filter("");
+  assert.equal(find(2).querySelector('[name="name"]').value, "跨页草稿");
+  const seen = [];
+  while (true) {
+    seen.push(...rows().map(id));
+    if (next().disabled) break;
+    assert.ok(seen.length < 47, "pager failed to advance");
+    next().click();
+  }
+  assert.equal(new Set(seen).size, 47);
+  assert.equal(seen.length, 47);
+  assert.equal(id(rows().at(-1)), "cfg_47");
+  find(47).querySelector('[name="selected"]').click();
+  save.click();
+  await waitFor(() => !save.hasAttribute("aria-busy"), "cross-page save did not settle");
+  const saved = fixture.selections.get("url-group");
+  assert.equal(saved.length, 7);
+  assert.equal(saved.find(item => item.config_id === "cfg_2").custom_name, "跨页草稿");
+  assert.equal(saved.find(item => item.config_id === "cfg_8").address_mode, "ipv4");
+  assert.ok(find(47)?.querySelector('[name="selected"]').checked, "save readback lost the last page");
+  assert.ok(!sync.disabled, "address repair did not unlock sync after save");
+  sync.click();
+  await waitFor(() => !sync.hasAttribute("aria-busy"), "sync did not settle");
+  assert.equal(fixture.calls.find(call => call.path === "/substore-sync/run").input.target_id, "url-group");
+  assert.ok(find(47), "sync readback lost the last page");
+  const agent = card.querySelector('[name="agent"]');
+  agent.value = "shared";
+  agent.dispatchEvent(new Event("change", { bubbles: true }));
+  assert.equal(id(rows()[0]), "cfg_1", "node filter inherited the last page");
+  agent.value = "";
+  agent.dispatchEvent(new Event("change", { bubbles: true }));
+  next().click();
+  const target = card.querySelector('[name="target"]');
+  target.value = "mihomo-group";
+  target.dispatchEvent(new Event("change", { bubbles: true }));
+  await waitFor(() => target.value === "mihomo-group", "group switch failed");
+  assert.equal(id(rows()[0]), "cfg_1", "new target inherited the old page");
+  assert.ok(!card.querySelector(":checked[name=selected]"), "selection leaked across groups");
+}
 
 export function testSubStoreCardLayout() {
   const page = document.querySelector(".a-substore-page");
