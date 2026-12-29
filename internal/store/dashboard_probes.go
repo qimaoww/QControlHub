@@ -413,6 +413,14 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 	}
 	nextLastSessionID := curLastSessionID
 	var stopOldReq *core.DiagnosticRequest
+	var stopRouteReqs []core.DiagnosticRequest
+	if topologyChanged {
+		var err error
+		stopRouteReqs, err = stopActiveDashboardProbeRouteSessionsTx(ctx, tx, ownerID, id)
+		if err != nil {
+			return core.DashboardProbePair{}, err
+		}
+	}
 	if topologyChanged && curLastSessionID != "" {
 		var oldDoc []byte
 		var oldState string
@@ -463,6 +471,9 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 	if stopOldReq != nil {
 		s.signalDiagnosticRequestParticipantsAfterCommit(ctx, *stopOldReq)
 	}
+	for _, routeReq := range stopRouteReqs {
+		s.signalDiagnosticRequestParticipantsAfterCommit(ctx, routeReq)
+	}
 	return s.GetDashboardProbePair(ctx, id)
 }
 
@@ -507,6 +518,10 @@ func (s *Store) DeleteDashboardProbePair(ctx context.Context, id string) error {
 			return err
 		}
 	}
+	stopRouteReqs, err := stopActiveDashboardProbeRouteSessionsTx(ctx, tx, ownerID, id)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM api_key_work WHERE kind='dashboard-probe' AND work_id=$1`, id); err != nil {
 		return err
 	}
@@ -518,6 +533,9 @@ func (s *Store) DeleteDashboardProbePair(ctx context.Context, id string) error {
 	}
 	if stopOldReq != nil {
 		s.signalDiagnosticRequestParticipantsAfterCommit(ctx, *stopOldReq)
+	}
+	for _, routeReq := range stopRouteReqs {
+		s.signalDiagnosticRequestParticipantsAfterCommit(ctx, routeReq)
 	}
 	return nil
 }

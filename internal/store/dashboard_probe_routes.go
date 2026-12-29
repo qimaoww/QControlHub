@@ -311,7 +311,7 @@ func (s *Store) StopDashboardProbeRouteTrace(ctx context.Context, pairID string)
 	rows, err := s.pool.Query(ctx, `
 		SELECT id FROM network_diagnostic_sessions
 		WHERE owner_id=$1
-		  AND state IN ('preparing','ready','running')
+		  AND state IN ('preparing','running')
 		  AND document->'topology_route'->>'pair_id'=$2`, ownerID, pairID)
 	if err != nil {
 		return err
@@ -326,6 +326,56 @@ func (s *Store) StopDashboardProbeRouteTrace(ctx context.Context, pairID string)
 		}
 	}
 	return nil
+}
+
+func stopActiveDashboardProbeRouteSessionsTx(ctx context.Context, tx pgx.Tx, ownerID, pairID string) ([]core.DiagnosticRequest, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, document FROM network_diagnostic_sessions
+		WHERE owner_id=$1
+		  AND state IN ('preparing','running')
+		  AND document->'topology_route'->>'pair_id'=$2
+		ORDER BY id FOR UPDATE`, ownerID, pairID)
+	if err != nil {
+		return nil, err
+	}
+	type activeRoute struct {
+		id  string
+		doc []byte
+	}
+	var active []activeRoute
+	for rows.Next() {
+		var item activeRoute
+		if err := rows.Scan(&item.id, &item.doc); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		active = append(active, item)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(active) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(active))
+	reqs := make([]core.DiagnosticRequest, 0, len(active))
+	for _, item := range active {
+		ids = append(ids, item.id)
+		var sess core.DiagnosticSession
+		if json.Unmarshal(item.doc, &sess) == nil {
+			reqs = append(reqs, sess.Request)
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE network_diagnostic_sessions
+		SET state='stopping', document=jsonb_set(document,'{state}','"stopping"')
+		WHERE id=ANY($1::text[]) AND owner_id=$2 AND state IN ('preparing','running')`,
+		ids, ownerID,
+	); err != nil {
+		return nil, err
+	}
+	return reqs, nil
 }
 
 func syncDashboardProbeRouteSnapshotTx(ctx context.Context, tx pgx.Tx, d core.DiagnosticSession) error {
@@ -796,20 +846,37 @@ func (s *Store) maybeTriggerAnomalyRouteCapture(ctx context.Context, d core.Diag
 			)`, target.pairID, target.hopIndex, target.direction, fmt.Sprintf("%d seconds", int(anomalyRouteCaptureCooldown.Seconds()))).Scan(&recent); err != nil || recent {
 			continue
 		}
-		admin := target.ownerID == ""
+		admin, authorized := target.ownerID == "", true
 		if target.ownerID != "" && !strings.HasPrefix(target.ownerID, "token_") {
 			var role core.Role
-			if err := s.pool.QueryRow(checkCtx, `SELECT role FROM panel_users WHERE id=$1 AND NOT disabled`, target.ownerID).Scan(&role); err != nil {
+			var disabled bool
+			var permRaw []byte
+			if err := s.pool.QueryRow(checkCtx, `SELECT role, disabled, permissions FROM panel_users WHERE id=$1`, target.ownerID).Scan(&role, &disabled, &permRaw); err != nil {
 				continue
 			}
 			admin = role == core.RoleAdmin
+			authorized = !disabled
+			if authorized && !admin {
+				var perms []core.Permission
+				_ = json.Unmarshal(permRaw, &perms)
+				authorized = core.HasPermission(perms, core.PermissionAgentsRead) &&
+					core.HasPermission(perms, core.PermissionTasksRead) &&
+					core.HasPermission(perms, core.PermissionTasksExecute)
+			}
+		}
+		if !authorized {
+			continue
 		}
 		scoped := WithConfigScope(checkCtx, target.ownerID, admin)
+		keyCtx, keyErr := apiKeyWorkContext(scoped, s.pool, "dashboard-probe", target.pairID)
+		if keyErr != nil {
+			continue
+		}
+		scoped = keyCtx
 		req := core.DashboardProbeRouteTraceRequest{
 			HopIndex:  target.hopIndex,
 			Direction: target.direction,
 			Mode:      "traceroute",
-			Provider:  "NextTrace-API",
 			Count:     core.DashboardProbeRouteDefaultTraceCount,
 		}
 		_ = req.NormalizeAndValidate()

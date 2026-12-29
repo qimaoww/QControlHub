@@ -247,3 +247,197 @@ func TestDashboardProbeRouteSnapshotsAndABATransition(t *testing.T) {
 		t.Fatalf("expected active route trace to enter stopping/canceled, got %q", stopped.State)
 	}
 }
+
+func TestDashboardProbeRouteTracePassiveTargetNATAndLifecycleCleanup(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+
+	// Source node is behind NAT (public IP in node_ips, private local interface in addresses)
+	// and only has IP.SB available (NextTrace-API unavailable).
+	srcAgent, _ := enrollTaskTestAgent(t, ctx, db)
+	srcFeatures := append(srcAgent.Features, core.AgentFeatureNetworkDiagnostics, core.AgentFeatureIndependentTopologyPing, core.AgentFeatureTopologyTCPProbe)
+	if err := db.Heartbeat(ctx, srcAgent.ID, core.HeartbeatRequest{Features: srcFeatures}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateAgentMetrics(ctx, srcAgent.ID, core.HostMetrics{
+		PublicIPv4:        "93.184.216.34",
+		PublicIPv4Source:  core.PublicIPProbeSourceAgent,
+		NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{"10.0.10.2"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateDiagnosticCapabilities(ctx, srcAgent.ID, &core.DiagnosticCapabilities{
+		Addresses: []string{"10.0.10.2"},
+		Tools: map[string]core.DiagnosticTool{
+			"ping":      {Version: "ICMP"},
+			"tcp_probe": {Version: "TCP"},
+			"nexttrace": {Version: "v1.7.6"},
+		},
+		Providers: map[string]string{
+			"NextTrace-API": "timeout",
+			"IP.SB":         "",
+			"disable-geoip": "",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Passive target node does NOT have NextTrace installed at all.
+	dstAgent, _ := enrollTaskTestAgent(t, ctx, db)
+	dstFeatures := append(dstAgent.Features, core.AgentFeatureNetworkDiagnostics, core.AgentFeatureIndependentTopologyPing)
+	if err := db.Heartbeat(ctx, dstAgent.ID, core.HeartbeatRequest{Features: dstFeatures}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateDiagnosticCapabilities(ctx, dstAgent.ID, &core.DiagnosticCapabilities{
+		Addresses: []string{"192.0.2.88"},
+		Tools: map[string]core.DiagnosticTool{
+			"ping":      {Version: "ICMP"},
+			"nexttrace": {Error: "missing"},
+		},
+		Providers: map[string]string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	pair, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{
+		GroupName:             "NAT-Passive-Target",
+		Nodes:                 []core.DiagnosticEndpoint{{AgentID: srcAgent.ID, Address: "93.184.216.34"}, {AgentID: dstAgent.ID, Address: "192.0.2.88"}},
+		Bidirectional:         false,
+		CaptureRouteOnAnomaly: true,
+		Parameters:            core.DiagnosticParameters{Tool: "ping", Protocol: "icmp", Count: 5, IntervalMS: 1000, TimeoutMS: 1500, Size: 56},
+		AutoEnabled:           true,
+		AutoIntervalSeconds:   60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Trigger anomaly capture via failed ping: should auto-select IP.SB fallback
+	//    and succeed even though target has no NextTrace and source is a pinned NAT IP.
+	if _, err := db.RunDashboardProbePair(ctx, pair.ID); err != nil {
+		t.Fatal(err)
+	}
+	pingCmds, err := db.AgentDiagnosticCommands(ctx, srcAgent.ID)
+	if err != nil || len(pingCmds) != 1 {
+		t.Fatalf("expected 1 ping command, got %+v, %v", pingCmds, err)
+	}
+	if err := db.CompleteDiagnosticCommand(ctx, srcAgent.ID, core.DiagnosticResult{
+		ID: pingCmds[0].ID, State: "succeeded", Cleaned: true, At: time.Now().UTC(),
+		Output: json.RawMessage(`{"sent":8,"received":0,"loss_percent":100,"reached":false,"verified_loss":true}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	routes, err := db.DashboardProbeRoutes(ctx, pair.ID, 0, "forward")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes.ActiveSession == nil {
+		t.Fatal("expected anomaly auto-capture to launch an active traceroute session with provider fallback")
+	}
+	if routes.ActiveSession.Request.Parameters.Tool != "traceroute" || routes.ActiveSession.Request.Parameters.Provider != "IP.SB" {
+		t.Fatalf("expected anomaly capture traceroute using IP.SB fallback, got %+v", routes.ActiveSession.Request.Parameters)
+	}
+	routeCmds, err := db.AgentDiagnosticCommands(ctx, srcAgent.ID)
+	if err != nil || len(routeCmds) != 1 {
+		t.Fatalf("expected 1 dispatched anomaly route command, got %+v, %v", routeCmds, err)
+	}
+	if routeCmds[0].Source.Address != "10.0.10.2" {
+		t.Fatalf("expected NAT source bind address 10.0.10.2 on route command, got %q", routeCmds[0].Source.Address)
+	}
+
+	// 2. Deleting the monitoring group must immediately transition the active
+	//    route trace session into stopping so the agent releases its lock.
+	activeID := routes.ActiveSession.ID
+	if err := db.DeleteDashboardProbePair(ctx, pair.ID); err != nil {
+		t.Fatal(err)
+	}
+	afterDelete, err := db.GetDiagnostic(ctx, activeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDelete.State != "stopping" {
+		t.Fatalf("expected active route trace to enter stopping on pair delete, got %q", afterDelete.State)
+	}
+}
+
+func TestAnomalyRouteCaptureHonorsRevokedPermissions(t *testing.T) {
+	db, adminCtx, _ := isolatedConfigScopeStore(t)
+	user, err := db.CreateUser(adminCtx, core.UserRequest{
+		Username:    "route-revoke-user",
+		DisplayName: "Route Revoke",
+		Role:        core.RoleUser,
+		Permissions: []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute},
+	}, "fixture-hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	userCtx := WithConfigScope(adminCtx, user.ID, false)
+
+	var points []core.DiagnosticEndpoint
+	for i := range 2 {
+		a, _ := enrollTaskTestAgent(t, userCtx, db)
+		address := []string{"192.0.2.41", "192.0.2.42"}[i]
+		features := append(a.Features, core.AgentFeatureNetworkDiagnostics, core.AgentFeatureIndependentTopologyPing)
+		if err := db.Heartbeat(adminCtx, a.ID, core.HeartbeatRequest{Features: features}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpdateDiagnosticCapabilities(adminCtx, a.ID, &core.DiagnosticCapabilities{
+			Addresses: []string{address},
+			Tools:     map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}, "nexttrace": {Version: "v1.7.6"}},
+			Providers: map[string]string{"NextTrace-API": "", "disable-geoip": ""},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		points = append(points, core.DiagnosticEndpoint{AgentID: a.ID, Address: address})
+	}
+
+	pair, err := db.CreateDashboardProbePair(userCtx, core.DashboardProbePairRequest{
+		GroupName:             "Revoked-Perm",
+		Nodes:                 points,
+		Bidirectional:         false,
+		CaptureRouteOnAnomaly: true,
+		Parameters:            core.DiagnosticParameters{Tool: "ping", Protocol: "icmp", Count: 5, IntervalMS: 1000, TimeoutMS: 1500, Size: 56},
+		AutoEnabled:           true,
+		AutoIntervalSeconds:   60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.RunDashboardProbePair(userCtx, pair.ID); err != nil {
+		t.Fatal(err)
+	}
+	pingCmds, err := db.AgentDiagnosticCommands(adminCtx, points[0].AgentID)
+	if err != nil || len(pingCmds) != 1 {
+		t.Fatalf("expected 1 ping command, got %+v, %v", pingCmds, err)
+	}
+
+	// Revoke agents.read while keeping tasks.execute before the ping finishes.
+	perms := []core.Permission{core.PermissionTasksRead, core.PermissionTasksExecute}
+	if _, err := db.UpdateUser(adminCtx, user.ID, core.UserUpdate{
+		Permissions: &perms,
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.CompleteDiagnosticCommand(adminCtx, points[0].AgentID, core.DiagnosticResult{
+		ID: pingCmds[0].ID, State: "succeeded", Cleaned: true, At: time.Now().UTC(),
+		Output: json.RawMessage(`{"sent":8,"received":0,"loss_percent":100,"reached":false,"verified_loss":true}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	gotPair, err := db.GetDashboardProbePair(userCtx, pair.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPair.Latest == nil || gotPair.Latest.Forward == nil || gotPair.Latest.Forward.Outcome != core.DashboardProbeUnreachable {
+		t.Fatalf("expected unreachable ping sample to qualify for anomaly capture, got %+v", gotPair.Latest)
+	}
+	routes, err := db.DashboardProbeRoutes(userCtx, pair.ID, 0, "forward")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes.ActiveSession != nil {
+		t.Fatalf("expected revoked user permission to block anomaly auto-capture, got active session %+v", routes.ActiveSession)
+	}
+}

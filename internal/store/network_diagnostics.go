@@ -448,14 +448,14 @@ func createDiagnosticTxWithRoute(ctx context.Context, tx pgx.Tx, in core.Diagnos
 				regions[ep.AgentID] = code
 			}
 		}
-		if dashboardPairID != "" || ep.UseNodeIP {
+		if topologyProbe || ep.UseNodeIP {
 			metas[idx].metrics = data.metrics
 			metas[idx].nodeIPs = data.node.NodeIPs
 		}
 		// A one-off request must run against the literal the caller saw. Only
 		// saved monitoring groups follow a changed address between executions.
-		if dashboardPairID == "" || in.TargetMode == "ip" {
-			if ep.UseNodeIP && dashboardPairID == "" && currentProbeAddress(*ep, metas[idx].nodeIPs) != ep.Address {
+		if !topologyProbe || (dashboardPairID != "" && in.TargetMode == "ip") {
+			if ep.UseNodeIP && !topologyProbe && currentProbeAddress(*ep, metas[idx].nodeIPs) != ep.Address {
 				return fail(fmt.Errorf("%w: 节点公网 IP 已变化，请刷新地址后重试", ErrInvalid))
 			}
 			if !ep.UseNodeIP && !slices.Contains(c.Addresses, ep.Address) {
@@ -489,6 +489,9 @@ func createDiagnosticTxWithRoute(ctx context.Context, tx pgx.Tx, in core.Diagnos
 			if sender && !data.hasTCPProbe {
 				return fail(fmt.Errorf("%w: %s：当前 Agent 未上报 TCP 探测能力，请升级或改用 ICMP", ErrConflict, ep.Name))
 			}
+		} else if routeCtx != nil && tool == "nexttrace" && idx > 0 && !in.Bidirectional {
+			// Single-direction topology route traces only execute NextTrace on the
+			// source endpoint; the passive target node does not run NextTrace.
 		} else {
 			t, ok := c.Tools[tool]
 			if idx == 0 && in.Parameters.Reverse && !t.Reverse {
