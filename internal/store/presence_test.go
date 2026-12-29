@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -130,4 +131,60 @@ func TestOwnerPresenceDefaultsAndSavedThresholdStayIndependent(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("online")
+}
+
+func TestCertificateNodePresenceFollowsAgentOwner(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	_, owner := sharedTestUser(t, db, ctx, "cert-owner")
+	recipient, shared := sharedTestUser(t, db, ctx, "cert-recipient")
+	agent := sharedTestAgent(t, db, owner)
+	if _, err := db.pool.Exec(ctx, `UPDATE agents SET features=features || '["panel-certificates-v1","managed-node-certificates-v1"]'::jsonb WHERE id=$1`, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	domains := []string{"shared.example.test"}
+	current, err := db.AgentSharing(owner, agent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharing, err := db.SetAgentSharing(owner, agent.ID, core.AgentSharingRequest{Revision: current.Revision, Shares: []core.AgentSharingRecipient{{
+		Username: recipient.Username, Engines: []core.Engine{core.EngineMihomo}, Ports: []int{21001}, HTTPDomains: &domains,
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	share := sharing.Shares[0]
+	if _, err := db.RespondAgentShare(shared, share.ID, core.AgentShareResponseRequest{Revision: share.InvitationRevision, Decision: "accept"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO managed_certificate_sources(id,agent_id,owner_id,config_id,task_id,engine,share_id,domain,source_kind,status)
+		VALUES('mcs_shared',$1,$2,'cfg','tsk',$3,$4,$5,'node','available')`, agent.ID, recipient.ID, core.EngineMihomo, share.ID, domains[0]); err != nil {
+		t.Fatal(err)
+	}
+	check := func(age int, wantErr error, wantStatus string) {
+		t.Helper()
+		if _, err := db.pool.Exec(ctx, `UPDATE agents SET last_seen=now()-make_interval(secs => $2) WHERE id=$1`, agent.ID, age); err != nil {
+			t.Fatal(err)
+		}
+		for _, scope := range []context.Context{owner, shared} {
+			if err := db.CheckCertificateHTTPPermission(scope, agent.ID, domains[0]); !errors.Is(err, wantErr) {
+				t.Errorf("%ds since report: HTTP-01 permission = %v, want %v", age, err, wantErr)
+			}
+		}
+		if err := db.CheckCertificateHTTPPermission(shared, agent.ID, "another.example.test"); !errors.Is(err, ErrForbidden) {
+			t.Errorf("ungranted domain: %v", err)
+		}
+		sources, err := db.ManagedCertificateSources(shared)
+		if err != nil || len(sources) != 1 || sources[0].Status != wantStatus {
+			t.Errorf("%ds since report: managed sources = %+v, %v; want %s", age, sources, err, wantStatus)
+		}
+	}
+	check(52, ErrConflict, "offline") // The owner's default is shorter than a minute.
+	settings := core.DefaultPanelSettings()
+	settings.AgentOfflineThresholdSeconds = 90
+	if _, err := db.SavePanelSettings(owner, settings); err != nil {
+		t.Fatal(err)
+	}
+	check(70, nil, "available") // The recipient's threshold is still 45s.
+	check(95, ErrConflict, "offline")
+	check(0, nil, "available")
 }

@@ -601,8 +601,8 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 
 	// A policy update can block the control loop and the full heartbeat on
 	// the same traffic lock. Keep fresh host samples flowing independently.
-	metricsTicker := time.NewTicker(c.config.MetricsEvery)
-	defer metricsTicker.Stop()
+	metricsTimer := core.NewAgentReportTimer(c.config.MetricsEvery)
+	defer metricsTimer.Stop()
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
@@ -610,7 +610,8 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 			select {
 			case <-sessionContext.Done():
 				return
-			case <-metricsTicker.C:
+			case <-metricsTimer.C:
+				metricsTimer.MarkReport()
 				latestHost.Store(c.collectHostMetrics(sessionContext))
 				extra := &core.HostMetrics{ClockSync: c.cachedClockSyncSnapshot(sessionContext), BBR: c.bbr.Cached()}
 				outbox.EnqueueMetric(core.WireMessage{Type: core.WireMetrics, Metrics: extra, TrafficUsage: c.traffic.publishedSnapshot()})
@@ -618,8 +619,8 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 		}
 	}()
 
-	heartbeatTicker := time.NewTicker(c.config.HeartbeatEvery)
-	defer heartbeatTicker.Stop()
+	heartbeatTimer := core.NewAgentReportTimer(c.config.HeartbeatEvery)
+	defer heartbeatTimer.Stop()
 	var logReady <-chan struct{}
 	if c.logs != nil {
 		logReady = c.logs.Ready()
@@ -665,7 +666,8 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 				return nil
 			}
 			return context.Cause(sessionContext)
-		case <-heartbeatTicker.C:
+		case <-heartbeatTimer.C:
+			heartbeatTimer.MarkReport()
 			triggerHeartbeat(true)
 			if c.committedUpgradeAwaitingRestart() {
 				go c.reexecAfterUpgrade()
@@ -755,8 +757,8 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 				}
 				newHeartbeat := time.Duration(message.AgentPolicy.HeartbeatIntervalSeconds) * time.Second
 				newMetrics := time.Duration(message.AgentPolicy.MetricsIntervalSeconds) * time.Second
-				heartbeatTicker.Reset(newHeartbeat)
-				metricsTicker.Reset(newMetrics)
+				heartbeatTimer.SetInterval(newHeartbeat)
+				metricsTimer.SetInterval(newMetrics)
 				if c.traffic != nil {
 					c.traffic.SetMetricsInterval(newMetrics)
 				}

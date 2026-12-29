@@ -10,13 +10,17 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
+// A shared certificate follows the node owner's presence policy, not the recipient's.
+var certificateAgentOnlineSQL = `COALESCE(a.last_seen > now() - make_interval(secs => ` +
+	agentOfflineThresholdForOwnerSQL("a.owner_id", rootOfflineThresholdSQL) + `),false)`
+
 // Sharing and certificate forms consume the same durable authorization model.
 func (s *Store) CertificateHTTPNodes(ctx context.Context) ([]core.CertificateHTTPNode, error) {
 	if err := certificateUserActive(ctx, s.pool, certificateActor(ctx)); err != nil {
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `SELECT a.id,a.name,a.owner_id=$1,
- COALESCE(a.last_seen>now()-interval '1 minute',false),a.features ? $2,
+ `+certificateAgentOnlineSQL+`,a.features ? $2,
  COALESCE(sh.enabled,false),COALESCE(sh.status,''),
  ARRAY(SELECT domain FROM certificate_http_grants g WHERE g.agent_id=a.id AND g.user_id=$1 ORDER BY domain)
  FROM agents a LEFT JOIN agent_shares sh ON sh.agent_id=a.id AND sh.user_id=$1
