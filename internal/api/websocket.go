@@ -97,18 +97,11 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	}
 	taskTicker := time.NewTicker(wsIdleControlReconcileInterval)
 	defer taskTicker.Stop()
-	heartbeatTimeout := time.Duration(panelSettings.AgentOfflineThresholdSeconds+5) * time.Second
-	heartbeatDeadline := time.NewTimer(heartbeatTimeout)
-	defer heartbeatDeadline.Stop()
-	resetHeartbeatDeadline := func() {
-		if !heartbeatDeadline.Stop() {
-			select {
-			case <-heartbeatDeadline.C:
-			default:
-			}
-		}
-		heartbeatDeadline.Reset(heartbeatTimeout)
+	heartbeatTimeout := func() time.Duration {
+		return time.Duration(panelSettings.AgentOfflineThresholdSeconds+5) * time.Second
 	}
+	heartbeatDeadline := core.NewAgentReportTimer(heartbeatTimeout())
+	defer heartbeatDeadline.Stop()
 	var lastSentChallenges []core.HTTPChallenge
 	var lastStoredMetrics *core.HostMetrics
 	var lastMetricsTrust store.PublicIPProbeTrust
@@ -326,8 +319,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 			}
 			panelSettings = updatedSettings
 			agentPolicy, effectivePublicIPProbe = buildAgentSessionPolicy(s.publicIPProbe, panelSettings)
-			heartbeatTimeout = time.Duration(panelSettings.AgentOfflineThresholdSeconds+5) * time.Second
-			resetHeartbeatDeadline()
+			heartbeatDeadline.SetInterval(heartbeatTimeout())
 			if heartbeatReceived {
 				if managedPublicIPProbe {
 					probeConfig := effectivePublicIPProbe
@@ -461,7 +453,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 				} else {
 					lastStoredMetrics = nil
 				}
-				resetHeartbeatDeadline()
+				heartbeatDeadline.MarkReport()
 				if capabilityChanged {
 					_ = connection.Close(websocket.StatusPolicyViolation, "agent features changed during session")
 					return
@@ -623,7 +615,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					// copies it before normalization. Keep this session's immutable rows.
 					lastTrafficUsage = message.TrafficUsage
 				}
-				resetHeartbeatDeadline()
+				heartbeatDeadline.MarkReport()
 			case core.WireCoreLogs:
 				if message.CoreLogs == nil {
 					_ = connection.Close(websocket.StatusPolicyViolation, "invalid core log batch")
