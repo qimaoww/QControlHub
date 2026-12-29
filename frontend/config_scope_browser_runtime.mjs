@@ -2,7 +2,7 @@ import { startAnalytics } from "./analytics/app.js";
 import { accountStorage, setStorageAccount } from "./modules/account-storage.js";
 import { nodeCardOrderKey } from "./modules/node-order.js";
 import { subStoreSelectionPayload } from "./modules/substore-model.js";
-import { testSubStoreCardLayout } from "./browser/substore-layout.mjs";
+import { testSubStoreCardLayout, testSubStorePagination } from "./browser/substore-layout.mjs";
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({
@@ -112,7 +112,7 @@ export async function testConfigScopeRuntime(preview = false) {
   assert(document.querySelector('dialog textarea[name="content"]').value.includes("22002"),"archive selection loaded the wrong personal source");archive.dispose();
 }
 
-async function subStoreFixture(manage = true) {
+async function subStoreFixture(manage = true, longList = false) {
   const state = { route: "substore-sync", navigationEpoch: 1,
     data: { agents: [{ id: "shared", labels: { region_code: "HK" } }, { id:"alpha" }, { id:"charlie" }] },
     session: { role: "user", user_id: "alice" } };
@@ -132,8 +132,23 @@ async function subStoreFixture(manage = true) {
   ];
   const stale = { ...active, config_id: "cfg_previous", default_name: "失效的旧配置", available: false, addresses: [] };
   const selections = new Map([["url-group", [{ ...stale, custom_name: stale.default_name, selected: true }]], ["mihomo-group", []]]);
+  if (longList) {
+    const profiles = Array.from({ length: 47 }, (_, index) => {
+      const source = [active, passive[1], passive[0]][Math.floor(index / 16)];
+      const tag = ["mieru", "vless-tcp", "ss2022"][index % 3] + "-" + String(index + 1).padStart(2, "0");
+      return { ...source, profile_tag: tag, default_name: `${source.agent_name} · ${tag}`, config_id: `cfg_${index + 1}` };
+    });
+    profiles[7].addresses = active.addresses.slice(0, 1);
+    Object.assign(active, profiles[0]);
+    passive.splice(0, passive.length, ...profiles.slice(1));
+    selections.set("url-group", [2, 8, 15, 22, 31, 44].map(index => ({
+      config_id: `cfg_${index}`, address_mode: index === 8 ? "ipv6" : "auto",
+    })));
+    targets[0].selection_count = selections.get("url-group").length;
+  }
   const calls = [], test = {};
   const preferences = { revision: 1, values: { substore: {} } };
+  if (longList) preferences.values.substore.agent = "agt_0000000000000000";
   const api = async (path, options = {}) => {
     const input = options.body ? JSON.parse(options.body) : null;
     calls.push({ path, method: options.method || "GET", input });
@@ -155,6 +170,7 @@ async function subStoreFixture(manage = true) {
       if(test.selectionGate)await test.selectionGate;
       if(test.selectionFailure)throw Object.assign(new Error("同步选择保存暂不可用"),{status:503});
       selections.set(input.target_id, input.selections);
+      targets.find(item => item.id === input.target_id).selection_count = input.selections.length;
       return input.selections;
     }
     if (path.startsWith("/substore-sync/targets")) {
@@ -205,10 +221,17 @@ async function subStoreFixture(manage = true) {
   };
   await render();
   const dispose=()=>{window.dispatchEvent(new Event("pagehide"));document.querySelectorAll("dialog.a-dialog").forEach(box=>box.close());styles.remove();globalThis.fetch=nativeFetch;};
-  return {state,render,targets,calls,active,selections,test,dispose};
+  return {state,render,targets,calls,active,selections,preferences,test,dispose};
 }
 
 export async function testSubStoreScopeRuntime(preview = false) {
+  const previewList = preview && location.hash === "#substore-sync";
+  if (!preview || previewList) {
+    const longList = await subStoreFixture(true, true);
+    if (previewList) return;
+    try { await testSubStorePagination(longList); }
+    finally { longList.dispose(); }
+  }
   const fixture=await subStoreFixture();
   const button=(text,scope=document)=>[...scope.querySelectorAll("button")].find(control=>control.textContent===text||control.getAttribute("aria-label")===text);
   const row=id=>[...document.querySelectorAll("[aria-label=同步节点] [data-refresh-key]")].find(row=>JSON.parse(row.dataset.refreshKey)[3]===id);

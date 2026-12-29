@@ -525,7 +525,7 @@ export async function observeSmokeResult(webSocketURL, navigateURL, mobile, redu
         error => { diagnostics.cdp.subscriptions[method] = diagnosticText(error.message || error); },
       );
     }
-    if (mode.startsWith('shared-node') || mode.startsWith('client-layout') || ['node-task-lifecycle-mobile', 'motion-cards-mobile', 'ports-mobile', 'shell-layout-mobile', 'traffic-layout-dense-mobile', 'traffic-layout', 'users-layout'].includes(mode))
+    if (mode.startsWith('shared-node') || mode.startsWith('client-layout') || ['node-task-lifecycle-mobile', 'motion-cards-mobile', 'ports-mobile', 'shell-layout-mobile', 'traffic-layout-dense-mobile', 'traffic-layout', 'users-layout', 'substore-layout'].includes(mode))
       await send('Runtime.addBinding', {name:'__resizeSmokeViewport'});
     const enrollmentKeys = ['enrollment', 'enrollment-mobile', 'admin'].includes(mode);
     const selectMenuInputs = mode.startsWith('select-menus');
