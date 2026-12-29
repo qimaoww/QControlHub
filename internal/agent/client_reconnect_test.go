@@ -133,6 +133,56 @@ func TestRunWebSocketHandshakeCancellationKeepsSessionAlive(t *testing.T) {
 	}
 }
 
+func TestRunWebSocketConfirmsMissedPongBeforeReconnect(t *testing.T) {
+	prevInterval, prevTimeout := wsPingInterval, wsPingTimeout
+	wsPingInterval, wsPingTimeout = 100*time.Millisecond, 100*time.Millisecond
+	defer func() { wsPingInterval, wsPingTimeout = prevInterval, prevTimeout }()
+
+	client := reconnectTestClient(t)
+	client.config.HeartbeatEvery, client.config.MetricsEvery = time.Hour, 20*time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var pings atomic.Int32
+	var recovered atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			Subprotocols: []string{"qcontrolhub.agent.v1"},
+			OnPingReceived: func(context.Context, []byte) bool {
+				// Ignore the first probe, answer its retry, then go silent.
+				return pings.Add(1) == 2
+			},
+		})
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		for {
+			var msg core.WireMessage
+			if err := wsjson.Read(ctx, conn, &msg); err != nil {
+				return
+			}
+			if pings.Load() >= 3 && msg.Type == core.WireMetrics {
+				recovered.Store(true)
+			}
+		}
+	}))
+	defer server.Close()
+	client.websocketURL = "ws" + strings.TrimPrefix(server.URL, "http")
+	err := client.runWebSocket(ctx)
+	if !recovered.Load() || !client.sessionResponsive {
+		t.Fatalf("session did not keep reporting after a single missed pong: pings=%d, err=%v", pings.Load(), err)
+	}
+	if ctx.Err() != nil || pings.Load() != 4 || err == nil || !strings.Contains(err.Error(), "websocket keepalive ping") {
+		t.Fatalf("expected reconnect after two consecutive missed pongs: pings=%d, err=%v", pings.Load(), err)
+	}
+	client.http.Transport = reconnectTransport(func(*http.Request) (*http.Response, error) {
+		return nil, context.DeadlineExceeded
+	})
+	if err := client.runWebSocket(ctx); !errors.Is(err, context.DeadlineExceeded) || client.sessionResponsive {
+		t.Fatalf("failed handshake inherited a previous session's recovery: %v", err)
+	}
+}
+
 // Independently fail reads or writes after the producer has filled its queue.
 type blockedWebSocketBody struct {
 	readFailure, writeFailure, closed, writeStarted chan struct{}

@@ -325,7 +325,9 @@ func (c *Client) Run(ctx context.Context) error {
 				continue
 			}
 		}
-		if time.Since(started) > time.Minute {
+		// A short session that completed a keepalive round trip already
+		// recovered. Do not add an old failure streak to its next outage.
+		if c.sessionResponsive || time.Since(started) > time.Minute {
 			backoff = time.Second
 		}
 		maxBackoff := reconnectBackoffLimit(rejected)
@@ -410,6 +412,7 @@ func (c *Client) enroll(ctx context.Context, publicKey ed25519.PublicKey, privat
 }
 
 func (c *Client) runWebSocket(ctx context.Context) error {
+	c.sessionResponsive = false
 	// A managed probe choice is scoped to the current authenticated WSS
 	// session. Clear it before reconnect so an older/downgraded control plane
 	// that omits the capability-gated config cannot leave stale addresses behind. A local
@@ -521,6 +524,11 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
+			ping := func() error {
+				pingContext, pingCancel := context.WithTimeout(sessionContext, pingTimeout)
+				defer pingCancel()
+				return connection.Ping(pingContext)
+			}
 			ticker := time.NewTicker(pingInterval)
 			defer ticker.Stop()
 			for {
@@ -528,32 +536,22 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 				case <-sessionContext.Done():
 					return
 				case <-ticker.C:
-					var pingDone atomic.Bool
-					pingContext, pingCancel := context.WithCancel(sessionContext)
-					timer := time.AfterFunc(pingTimeout, func() {
-						if !pingDone.CompareAndSwap(false, true) {
-							return
-						}
-						if sessionContext.Err() == nil {
-							cancel(fmt.Errorf("websocket keepalive ping: %v", context.DeadlineExceeded))
-						}
-						pingCancel()
-					})
-					err := connection.Ping(pingContext)
-					first := pingDone.CompareAndSwap(false, true)
-					timer.Stop()
-					pingCancel()
-					if !first {
-						return
+					err := ping()
+					// A busy peer can miss a pong while still accepting telemetry.
+					// Confirm a timeout once, but never retry a broken transport.
+					if errors.Is(err, context.DeadlineExceeded) && sessionContext.Err() == nil {
+						err = ping()
 					}
-					if err != nil && sessionContext.Err() == nil {
-						if errors.Is(err, context.DeadlineExceeded) {
-							cancel(fmt.Errorf("websocket keepalive ping: %v", err))
-						} else {
-							cancel(fmt.Errorf("websocket keepalive ping: %w", err))
-						}
-						return
+					if err == nil {
+						c.sessionResponsive = true
+						continue
 					}
+					if errors.Is(err, context.DeadlineExceeded) {
+						cancel(fmt.Errorf("websocket keepalive ping: %v", err))
+					} else {
+						cancel(fmt.Errorf("websocket keepalive ping: %w", err))
+					}
+					return
 				}
 			}
 		}()
@@ -601,13 +599,10 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 		}
 	}()
 
-	metricsTrigger := make(chan struct{}, 1)
-	triggerMetrics := func() {
-		select {
-		case metricsTrigger <- struct{}{}:
-		default:
-		}
-	}
+	// A policy update can block the control loop and the full heartbeat on
+	// the same traffic lock. Keep fresh host samples flowing independently.
+	metricsTicker := time.NewTicker(c.config.MetricsEvery)
+	defer metricsTicker.Stop()
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
@@ -615,7 +610,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 			select {
 			case <-sessionContext.Done():
 				return
-			case <-metricsTrigger:
+			case <-metricsTicker.C:
 				latestHost.Store(c.collectHostMetrics(sessionContext))
 				extra := &core.HostMetrics{ClockSync: c.cachedClockSyncSnapshot(sessionContext), BBR: c.bbr.Cached()}
 				outbox.EnqueueMetric(core.WireMessage{Type: core.WireMetrics, Metrics: extra, TrafficUsage: c.traffic.publishedSnapshot()})
@@ -625,8 +620,6 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 
 	heartbeatTicker := time.NewTicker(c.config.HeartbeatEvery)
 	defer heartbeatTicker.Stop()
-	metricsTicker := time.NewTicker(c.config.MetricsEvery)
-	defer metricsTicker.Stop()
 	var logReady <-chan struct{}
 	if c.logs != nil {
 		logReady = c.logs.Ready()
@@ -679,8 +672,6 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 			}
 		case <-c.runtimeRefresh:
 			triggerHeartbeat(false)
-		case <-metricsTicker.C:
-			triggerMetrics()
 		case <-topologyReady:
 			if err := flushTopologyReceipts(); err != nil {
 				return err

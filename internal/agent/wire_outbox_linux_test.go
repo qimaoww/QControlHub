@@ -259,6 +259,66 @@ func TestWebSocketPublishesCPURecoveryWhileTrafficProbeIsBlocked(t *testing.T) {
 	}
 }
 
+func TestWebSocketKeepsReportingWhileApplyingTrafficPolicies(t *testing.T) {
+	client := reconnectTestClient(t)
+	client.config.HeartbeatEvery, client.config.MetricsEvery = time.Hour, 20*time.Millisecond
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	applying := make(chan time.Time, 1)
+	client.traffic = &TrafficManager{now: func() time.Time {
+		// Hold SetPolicies on the control path until the peer has seen new samples.
+		applying <- time.Now()
+		<-ctx.Done()
+		return time.Now()
+	}}
+	result := make(chan error, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"qcontrolhub.agent.v1"}})
+		if err != nil {
+			result <- err
+			return
+		}
+		defer conn.CloseNow()
+		if err := wsjson.Write(ctx, conn, core.WireMessage{Type: core.WireHello}); err != nil {
+			result <- err
+			return
+		}
+		var last time.Time
+		select {
+		case last = <-applying:
+		case <-ctx.Done():
+			result <- fmt.Errorf("policy application did not start: %w", ctx.Err())
+			return
+		}
+		for fresh := 0; fresh < 3; {
+			var msg core.WireMessage
+			if err := wsjson.Read(ctx, conn, &msg); err != nil {
+				result <- fmt.Errorf("only %d fresh samples during policy application: %w", fresh, err)
+				return
+			}
+			if msg.Type == core.WireMetrics && msg.Metrics != nil && msg.Metrics.CollectedAt.After(last) {
+				last = msg.Metrics.CollectedAt
+				fresh++
+			}
+		}
+		result <- nil
+		cancel()
+	}))
+	defer server.Close()
+	client.websocketURL = "ws" + strings.TrimPrefix(server.URL, "http")
+	if err := client.runWebSocket(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing policy test result")
+	}
+}
+
 func TestWriterReplacesQueuedPeakInBothFrameTypes(t *testing.T) {
 	client := &Client{}
 	peak := &core.HostMetrics{CPUAvailable: true, CPUPercent: 100, CollectedAt: time.Unix(200, 0)}
