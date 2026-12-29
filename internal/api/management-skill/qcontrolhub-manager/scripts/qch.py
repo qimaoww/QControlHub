@@ -408,7 +408,7 @@ def probe_hop(item):
 
 
 def dashboard_probe_pair(item):
-    result = telemetry(item, booleans=("bidirectional", "auto_enabled", "capture_route_on_anomaly"),
+    result = telemetry(item, booleans=("bidirectional", "auto_enabled", "capture_route_on_anomaly", "group_name_auto"),
                        integers=("revision", "auto_interval_seconds"),
                        times=("created_at", "updated_at", "last_run_at", "next_run_at"))
     for field, pattern in (("id", r"dpb_[0-9a-f]{16}"), ("last_session_id", r"ndg_[0-9a-f]{16}")):

@@ -7,7 +7,6 @@ import {
   filterAndSortProbeGroups,
   probeDirectionOutcome,
   resolveSelectedProbeGroup,
-  shortProbeNodeName,
   summarizeProbeGroups,
 } from "../modules/dashboard-model.js";
 import { figure, progressBar } from "./dashboard-console.js";
@@ -84,13 +83,9 @@ function directionLabel(dir) {
 }
 
 function renderStageTitle(group, title, key) {
-  const first = shortProbeNodeName(group?.nodes[0]?.name);
-  const last = shortProbeNodeName(group?.nodes.at(-1)?.name);
-  const endpoints = first && last ? `${first} ${group.bidirectional ? "⇄" : "→"} ${last}` : "";
   return node("div", { className: "a-lm-stage-title", title: group?.routeText, "data-refresh-key": key },
     node("strong", { className: "a-lm-stage-name" }, group ? group.groupName : title),
-    group ? node("span", { className: "a-lm-stage-count" }, `${group.nodes.length} 站 · ${group.hopCount} 跳`) : null,
-    endpoints ? node("span", { className: "a-lm-stage-route" }, endpoints) : null);
+    group ? node("span", { className: "a-lm-stage-count" }, `${group.nodes.length} 站 · ${group.hopCount} 跳`) : null);
 }
 
 const NBSP = String.fromCharCode(160);
@@ -1758,8 +1753,9 @@ export function createDashboardTopologySection(ctx, {
     const refresh = node("span", { className: "a-topo-inspector-meta", "data-refresh-key": "meta" },
       group.autoEnabled ? `自动 ${group.autoIntervalSeconds}s` : "自动已暂停", time ? " · " : null, time);
     const title = endpoint?.name || (hop && `${hop.from.name} → ${hop.to.name}`) || group.groupName;
-    const subtitle = !focusKey && node("p", { className: "a-topo-inspector-route", "data-refresh-key": "route" },
-      group.remark || group.nodes.map(({ name }) => node("span", { className: "a-topo-route-stop" }, name)));
+    const subtitle = !focusKey && group.remark
+      ? node("p", { className: "a-topo-inspector-route", "data-refresh-key": "route" }, group.remark)
+      : null;
     const reason = endpoint ? endpoint.issue : hop ? hop.unavailableReason
       : group.overall.error || (!ready && group.availability.reason);
     const reading = (short, dir, available, label = `${short}延迟`) => ({ short, label, dir, ...directionReading(dir, available) });

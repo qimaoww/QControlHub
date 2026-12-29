@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/geoip"
 )
@@ -49,22 +51,43 @@ func (s *Store) SetAgentRegionCode(ctx context.Context, id, code string) error {
 
 // SetAgentName changes only panel display metadata. Enrollment credentials
 // keep their original names, and reconnects continue to use the stable ID/key.
+// Any topology monitoring groups configured to follow node names are updated in
+// the same transaction.
 func (s *Store) SetAgentName(ctx context.Context, id, name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" || !utf8.ValidString(name) || utf8.RuneCountInString(name) > 100 || strings.ContainsFunc(name, unicode.IsControl) {
 		return fmt.Errorf("%w: agent name must contain 1 to 100 characters without control characters", ErrInvalid)
 	}
-	tx, err := s.beginAgentAdministrationTx(ctx, id)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err = lockAgentUser(ctx, tx); err != nil {
+		return err
+	}
+	var lockedID string
+	// FOR NO KEY UPDATE serializes with concurrent renames/deletes while
+	// remaining compatible with FOR KEY SHARE foreign-key checks from
+	// dashboard_probe_pairs writes.
+	if err = tx.QueryRow(ctx, `SELECT id FROM agents WHERE id=$1 AND revoked_at IS NULL FOR NO KEY UPDATE`, id).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if err = requireAgentAdministration(ctx, tx, id); err != nil {
+		return err
+	}
 	command, err := tx.Exec(ctx, `UPDATE agents SET name=$2 WHERE id=$1 AND revoked_at IS NULL`, id, name)
 	if err != nil {
 		return err
 	}
 	if command.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	if err = syncAutoDashboardProbeGroupNamesTx(ctx, tx, id); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

@@ -978,15 +978,14 @@ body.analytics :is(.a-topo-strip-bar .a-view-control, .a-topo-route-seg, .a-prob
   font-size: var(--text-label);
   line-height: 1.4;
 }
-.a-lm-stage-name, .a-lm-stage-route {
+.a-lm-stage-name {
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 650;
 }
-.a-lm-stage-name { font-weight: 650; }
-.a-lm-stage-route { color: var(--dash-muted); font-size: var(--text-caption); }
 .a-lm-stage-count {
   padding: 1px 7px; border: 1px solid var(--dash-border); border-radius: 6px;
   background: var(--dash-quiet); color: var(--dash-muted); font-size: var(--text-caption); white-space: nowrap;
@@ -1370,7 +1369,6 @@ body.analytics .a-dash-console .a-lm-stage-head .a-lm-overlay-tools .a-button { 
   .a-dash-console .a-lm-touch-hint { display: inline; }
 }
 @media (max-width: 40rem) {
-  .a-dash-console .a-lm-stage-route { display: none; }
   .a-dash-console .a-lm-stage-head { flex-wrap: nowrap; }
 }
 .a-dash-inspector { display: flex; flex-direction: column; justify-content: space-between; min-width: 0; min-height: 100%; gap: 16px; padding: 16px var(--card-gutter); border-top: 1px solid var(--dash-track); color: var(--dash-ink); }
@@ -1545,8 +1543,6 @@ body.analytics .a-topo-strip-bar .a-view-control > .a-button {
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
-.a-topo-route-stop { display: inline-block; max-width: 100%; }
-.a-topo-route-stop:not(:last-child)::after { content: " → "; white-space: pre; }
 .a-topo-inspector-subject { display: grid; gap: 2px; }
 .a-topo-inspector .a-con-link-name { font-size: 14.5px; }
 .a-topo-inspector .a-dash-topo-code { align-self: flex-start; justify-self: start; overflow-wrap: anywhere; }
@@ -2187,7 +2183,6 @@ body.analytics[data-page="dashboard"] .a-dash-console :is(.a-card-head .a-button
     min-block-size: 30px !important;
     font-size: 11px;
   }
-  .a-topo-globe-stage .a-lm-stage-route { display: none; }
   .a-topo-globe-stage .a-lm-stage-head { padding-inline: 12px; }
   .a-topo-ext-dock { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .a-topo-ext-dock-label { grid-column: 1 / -1; }
