@@ -997,7 +997,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   const otherGroup = "新加坡外部测速";
   const stageTitle = () => find(".a-lm-stage-title", topology());
   const checkLongStageTitle = () => {
-    assert(stageTitle()?.textContent.includes("6 站 · 5 跳") && find(".a-lm-stage-route", stageTitle()).textContent === "SG-02 ⇄ CA-11", "stage did not abbreviate the six-station chain");
+    assert(stageTitle()?.textContent.includes("6 站 · 5 跳") && !find(".a-lm-stage-route", stageTitle()), "stage should not render redundant endpoint route beside the group title");
     assert(!stageTitle().textContent.includes("HK-01") && stageTitle().title.includes("香港 · HK-01"), "full route must be available on hover");
   };
   await waitFor(() => groupKey() === currentGroup, "dashboard did not select its first group");
@@ -1573,9 +1573,11 @@ export async function testDashboardRuntime(mode, preview = false) {
   }
   const assertInspectorSubtitle = expected => {
     const subtitle = all(".a-topo-inspector-subject .a-topo-inspector-route", topology());
-    assert(subtitle.length === 1, "chain inspector must display exactly one subtitle");
-    if (expected != null) assert(subtitle[0].textContent === expected, "chain inspector did not prefer the remark");
-    else assert(subtitle[0].querySelectorAll(".a-topo-route-stop").length === 2, "chain inspector lost the fallback route");
+    if (expected != null) {
+      assert(subtitle.length === 1 && subtitle[0].textContent === expected, "chain inspector did not display the custom remark");
+    } else {
+      assert(subtitle.length === 0 && !find(".a-topo-route-stop", topology()), "chain inspector must not show a redundant fallback route when remark is empty");
+    }
   };
   const hoverTarget = find(`.a-con-link-item[data-group-name="${longGroup}"]`, topology());
   if (hoverTarget) {
@@ -1691,7 +1693,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(customPair.node1.address === savedSource && !customPair.node1.use_node_ip,
     "a remark-only edit converted a fixed interface to a following node IP");
   await refresh("/dashboard/probes");
-  await waitFor(() => find(".a-topo-route-stop", topology()), "inspector route did not appear after removing the remark");
+  await waitFor(() => !find(".a-topo-inspector-subject .a-topo-inspector-route", topology()), "inspector fallback route remained after removing the remark");
   assertInspectorSubtitle(null);
   assert(find('th[data-column="丢包率"]', samplesPane()), "one-way samples lost the loss column");
   assert(!find(".a-topo-trace-return", topology()), "one-way trace rendered a return series");
