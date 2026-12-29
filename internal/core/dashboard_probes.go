@@ -11,6 +11,7 @@ import (
 const (
 	DashboardProbeMaxPairsPerOwner = 24
 	DashboardProbeMaxHops          = 10
+	DashboardProbeGroupNameMax     = 40
 	DashboardProbeHistoryLimit     = 20
 	DashboardProbeMinIntervalSec   = 15
 	DashboardProbeMaxIntervalSec   = 3600
@@ -21,6 +22,148 @@ const (
 	DashboardProbeDefaultSize      = 56
 	DashboardProbeDefaultPort      = 443
 )
+
+// ShortProbeNodeName returns the compact identifier portion of a node display
+// name (e.g. "东京 · JP-03" -> "JP-03", "DataWave HK" -> "DataWave HK").
+func ShortProbeNodeName(name string) string {
+	full := strings.TrimSpace(strings.NewReplacer("\n", " ", "\r", " ", "\x00", "").Replace(name))
+	if full == "" {
+		return ""
+	}
+	parts := strings.FieldsFunc(full, func(r rune) bool {
+		return r == '·' || r == '|'
+	})
+	for i := len(parts) - 1; i >= 0; i-- {
+		if trimmed := strings.TrimSpace(parts[i]); trimmed != "" {
+			return trimmed
+		}
+	}
+	return full
+}
+
+func truncateProbeGroupRunes(value string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(value) <= maxRunes {
+		return value
+	}
+	var b strings.Builder
+	count := 0
+	for _, r := range value {
+		if count >= maxRunes {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	return b.String()
+}
+
+func ellipsisProbeGroupRunes(value string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(value) <= maxRunes {
+		return value
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	prefix := strings.TrimRight(truncateProbeGroupRunes(value, maxRunes-1), " \t")
+	if prefix == "" {
+		return "…"
+	}
+	return prefix + "…"
+}
+
+func fitProbeEndpointPair(first, last string, budget int) (string, string) {
+	la := utf8.RuneCountInString(first)
+	lb := utf8.RuneCountInString(last)
+	if la+lb <= budget {
+		return first, last
+	}
+	halfA := budget / 2
+	halfB := budget - halfA
+	if la <= halfA {
+		return first, ellipsisProbeGroupRunes(last, budget-la)
+	}
+	if lb <= halfB {
+		return ellipsisProbeGroupRunes(first, budget-lb), last
+	}
+	return ellipsisProbeGroupRunes(first, halfA), ellipsisProbeGroupRunes(last, halfB)
+}
+
+// FormatDefaultDashboardProbeGroupName derives the default group name from the
+// ordered endpoint labels and link direction (e.g. "DataWave HK ⇄ Datawave SG"
+// or "DataWave HK → 1.1.1.1"), guaranteed non-empty and within 40 runes.
+func FormatDefaultDashboardProbeGroupName(nodeNames []string, targetMode string, bidirectional bool) string {
+	labels := make([]string, 0, len(nodeNames))
+	for i, raw := range nodeNames {
+		var label string
+		if targetMode == "ip" && i == len(nodeNames)-1 {
+			label = strings.TrimSpace(strings.NewReplacer("\n", " ", "\r", " ", "\x00", "").Replace(raw))
+		} else {
+			label = ShortProbeNodeName(raw)
+		}
+		if label != "" {
+			labels = append(labels, label)
+		}
+	}
+	if len(labels) == 0 {
+		return "默认监测组"
+	}
+	arrow := " → "
+	if bidirectional && targetMode != "ip" {
+		arrow = " ⇄ "
+	}
+	joined := strings.Join(labels, arrow)
+	if utf8.RuneCountInString(joined) <= DashboardProbeGroupNameMax {
+		return joined
+	}
+	if len(labels) == 1 {
+		return ellipsisProbeGroupRunes(labels[0], DashboardProbeGroupNameMax)
+	}
+	first := labels[0]
+	last := labels[len(labels)-1]
+	if len(labels) > 2 {
+		mid := arrow + "…" + arrow
+		compressed := first + mid + last
+		if utf8.RuneCountInString(compressed) <= DashboardProbeGroupNameMax {
+			return compressed
+		}
+		budget := DashboardProbeGroupNameMax - utf8.RuneCountInString(mid)
+		a, b := fitProbeEndpointPair(first, last, budget)
+		return a + mid + b
+	}
+	budget := DashboardProbeGroupNameMax - utf8.RuneCountInString(arrow)
+	a, b := fitProbeEndpointPair(first, last, budget)
+	return a + arrow + b
+}
+
+// DeduplicateDashboardProbeGroupName guarantees a non-empty unique group name
+// within 40 runes by appending " (2)", " (3)", ... when base is already used.
+func DeduplicateDashboardProbeGroupName(base string, used map[string]bool) string {
+	cleaned := strings.TrimSpace(strings.NewReplacer("\n", " ", "\r", " ", "\x00", "").Replace(base))
+	if cleaned == "" {
+		cleaned = "默认监测组"
+	}
+	cleaned = strings.TrimSpace(truncateProbeGroupRunes(cleaned, DashboardProbeGroupNameMax))
+	if cleaned == "" {
+		cleaned = "默认监测组"
+	}
+	if !used[cleaned] {
+		return cleaned
+	}
+	for seq := 2; ; seq++ {
+		suffix := fmt.Sprintf(" (%d)", seq)
+		prefix := strings.TrimSpace(truncateProbeGroupRunes(cleaned, DashboardProbeGroupNameMax-utf8.RuneCountInString(suffix)))
+		if prefix == "" {
+			prefix = "分组"
+		}
+		candidate := prefix + suffix
+		if !used[candidate] {
+			return candidate
+		}
+	}
+}
 
 type DashboardProbeOutcome string
 
@@ -173,6 +316,7 @@ type DashboardProbePair struct {
 	ID                    string                     `json:"id"`
 	Name                  string                     `json:"name"`
 	GroupName             string                     `json:"group_name"`
+	GroupNameAuto         bool                       `json:"group_name_auto"`
 	TargetMode            string                     `json:"target_mode"`
 	Node1                 DiagnosticEndpoint         `json:"node1"`
 	Node2                 DiagnosticEndpoint         `json:"node2"`
@@ -208,7 +352,8 @@ type DashboardProbeListResponse struct {
 // update payloads using the same address and parameter constraints as network_diagnostics.
 type DashboardProbePairRequest struct {
 	Name                  string               `json:"name"`
-	GroupName             string               `json:"group_name"`
+	GroupName             string               `json:"group_name,omitempty"`
+	GroupNameAuto         *bool                `json:"group_name_auto,omitempty"`
 	TargetMode            string               `json:"target_mode"`
 	Node1                 DiagnosticEndpoint   `json:"node1"`
 	Node2                 DiagnosticEndpoint   `json:"node2"`
@@ -221,6 +366,16 @@ type DashboardProbePairRequest struct {
 	Revision              int64                `json:"revision,omitempty"`
 }
 
+// WantsAutoGroupName reports whether this request opts into automatic
+// node-following group naming (either via group_name_auto=true or omitting an
+// explicit group_name).
+func (r DashboardProbePairRequest) WantsAutoGroupName() bool {
+	if r.GroupNameAuto != nil {
+		return *r.GroupNameAuto
+	}
+	return strings.TrimSpace(r.GroupName) == ""
+}
+
 // NormalizeAndValidate fills default Ping/interval bounds and validates every
 // address, family, chain uniqueness, and target constraint cleanly.
 func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
@@ -231,15 +386,24 @@ func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
 	if utf8.RuneCountInString(r.Name) > 80 {
 		return errors.New("链路备注不能超过 80 个字符")
 	}
-	r.GroupName = strings.TrimSpace(r.GroupName)
-	if r.GroupName == "" {
-		return errors.New("请输入监测分组名称")
-	}
-	if strings.ContainsAny(r.GroupName, "\n\r\x00") {
+	rawGroupName := r.GroupName
+	if strings.ContainsAny(rawGroupName, "\n\r\x00") {
 		return errors.New("监测分组名称包含无效字符")
 	}
-	if utf8.RuneCountInString(r.GroupName) > 40 {
+	r.GroupName = strings.TrimSpace(rawGroupName)
+	if utf8.RuneCountInString(r.GroupName) > DashboardProbeGroupNameMax {
 		return errors.New("监测分组名称不能超过 40 个字符")
+	}
+	if r.GroupNameAuto != nil {
+		if *r.GroupNameAuto && r.GroupName != "" {
+			return errors.New("自动跟随节点名称时不能同时指定自定义名称")
+		}
+		if !*r.GroupNameAuto && r.GroupName == "" {
+			return errors.New("请输入监测分组名称")
+		}
+	} else {
+		auto := r.GroupName == ""
+		r.GroupNameAuto = &auto
 	}
 	if r.TargetMode != "" && r.TargetMode != "ip" {
 		return errors.New("目标模式无效")

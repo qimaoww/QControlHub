@@ -69,9 +69,12 @@ func TestDashboardProbePairsCRUDPermissionsAndScheduling(t *testing.T) {
 	var initialList core.DashboardProbeListResponse
 	readonlyKey.call("GET", "/dashboard/probes", nil, 200, &initialList)
 
-	// Empty or whitespace-only group_name must be rejected with 400.
+	// Explicit custom mode with empty group_name, or auto mode with custom group_name, must be rejected with 400.
+	autoFalse := false
+	autoTrue := true
 	noGroupReq := core.DashboardProbePairRequest{
 		Name:                "No Group",
+		GroupNameAuto:       &autoFalse,
 		Node1:               endpoints[a.ID],
 		Node2:               endpoints[b.ID],
 		Bidirectional:       true,
@@ -80,6 +83,10 @@ func TestDashboardProbePairsCRUDPermissionsAndScheduling(t *testing.T) {
 		Parameters:          core.DiagnosticParameters{Tool: "ping", Protocol: "icmp", Count: 3, IntervalMS: 200, TimeoutMS: 1000, Size: 56},
 	}
 	rwKey.call("POST", "/dashboard/probes", noGroupReq, 400, nil)
+	conflictAutoReq := noGroupReq
+	conflictAutoReq.GroupName = "不应并存"
+	conflictAutoReq.GroupNameAuto = &autoTrue
+	rwKey.call("POST", "/dashboard/probes", conflictAutoReq, 400, nil)
 
 	req := core.DashboardProbePairRequest{
 		Name:                "HK-SG Ping",
@@ -972,5 +979,187 @@ func TestDashboardProbeDualStackRelayAndNATTools(t *testing.T) {
 	alice.call("GET", "/dashboard/probes", nil, 200, &list)
 	if revoked := list.Pairs[0].Chain[1]; revoked.Granted || revoked.Address != "" || revoked.NextAddress != "" {
 		t.Fatalf("revoked relay exposed current addresses: %+v", revoked)
+	}
+}
+
+func TestDashboardProbeAutoGroupNameFollowsNodeNamesAndIsolation(t *testing.T) {
+	db, ctx, admin, alice, bob := newConfigScopeAPIFixture(t)
+	hk, _ := ownedConfigScopeAPIAgent(t, ctx, db, admin, "Akari HK")
+	sg, _ := ownedConfigScopeAPIAgent(t, ctx, db, admin, "Akari SG")
+	for i, agent := range []core.Agent{hk, sg} {
+		grantConfigScopeAPIAgent(t, ctx, db, agent, alice, 5201)
+		grantConfigScopeAPIAgent(t, ctx, db, agent, bob, 5202)
+		caps := core.DiagnosticCapabilities{
+			Tools:     map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}},
+			Addresses: []string{[]string{"192.0.2.11", "192.0.2.22"}[i]},
+		}
+		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{Features: append(agent.Features, core.AgentFeatureNetworkDiagnostics)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.UpdateDiagnosticCapabilities(ctx, agent.ID, &caps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, user := range []configScopeAPIClient{alice, bob} {
+		access := acceptConfigScopeAPIInvitations(user)
+		for _, sh := range access.Shares {
+			admin.call("PUT", "/agents/"+sh.AgentID+"/diagnostic-grants/"+sh.ID, map[string]bool{"enabled": true}, 204, nil)
+		}
+	}
+	endpointsFor := func(client configScopeAPIClient) map[string]core.DiagnosticEndpoint {
+		var nodes []core.DiagnosticNode
+		client.call("GET", "/network-diagnostics/nodes", nil, 200, &nodes)
+		out := map[string]core.DiagnosticEndpoint{}
+		for _, n := range nodes {
+			out[n.AgentID] = core.DiagnosticEndpoint{AgentID: n.AgentID, InstanceID: n.InstanceID, Address: n.Capabilities.Addresses[0]}
+		}
+		return out
+	}
+	aliceEp := endpointsFor(alice)
+	bobEp := endpointsFor(bob)
+
+	rwKey, _ := testCreateBusinessKey(t, alice, []core.Permission{core.PermissionAgentsRead, core.PermissionTasksRead, core.PermissionTasksExecute})
+	baseParams := core.DiagnosticParameters{Tool: "ping", Protocol: "icmp", Count: 5, IntervalMS: 1000, TimeoutMS: 1500, Size: 56}
+
+	// 1. Omitted group_name creates an auto-following group from live node names.
+	var auto1 core.DashboardProbePair
+	rwKey.call("POST", "/dashboard/probes", core.DashboardProbePairRequest{
+		Node1: aliceEp[hk.ID], Node2: aliceEp[sg.ID], Bidirectional: true,
+		AutoIntervalSeconds: 60, Parameters: baseParams,
+	}, 201, &auto1)
+	if !auto1.GroupNameAuto || auto1.GroupName != "Akari HK ⇄ Akari SG" {
+		t.Fatalf("auto1 = %+v, want Akari HK ⇄ Akari SG (auto=true)", auto1)
+	}
+
+	// 2. Second auto-named pair with identical nodes deduplicates cleanly.
+	var auto2 core.DashboardProbePair
+	rwKey.call("POST", "/dashboard/probes", core.DashboardProbePairRequest{
+		Node1: aliceEp[hk.ID], Node2: aliceEp[sg.ID], Bidirectional: true,
+		AutoIntervalSeconds: 60, Parameters: core.DiagnosticParameters{Tool: "ping", Protocol: "tcp", Count: 5, IntervalMS: 1000, TimeoutMS: 1500, Port: 443},
+	}, 201, &auto2)
+	if !auto2.GroupNameAuto || auto2.GroupName != "Akari HK ⇄ Akari SG (2)" {
+		t.Fatalf("auto2 = %+v, want Akari HK ⇄ Akari SG (2) (auto=true)", auto2)
+	}
+
+	// 3. Custom-named group stays pinned (group_name_auto=false).
+	var fixed core.DashboardProbePair
+	alice.call("POST", "/dashboard/probes", core.DashboardProbePairRequest{
+		GroupName: "固定核心专线", Node1: aliceEp[hk.ID], Node2: aliceEp[sg.ID], Bidirectional: true,
+		AutoIntervalSeconds: 60, Parameters: baseParams,
+	}, 201, &fixed)
+	if fixed.GroupNameAuto || fixed.GroupName != "固定核心专线" {
+		t.Fatalf("fixed = %+v", fixed)
+	}
+
+	// 4. Custom IP mode with omitted group_name uses "<source> → <target IP>".
+	var extAuto core.DashboardProbePair
+	alice.call("POST", "/dashboard/probes", core.DashboardProbePairRequest{
+		TargetMode: "ip", Node1: aliceEp[hk.ID], Node2: core.DiagnosticEndpoint{Address: "1.1.1.1"},
+		AutoIntervalSeconds: 60, Parameters: baseParams,
+	}, 201, &extAuto)
+	if !extAuto.GroupNameAuto || extAuto.GroupName != "Akari HK → 1.1.1.1" {
+		t.Fatalf("extAuto = %+v, want Akari HK → 1.1.1.1 (auto=true)", extAuto)
+	}
+
+	// 5. Independent owner (bob) has an isolated uniqueness namespace.
+	var bobAuto core.DashboardProbePair
+	bob.call("POST", "/dashboard/probes", core.DashboardProbePairRequest{
+		Node1: bobEp[hk.ID], Node2: bobEp[sg.ID], Bidirectional: true,
+		AutoIntervalSeconds: 60, Parameters: baseParams,
+	}, 201, &bobAuto)
+	if !bobAuto.GroupNameAuto || bobAuto.GroupName != "Akari HK ⇄ Akari SG" {
+		t.Fatalf("bobAuto = %+v, want Akari HK ⇄ Akari SG", bobAuto)
+	}
+
+	// 6. Save Alice's UI selection on auto1's name before renaming nodes.
+	alice.call("PATCH", "/preferences/ui", map[string]any{
+		"revision": 0,
+		"values": map[string]any{
+			"topology":  map[string]any{"selected_group": "Akari HK ⇄ Akari SG"},
+			"dashboard": map[string]any{"topo_group": "Akari HK ⇄ Akari SG"},
+		},
+	}, 200, nil)
+
+	// 7. Rename both nodes via PUT /agents/{id}/name; all auto-named groups and Alice's saved selection follow atomically.
+	admin.call("PUT", "/agents/"+hk.ID+"/name", map[string]string{"name": "DataWave HK"}, 200, nil)
+	admin.call("PUT", "/agents/"+sg.ID+"/name", map[string]string{"name": "Datawave SG"}, 200, nil)
+
+	var aliceList core.DashboardProbeListResponse
+	alice.call("GET", "/dashboard/probes", nil, 200, &aliceList)
+	byID := map[string]core.DashboardProbePair{}
+	for _, p := range aliceList.Pairs {
+		byID[p.ID] = p
+	}
+	if got := byID[auto1.ID]; !got.GroupNameAuto || got.GroupName != "DataWave HK ⇄ Datawave SG" {
+		t.Fatalf("after rename auto1 = %+v", got)
+	}
+	if got := byID[auto2.ID]; !got.GroupNameAuto || got.GroupName != "DataWave HK ⇄ Datawave SG (2)" {
+		t.Fatalf("after rename auto2 = %+v", got)
+	}
+	if got := byID[fixed.ID]; got.GroupNameAuto || got.GroupName != "固定核心专线" {
+		t.Fatalf("custom group changed unexpectedly: %+v", got)
+	}
+	if got := byID[extAuto.ID]; !got.GroupNameAuto || got.GroupName != "DataWave HK → 1.1.1.1" {
+		t.Fatalf("after rename extAuto = %+v", got)
+	}
+	var bobList core.DashboardProbeListResponse
+	bob.call("GET", "/dashboard/probes", nil, 200, &bobList)
+	if len(bobList.Pairs) != 1 || bobList.Pairs[0].GroupName != "DataWave HK ⇄ Datawave SG" || !bobList.Pairs[0].GroupNameAuto {
+		t.Fatalf("bob auto group did not follow rename: %+v", bobList.Pairs)
+	}
+	var alicePrefs struct {
+		Values map[string]map[string]any `json:"values"`
+	}
+	alice.call("GET", "/preferences/ui", nil, 200, &alicePrefs)
+	if alicePrefs.Values["topology"]["selected_group"] != "DataWave HK ⇄ Datawave SG" ||
+		alicePrefs.Values["dashboard"]["topo_group"] != "DataWave HK ⇄ Datawave SG" {
+		t.Fatalf("alice UI preferences did not track auto rename: %+v", alicePrefs.Values)
+	}
+
+	// 8. Updating an auto-named group to unidirectional updates the arrow automatically.
+	var unidir core.DashboardProbePair
+	alice.call("PUT", "/dashboard/probes/"+auto1.ID, core.DashboardProbePairRequest{
+		Node1: aliceEp[hk.ID], Node2: aliceEp[sg.ID], Bidirectional: false,
+		AutoIntervalSeconds: 60, Parameters: baseParams, Revision: byID[auto1.ID].Revision,
+	}, 200, &unidir)
+	if !unidir.GroupNameAuto || unidir.GroupName != "DataWave HK → Datawave SG" {
+		t.Fatalf("unidir update = %+v", unidir)
+	}
+
+	// 9. Switching custom-named group to auto-follow by omitting group_name.
+	autoTrue := true
+	var switchedToAuto core.DashboardProbePair
+	alice.call("PUT", "/dashboard/probes/"+fixed.ID, core.DashboardProbePairRequest{
+		GroupNameAuto: &autoTrue, Node1: aliceEp[hk.ID], Node2: aliceEp[sg.ID], Bidirectional: true,
+		AutoIntervalSeconds: 60, Parameters: baseParams, Revision: byID[fixed.ID].Revision,
+	}, 200, &switchedToAuto)
+	if !switchedToAuto.GroupNameAuto || switchedToAuto.GroupName != "DataWave HK ⇄ Datawave SG" {
+		t.Fatalf("switchedToAuto = %+v", switchedToAuto)
+	}
+
+	// 10. Switching an auto-named group to a custom name pins it against future node renames.
+	var pinned core.DashboardProbePair
+	alice.call("PUT", "/dashboard/probes/"+unidir.ID, core.DashboardProbePairRequest{
+		GroupName: "手动固定名称", Node1: aliceEp[hk.ID], Node2: aliceEp[sg.ID], Bidirectional: false,
+		AutoIntervalSeconds: 60, Parameters: baseParams, Revision: unidir.Revision,
+	}, 200, &pinned)
+	if pinned.GroupNameAuto || pinned.GroupName != "手动固定名称" {
+		t.Fatalf("pinned = %+v", pinned)
+	}
+	admin.call("PUT", "/agents/"+hk.ID+"/name", map[string]string{"name": "DMIT HK"}, 200, nil)
+	aliceList = core.DashboardProbeListResponse{}
+	alice.call("GET", "/dashboard/probes", nil, 200, &aliceList)
+	afterByID := map[string]core.DashboardProbePair{}
+	for _, p := range aliceList.Pairs {
+		afterByID[p.ID] = p
+	}
+	if got := afterByID[pinned.ID]; got.GroupNameAuto || got.GroupName != "手动固定名称" {
+		t.Fatalf("pinned group changed after rename: %+v", got)
+	}
+	if got := afterByID[auto2.ID]; !got.GroupNameAuto || got.GroupName != "DMIT HK ⇄ Datawave SG" {
+		t.Fatalf("auto2 did not follow rename: %+v", got)
+	}
+	if got := afterByID[switchedToAuto.ID]; !got.GroupNameAuto || got.GroupName != "DMIT HK ⇄ Datawave SG (2)" {
+		t.Fatalf("switchedToAuto did not follow rename cleanly: %+v", got)
 	}
 }

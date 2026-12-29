@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 122
+const currentSchemaVersion = 123
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -1540,6 +1540,7 @@ CREATE TABLE IF NOT EXISTS dashboard_probe_pairs (
  owner_id text NOT NULL,
  name varchar(80) NOT NULL DEFAULT '',
  group_name varchar(40) NOT NULL DEFAULT '',
+ group_name_auto boolean NOT NULL DEFAULT false,
  target_mode varchar(16) NOT NULL DEFAULT '' CHECK (target_mode IN ('','ip')),
  node1_agent_id text NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
  node1_instance_id text NOT NULL DEFAULT '',
@@ -1560,6 +1561,7 @@ CREATE TABLE IF NOT EXISTS dashboard_probe_pairs (
  updated_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE dashboard_probe_pairs ADD COLUMN IF NOT EXISTS group_name varchar(40) NOT NULL DEFAULT '';
+ALTER TABLE dashboard_probe_pairs ADD COLUMN IF NOT EXISTS group_name_auto boolean NOT NULL DEFAULT false;
 ALTER TABLE dashboard_probe_pairs ADD COLUMN IF NOT EXISTS nodes jsonb NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE dashboard_probe_pairs ADD COLUMN IF NOT EXISTS capture_route_on_anomaly boolean NOT NULL DEFAULT false;
 ALTER TABLE dashboard_probe_pairs DROP CONSTRAINT IF EXISTS dashboard_probe_pairs_group_nonempty_check;

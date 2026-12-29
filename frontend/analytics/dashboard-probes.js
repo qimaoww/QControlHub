@@ -1,5 +1,11 @@
 import { diagnosticAddresses, matchDiagnosticAddresses } from "../modules/agent-address-model.js";
-import { isProbeRunning, isValidProbeIPAddress, shortProbeNodeName } from "../modules/dashboard-model.js";
+import {
+  deduplicateProbeGroupName,
+  formatDefaultProbeGroupName,
+  isProbeRunning,
+  isValidProbeIPAddress,
+  shortProbeNodeName,
+} from "../modules/dashboard-model.js";
 import { orderNodesBySavedOrder } from "../modules/node-order.js";
 import { nodeName } from "./node-region.js";
 import { segmentedField } from "./preset-picker.js";
@@ -96,10 +102,12 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
         .filter(Boolean),
     );
 
-    const groupInputWrap = field("名称 *", "group_name", pair?.group_name || opts?.groupName || "", {
-      required: true,
+    const initialGroupInputValue = isEdit
+      ? (pair?.group_name_auto ? "" : (pair?.group_name || ""))
+      : (opts?.groupName || "");
+    const groupInputWrap = field("名称", "group_name", initialGroupInputValue, {
       maxlength: 40,
-      placeholder: "输入唯一名称，如 亚太核心专线",
+      placeholder: "留空默认跟随节点名称",
     });
     const groupInput = groupInputWrap.querySelector("input");
     const groupErrorEl = node("p", {
@@ -110,8 +118,14 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     });
     groupInputWrap.append(groupErrorEl);
 
+    let lastDefaultGroupName = "";
+    const syncGroupInputTitle = () => {
+      const val = String(groupInput.value || "").trim();
+      groupInput.title = !val && lastDefaultGroupName ? `默认跟随节点名称：${lastDefaultGroupName}` : "";
+    };
     const checkGroupUniqueness = () => {
       const val = String(groupInput.value || "").trim();
+      syncGroupInputTitle();
       if (val && occupiedGroupNames().has(val)) {
         const msg = `监测分组“${val}”已存在，请使用其他名称`;
         groupInput.setCustomValidity(msg);
@@ -353,11 +367,36 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     };
 
     const updatePreviewText = () => {
-      const names = hopsState.map((hop) => nodeByKey.get(hop.key)?.name || hop.name);
-      const arrow = bidirInput.checked ? " ⇄ " : " → ";
-      chainPreview.textContent = names.map(shortProbeNodeName).join(arrow);
-      chainPreview.title = names.join(arrow);
-      chainPreview.hidden = modeSelect.value === "ip" || names.some(name => !name);
+      const custom = modeSelect.value === "ip";
+      let previewText = "";
+      let previewTitle = "";
+      let defaultName = "";
+      if (custom) {
+        const srcNode = nodeByKey.get(ipSrcNodeSelect.value);
+        const srcName = srcNode?.name || (hopsState[0]?.key === ipSrcNodeSelect.value ? hopsState[0]?.name : "") || "";
+        const targetIP = String(ipInput.value || "").trim();
+        if (srcName && targetIP) {
+          previewText = `${shortProbeNodeName(srcName)} → ${targetIP}`;
+          previewTitle = `${srcName} → ${targetIP}`;
+          const base = formatDefaultProbeGroupName([srcName, targetIP], { targetMode: "ip", bidirectional: false });
+          defaultName = deduplicateProbeGroupName(base, occupiedGroupNames());
+        }
+      } else {
+        const names = hopsState.map((hop) => nodeByKey.get(hop.key)?.name || hop.name);
+        if (names.length >= 2 && names.every(Boolean)) {
+          const arrow = bidirInput.checked ? " ⇄ " : " → ";
+          previewText = names.map(shortProbeNodeName).join(arrow);
+          previewTitle = names.join(arrow);
+          const base = formatDefaultProbeGroupName(names, { targetMode: "", bidirectional: bidirInput.checked });
+          defaultName = deduplicateProbeGroupName(base, occupiedGroupNames());
+        }
+      }
+      chainPreview.textContent = previewText;
+      chainPreview.title = previewTitle;
+      chainPreview.hidden = !previewText;
+      lastDefaultGroupName = defaultName;
+      groupInput.placeholder = defaultName ? `默认：${defaultName}` : "留空默认跟随节点名称";
+      syncGroupInputTitle();
       chainCountBadge.textContent = `${hopsState.length} / ${MAX_HOPS}`;
       const distinctAgentCount = new Set(orderedNodes.map((item) => item.agent_id).filter(Boolean)).size;
       const limitReached = hopsState.length >= Math.min(MAX_HOPS, distinctAgentCount);
@@ -505,9 +544,13 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       restoreAddress(saved, addressChoices(nodeByKey.get(ipSrcNodeSelect.value)));
       customChoices = saved.choices;
       syncCustomIPSrcAddrs(saved.address || "");
+      updatePreviewText();
     };
     ipSrcNodeSelect.addEventListener("change", loadCustomSource);
-    ipInput.addEventListener("input", () => syncCustomIPSrcAddrs());
+    ipInput.addEventListener("input", () => {
+      syncCustomIPSrcAddrs();
+      updatePreviewText();
+    });
 
     const syncProtocol = () => {
       const tcpMode = isTCP();
@@ -587,10 +630,8 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     ], isEdit ? "保存" : "创建", async (values, formEl) => {
       if (!nodesLoaded) return;
       const groupName = String(values.group_name || "").trim();
-      if (!groupName) {
-        throw Object.assign(new Error("请输入监测分组名称。"), { field: "group_name" });
-      }
-      if (occupiedGroupNames().has(groupName)) {
+      const groupNameAuto = !groupName;
+      if (!groupNameAuto && occupiedGroupNames().has(groupName)) {
         throw Object.assign(new Error(`监测分组“${groupName}”已存在链路，每个分组仅允许配置一条链路。`), { field: "group_name" });
       }
 
@@ -615,7 +656,8 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
         }
         payload = {
           name: String(values.name || "").trim(),
-          group_name: groupName,
+          group_name: groupNameAuto ? "" : groupName,
+          group_name_auto: groupNameAuto,
           target_mode: "ip",
           node1: {
             agent_id: n1.agent_id,
@@ -667,7 +709,8 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
         });
         payload = {
           name: String(values.name || "").trim(),
-          group_name: groupName,
+          group_name: groupNameAuto ? "" : groupName,
+          group_name_auto: groupNameAuto,
           target_mode: "",
           node1: endpoints[0],
           node2: endpoints[endpoints.length - 1],
@@ -797,7 +840,8 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
               method: "PUT",
               body: {
                 name: pair.name || "",
-                group_name: pair.group_name || "",
+                group_name: pair.group_name_auto ? "" : (pair.group_name || ""),
+                group_name_auto: Boolean(pair.group_name_auto),
                 target_mode: pair.target_mode || "",
                 node1: pair.node1,
                 node2: pair.node2,

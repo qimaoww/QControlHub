@@ -1,5 +1,6 @@
 import { assertDialogFooter } from "./browser/assertions.mjs";
 import { accountStorage, setStorageAccount } from "./modules/account-storage.js";
+import { deduplicateProbeGroupName, formatDefaultProbeGroupName } from "./modules/dashboard-model.js";
 
 const assert = (condition, message) => {
   if (!condition) throw new Error(message);
@@ -454,15 +455,31 @@ export async function testDashboardRuntime(mode, preview = false) {
       if (method === "POST") {
         assert(canSession("tasks.execute"), "unauthorized probe create");
         const body = JSON.parse(options.body || "{}");
-        const groupName = String(body.group_name || "").trim();
-        if (fixture.probes.some((p) => p.group_name === groupName)) {
+        const rawNodes = Array.isArray(body.nodes) && body.nodes.length >= 2 ? body.nodes : [body.node1, body.node2].filter(Boolean);
+        const rawGroupName = String(body.group_name || "").trim();
+        const groupNameAuto = body.group_name_auto === true || (body.group_name_auto !== false && !rawGroupName);
+        if (body.group_name_auto === true && rawGroupName) {
+          return json({ error: "自动跟随节点名称时不能同时指定自定义名称" }, 400);
+        }
+        if (body.group_name_auto === false && !rawGroupName) {
+          return json({ error: "请输入监测分组名称" }, 400);
+        }
+        const occupied = new Set(fixture.probes.map((p) => p.group_name));
+        let groupName = rawGroupName;
+        if (groupNameAuto) {
+          const labels = rawNodes.map((ep, idx) => (body.target_mode === "ip" && idx === rawNodes.length - 1
+            ? ep?.address || ep?.name || ""
+            : diagNodes.find((n) => n.agent_id === ep?.agent_id)?.name || ep?.name || ep?.address || ""));
+          const base = formatDefaultProbeGroupName(labels, { targetMode: body.target_mode || "", bidirectional: Boolean(body.bidirectional) });
+          groupName = deduplicateProbeGroupName(base, occupied);
+        } else if (occupied.has(groupName)) {
           return json({ error: `监测分组“${groupName}”已存在链路，每个分组仅允许配置一条链路` }, 409);
         }
-        const rawNodes = Array.isArray(body.nodes) && body.nodes.length >= 2 ? body.nodes : [body.node1, body.node2].filter(Boolean);
         const created = {
           id: `prb_${fixture.probes.length + 1}`,
           name: body.name || "",
           group_name: groupName,
+          group_name_auto: groupNameAuto,
           target_mode: body.target_mode || "",
           node1: body.node1,
           node2: body.node2,
@@ -594,11 +611,27 @@ export async function testDashboardRuntime(mode, preview = false) {
       }
       if (!action && method === "PUT") {
         const body = JSON.parse(options.body || "{}");
-        const groupName = String(body.group_name || "").trim();
-        if (fixture.probes.some((p) => p.id !== id && p.group_name === groupName)) {
+        const rawNodes = Array.isArray(body.nodes) && body.nodes.length >= 2 ? body.nodes : [body.node1, body.node2].filter(Boolean);
+        const rawGroupName = String(body.group_name || "").trim();
+        const groupNameAuto = body.group_name_auto === true || (body.group_name_auto !== false && !rawGroupName);
+        if (body.group_name_auto === true && rawGroupName) {
+          return json({ error: "自动跟随节点名称时不能同时指定自定义名称" }, 400);
+        }
+        if (body.group_name_auto === false && !rawGroupName) {
+          return json({ error: "请输入监测分组名称" }, 400);
+        }
+        const occupied = new Set(fixture.probes.filter((p) => p.id !== id).map((p) => p.group_name));
+        let groupName = rawGroupName;
+        if (groupNameAuto) {
+          const labels = rawNodes.map((ep, idx) => (body.target_mode === "ip" && idx === rawNodes.length - 1
+            ? ep?.address || ep?.name || ""
+            : diagNodes.find((n) => n.agent_id === ep?.agent_id)?.name || ep?.name || ep?.address || ""));
+          const base = formatDefaultProbeGroupName(labels, { targetMode: body.target_mode || "", bidirectional: Boolean(body.bidirectional) });
+          groupName = deduplicateProbeGroupName(base, occupied);
+        } else if (occupied.has(groupName)) {
           return json({ error: `监测分组“${groupName}”已存在链路，每个分组仅允许配置一条链路` }, 409);
         }
-        Object.assign(target, body, { revision: target.revision + 1 });
+        Object.assign(target, body, { group_name: groupName, group_name_auto: groupNameAuto, revision: target.revision + 1 });
         return json(target);
       }
       if (!action && method === "DELETE") {
@@ -1671,6 +1704,8 @@ export async function testDashboardRuntime(mode, preview = false) {
   find('.a-top [data-refresh-key="add-probe-group"]').click();
   await waitFor(() => find('[name="hop_addr_1"]', dialog())?.value, "probe form did not load diagnostics options");
   const groupField = find('[name="group_name"]', dialog());
+  assert(!groupField.required && groupField.value === "" && groupField.placeholder === "默认：JP-03 ⇄ HK-01",
+    `new probe group should default to following node names, got required=${groupField.required} value=${groupField.value} placeholder=${groupField.placeholder}`);
   assert(!find('[aria-errormessage]', dialog()), "empty probe form showed a duplicate-name error");
   fill(groupField, currentGroup);
   assert(!groupField.checkValidity() && !find(".a-validation", groupField.parentElement).hidden, "duplicate probe group did not show an inline error");
@@ -1744,6 +1779,8 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(all('[name="ip_src_addr"] option', dialog()).some(option => option.value === "2001:db8::20"), "IP mode lost the authorized IPv6 source");
   fill(find('[name="node2_ip"]', dialog()), "2001:db8::99");
   assert(find('[name="ip_src_addr"]', dialog()).value === "2001:db8::20", "custom IPv6 target did not select a matching source");
+  assert(groupField.placeholder === "默认：SG-02 → 2001:db8::99" && find(".a-dash-probe-chain-preview", dialog())?.textContent === "SG-02 → 2001:db8::99",
+    `custom IP mode did not update default name preview: placeholder=${groupField.placeholder}, preview=${find(".a-dash-probe-chain-preview", dialog())?.textContent}`);
   const draft = dialog();
   groupField.focus({ preventScroll: true });
   await refresh("/dashboard/probes");
@@ -1872,6 +1909,67 @@ export async function testDashboardRuntime(mode, preview = false) {
   dialog().querySelector('[aria-label="关闭"]').click();
   await waitFor(() => !dialog(), "could not close second defaults dialog");
   fixture.probes = fixture.probes.filter(p => p.id !== savedDefaultGroup.id);
+
+  // Verify creating and editing monitoring groups with default node-following names
+  find('.a-top [data-refresh-key="add-probe-group"]').click();
+  await waitFor(() => find('[name="hop_addr_1"]', dialog())?.value, "auto-name probe form did not load");
+  const autoNameInput = find('[name="group_name"]', dialog());
+  assert(autoNameInput.value === "" && autoNameInput.placeholder === "默认：JP-03 ⇄ HK-01",
+    `auto-name placeholder mismatch: ${autoNameInput.placeholder}`);
+  find('[name="auto_enabled"]', dialog()).checked = false;
+  find("form", dialog()).requestSubmit();
+  await waitFor(() => !dialog() && fixture.probes.some(p => p.group_name === "JP-03 ⇄ HK-01" && p.group_name_auto),
+    "creating a monitoring group with default node-following name failed");
+  const autoGroup1 = fixture.probes.find(p => p.group_name === "JP-03 ⇄ HK-01");
+
+  // Second auto-named group on same nodes shows deduplicated placeholder and saves cleanly
+  find('.a-top [data-refresh-key="add-probe-group"]').click();
+  await waitFor(() => find('[name="hop_addr_1"]', dialog())?.value, "second auto-name probe form did not load");
+  assert(find('[name="group_name"]', dialog()).placeholder === "默认：JP-03 ⇄ HK-01 (2)",
+    `deduplicated auto-name placeholder mismatch: ${find('[name="group_name"]', dialog()).placeholder}`);
+  find('[name="auto_enabled"]', dialog()).checked = false;
+  find("form", dialog()).requestSubmit();
+  await waitFor(() => !dialog() && fixture.probes.some(p => p.group_name === "JP-03 ⇄ HK-01 (2)" && p.group_name_auto),
+    "creating a deduplicated auto-named group failed");
+  const autoGroup2 = fixture.probes.find(p => p.group_name === "JP-03 ⇄ HK-01 (2)");
+
+  // Editing an auto-named group keeps input blank and updates name when direction changes
+  await waitFor(() => find(`[data-refresh-key="edit-${autoGroup2.id}"]`, topology()), "auto-named group edit button missing");
+  find(`[data-refresh-key="edit-${autoGroup2.id}"]`, topology()).click();
+  await waitFor(() => find('[name="hop_addr_1"]', dialog())?.value && !find('button[type="submit"]', dialog()).disabled,
+    "auto-named group edit dialog did not load");
+  const editAutoInput = find('[name="group_name"]', dialog());
+  assert(editAutoInput.value === "" && editAutoInput.placeholder === "默认：JP-03 ⇄ HK-01 (2)",
+    `edit auto-named group unexpected state: value=${editAutoInput.value} placeholder=${editAutoInput.placeholder}`);
+  const editBidir = find('[name="bidirectional"]', dialog());
+  editBidir.checked = false;
+  editBidir.dispatchEvent(new Event("change", { bubbles: true }));
+  assert(editAutoInput.placeholder === "默认：JP-03 → HK-01",
+    `unchecking bidirectional did not update auto-name placeholder: ${editAutoInput.placeholder}`);
+  find("form", dialog()).requestSubmit();
+  await waitFor(() => !dialog() && autoGroup2.group_name === "JP-03 → HK-01" && autoGroup2.group_name_auto,
+    "updating direction on an auto-named group did not update its group name");
+
+  // Clearing a custom name in edit mode returns the group to auto-following mode
+  await waitFor(() => find(`[data-refresh-key="edit-${autoGroup2.id}"]`, topology()), "edit button missing for custom->auto check");
+  find(`[data-refresh-key="edit-${autoGroup2.id}"]`, topology()).click();
+  await waitFor(() => find('[name="hop_addr_1"]', dialog())?.value && !find('button[type="submit"]', dialog()).disabled,
+    "edit dialog did not open for pinning custom name");
+  fill(find('[name="group_name"]', dialog()), "手动固定名");
+  find("form", dialog()).requestSubmit();
+  await waitFor(() => !dialog() && autoGroup2.group_name === "手动固定名" && !autoGroup2.group_name_auto,
+    "setting custom name did not pin group_name_auto=false");
+  await waitFor(() => find(`[data-refresh-key="edit-${autoGroup2.id}"]`, topology()), "edit button missing after pinning");
+  find(`[data-refresh-key="edit-${autoGroup2.id}"]`, topology()).click();
+  await waitFor(() => find('[name="hop_addr_1"]', dialog())?.value && !find('button[type="submit"]', dialog()).disabled,
+    "edit dialog did not open for reverting to auto");
+  assert(find('[name="group_name"]', dialog()).value === "手动固定名", "pinned custom name not loaded in edit input");
+  fill(find('[name="group_name"]', dialog()), "");
+  find("form", dialog()).requestSubmit();
+  await waitFor(() => !dialog() && autoGroup2.group_name === "JP-03 → HK-01" && autoGroup2.group_name_auto,
+    "clearing custom name did not restore auto node-following name");
+
+  fixture.probes = fixture.probes.filter(p => p.id !== autoGroup1.id && p.id !== autoGroup2.id);
   assertPageWidth();
 
   location.hash = "#dashboard";

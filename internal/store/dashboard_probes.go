@@ -257,6 +257,319 @@ func validateDashboardProbePathTx(ctx context.Context, tx pgx.Tx, req core.Dashb
 	return err
 }
 
+func loadAgentNamesTx(ctx context.Context, tx pgx.Tx, agentIDs []string) (map[string]string, error) {
+	result := make(map[string]string, len(agentIDs))
+	if len(agentIDs) == 0 {
+		return result, nil
+	}
+	rows, err := tx.Query(ctx, `SELECT id, name FROM agents WHERE id = ANY($1)`, agentIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		result[id] = name
+	}
+	return result, rows.Err()
+}
+
+func probeEndpointDisplayLabels(endpoints []core.DiagnosticEndpoint, targetMode string, agentNames map[string]string) []string {
+	labels := make([]string, 0, len(endpoints))
+	for i, ep := range endpoints {
+		if targetMode == "ip" && i == len(endpoints)-1 {
+			labels = append(labels, ep.Address)
+			continue
+		}
+		label := strings.TrimSpace(agentNames[ep.AgentID])
+		if label == "" {
+			label = strings.TrimSpace(ep.Name)
+		}
+		if label == "" {
+			label = strings.TrimSpace(ep.Address)
+		}
+		labels = append(labels, label)
+	}
+	return labels
+}
+
+func resolveAutoProbeGroupNameTx(ctx context.Context, tx pgx.Tx, ownerID, excludeID string, req core.DashboardProbePairRequest) (string, error) {
+	seenIDs := make(map[string]struct{}, len(req.Nodes))
+	agentIDs := make([]string, 0, len(req.Nodes))
+	for i, ep := range req.Nodes {
+		if req.TargetMode == "ip" && i == len(req.Nodes)-1 {
+			continue
+		}
+		if ep.AgentID != "" {
+			if _, ok := seenIDs[ep.AgentID]; !ok {
+				seenIDs[ep.AgentID] = struct{}{}
+				agentIDs = append(agentIDs, ep.AgentID)
+			}
+		}
+	}
+	agentNames, err := loadAgentNamesTx(ctx, tx, agentIDs)
+	if err != nil {
+		return "", err
+	}
+	base := core.FormatDefaultDashboardProbeGroupName(
+		probeEndpointDisplayLabels(req.Nodes, req.TargetMode, agentNames),
+		req.TargetMode,
+		req.Bidirectional,
+	)
+	rows, err := tx.Query(ctx, `SELECT group_name FROM dashboard_probe_pairs WHERE owner_id=$1 AND ($2='' OR id<>$2)`, ownerID, excludeID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	used := map[string]bool{}
+	for rows.Next() {
+		var existing string
+		if err := rows.Scan(&existing); err != nil {
+			return "", err
+		}
+		used[existing] = true
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	return core.DeduplicateDashboardProbeGroupName(base, used), nil
+}
+
+func syncAutoDashboardProbeGroupNamesTx(ctx context.Context, tx pgx.Tx, agentID string) error {
+	ownerRows, err := tx.Query(ctx, `
+		SELECT DISTINCT owner_id
+		FROM dashboard_probe_pairs
+		WHERE group_name_auto = true
+		  AND (node1_agent_id = $1 OR node2_agent_id = $1 OR EXISTS (
+			  SELECT 1 FROM jsonb_array_elements(nodes) AS ep WHERE ep->>'agent_id' = $1
+		  ))
+		ORDER BY owner_id ASC`, agentID)
+	if err != nil {
+		return err
+	}
+	var owners []string
+	for ownerRows.Next() {
+		var ownerID string
+		if err := ownerRows.Scan(&ownerID); err != nil {
+			ownerRows.Close()
+			return err
+		}
+		owners = append(owners, ownerID)
+	}
+	ownerRows.Close()
+	if err := ownerRows.Err(); err != nil {
+		return err
+	}
+	if len(owners) == 0 {
+		return nil
+	}
+
+	type pairRow struct {
+		id            string
+		groupName     string
+		groupNameAuto bool
+		targetMode    string
+		bidirectional bool
+		nodes         []core.DiagnosticEndpoint
+		affected      bool
+	}
+	type nameChange struct {
+		id      string
+		oldName string
+		newName string
+	}
+
+	for _, ownerID := range owners {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 81083))`, ownerID); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT id, group_name, group_name_auto, target_mode,
+			       node1_agent_id, node1_address, node2_agent_id, node2_address,
+			       nodes, bidirectional
+			FROM dashboard_probe_pairs
+			WHERE owner_id=$1
+			ORDER BY created_at ASC, id ASC
+			FOR UPDATE`, ownerID)
+		if err != nil {
+			return err
+		}
+		var list []pairRow
+		neededAgents := map[string]struct{}{}
+		for rows.Next() {
+			var r pairRow
+			var n1ID, n1Addr, n2ID, n2Addr string
+			var nodesJSON []byte
+			if err := rows.Scan(&r.id, &r.groupName, &r.groupNameAuto, &r.targetMode, &n1ID, &n1Addr, &n2ID, &n2Addr, &nodesJSON, &r.bidirectional); err != nil {
+				rows.Close()
+				return err
+			}
+			if len(nodesJSON) > 0 {
+				_ = json.Unmarshal(nodesJSON, &r.nodes)
+			}
+			if len(r.nodes) < 2 {
+				r.nodes = []core.DiagnosticEndpoint{
+					{AgentID: n1ID, Address: n1Addr},
+					{AgentID: n2ID, Address: n2Addr},
+				}
+			}
+			if r.groupNameAuto {
+				for i, ep := range r.nodes {
+					if r.targetMode == "ip" && i == len(r.nodes)-1 {
+						continue
+					}
+					if ep.AgentID == agentID {
+						r.affected = true
+						break
+					}
+				}
+			}
+			if r.affected {
+				for i, ep := range r.nodes {
+					if r.targetMode == "ip" && i == len(r.nodes)-1 {
+						continue
+					}
+					if ep.AgentID != "" {
+						neededAgents[ep.AgentID] = struct{}{}
+					}
+				}
+			}
+			list = append(list, r)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if len(neededAgents) == 0 {
+			continue
+		}
+		agentIDs := make([]string, 0, len(neededAgents))
+		for id := range neededAgents {
+			agentIDs = append(agentIDs, id)
+		}
+		agentNames, err := loadAgentNamesTx(ctx, tx, agentIDs)
+		if err != nil {
+			return err
+		}
+
+		used := map[string]bool{}
+		allOccupied := map[string]bool{}
+		for _, r := range list {
+			allOccupied[r.groupName] = true
+			if !r.affected {
+				used[r.groupName] = true
+			}
+		}
+
+		var changes []nameChange
+		for _, r := range list {
+			if !r.affected {
+				continue
+			}
+			base := core.FormatDefaultDashboardProbeGroupName(
+				probeEndpointDisplayLabels(r.nodes, r.targetMode, agentNames),
+				r.targetMode,
+				r.bidirectional,
+			)
+			next := core.DeduplicateDashboardProbeGroupName(base, used)
+			used[next] = true
+			if next != r.groupName {
+				changes = append(changes, nameChange{id: r.id, oldName: r.groupName, newName: next})
+			}
+		}
+		if len(changes) == 0 {
+			continue
+		}
+		for idx, ch := range changes {
+			tmp := "~" + ch.id
+			for seq := 0; allOccupied[tmp] || used[tmp]; seq++ {
+				tmp = truncateRunes(fmt.Sprintf("~%d_%d_%s", idx, seq, ch.id), core.DashboardProbeGroupNameMax)
+			}
+			allOccupied[tmp] = true
+			if _, err := tx.Exec(ctx, `UPDATE dashboard_probe_pairs SET group_name=$2 WHERE id=$1 AND owner_id=$3`, ch.id, tmp, ownerID); err != nil {
+				return err
+			}
+		}
+		renameMap := make(map[string]string, len(changes))
+		for _, ch := range changes {
+			if _, err := tx.Exec(ctx, `UPDATE dashboard_probe_pairs SET group_name=$2, updated_at=now() WHERE id=$1 AND owner_id=$3`, ch.id, ch.newName, ownerID); err != nil {
+				return err
+			}
+			renameMap[ch.oldName] = ch.newName
+		}
+		if err := syncProbeGroupPreferencesTx(ctx, tx, ownerID, renameMap); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncProbeGroupPreferencesTx(ctx context.Context, tx pgx.Tx, ownerID string, renames map[string]string) error {
+	if len(renames) == 0 {
+		return nil
+	}
+	account := NodeOrderAccount(ownerID)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 81082))`, account); err != nil {
+		return err
+	}
+	var raw []byte
+	var revision int64
+	err := tx.QueryRow(ctx, `SELECT choices, revision FROM account_ui_preferences WHERE account_id=$1`, account).Scan(&raw, &revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	values := map[string]map[string]json.RawMessage{}
+	if err := json.Unmarshal(raw, &values); err != nil {
+		return nil
+	}
+	updated := false
+	for _, target := range [][2]string{{"topology", "selected_group"}, {"dashboard", "topo_group"}} {
+		section := values[target[0]]
+		if section == nil {
+			continue
+		}
+		rawVal, ok := section[target[1]]
+		if !ok {
+			continue
+		}
+		var current string
+		if json.Unmarshal(rawVal, &current) != nil {
+			continue
+		}
+		next, found := renames[current]
+		if !found || next == current {
+			continue
+		}
+		encoded, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		section[target[1]] = encoded
+		updated = true
+	}
+	if !updated {
+		return nil
+	}
+	encoded, err := json.Marshal(values)
+	if err != nil {
+		return err
+	}
+	if len(encoded) > 32768 {
+		return nil
+	}
+	_, err = tx.Exec(ctx, `UPDATE account_ui_preferences SET choices=$2, revision=$3 WHERE account_id=$1`, account, encoded, revision+1)
+	return err
+}
+
 // CreateDashboardProbePair creates a persistent dashboard A/B probe pair for the caller.
 func (s *Store) CreateDashboardProbePair(ctx context.Context, req core.DashboardProbePairRequest) (core.DashboardProbePair, error) {
 	if err := req.NormalizeAndValidate(); err != nil {
@@ -277,11 +590,14 @@ func (s *Store) CreateDashboardProbePair(ctx context.Context, req core.Dashboard
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 81083))`, ownerID); err != nil {
 		return core.DashboardProbePair{}, err
 	}
-	var conflictID string
-	if err := tx.QueryRow(ctx, `SELECT id FROM dashboard_probe_pairs WHERE owner_id=$1 AND group_name=$2 LIMIT 1`, ownerID, req.GroupName).Scan(&conflictID); err == nil {
-		return core.DashboardProbePair{}, fmt.Errorf("%w: 监测分组“%s”已存在链路，每个分组仅允许配置一条链路", ErrConflict, req.GroupName)
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return core.DashboardProbePair{}, err
+	groupNameAuto := req.WantsAutoGroupName()
+	if !groupNameAuto {
+		var conflictID string
+		if err := tx.QueryRow(ctx, `SELECT id FROM dashboard_probe_pairs WHERE owner_id=$1 AND group_name=$2 LIMIT 1`, ownerID, req.GroupName).Scan(&conflictID); err == nil {
+			return core.DashboardProbePair{}, fmt.Errorf("%w: 监测分组“%s”已存在链路，每个分组仅允许配置一条链路", ErrConflict, req.GroupName)
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return core.DashboardProbePair{}, err
+		}
 	}
 	var count int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM dashboard_probe_pairs WHERE owner_id=$1`, ownerID).Scan(&count); err != nil {
@@ -292,6 +608,13 @@ func (s *Store) CreateDashboardProbePair(ctx context.Context, req core.Dashboard
 	}
 	if err := validateDashboardProbePathTx(ctx, tx, req, true); err != nil {
 		return core.DashboardProbePair{}, err
+	}
+	if groupNameAuto {
+		resolved, err := resolveAutoProbeGroupNameTx(ctx, tx, ownerID, "", req)
+		if err != nil {
+			return core.DashboardProbePair{}, err
+		}
+		req.GroupName = resolved
 	}
 	id, err := core.NewID("dpb")
 	if err != nil {
@@ -307,13 +630,13 @@ func (s *Store) CreateDashboardProbePair(ctx context.Context, req core.Dashboard
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO dashboard_probe_pairs(
-			id, owner_id, name, group_name, target_mode,
+			id, owner_id, name, group_name, group_name_auto, target_mode,
 			node1_agent_id, node1_instance_id, node1_address,
 			node2_agent_id, node2_instance_id, node2_address,
 			nodes, bidirectional, capture_route_on_anomaly, parameters, auto_enabled, auto_interval_seconds,
 			last_session_id, next_run_at, revision, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,'',$18,1,$19,$19)`,
-		id, ownerID, req.Name, req.GroupName, req.TargetMode,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,'',$19,1,$20,$20)`,
+		id, ownerID, req.Name, req.GroupName, groupNameAuto, req.TargetMode,
 		req.Node1.AgentID, req.Node1.InstanceID, req.Node1.Address,
 		req.Node2.AgentID, req.Node2.InstanceID, req.Node2.Address,
 		nodesRaw, req.Bidirectional, req.CaptureRouteOnAnomaly, paramsRaw, req.AutoEnabled, req.AutoIntervalSeconds,
@@ -353,15 +676,15 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 	var curRevision int64
 	var curGroupName, curTargetMode, curN1ID, curN1Inst, curN1Addr, curN2ID, curN2Inst, curN2Addr, curLastSessionID string
 	var curNodesJSON []byte
-	var curBidirectional, curAutoEnabled bool
+	var curGroupNameAuto, curBidirectional, curAutoEnabled bool
 	var curLastRunAt, curNextRunAt *time.Time
 	err = tx.QueryRow(ctx, `
-		SELECT revision, group_name, target_mode, node1_agent_id, node1_instance_id, node1_address,
+		SELECT revision, group_name, group_name_auto, target_mode, node1_agent_id, node1_instance_id, node1_address,
 		       node2_agent_id, node2_instance_id, node2_address, nodes, bidirectional, auto_enabled, last_session_id, last_run_at, next_run_at
 		FROM dashboard_probe_pairs
 		WHERE id=$1 AND owner_id=$2
 		FOR UPDATE`, id, ownerID).Scan(
-		&curRevision, &curGroupName, &curTargetMode, &curN1ID, &curN1Inst, &curN1Addr,
+		&curRevision, &curGroupName, &curGroupNameAuto, &curTargetMode, &curN1ID, &curN1Inst, &curN1Addr,
 		&curN2ID, &curN2Inst, &curN2Addr, &curNodesJSON, &curBidirectional, &curAutoEnabled, &curLastSessionID, &curLastRunAt, &curNextRunAt,
 	)
 	if err != nil {
@@ -369,14 +692,6 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 	}
 	if req.Revision <= 0 || req.Revision != curRevision {
 		return core.DashboardProbePair{}, fmt.Errorf("%w: 探测配置已更新，请刷新后重试", ErrConflict)
-	}
-	if req.GroupName != curGroupName {
-		var conflictID string
-		if err := tx.QueryRow(ctx, `SELECT id FROM dashboard_probe_pairs WHERE owner_id=$1 AND group_name=$2 AND id<>$3 LIMIT 1`, ownerID, req.GroupName, id).Scan(&conflictID); err == nil {
-			return core.DashboardProbePair{}, fmt.Errorf("%w: 监测分组“%s”已存在链路，每个分组仅允许配置一条链路", ErrConflict, req.GroupName)
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return core.DashboardProbePair{}, err
-		}
 	}
 	var curNodes []core.DiagnosticEndpoint
 	if len(curNodesJSON) > 0 {
@@ -393,6 +708,22 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 	if err := validateDashboardProbePathTx(ctx, tx, req, req.AutoEnabled || topologyChanged); err != nil {
 		return core.DashboardProbePair{}, err
 	}
+	groupNameAuto := req.WantsAutoGroupName()
+	if groupNameAuto {
+		resolved, err := resolveAutoProbeGroupNameTx(ctx, tx, ownerID, id, req)
+		if err != nil {
+			return core.DashboardProbePair{}, err
+		}
+		req.GroupName = resolved
+	} else if req.GroupName != curGroupName {
+		var conflictID string
+		if err := tx.QueryRow(ctx, `SELECT id FROM dashboard_probe_pairs WHERE owner_id=$1 AND group_name=$2 AND id<>$3 LIMIT 1`, ownerID, req.GroupName, id).Scan(&conflictID); err == nil {
+			return core.DashboardProbePair{}, fmt.Errorf("%w: 监测分组“%s”已存在链路，每个分组仅允许配置一条链路", ErrConflict, req.GroupName)
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return core.DashboardProbePair{}, err
+		}
+	}
+	_ = curGroupNameAuto
 
 	now := time.Now().UTC()
 	nextRunAt := curNextRunAt
@@ -448,13 +779,13 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 	nodesRaw, _ := json.Marshal(req.Nodes)
 	if _, err := tx.Exec(ctx, `
 		UPDATE dashboard_probe_pairs
-		SET name=$3, group_name=$4, target_mode=$5,
-		    node1_agent_id=$6, node1_instance_id=$7, node1_address=$8,
-		    node2_agent_id=$9, node2_instance_id=$10, node2_address=$11,
-		    nodes=$12, bidirectional=$13, capture_route_on_anomaly=$14, parameters=$15, auto_enabled=$16, auto_interval_seconds=$17,
-		    last_session_id=$18, next_run_at=$19, revision=revision+1, updated_at=$20
+		SET name=$3, group_name=$4, group_name_auto=$5, target_mode=$6,
+		    node1_agent_id=$7, node1_instance_id=$8, node1_address=$9,
+		    node2_agent_id=$10, node2_instance_id=$11, node2_address=$12,
+		    nodes=$13, bidirectional=$14, capture_route_on_anomaly=$15, parameters=$16, auto_enabled=$17, auto_interval_seconds=$18,
+		    last_session_id=$19, next_run_at=$20, revision=revision+1, updated_at=$21
 		WHERE id=$1 AND owner_id=$2`,
-		id, ownerID, req.Name, req.GroupName, req.TargetMode,
+		id, ownerID, req.Name, req.GroupName, groupNameAuto, req.TargetMode,
 		req.Node1.AgentID, req.Node1.InstanceID, req.Node1.Address,
 		req.Node2.AgentID, req.Node2.InstanceID, req.Node2.Address,
 		nodesRaw, req.Bidirectional, req.CaptureRouteOnAnomaly, paramsRaw, req.AutoEnabled, req.AutoIntervalSeconds,
@@ -639,14 +970,14 @@ func scanDashboardProbePairTx(ctx context.Context, q storeExecutor, id, ownerID,
 	var pair core.DashboardProbePair
 	var paramsJSON, nodesJSON []byte
 	err := q.QueryRow(ctx, `
-		SELECT id, name, group_name, target_mode,
+		SELECT id, name, group_name, group_name_auto, target_mode,
 		       node1_agent_id, node1_instance_id, node1_address,
 		       node2_agent_id, node2_instance_id, node2_address,
 		       nodes, bidirectional, capture_route_on_anomaly, parameters, auto_enabled, auto_interval_seconds,
 		       last_session_id, last_run_at, next_run_at, revision, created_at, updated_at
 		FROM dashboard_probe_pairs
 		WHERE id=$1 AND owner_id=$2`+lockClause, id, ownerID).Scan(
-		&pair.ID, &pair.Name, &pair.GroupName, &pair.TargetMode,
+		&pair.ID, &pair.Name, &pair.GroupName, &pair.GroupNameAuto, &pair.TargetMode,
 		&pair.Node1.AgentID, &pair.Node1.InstanceID, &pair.Node1.Address,
 		&pair.Node2.AgentID, &pair.Node2.InstanceID, &pair.Node2.Address,
 		&nodesJSON, &pair.Bidirectional, &pair.CaptureRouteOnAnomaly, &paramsJSON, &pair.AutoEnabled, &pair.AutoIntervalSeconds,
@@ -668,7 +999,7 @@ func scanDashboardProbePairTx(ctx context.Context, q storeExecutor, id, ownerID,
 func (s *Store) listDashboardProbePairs(ctx context.Context, filterID string) ([]core.DashboardProbePair, error) {
 	ownerID := scopeForConfig(ctx).OwnerID
 	rows, err := s.pool.Query(ctx, `
-		SELECT p.id, p.name, p.group_name, p.target_mode,
+		SELECT p.id, p.name, p.group_name, p.group_name_auto, p.target_mode,
 		       p.node1_agent_id, p.node1_instance_id, p.node1_address,
 		       p.node2_agent_id, p.node2_instance_id, p.node2_address,
 		       p.nodes, p.bidirectional, p.capture_route_on_anomaly, p.parameters, p.auto_enabled, p.auto_interval_seconds,
@@ -689,7 +1020,7 @@ func (s *Store) listDashboardProbePairs(ctx context.Context, filterID string) ([
 		var pair core.DashboardProbePair
 		var paramsJSON, nodesJSON []byte
 		if err := rows.Scan(
-			&pair.ID, &pair.Name, &pair.GroupName, &pair.TargetMode,
+			&pair.ID, &pair.Name, &pair.GroupName, &pair.GroupNameAuto, &pair.TargetMode,
 			&pair.Node1.AgentID, &pair.Node1.InstanceID, &pair.Node1.Address,
 			&pair.Node2.AgentID, &pair.Node2.InstanceID, &pair.Node2.Address,
 			&nodesJSON, &pair.Bidirectional, &pair.CaptureRouteOnAnomaly, &paramsJSON, &pair.AutoEnabled, &pair.AutoIntervalSeconds,

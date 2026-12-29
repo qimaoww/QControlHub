@@ -5,7 +5,9 @@ import {
   buildProbeGroupModels,
   buildProbeTopologyModel,
   buildSingleGroupTopologyModel,
+  deduplicateProbeGroupName,
   filterAndSortProbeGroups,
+  formatDefaultProbeGroupName,
   groupMetricForDirection,
   isClockSyncAbnormal,
   isProbeRunning,
@@ -499,6 +501,27 @@ export async function run() {
   assert.equal(fallback.group.groupName, "核心双节点");
   assert.equal(fallback.fellBack, true);
   assert.deepEqual(resolveSelectedProbeGroup([], "不存在"), { group: null, fellBack: true });
+
+  assert.equal(formatDefaultProbeGroupName(["DataWave HK", "Datawave SG"], { bidirectional: true }), "DataWave HK ⇄ Datawave SG");
+  assert.equal(formatDefaultProbeGroupName(["DataWave HK", "Datawave SG"], { bidirectional: false }), "DataWave HK → Datawave SG");
+  assert.equal(formatDefaultProbeGroupName(["东京 · JP-03", "香港 · HK-01", "新加坡 · SG-02"], { bidirectional: true }), "JP-03 ⇄ HK-01 ⇄ SG-02");
+  assert.equal(formatDefaultProbeGroupName(["新加坡 · SG-02", "1.1.1.1"], { targetMode: "ip", bidirectional: false }), "SG-02 → 1.1.1.1");
+  assert.equal(
+    formatDefaultProbeGroupName(["新加坡 · SG-02", "香港 · HK-01", "东京 · JP-03", "悉尼 · AU-05", "洛杉矶 · US-07", "温哥华 · CA-11"], { bidirectional: true }),
+    "SG-02 ⇄ … ⇄ CA-11",
+  );
+  const longPairName = formatDefaultProbeGroupName(
+    ["VeryLongProvider Hong Kong Premium 01", "VeryLongProvider Singapore Premium 02"],
+    { bidirectional: true },
+  );
+  assert.ok(Array.from(longPairName).length <= 40 && longPairName.includes(" ⇄ "), `unexpected long pair name: ${longPairName}`);
+  assert.equal(
+    deduplicateProbeGroupName("DataWave HK ⇄ Datawave SG", new Set(["DataWave HK ⇄ Datawave SG", "DataWave HK ⇄ Datawave SG (2)"])),
+    "DataWave HK ⇄ Datawave SG (3)",
+  );
+  const exact40 = "节点".repeat(20);
+  const dedup40 = deduplicateProbeGroupName(exact40, new Set([exact40]));
+  assert.ok(Array.from(dedup40).length <= 40 && dedup40.endsWith(" (2)"), `unexpected 40-char dedup: ${dedup40}`);
 
   const topoBoth = buildProbeTopologyModel({ groups: groupModels, metricDir: "both" });
   const topoFwd = buildProbeTopologyModel({ groups: groupModels, metricDir: "forward" });

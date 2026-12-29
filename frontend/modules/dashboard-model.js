@@ -1057,6 +1057,7 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
     return {
       id: pair.id,
       groupName,
+      groupNameAuto: Boolean(pair?.group_name_auto),
       remark: remark && remark !== groupName ? remark : "",
       routeText,
       targetMode: isExternal ? "ip" : "",
@@ -1093,11 +1094,79 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
   });
 }
 
+export const DASHBOARD_PROBE_GROUP_NAME_MAX = 40;
+
 // Nodes can carry a display name and a short identifier, such as “东京 · JP-01”.
 export function shortProbeNodeName(name) {
-  const full = String(name || "").trim();
-  const parts = full.split(/\s*[·|]\s*/);
+  const full = String(name || "").replace(/[\n\r\x00]/g, " ").trim();
+  if (!full) return "";
+  const parts = full.split(/\s*[·|]\s*/).map((part) => part.trim()).filter(Boolean);
   return parts.at(-1) || full;
+}
+
+const truncateCodePoints = (value, maxChars) => {
+  const chars = Array.from(String(value || ""));
+  return maxChars <= 0 || chars.length <= maxChars ? chars.join("") : chars.slice(0, maxChars).join("");
+};
+
+const ellipsisCodePoints = (value, maxChars) => {
+  if (maxChars <= 0) return "";
+  const chars = Array.from(String(value || ""));
+  if (chars.length <= maxChars) return chars.join("");
+  if (maxChars === 1) return "…";
+  const prefix = chars.slice(0, maxChars - 1).join("").replace(/[ \t]+$/, "");
+  return prefix ? `${prefix}…` : "…";
+};
+
+const fitProbeEndpointPair = (first, last, budget) => {
+  const la = Array.from(first).length;
+  const lb = Array.from(last).length;
+  if (la + lb <= budget) return [first, last];
+  const halfA = Math.floor(budget / 2);
+  const halfB = budget - halfA;
+  if (la <= halfA) return [first, ellipsisCodePoints(last, budget - la)];
+  if (lb <= halfB) return [ellipsisCodePoints(first, budget - lb), last];
+  return [ellipsisCodePoints(first, halfA), ellipsisCodePoints(last, halfB)];
+};
+
+export function formatDefaultProbeGroupName(nodeNames = [], { targetMode = "", bidirectional = false } = {}) {
+  const list = Array.isArray(nodeNames) ? nodeNames : [];
+  const labels = list
+    .map((raw, idx) => (targetMode === "ip" && idx === list.length - 1
+      ? String(raw || "").replace(/[\n\r\x00]/g, " ").trim()
+      : shortProbeNodeName(raw)))
+    .filter(Boolean);
+  if (!labels.length) return "";
+  const arrow = bidirectional && targetMode !== "ip" ? " ⇄ " : " → ";
+  const joined = labels.join(arrow);
+  if (Array.from(joined).length <= DASHBOARD_PROBE_GROUP_NAME_MAX) return joined;
+  if (labels.length === 1) return ellipsisCodePoints(labels[0], DASHBOARD_PROBE_GROUP_NAME_MAX);
+  const first = labels[0];
+  const last = labels.at(-1);
+  if (labels.length > 2) {
+    const mid = `${arrow}…${arrow}`;
+    const compressed = `${first}${mid}${last}`;
+    if (Array.from(compressed).length <= DASHBOARD_PROBE_GROUP_NAME_MAX) return compressed;
+    const [a, b] = fitProbeEndpointPair(first, last, DASHBOARD_PROBE_GROUP_NAME_MAX - Array.from(mid).length);
+    return `${a}${mid}${b}`;
+  }
+  const [a, b] = fitProbeEndpointPair(first, last, DASHBOARD_PROBE_GROUP_NAME_MAX - Array.from(arrow).length);
+  return `${a}${arrow}${b}`;
+}
+
+export function deduplicateProbeGroupName(base, occupied = new Set()) {
+  const used = occupied instanceof Set ? occupied : new Set(occupied || []);
+  let cleaned = String(base || "").replace(/[\n\r\x00]/g, " ").trim();
+  if (!cleaned) return "";
+  cleaned = truncateCodePoints(cleaned, DASHBOARD_PROBE_GROUP_NAME_MAX).trim();
+  if (!cleaned) return "";
+  if (!used.has(cleaned)) return cleaned;
+  for (let seq = 2; ; seq += 1) {
+    const suffix = ` (${seq})`;
+    const prefix = truncateCodePoints(cleaned, DASHBOARD_PROBE_GROUP_NAME_MAX - Array.from(suffix).length).trim() || "分组";
+    const candidate = `${prefix}${suffix}`;
+    if (!used.has(candidate)) return candidate;
+  }
 }
 
 export function summarizeProbeGroups(groups = []) {

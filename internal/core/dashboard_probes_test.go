@@ -33,12 +33,15 @@ func TestDashboardProbePairRequestNormalizeAndValidate(t *testing.T) {
 		t.Fatalf("custom IP probe rejected: %v", err)
 	}
 
+	autoTrue := true
+	autoFalse := false
 	cases := []struct {
 		name   string
 		mutate func(*DashboardProbePairRequest)
 	}{
-		{"empty group", func(r *DashboardProbePairRequest) { r.GroupName = "" }},
-		{"blank group", func(r *DashboardProbePairRequest) { r.GroupName = "   " }},
+		{"explicit custom empty group", func(r *DashboardProbePairRequest) { r.GroupName = ""; r.GroupNameAuto = &autoFalse }},
+		{"explicit custom blank group", func(r *DashboardProbePairRequest) { r.GroupName = "   "; r.GroupNameAuto = &autoFalse }},
+		{"auto with custom group", func(r *DashboardProbePairRequest) { r.GroupName = "手动名"; r.GroupNameAuto = &autoTrue }},
 		{"control group", func(r *DashboardProbePairRequest) { r.GroupName = "a\nb" }},
 		{"long group", func(r *DashboardProbePairRequest) { r.GroupName = strings.Repeat("组", 41) }},
 		{"long name", func(r *DashboardProbePairRequest) { r.Name = strings.Repeat("a", 81) }},
@@ -129,5 +132,74 @@ func TestDashboardProbePairRequestNormalizeAndValidate(t *testing.T) {
 	}
 	if err := customChain.NormalizeAndValidate(); err == nil {
 		t.Fatal("custom IP mode with >2 hops must be rejected")
+	}
+
+	omittedGroup := valid
+	omittedGroup.GroupName = ""
+	omittedGroup.GroupNameAuto = nil
+	if err := omittedGroup.NormalizeAndValidate(); err != nil {
+		t.Fatalf("omitted group_name must default to auto-follow: %v", err)
+	}
+	if !omittedGroup.WantsAutoGroupName() {
+		t.Fatal("omitted group_name did not enable WantsAutoGroupName")
+	}
+	explicitAuto := valid
+	explicitAuto.GroupName = "   "
+	explicitAuto.GroupNameAuto = &autoTrue
+	if err := explicitAuto.NormalizeAndValidate(); err != nil {
+		t.Fatalf("group_name_auto=true with blank group_name rejected: %v", err)
+	}
+	if !explicitAuto.WantsAutoGroupName() || explicitAuto.GroupName != "" {
+		t.Fatalf("unexpected explicit auto result: %+v", explicitAuto)
+	}
+}
+
+func TestFormatDefaultDashboardProbeGroupNameAndDeduplicate(t *testing.T) {
+	t.Parallel()
+	if got := ShortProbeNodeName("东京 · JP-03"); got != "JP-03" {
+		t.Fatalf("ShortProbeNodeName(东京 · JP-03) = %q, want JP-03", got)
+	}
+	if got := ShortProbeNodeName("DataWave HK"); got != "DataWave HK" {
+		t.Fatalf("ShortProbeNodeName(DataWave HK) = %q, want DataWave HK", got)
+	}
+	if got := FormatDefaultDashboardProbeGroupName([]string{"DataWave HK", "Datawave SG"}, "", true); got != "DataWave HK ⇄ Datawave SG" {
+		t.Fatalf("2-node bidir = %q", got)
+	}
+	if got := FormatDefaultDashboardProbeGroupName([]string{"DataWave HK", "Datawave SG"}, "", false); got != "DataWave HK → Datawave SG" {
+		t.Fatalf("2-node unidir = %q", got)
+	}
+	if got := FormatDefaultDashboardProbeGroupName([]string{"东京 · JP-03", "香港 · HK-01", "新加坡 · SG-02"}, "", true); got != "JP-03 ⇄ HK-01 ⇄ SG-02" {
+		t.Fatalf("3-node bidir = %q", got)
+	}
+	if got := FormatDefaultDashboardProbeGroupName([]string{"新加坡 · SG-02", "1.1.1.1"}, "ip", false); got != "SG-02 → 1.1.1.1" {
+		t.Fatalf("custom IP = %q", got)
+	}
+	// Long multi-hop chain (>40 runes) compresses middle hops to ellipsis.
+	longChain := FormatDefaultDashboardProbeGroupName(
+		[]string{"新加坡 · SG-02", "香港 · HK-01", "东京 · JP-03", "悉尼 · AU-05", "洛杉矶 · US-07", "温哥华 · CA-11"},
+		"", true,
+	)
+	if longChain != "SG-02 ⇄ … ⇄ CA-11" {
+		t.Fatalf("long multi-hop = %q, want SG-02 ⇄ … ⇄ CA-11", longChain)
+	}
+	// Long 2-node names stay within 40 runes while preserving both endpoints.
+	longPair := FormatDefaultDashboardProbeGroupName(
+		[]string{"VeryLongProvider Hong Kong Premium 01", "VeryLongProvider Singapore Premium 02"},
+		"", true,
+	)
+	if len([]rune(longPair)) > DashboardProbeGroupNameMax || !strings.Contains(longPair, " ⇄ ") {
+		t.Fatalf("long 2-node = %q (runes=%d)", longPair, len([]rune(longPair)))
+	}
+	// Deduplication appends (2), (3) while honoring 40-rune limit.
+	used := map[string]bool{
+		"DataWave HK ⇄ Datawave SG":     true,
+		"DataWave HK ⇄ Datawave SG (2)": true,
+	}
+	if got := DeduplicateDashboardProbeGroupName("DataWave HK ⇄ Datawave SG", used); got != "DataWave HK ⇄ Datawave SG (3)" {
+		t.Fatalf("dedup = %q", got)
+	}
+	exact40 := strings.Repeat("节点", 20)
+	if got := DeduplicateDashboardProbeGroupName(exact40, map[string]bool{exact40: true}); len([]rune(got)) > DashboardProbeGroupNameMax || !strings.HasSuffix(got, " (2)") {
+		t.Fatalf("40-rune dedup = %q (runes=%d)", got, len([]rune(got)))
 	}
 }

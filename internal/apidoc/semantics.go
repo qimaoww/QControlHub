@@ -366,7 +366,9 @@ func (g *generator) annotate(op object, handler, method, path string) {
 					"port": 5201, "duration": 5, "streams": 1, "bandwidth": 0},
 			}
 		case "createDashboardProbePair", "updateDashboardProbePair":
-			required = []string{"group_name"}
+			fields := copySchema["properties"].(object)
+			fields["group_name"] = object{"type": "string", "maxLength": 40, "description": "监测分组名称；省略或留空时（且未显式关闭 group_name_auto）默认按所选节点名称与方向自动生成并持续跟随节点改名，超过 40 字符自动压缩、同账号重名自动追加序号后缀。传入非空值时固定为自定义名称。"}
+			fields["group_name_auto"] = object{"type": "boolean", "description": "是否默认跟随节点名称。true 时必须省略或留空 group_name；false 时必须提供非空自定义 group_name；省略时由 group_name 是否为空自动判定。"}
 			example := object{
 				"group_name": "双栈中继", "bidirectional": true, "auto_interval_seconds": 60,
 				"nodes": []any{
@@ -377,7 +379,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 				},
 			}
 			if handler == "updateDashboardProbePair" {
-				required = append(required, "revision")
+				required = []string{"revision"}
 				example["revision"] = 1
 			}
 			media["example"] = example
@@ -491,7 +493,7 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["x-resource-scope"] = "仅可停止当前认证所有者监测链路正在进行的路由追踪。"
 		op["description"] = "请求停止当前监测链路正在运行的 NextTrace 实时追踪，并在收到 Agent 收尾回执后保留已观测跳点快照。"
 	case "createDashboardProbePair", "updateDashboardProbePair":
-		op["description"] = "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP，协议默认 ICMP、可选 TCP 及节点端口覆写，新组默认 5 次 × 1000ms），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。支持 capture_route_on_anomaly 在异常时自动抓拍路由快照。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。"
+		op["description"] = "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP，协议默认 ICMP、可选 TCP 及节点端口覆写，新组默认 5 次 × 1000ms）。group_name 留空或省略（或 group_name_auto=true）时默认按当前节点名称与方向自动生成并随节点改名自动同步，同账号重名自动追加序号；自定义同名分组返回 409 冲突；group_name_auto=true 与非空 group_name 互斥、group_name_auto=false 与空 group_name 互斥（返回 400）。更新必须传入当前 revision，并发冲突返回 409。支持 capture_route_on_anomaly 在异常时自动抓拍路由快照。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。"
 	}
 	response := op["responses"].(object)
 	// Both routes return arrays outside the generator's usual writeJSON inference.
