@@ -12,6 +12,36 @@ function addressLabel({ address, unavailable, manualOnly }) {
   return `${isIPv6(address) ? "IPv6" : "IPv4"} · ${address}${suffix}`;
 }
 
+const intInRange = (value, min, max, fallback) => {
+  const num = Number(value);
+  return Number.isInteger(num) && num >= min && num <= max ? num : fallback;
+};
+
+function parseOptionalPort(raw) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed) return { valid: true, port: 0 };
+  if (!/^\d+$/.test(trimmed)) return { valid: false, port: 0 };
+  const num = Number(trimmed);
+  if (!Number.isInteger(num) || num < 1 || num > 65535) return { valid: false, port: 0 };
+  return { valid: true, port: num };
+}
+
+function readSavedTopologyDefaults(ctx) {
+  const saved = ctx.preferences?.get?.("topology") || {};
+  return {
+    protocol: saved.default_protocol === "tcp" ? "tcp" : "icmp",
+    count: intInRange(saved.default_count, 1, 100, 5),
+    interval_ms: intInRange(saved.default_interval_ms, 200, 5000, 1000),
+    timeout_ms: intInRange(saved.default_timeout_ms, 100, 5000, 1500),
+    size: intInRange(saved.default_size, 0, 1400, 56),
+    port: intInRange(saved.default_port, 1, 65535, 443),
+    auto_enabled: typeof saved.default_auto_enabled === "boolean" ? saved.default_auto_enabled : true,
+    auto_interval_seconds: intInRange(saved.default_auto_interval_seconds, 15, 3600, 60),
+    bidirectional: typeof saved.default_bidirectional === "boolean" ? saved.default_bidirectional : true,
+    capture_route_on_anomaly: typeof saved.default_capture_route_on_anomaly === "boolean" ? saved.default_capture_route_on_anomaly : true,
+  };
+}
+
 export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, getProbes, applyProbeReceipt, reloadProbes, onSaved, onDeleted }) {
   const canExecute = () => ctx.can("tasks.execute");
   const canView = () => ctx.can("agents.read") && ctx.can("tasks.read");
@@ -28,7 +58,20 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     const MAX_HOPS = 10;
     const isEdit = Boolean(pair?.id);
     const params = pair?.parameters || {};
+    const defaults = readSavedTopologyDefaults(ctx);
     const initialMode = pair?.target_mode === "ip" ? "ip" : "node";
+    const initialProtocol = isEdit
+      ? (String(params.protocol || "icmp").trim().toLowerCase() === "tcp" ? "tcp" : "icmp")
+      : defaults.protocol;
+    const initialCount = isEdit ? intInRange(params.count, 1, 100, 5) : defaults.count;
+    const initialInterval = isEdit ? intInRange(params.interval_ms, 200, 5000, 1000) : defaults.interval_ms;
+    const initialTimeout = isEdit ? intInRange(params.timeout_ms, 100, 5000, 1500) : defaults.timeout_ms;
+    const initialSize = isEdit ? intInRange(params.size, 0, 1400, 56) : defaults.size;
+    const initialPort = isEdit ? intInRange(params.port, 1, 65535, 443) : defaults.port;
+    const initialBidir = isEdit ? Boolean(pair.bidirectional) : defaults.bidirectional;
+    const initialAuto = isEdit ? Boolean(pair.auto_enabled) : defaults.auto_enabled;
+    const initialAutoSec = isEdit ? intInRange(pair.auto_interval_seconds, 15, 3600, 60) : defaults.auto_interval_seconds;
+    const initialCaptureRoute = isEdit ? Boolean(pair.capture_route_on_anomaly) : defaults.capture_route_on_anomaly;
 
     const existingNodes = Array.isArray(pair?.nodes) && pair.nodes.length >= 2
       ? pair.nodes
@@ -40,10 +83,11 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       key: ep?.agent_id ? nodeKey(ep) : "",
       name: ep?.name || "",
       address: ep?.address || "",
+      port: Number(ep?.port) > 0 ? String(ep.port) : "",
       useNodeIP: Boolean(ep?.use_node_ip),
       next: ep?.next_address ? { address: ep.next_address, useNodeIP: Boolean(ep.next_use_node_ip) } : null,
     }));
-    while (hopsState.length < 2) hopsState.push({ key: "", name: "", address: "" });
+    while (hopsState.length < 2) hopsState.push({ key: "", name: "", address: "", port: "" });
 
     const occupiedGroupNames = () => new Set(
       (getProbes()?.pairs || [])
@@ -52,10 +96,10 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
         .filter(Boolean),
     );
 
-    const groupInputWrap = field("监测分组 *", "group_name", pair?.group_name || opts?.groupName || "", {
+    const groupInputWrap = field("名称 *", "group_name", pair?.group_name || opts?.groupName || "", {
       required: true,
       maxlength: 40,
-      placeholder: "输入唯一分组名称，如 亚太核心专线",
+      placeholder: "输入唯一名称，如 亚太核心专线",
     });
     const groupInput = groupInputWrap.querySelector("input");
     const groupErrorEl = node("p", {
@@ -90,18 +134,27 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     groupInputWrap.addEventListener("change", checkGroupUniqueness);
     if (groupInput.value) checkGroupUniqueness();
 
-    const nameInput = field("链路备注", "name", pair?.name || "", {
+    const nameInput = field("备注", "name", pair?.name || "", {
       maxlength: 80,
-      placeholder: "选填，例如 主用低延迟路线",
+      placeholder: "选填，如 主用低延迟路线",
     });
-    const modeField = field("监测模式", "target_mode", initialMode, {
+    const modeField = field("模式", "target_mode", initialMode, {
       options: [
-        ["node", "托管节点链路 (2–10 跳)"],
-        ["ip", "自定义目标 IP (单跳)"],
+        ["node", "托管节点"],
+        ["ip", "自定义 IP"],
       ],
     });
     modeField.classList.add("a-probe-form-mode");
-    segmentedField(modeField, "监测模式");
+    segmentedField(modeField, "模式");
+
+    const protocolField = field("协议", "protocol", initialProtocol, {
+      options: [
+        ["icmp", "ICMP"],
+        ["tcp", "TCP"],
+      ],
+    });
+    protocolField.classList.add("a-probe-form-protocol");
+    segmentedField(protocolField, "协议");
 
     const ipSrcNodeField = field("源节点", "ip_src_key", hopsState[0]?.key || "", {
       options: hopsState[0]?.key ? [[hopsState[0].key, hopsState[0].name || hopsState[0].key]] : [["", "读取中…"]],
@@ -112,22 +165,61 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     const customIPField = field("目标 IP", "node2_ip", pair && initialMode === "ip" ? pair?.node2?.address || "" : "", {
       placeholder: "IPv4 / IPv6 单播地址",
     });
+    const customPortField = field("目标端口", "node2_port", pair && initialMode === "ip" && Number(pair?.node2?.port) > 0 ? String(pair.node2.port) : "", {
+      type: "text",
+      inputmode: "numeric",
+      maxlength: 5,
+      placeholder: String(initialPort),
+    });
+    customPortField.classList.add("a-probe-form-custom-port");
+    const customPortInput = customPortField.querySelector("input");
+    const validateOptionalPortInput = (input) => {
+      const { valid } = parseOptionalPort(input.value);
+      input.setCustomValidity(valid ? "" : "端口须为 1–65535 整数");
+      input.toggleAttribute("aria-invalid", !valid);
+      return valid;
+    };
+    customPortInput.addEventListener("input", () => validateOptionalPortInput(customPortInput));
 
-    const bidirField = field("双向测量（去程 / 回程）", "bidirectional", pair ? Boolean(pair.bidirectional) : true, { type: "checkbox" });
+    const bidirField = field("双向测量", "bidirectional", initialBidir, { type: "checkbox" });
+    const captureRouteField = field("异常时抓拍路由", "capture_route_on_anomaly", initialCaptureRoute, { type: "checkbox" });
 
-    const countField = field("探测次数", "count", params.count || 5, { type: "number", min: 1, max: 100, required: true });
-    const intervalField = field("间隔 (ms)", "interval_ms", params.interval_ms || 200, { type: "number", min: 200, max: 5000, required: true });
-    const timeoutField = field("超时 (ms)", "timeout_ms", params.timeout_ms || 1000, { type: "number", min: 100, max: 5000, required: true });
-    const sizeField = field("负载 (B)", "size", params.size ?? 56, { type: "number", min: 0, max: 1400, required: true });
-    const autoEnabledField = field("自动周期探测", "auto_enabled", pair ? Boolean(pair.auto_enabled) : true, { type: "checkbox" });
-    const autoSecField = field("探测周期 (s)", "auto_interval_seconds", pair?.auto_interval_seconds || 60, { type: "number", min: 15, max: 3600, required: true });
+    const countField = field("次数", "count", initialCount, { type: "number", min: 1, max: 100, required: true });
+    const intervalField = field("间隔 (ms)", "interval_ms", initialInterval, { type: "number", min: 200, max: 5000, required: true });
+    const timeoutField = field("超时 (ms)", "timeout_ms", initialTimeout, { type: "number", min: 100, max: 5000, required: true });
+    const sizeField = field("负载 (B)", "size", initialSize, { type: "number", min: 0, max: 1400, required: initialProtocol !== "tcp" });
+    const portField = field("默认端口", "port", initialPort, { type: "number", min: 1, max: 65535, required: initialProtocol === "tcp" });
+    const autoEnabledField = field("自动执行", "auto_enabled", initialAuto, { type: "checkbox" });
+    const autoSecField = field("每", "auto_interval_seconds", initialAutoSec, {
+      type: "number",
+      min: 15,
+      max: 3600,
+      required: true,
+      "aria-label": "自动执行周期（秒）",
+    });
+    autoSecField.classList.add("a-probe-form-interval-field");
+    autoSecField.append(node("span", { className: "a-probe-form-unit", "aria-hidden": "true" }, "秒"));
+
+    const saveDefaultField = field("设为新建默认", "save_as_default", false, { type: "checkbox" });
+    saveDefaultField.classList.add("a-probe-save-default");
+
     const readHint = muted("读取诊断节点列表中…");
 
     const modeSelect = modeField.querySelector("select");
+    const protocolSelect = protocolField.querySelector("select");
+    const sizeInput = sizeField.querySelector("input");
+    const portInput = portField.querySelector("input");
     const ipSrcNodeSelect = ipSrcNodeField.querySelector("select");
     const ipSrcAddrSelect = ipSrcAddrField.querySelector("select");
     const ipInput = customIPField.querySelector("input");
     const bidirInput = bidirField.querySelector("input");
+    const captureRouteInput = captureRouteField.querySelector("input");
+
+    const isTCP = () => protocolSelect.value === "tcp";
+    const currentDefaultPortText = () => {
+      const parsed = parseOptionalPort(portInput.value);
+      return String(parsed.valid && parsed.port > 0 ? parsed.port : 443);
+    };
 
     const chainCountBadge = badge("");
     const hopListHost = node("div", { className: "a-dash-probe-hop-list" });
@@ -136,10 +228,10 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     const chainBuilder = node("div", { className: "a-dash-probe-chain-builder" },
       node("div", { className: "a-dash-probe-chain-head" },
         node("div", { className: "a-dash-probe-chain-title" },
-          node("strong", {}, "链路节点顺序"),
+          node("strong", {}, "节点顺序"),
           chainCountBadge,
         ),
-        addHopBtn = button("添加节点", () => {
+        addHopBtn = button("添加", () => {
           if (addHopBtn.disabled) return;
           const usedAgents = new Set(hopsState.map((h) => nodeByKey.get(h.key)?.agent_id || String(h.key || "").split("/")[0]).filter(Boolean));
           const candidate = orderedNodes.find((item) => !usedAgents.has(item.agent_id)) || null;
@@ -147,6 +239,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
             key: candidate ? nodeKey(candidate) : "",
             name: candidate?.name || "",
             address: "",
+            port: "",
           });
           renderChainRows();
         }, { glyph: "plus", "data-refresh-key": "add-hop" }),
@@ -157,6 +250,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       ipSrcNodeField,
       ipSrcAddrField,
       customIPField,
+      customPortField,
     );
 
     let orderedNodes = [];
@@ -264,7 +358,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       chainPreview.textContent = names.map(shortProbeNodeName).join(arrow);
       chainPreview.title = names.join(arrow);
       chainPreview.hidden = modeSelect.value === "ip" || names.some(name => !name);
-      chainCountBadge.textContent = `${hopsState.length} / ${MAX_HOPS} 节点`;
+      chainCountBadge.textContent = `${hopsState.length} / ${MAX_HOPS}`;
       const distinctAgentCount = new Set(orderedNodes.map((item) => item.agent_id).filter(Boolean)).size;
       const limitReached = hopsState.length >= Math.min(MAX_HOPS, distinctAgentCount);
       addHopBtn.disabled = !nodesLoaded || limitReached;
@@ -273,6 +367,8 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
 
     const renderChainRows = (focusRow, focusControl, changed) => {
       if (nodesLoaded) prepareChain(changed);
+      const tcpMode = isTCP();
+      const defaultPortPlaceholder = currentDefaultPortText();
       const rows = hopsState.map((hop, idx) => {
         const otherAgents = new Set(
           hopsState
@@ -331,10 +427,35 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
           renderChainRows(idx, "[data-hop-index]");
         });
 
-        return node("div", { className: "a-dash-probe-hop-row", "data-hop-row": String(idx) },
-          node("div", { className: "a-dash-probe-hop-fields" },
+        let portFieldWrap = null;
+        if (tcpMode) {
+          const hopPortInput = node("input", {
+            id: `a-probe-hop-port-${idx}`,
+            name: `hop_port_${idx}`,
+            type: "text",
+            inputmode: "numeric",
+            maxlength: "5",
+            value: hop.port || "",
+            placeholder: defaultPortPlaceholder,
+            "aria-label": `${roleLabel}端口`,
+            "data-hop-port": String(idx),
+          });
+          validateOptionalPortInput(hopPortInput);
+          hopPortInput.addEventListener("input", () => {
+            hop.port = hopPortInput.value.trim();
+            validateOptionalPortInput(hopPortInput);
+          });
+          portFieldWrap = node("div", { className: "a-field a-probe-hop-port" },
+            node("span", { className: "a-probe-hop-port-label", "aria-hidden": "true" }, "端口"),
+            hopPortInput,
+          );
+        }
+
+        return node("div", { className: `a-dash-probe-hop-row${tcpMode ? " is-tcp" : ""}`, "data-hop-row": String(idx) },
+          node("div", { className: `a-dash-probe-hop-fields${tcpMode ? " is-tcp" : ""}` },
             node("div", { className: "a-field" }, nodeSelect),
             node("div", { className: "a-field a-probe-hop-address" }, addressSelect(hop, false), relay && addressSelect(hop.next || hop, true)),
+            portFieldWrap,
           ),
           node("div", { className: "a-actions a-dash-probe-hop-ops" },
             button("↑", () => {
@@ -388,7 +509,33 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     ipSrcNodeSelect.addEventListener("change", loadCustomSource);
     ipInput.addEventListener("input", () => syncCustomIPSrcAddrs());
 
-    let savedBidir = pair ? Boolean(pair.bidirectional) : true;
+    const syncProtocol = () => {
+      const tcpMode = isTCP();
+      sizeField.hidden = tcpMode;
+      sizeInput.required = !tcpMode;
+      portField.hidden = !tcpMode;
+      portInput.required = tcpMode;
+      customPortField.hidden = !tcpMode;
+      customIPGrid.classList.toggle("is-tcp", tcpMode);
+      const defaultPlaceholder = currentDefaultPortText();
+      customPortInput.placeholder = defaultPlaceholder;
+      if (!tcpMode) {
+        customPortInput.setCustomValidity("");
+      } else {
+        validateOptionalPortInput(customPortInput);
+      }
+      renderChainRows();
+    };
+
+    portInput.addEventListener("input", () => {
+      const placeholder = currentDefaultPortText();
+      customPortInput.placeholder = placeholder;
+      hopListHost.querySelectorAll("[data-hop-port]").forEach((el) => {
+        el.placeholder = placeholder;
+      });
+    });
+
+    let savedBidir = initialBidir;
     const syncMode = (isToggle = false) => {
       const custom = modeSelect.value === "ip";
       chainBuilder.hidden = custom;
@@ -413,18 +560,21 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       updatePreviewText();
     });
     modeSelect.addEventListener("change", () => syncMode(true));
+    protocolSelect.addEventListener("change", () => syncProtocol());
     syncMode(false);
+    syncProtocol();
 
     let box;
     const form = ctx.form([
       readHint,
       node("div", { className: "a-probe-form-basics" }, groupInputWrap, nameInput),
-      modeField,
+      node("div", { className: "a-probe-form-mode-row" }, modeField, protocolField),
       chainBuilder,
       customIPGrid,
       node("div", { className: "a-probe-form-options" },
         bidirField,
         node("div", { className: "a-probe-form-schedule" }, autoEnabledField, autoSecField),
+        captureRouteField,
         chainPreview,
       ),
       node("div", { className: "a-probe-form-parameters" },
@@ -432,8 +582,9 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
         intervalField,
         timeoutField,
         sizeField,
+        portField,
       ),
-    ], isEdit ? "保存修改" : "创建监测组", async (values, formEl) => {
+    ], isEdit ? "保存" : "创建", async (values, formEl) => {
       if (!nodesLoaded) return;
       const groupName = String(values.group_name || "").trim();
       if (!groupName) {
@@ -441,6 +592,12 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       }
       if (occupiedGroupNames().has(groupName)) {
         throw Object.assign(new Error(`监测分组“${groupName}”已存在链路，每个分组仅允许配置一条链路。`), { field: "group_name" });
+      }
+
+      const protocol = protocolSelect.value === "tcp" ? "tcp" : "icmp";
+      const parsedDefaultPort = parseOptionalPort(portInput.value);
+      if (protocol === "tcp" && (!parsedDefaultPort.valid || parsedDefaultPort.port <= 0)) {
+        throw Object.assign(new Error("默认端口须为 1–65535 整数。"), { field: "port" });
       }
 
       const custom = values.target_mode === "ip";
@@ -452,6 +609,10 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
         const ip = String(values.node2_ip || "").trim();
         if (!isValidProbeIPAddress(ip)) throw Object.assign(new Error("请输入有效的 IPv4 或 IPv6 单播目标地址。"), { field: "node2_ip" });
         if (isIPv6(ip) !== isIPv6(values.ip_src_addr)) throw Object.assign(new Error("目标 IP 须与源地址使用相同 IP 地址族。"), { field: "node2_ip" });
+        const customPort = parseOptionalPort(customPortInput.value);
+        if (protocol === "tcp" && !customPort.valid) {
+          throw Object.assign(new Error("目标端口须为 1–65535 整数。"), { field: "node2_port" });
+        }
         payload = {
           name: String(values.name || "").trim(),
           group_name: groupName,
@@ -463,7 +624,11 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
             address: values.ip_src_addr,
             ...(customChoices.some(item => item.address === values.ip_src_addr && item.useNodeIP) ? { use_node_ip: true } : {}),
           },
-          node2: { address: ip, name: ip },
+          node2: {
+            address: ip,
+            name: ip,
+            ...(protocol === "tcp" && customPort.port > 0 ? { port: customPort.port } : {}),
+          },
           bidirectional: false,
         };
       } else {
@@ -476,6 +641,10 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
           if (seenAgents.has(item.agent_id)) throw Object.assign(new Error("同一条链路中不能重复选择相同节点。"), { field: `hop_node_${idx}` });
           seenAgents.add(item.agent_id);
           if (!hop.address) throw Object.assign(new Error(`第 ${idx + 1} 跳节点缺少匹配协议族的可用探测地址。`), { field: `hop_addr_${idx}` });
+          const hopPort = parseOptionalPort(hop.port);
+          if (protocol === "tcp" && !hopPort.valid) {
+            throw Object.assign(new Error(`第 ${idx + 1} 个节点端口须为 1–65535 整数。`), { field: `hop_port_${idx}` });
+          }
           if (idx) {
             const left = outgoing(idx - 1);
             if (!left.address || isIPv6(left.address) !== isIPv6(hop.address)) {
@@ -491,6 +660,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
             instance_id: item.instance_id || "",
             name: item.name,
             address: hop.address,
+            ...(protocol === "tcp" && hopPort.port > 0 ? { port: hopPort.port } : {}),
             ...(hop.useNodeIP ? { use_node_ip: true } : {}),
             ...(separate ? { next_address: hop.next.address, next_use_node_ip: hop.next.useNodeIP } : {}),
           };
@@ -508,14 +678,17 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
 
       payload.parameters = {
         tool: "ping",
-        protocol: "icmp",
+        protocol,
         count: Number(values.count),
         interval_ms: Number(values.interval_ms),
         timeout_ms: Number(values.timeout_ms),
-        size: Number(values.size),
+        ...(protocol === "tcp"
+          ? { port: parsedDefaultPort.port }
+          : { size: Number(sizeInput.value) }),
       };
       payload.auto_enabled = Boolean(formEl.elements.auto_enabled.checked);
       payload.auto_interval_seconds = Number(values.auto_interval_seconds);
+      payload.capture_route_on_anomaly = Boolean(captureRouteInput.checked);
       if (isEdit) payload.revision = Number(pair.revision || 0);
 
       let saved;
@@ -534,10 +707,28 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
         throw error;
       }
       if (!ctx.current() || !box?.open) return;
+
+      const saveAsDefault = Boolean(formEl.elements.save_as_default?.checked);
+      if (saveAsDefault) {
+        ctx.preferences?.patch?.("topology", {
+          default_protocol: protocol,
+          default_count: intInRange(values.count, 1, 100, defaults.count),
+          default_interval_ms: intInRange(values.interval_ms, 200, 5000, defaults.interval_ms),
+          default_timeout_ms: intInRange(values.timeout_ms, 100, 5000, defaults.timeout_ms),
+          default_port: parsedDefaultPort.valid && parsedDefaultPort.port > 0 ? parsedDefaultPort.port : defaults.port,
+          default_size: intInRange(sizeInput.value, 0, 1400, defaults.size),
+          default_auto_enabled: payload.auto_enabled,
+          default_auto_interval_seconds: intInRange(values.auto_interval_seconds, 15, 3600, defaults.auto_interval_seconds),
+          default_bidirectional: custom ? savedBidir : payload.bidirectional,
+          default_capture_route_on_anomaly: payload.capture_route_on_anomaly,
+        });
+      }
+
       box.close();
       await onSaved?.(saved, { isEdit, previousGroupName: pair?.group_name || "" });
       await reloadProbes();
-      ctx.announce(isEdit ? "监测分组已更新" : "监测分组已创建");
+      const baseMsg = isEdit ? "监测分组已更新" : "监测分组已创建";
+      ctx.announce(saveAsDefault ? `${baseMsg}，并已更新新建默认` : baseMsg);
     });
 
     const fields = form.querySelector(".a-form-fields");
@@ -546,7 +737,9 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
     fieldsScroll.append(fields);
     const submit = form.querySelector('button[type="submit"]');
     submit.disabled = true;
-    box = ctx.dialog(isEdit ? `编辑监测分组 · ${pair.group_name || pair.name}` : "新建监测分组", form, { size:"lg", surface: "a-probe-group-dialog" });
+    box = ctx.dialog(isEdit ? `编辑监测分组 · ${pair.group_name || pair.name}` : "新建监测分组", form, { size: "lg", surface: "a-probe-group-dialog" });
+    const footer = form.querySelector(":scope > .a-dialog-footer");
+    footer?.prepend(saveDefaultField);
     activeFormDialog = box;
     box.addEventListener("close", () => {
       if (activeFormDialog === box) activeFormDialog = null;
@@ -613,6 +806,7 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
                 parameters: pair.parameters,
                 auto_enabled: !pair.auto_enabled,
                 auto_interval_seconds: pair.auto_interval_seconds || 60,
+                capture_route_on_anomaly: Boolean(pair.capture_route_on_anomaly),
                 revision: Number(pair.revision || 0),
               },
             });

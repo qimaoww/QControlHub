@@ -87,12 +87,12 @@ export async function testDashboardRuntime(mode, preview = false) {
   ].map((task, index) => ({ ...task, created_at: new Date(Date.now() - (index + 1) * 60000).toISOString() }));
 
   const diagNodes = [
-    { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region_code: "JP", online: true, node_ips: [{ address: "192.0.2.30", source: "probe" }], capabilities: { tools: { ping: {} }, addresses: ["172.26.76.13"] } },
+    { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region_code: "JP", online: true, node_ips: [{ address: "192.0.2.30", source: "probe" }], capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["172.26.76.13"] } },
     { agent_id: "hongkong", instance_id: "main", name: "香港 · HK-01", region_code: "HK", online: true,
       node_ips: [{ address: "203.0.113.10", source: "probe" }, { address: "2001:db8::10", source: "interface" }],
-      capabilities: { tools: { ping: {} }, addresses: ["203.0.113.10", "2001:db8::10"] } },
+      capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["203.0.113.10", "2001:db8::10"] } },
     { agent_id: "singapore", instance_id: "main", name: "新加坡 · SG-02", region_code: "SG", online: true,
-      node_ips: [{ address: "198.51.100.20", source: "probe" }, { address: "2001:db8::20", source: "interface" }], capabilities: { tools: { ping: {} }, addresses: ["198.51.100.20", "2001:db8::20"] } },
+      node_ips: [{ address: "198.51.100.20", source: "probe" }, { address: "2001:db8::20", source: "interface" }], capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["198.51.100.20", "2001:db8::20"] } },
   ];
   if (hasPanel) {
     for (const [index, name, region, address] of [
@@ -102,12 +102,12 @@ export async function testDashboardRuntime(mode, preview = false) {
     ]) {
       const agent = agents.find(({ id }) => id === `dense-${index}`);
       Object.assign(agent, { name, region_code: region, public_ipv4: address, metrics: { ...agent.metrics, public_ipv4: address } });
-      diagNodes.push({ agent_id: agent.id, instance_id: "main", name, region_code: region, online: true, capabilities: { tools: { ping: {} }, addresses: [address] } });
+      diagNodes.push({ agent_id: agent.id, instance_id: "main", name, region_code: region, online: true, capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: [address] } });
     }
   }
   if (preview) diagNodes.push({
     agent_id:"frankfurt", instance_id:"main", name:"法兰克福 · DE-04 · 冗长节点名称测试", region_code:"DE",
-    online:false, capabilities:{tools:{ping:{}},addresses:["192.0.2.40"]},
+    online:false, capabilities:{tools:{ping:{}, tcp_probe:{}, nexttrace:{}},addresses:["192.0.2.40"]},
   });
 
   const fixture = {
@@ -143,30 +143,31 @@ export async function testDashboardRuntime(mode, preview = false) {
           { agent_id: "hongkong", instance_id: "main", name: "香港 · HK-01", address: "203.0.113.10" },
         ],
         chain: [
-          { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region: "JP", address: "192.0.2.30", online: true, granted: true, ping: true },
-          { agent_id: "hongkong", instance_id: "main", name: "香港 · HK-01", region: "HK", address: "203.0.113.10", online: true, granted: true, ping: true },
+          { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region: "JP", address: "192.0.2.30", online: true, granted: true, ping: true, tcp_probe: true, nexttrace: true },
+          { agent_id: "hongkong", instance_id: "main", name: "香港 · HK-01", region: "HK", address: "203.0.113.10", online: true, granted: true, ping: true, tcp_probe: true, nexttrace: true },
         ],
         node1_name: "东京 · JP-03",
         node1_region: "JP",
         node2_name: "香港 · HK-01",
         node2_region: "HK",
         bidirectional: true,
-        parameters: { tool: "ping", protocol: "icmp", count: 5, interval_ms: 200, timeout_ms: 1000, size: 56 },
+        capture_route_on_anomaly: true,
+        parameters: { tool: "ping", protocol: "icmp", count: 5, interval_ms: 1000, timeout_ms: 1500, size: 56 },
         auto_enabled: true,
         auto_interval_seconds: 60,
         revision: 1,
         availability: { ready: true, running: false },
         latest: {
           sampled_at: new Date(Date.now() - 5000).toISOString(),
-          forward: { state: "succeeded", sent: 5, received: 5, loss_percent: 0, min_ms: 41.2, avg_ms: 43.8, max_ms: 46.1, stdev_ms: 1.8, reached: true },
-          reverse: { state: "succeeded", sent: 5, received: 4, loss_percent: 20, min_ms: 42.0, avg_ms: 45.4, max_ms: 49.0, stdev_ms: 2.6, reached: true },
+          forward: { state: "succeeded", protocol: "icmp", sent: 5, received: 5, loss_percent: 0, min_ms: 41.2, avg_ms: 43.8, max_ms: 46.1, p95_ms: 45.8, stdev_ms: 1.8, reached: true },
+          reverse: { state: "succeeded", protocol: "icmp", sent: 5, received: 4, loss_percent: 20, min_ms: 42.0, avg_ms: 45.4, max_ms: 49.0, p95_ms: 48.6, stdev_ms: 2.6, reached: true },
           hops: [
             {
               hop_index: 0,
               from: "tokyo",
               to: "hongkong",
-              forward: { state: "succeeded", sent: 5, received: 5, loss_percent: 0, min_ms: 41.2, avg_ms: 43.8, max_ms: 46.1, stdev_ms: 1.8, reached: true },
-              reverse: { state: "succeeded", sent: 5, received: 4, loss_percent: 20, min_ms: 42.0, avg_ms: 45.4, max_ms: 49.0, stdev_ms: 2.6, reached: true },
+              forward: { state: "succeeded", protocol: "icmp", sent: 5, received: 5, loss_percent: 0, min_ms: 41.2, avg_ms: 43.8, max_ms: 46.1, p95_ms: 45.8, stdev_ms: 1.8, reached: true },
+              reverse: { state: "succeeded", protocol: "icmp", sent: 5, received: 4, loss_percent: 20, min_ms: 42.0, avg_ms: 45.4, max_ms: 49.0, p95_ms: 48.6, stdev_ms: 2.6, reached: true },
             },
           ],
         },
@@ -249,6 +250,89 @@ export async function testDashboardRuntime(mode, preview = false) {
       history: source.history.map(withoutReturn),
     });
   }
+
+  fixture.routeSessions = new Map();
+  fixture.routeSnapshots = new Map();
+  const defaultRouteSnapshots = (pair, hopIndex, direction) => {
+    const nodes = Array.isArray(pair.nodes) && pair.nodes.length >= 2 ? pair.nodes : [pair.node1, pair.node2].filter(Boolean);
+    const src = direction === "reverse" ? (nodes[hopIndex + 1] || nodes[1]) : (nodes[hopIndex] || nodes[0]);
+    const dst = direction === "reverse" ? (nodes[hopIndex] || nodes[0]) : (nodes[hopIndex + 1] || nodes[1]);
+    const proto = pair.parameters?.protocol === "tcp" ? "tcp" : "icmp";
+    const port = proto === "tcp" ? (dst?.port || pair.parameters?.port || 443) : 0;
+    const now = Date.now();
+    return [
+      {
+        id: `drs_${pair.id}_${hopIndex}_${direction}_2`,
+        pair_id: pair.id,
+        hop_index: hopIndex,
+        direction,
+        mode: "mtr",
+        protocol: proto,
+        ...(port ? { port } : {}),
+        trigger: "manual",
+        source_agent_id: src?.agent_id || "",
+        source_name: src?.name || "",
+        source_address: src?.address || "",
+        target_agent_id: dst?.agent_id || "",
+        target_name: dst?.name || "",
+        target_address: dst?.address || "",
+        path_fingerprint: "cn2-fp",
+        backbone: "CN2",
+        hop_count: 5,
+        reached: true,
+        stop_reason: "destination_reached",
+        target_avg_ms: 43.2,
+        target_loss_percent: 0,
+        changed_from_previous: true,
+        previous_backbone: "163",
+        previous_hop_count: 7,
+        previous_avg_ms: 78.4,
+        captured_at: new Date(now - 120000).toISOString(),
+        hops: [
+          { ttl: 1, ip: "192.0.2.1", asn: "AS24940", geo: "日本 · 东京", avg_ms: 1.2, min_ms: 0.9, max_ms: 1.8, loss_percent: 0, sent: 10, received: 10 },
+          { ttl: 2, ip: "59.43.182.9", asn: "AS4809", network_tag: "CN2", geo: "日本 · 东京 · 电信 CN2", avg_ms: 14.6, min_ms: 13.8, max_ms: 19.4, loss_percent: 0, sent: 10, received: 10 },
+          { ttl: 3, ip: "59.43.246.17", asn: "AS4809", network_tag: "CN2", geo: "中国香港 · 电信 CN2", avg_ms: 36.8, min_ms: 35.2, max_ms: 44.5, loss_percent: 0, sent: 10, received: 10 },
+          { ttl: 4, ip: "*", loss_percent: 100, sent: 10, received: 0 },
+          { ttl: 5, ip: dst?.address || "203.0.113.10", asn: "AS45102", geo: "中国香港", avg_ms: 43.2, min_ms: 41.2, max_ms: 48.0, loss_percent: 0, sent: 10, received: 10, reached: true },
+        ],
+      },
+      {
+        id: `drs_${pair.id}_${hopIndex}_${direction}_1`,
+        pair_id: pair.id,
+        hop_index: hopIndex,
+        direction,
+        mode: "mtr",
+        protocol: proto,
+        ...(port ? { port } : {}),
+        trigger: "anomaly",
+        source_agent_id: src?.agent_id || "",
+        source_name: src?.name || "",
+        source_address: src?.address || "",
+        target_agent_id: dst?.agent_id || "",
+        target_name: dst?.name || "",
+        target_address: dst?.address || "",
+        path_fingerprint: "163-fp",
+        backbone: "163",
+        hop_count: 7,
+        reached: true,
+        stop_reason: "destination_reached",
+        target_avg_ms: 78.4,
+        target_loss_percent: 10,
+        captured_at: new Date(now - 900000).toISOString(),
+        hops: [
+          { ttl: 1, ip: "192.0.2.1", asn: "AS24940", geo: "日本 · 东京", avg_ms: 1.4, min_ms: 1.0, max_ms: 2.1, loss_percent: 0, sent: 10, received: 10 },
+          { ttl: 2, ip: "202.97.50.11", asn: "AS4134", network_tag: "163", geo: "中国 · 电信 163", avg_ms: 62.5, min_ms: 58.0, max_ms: 82.0, loss_percent: 10, sent: 10, received: 9 },
+          { ttl: 3, ip: dst?.address || "203.0.113.10", asn: "AS45102", geo: "中国香港", avg_ms: 78.4, min_ms: 71.2, max_ms: 92.6, loss_percent: 10, sent: 10, received: 9, reached: true },
+        ],
+      },
+    ];
+  };
+  const routeKey = (pairID, hop, dir) => `${pairID}:${hop}:${dir}`;
+  const getRouteSnapshots = (pair, hop, dir) => {
+    const key = routeKey(pair.id, hop, dir);
+    if (!fixture.routeSnapshots.has(key)) fixture.routeSnapshots.set(key, defaultRouteSnapshots(pair, hop, dir));
+    return fixture.routeSnapshots.get(key);
+  };
   if (preview && doublePreview) {
     const active = fixture.probes.find(pair => pair.id === "prb_long");
     active.nodes[0].address = "2001:db8::20";
@@ -388,12 +472,16 @@ export async function testDashboardRuntime(mode, preview = false) {
             instance_id: ep.instance_id || "main",
             name: ep.name,
             address: ep.address,
+            ...(ep.port ? { port: ep.port } : {}),
             next_address: ep.next_address,
             online: true,
             granted: true,
             ping: true,
+            tcp_probe: true,
+            nexttrace: true,
           })),
           bidirectional: Boolean(body.bidirectional),
+          capture_route_on_anomaly: Boolean(body.capture_route_on_anomaly),
           parameters: body.parameters,
           auto_enabled: Boolean(body.auto_enabled),
           auto_interval_seconds: body.auto_interval_seconds || 60,
@@ -425,13 +513,76 @@ export async function testDashboardRuntime(mode, preview = false) {
       return json({ pair_id: pair.id, range, bidirectional: pair.bidirectional, points, bucket_seconds: size,
         summary: { sample_count: count - 1, forward: stats(44, 15), ...(pair.bidirectional ? { reverse: stats(47, 11) } : {}) } });
     }
+    if (method === "GET" && path.endsWith("/routes") && path.startsWith("/dashboard/probes/")) {
+      assert(canSession("agents.read") && canSession("tasks.read"), "unauthorized routes read");
+      const pair = fixture.probes.find(p => p.id === path.split("/")[3]);
+      if (!pair) return json({ error: "not found" }, 404);
+      const hop = Number(url.searchParams.get("hop") || 0);
+      const direction = url.searchParams.get("direction") === "reverse" ? "reverse" : "forward";
+      const key = routeKey(pair.id, hop, direction);
+      const active = fixture.routeSessions.get(key);
+      return json({
+        pair_id: pair.id,
+        hop_index: hop,
+        direction,
+        snapshots: getRouteSnapshots(pair, hop, direction),
+        ...(active && ["preparing", "ready", "running", "stopping"].includes(active.state) ? { active_session: active } : {}),
+      });
+    }
     if (path.startsWith("/dashboard/probes/")) {
       assert(canSession("tasks.execute"), "unauthorized probe mutation");
       const segments = path.slice("/dashboard/probes/".length).split("/");
       const id = segments[0];
-      const action = segments[1] || "";
+      const action = segments.slice(1).join("/");
       const target = fixture.probes.find((p) => p.id === id);
       if (!target) return json({ error: "not found" }, 404);
+      if (action === "routes/trace" && method === "POST") {
+        const body = JSON.parse(options.body || "{}");
+        const hop = Number(body.hop_index || 0);
+        const direction = body.direction === "reverse" ? "reverse" : "forward";
+        const modeVal = body.mode === "traceroute" ? "traceroute" : "mtr";
+        const proto = body.protocol === "tcp" ? "tcp" : "icmp";
+        const portVal = proto === "tcp" ? (Number(body.port) || 443) : 0;
+        const sid = `ndg_${String(fixture.routeSessions.size + 1).padStart(16, "0")}`;
+        const session = {
+          id: sid,
+          state: "running",
+          request: {
+            parameters: { tool: modeVal, protocol: proto, port: portVal, count: modeVal === "mtr" ? 30 : 3 },
+          },
+          results: {
+            [`${sid}-forward`]: {
+              id: `${sid}-forward`,
+              state: "running",
+              output: modeVal === "mtr"
+                ? {
+                    iteration: 3,
+                    stats: [
+                      { ttl: 1, ip: "192.0.2.1", geo: { asnumber: "24940", country: "日本", city: "东京" }, snt: 3, received: 3, loss_percent: 0, avg_ms: 1.1, best_ms: 0.9, wrst_ms: 1.4 },
+                      { ttl: 2, ip: "59.43.182.9", geo: { asnumber: "4809", whois: "CTG-CN", country: "日本", city: "东京" }, snt: 3, received: 3, loss_percent: 0, avg_ms: 14.2, best_ms: 13.5, wrst_ms: 15.8 },
+                      { ttl: 3, ip: "203.0.113.10", geo: { asnumber: "45102", country: "中国香港" }, snt: 3, received: 3, loss_percent: 0, avg_ms: 42.6, best_ms: 41.0, wrst_ms: 45.1 },
+                    ],
+                  }
+                : { Hops: [[{ TTL: 1, Success: true, Address: { IP: "192.0.2.1" }, RTT: 1200000 }]] },
+            },
+          },
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        };
+        fixture.routeSessions.set(routeKey(target.id, hop, direction), session);
+        fixture.routeSessions.set(sid, session);
+        return json(session, 201);
+      }
+      if (action === "routes/stop" && method === "POST") {
+        for (const [key, session] of [...fixture.routeSessions.entries()]) {
+          if (key.startsWith(`${target.id}:`)) {
+            session.state = "canceled";
+            session.updated_at = new Date().toISOString();
+            fixture.routeSessions.delete(key);
+          }
+        }
+        return new Response(null, { status: 204 });
+      }
       if (action === "run" && method === "POST") {
         target.availability = { ready: true, running: true };
         target.active_state = "running";
@@ -459,6 +610,13 @@ export async function testDashboardRuntime(mode, preview = false) {
       assert(canSession("tasks.execute"), "unauthorized /network-diagnostics/nodes read");
       if (fixture.nodeGate) await fixture.nodeGate;
       return json(diagNodes);
+    }
+    if (method === "GET" && path.startsWith("/network-diagnostics/")) {
+      assert(canSession("tasks.read"), "unauthorized /network-diagnostics/{id} read");
+      const sid = path.slice("/network-diagnostics/".length);
+      const sess = fixture.routeSessions.get(sid);
+      if (!sess) return json({ error: "not found" }, 404);
+      return json(sess);
     }
     if (path === "/client-connections") {
       assert(canSession("core-logs.read"), "unauthorized /client-connections request");
@@ -1442,6 +1600,28 @@ export async function testDashboardRuntime(mode, preview = false) {
   };
   assertDetailLayout(true);
   assertInspectorSubtitle(longGroupRemark);
+  const routePane = () => find(".a-topo-route-pane", topology());
+  await waitFor(() => find(".a-topo-route-bar", routePane()) && find(".a-topo-route-scale", routePane()),
+    "topology route panel did not render 8px bars and 3-point scale");
+  assert(find(".a-topo-route-pane", topology()).scrollWidth <= find(".a-topo-route-pane", topology()).clientWidth + 1,
+    "topology route panel overflows horizontally");
+  assert(find(".a-topo-route-diff", routePane())?.textContent.includes("163 → CN2"),
+    "topology route panel did not show route change diff");
+  const maskBox = find('[data-refresh-key="route-mask-ip"]', routePane());
+  maskBox.click();
+  await waitFor(() => fixture.uiPrefs.values.topology?.route_mask_ip === true && routePane().textContent.includes("59.43.*.*"),
+    "route IP masking did not mask hop IPs or persist preference");
+  maskBox.click();
+  await waitFor(() => fixture.uiPrefs.values.topology?.route_mask_ip === false && routePane().textContent.includes("59.43.182.9"),
+    "route IP unmasking did not restore hop IPs");
+  if (mode === "dashboard") {
+    find('[data-refresh-key="route-start-btn"]', routePane()).click();
+    await waitFor(() => find('[data-refresh-key="route-stop-btn"]', routePane()) && routePane().textContent.includes("MTR 3/30 轮"),
+      "starting a live route trace did not enter streaming state");
+    find('[data-refresh-key="route-stop-btn"]', routePane()).click();
+    await waitFor(() => find('[data-refresh-key="route-start-btn"]', routePane()),
+      "stopping a live route trace did not restore the start button");
+  }
   const trace = find(".a-topo-trace", topology());
   assert(find(".a-topo-trace-return", trace) && find(".a-topo-trace-point", trace) && find(".a-con-trace-line", trace).getAttribute("d").includes("C"), "bidirectional inspector lost its smooth trace");
   find("tbody td[data-column='路径与地址']", detailPane()).click();
@@ -1539,6 +1719,19 @@ export async function testDashboardRuntime(mode, preview = false) {
   change(hopAddr(1, "next"), "2001:db8::10");
   assert(hopAddr(1).value === "203.0.113.10" && hopAddr(2).value === "2001:db8::20", "selecting relay IPv6 modified the IPv4-only segment");
   const modeButton = value => find(`.a-probe-form-mode [data-choice="${value}"]`, dialog());
+  const protoButton = value => find(`.a-probe-form-protocol [data-choice="${value}"]`, dialog());
+  assert(protoButton("icmp")?.getAttribute("aria-pressed") === "true" && find('[name="count"]', dialog()).value === "5" && find('[name="interval_ms"]', dialog()).value === "1000",
+    "new monitoring group did not default to ICMP 5 x 1000ms");
+  protoButton("tcp").click();
+  assert(protoButton("tcp").getAttribute("aria-pressed") === "true" && find('[name="port"]', dialog()).value === "443" && find('[data-hop-port="1"]', dialog()),
+    "switching to TCP did not expose default port and per-node port inputs");
+  fill(find('[data-hop-port="1"]', dialog()), "8443");
+  protoButton("icmp").click();
+  assert(protoButton("icmp").getAttribute("aria-pressed") === "true" && !find('[data-hop-port="1"]', dialog()) && find('[name="size"]', dialog()).value === "56",
+    "switching back to ICMP did not restore payload field and hide TCP ports");
+  protoButton("tcp").click();
+  assert(find('[data-hop-port="1"]', dialog())?.value === "8443", "protocol toggle lost drafted per-node TCP port");
+  protoButton("icmp").click();
   modeButton("ip").click();
   assert(modeButton("ip").getAttribute("aria-pressed") === "true" && find('[name="node2_ip"]', dialog()).required, "segmented mode did not activate the custom IP fields");
   checkProbeLayout();
@@ -1653,6 +1846,32 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => find('button[type="submit"]', dialog()) || all("button", dialog()).some(btn => btn.textContent === "删除监测分组"), "confirmation for deleting a group missing");
   all("button", dialog()).find(btn => btn.textContent === "删除监测分组").click();
   await waitFor(() => !dialog() && !fixture.probes.includes(created), "probe group delete did not settle");
+
+  // Verify user-customizable new-group defaults via "设为新建默认"
+  find('.a-top [data-refresh-key="add-probe-group"]').click();
+  await waitFor(() => find('[name="hop_addr_1"]', dialog())?.value, "defaults probe form did not load");
+  fill(find('[name="group_name"]', dialog()), "TCP默认检验组");
+  find('.a-probe-form-protocol [data-choice="tcp"]', dialog()).click();
+  fill(find('[name="port"]', dialog()), "8443");
+  fill(find('[name="count"]', dialog()), "8");
+  fill(find('[name="interval_ms"]', dialog()), "500");
+  find('[name="save_as_default"]', dialog()).click();
+  find("form", dialog()).requestSubmit();
+  await waitFor(() => !dialog() && fixture.uiPrefs.values.topology?.default_protocol === "tcp" && fixture.uiPrefs.values.topology?.default_port === 8443,
+    "saving with 设为新建默认 did not persist topology defaults");
+  const savedDefaultGroup = fixture.probes.find(p => p.group_name === "TCP默认检验组");
+  assert(savedDefaultGroup?.parameters?.protocol === "tcp" && savedDefaultGroup?.parameters?.port === 8443,
+    "TCP group payload did not persist protocol and port");
+  find('.a-top [data-refresh-key="add-probe-group"]').click();
+  await waitFor(() => find('[name="hop_addr_1"]', dialog())?.value, "second probe form did not load saved defaults");
+  assert(find('.a-probe-form-protocol [data-choice="tcp"]', dialog()).getAttribute("aria-pressed") === "true"
+    && find('[name="port"]', dialog()).value === "8443"
+    && find('[name="count"]', dialog()).value === "8"
+    && find('[name="interval_ms"]', dialog()).value === "500",
+    "new monitoring group dialog did not pre-fill saved account defaults");
+  dialog().querySelector('[aria-label="关闭"]').click();
+  await waitFor(() => !dialog(), "could not close second defaults dialog");
+  fixture.probes = fixture.probes.filter(p => p.id !== savedDefaultGroup.id);
   assertPageWidth();
 
   location.hash = "#dashboard";

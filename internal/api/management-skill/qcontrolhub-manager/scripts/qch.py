@@ -25,8 +25,8 @@ import urllib.request
 BODY_LIMIT = 16 * 1024 * 1024
 RESPONSE_LIMIT = 32 * 1024 * 1024
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
-ID = re.compile(r"(?:agt|cfg|tsk|shr|usr|crt|key|req|tpl|ndg|trf|sst|ssi|cor|cac|log|dpb)_[0-9a-f]{16}")
-PROBE_PATH = re.compile(r"/dashboard/probes/dpb_[0-9a-f]{16}(?:/(history|run|stop))?")
+ID = re.compile(r"(?:agt|cfg|tsk|shr|usr|crt|key|req|tpl|ndg|trf|sst|ssi|cor|cac|log|dpb|drs)_[0-9a-f]{16}")
+PROBE_PATH = re.compile(r"/dashboard/probes/dpb_[0-9a-f]{16}(?:/(history|run|stop|routes(?:/(?:trace|stop))?))?")
 RFC3339 = re.compile(
     r"[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
     r"(?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
@@ -374,6 +374,8 @@ def probe_endpoint(item):
         result["agent_id"] = item["agent_id"]
     if matches(item.get("instance_id"), r"(?:shr_[0-9a-f]{16})?"):
         result["instance_id"] = item["instance_id"]
+    if type(item.get("port")) is int and 1 <= item["port"] <= 65535:
+        result["port"] = item["port"]
     return result
 
 
@@ -387,8 +389,14 @@ def probe_directions(item, result, *, history=False):
             result[field] = telemetry(direction, integers=("sample_count", "reached_count"), numbers=latency)
         else:
             outcome = direction.get("outcome")
-            metrics = () if outcome == "inconclusive" else latency + ("stdev_ms",)
-            projected = telemetry(direction, booleans=("reached",), integers=("sent", "received"), numbers=metrics)
+            metrics = () if outcome == "inconclusive" else latency + ("p95_ms", "stdev_ms")
+            projected = telemetry(direction, booleans=("reached",), integers=("sent", "received", "refused"), numbers=metrics)
+            if type(direction.get("port")) is int and 1 <= direction["port"] <= 65535:
+                projected["port"] = direction["port"]
+            if allowed(direction.get("protocol"), {"icmp", "tcp"}):
+                projected["protocol"] = direction["protocol"]
+            if allowed(direction.get("tcp_status"), {"connected", "refused", "timeout", "error"}):
+                projected["tcp_status"] = direction["tcp_status"]
             if allowed(outcome, PROBE_OUTCOMES):
                 projected["outcome"] = outcome
             result[field] = projected
@@ -400,7 +408,7 @@ def probe_hop(item):
 
 
 def dashboard_probe_pair(item):
-    result = telemetry(item, booleans=("bidirectional", "auto_enabled"),
+    result = telemetry(item, booleans=("bidirectional", "auto_enabled", "capture_route_on_anomaly"),
                        integers=("revision", "auto_interval_seconds"),
                        times=("created_at", "updated_at", "last_run_at", "next_run_at"))
     for field, pattern in (("id", r"dpb_[0-9a-f]{16}"), ("last_session_id", r"ndg_[0-9a-f]{16}")):
@@ -419,7 +427,8 @@ def dashboard_probe_pair(item):
         result["nodes"] = project_rows(item["nodes"], probe_endpoint)
     if isinstance(item.get("availability"), dict):
         result["availability"] = telemetry(item["availability"], booleans=(
-            "ready", "node1_online", "node1_granted", "node1_ping", "node2_online", "node2_granted", "node2_ping",
+            "ready", "node1_online", "node1_granted", "node1_ping", "node1_tcp_probe",
+            "node2_online", "node2_granted", "node2_ping", "node2_tcp_probe",
         ))
     latest = item.get("latest")
     if isinstance(latest, dict):
@@ -427,6 +436,68 @@ def dashboard_probe_pair(item):
         if isinstance(latest.get("hops"), list):
             sample["hops"] = project_rows(latest["hops"], probe_hop)
         result["latest"] = sample
+    return result
+
+
+def probe_route_session(item):
+    result = telemetry(item, times=("created_at", "updated_at"))
+    if matches(item.get("id"), r"ndg_[0-9a-f]{16}"):
+        result["id"] = item["id"]
+    if allowed(item.get("state"), DIAGNOSTIC_STATES | {"ready"}):
+        result["state"] = item["state"]
+    return result
+
+
+def probe_route_hop(item):
+    return telemetry(
+        item,
+        booleans=("reached",),
+        integers=("ttl", "sent", "received", "multi_path_count"),
+        numbers=("avg_ms", "min_ms", "max_ms", "loss_percent"),
+    )
+
+
+def probe_route_snapshot(item):
+    result = telemetry(
+        item,
+        booleans=("reached", "changed_from_previous"),
+        integers=("hop_index", "hop_count", "previous_hop_count"),
+        numbers=("target_avg_ms", "target_loss_percent", "previous_avg_ms"),
+        times=("captured_at",),
+    )
+    for field, pattern in (
+        ("id", r"drs_[0-9a-f]{16}"),
+        ("pair_id", r"dpb_[0-9a-f]{16}"),
+        ("session_id", r"ndg_[0-9a-f]{16}"),
+        ("source_agent_id", r"agt_[0-9a-f]{16}"),
+        ("target_agent_id", r"agt_[0-9a-f]{16}"),
+    ):
+        if matches(item.get(field), pattern):
+            result[field] = item[field]
+    if type(item.get("port")) is int and 1 <= item["port"] <= 65535:
+        result["port"] = item["port"]
+    for field, choices in (
+        ("direction", {"forward", "reverse"}),
+        ("mode", {"mtr", "traceroute"}),
+        ("protocol", {"icmp", "tcp"}),
+        ("trigger", {"manual", "anomaly"}),
+        ("stop_reason", {"destination_reached", "max_hops", "unreachable", "canceled"}),
+    ):
+        if allowed(item.get(field), choices):
+            result[field] = item[field]
+    result["hops"] = project_rows(item.get("hops"), probe_route_hop)
+    return result
+
+
+def dashboard_probe_routes(item):
+    result = telemetry(item, integers=("hop_index",))
+    if matches(item.get("pair_id"), r"dpb_[0-9a-f]{16}"):
+        result["pair_id"] = item["pair_id"]
+    if allowed(item.get("direction"), {"forward", "reverse"}):
+        result["direction"] = item["direction"]
+    result["snapshots"] = project_rows(item.get("snapshots"), probe_route_snapshot)
+    if isinstance(item.get("active_session"), dict):
+        result["active_session"] = probe_route_session(item["active_session"])
     return result
 
 
@@ -542,7 +613,13 @@ def project(path, value, contract):
             return dashboard_probe_pair(value)
         probe = PROBE_PATH.fullmatch(path)
         if probe:
-            return dashboard_probe_history(value) if probe[1] == "history" else dashboard_probe_pair(value)
+            if probe[1] == "history":
+                return dashboard_probe_history(value)
+            if probe[1] == "routes":
+                return dashboard_probe_routes(value)
+            if probe[1] in ("routes/trace", "routes/stop"):
+                return probe_route_session(value)
+            return dashboard_probe_pair(value)
         if path == "/panel-metrics":
             return panel_metrics(value)
     if path == "/network-diagnostics/records" and isinstance(value, dict):

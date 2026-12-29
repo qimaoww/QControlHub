@@ -81,6 +81,20 @@ func preferenceCalendar(layout string, empty bool) preferenceRule {
 
 var preferenceBool = preferenceRule{func(raw json.RawMessage) bool { return string(raw) == "true" || string(raw) == "false" }, map[string]any{"type": "boolean"}}
 
+func preferenceIntRange(minVal, maxVal int) preferenceRule {
+	return preferenceRule{func(raw json.RawMessage) bool {
+		s := strings.TrimSpace(string(raw))
+		if s == "" || strings.ContainsAny(s, ".eE\" ") {
+			return false
+		}
+		var value int
+		if json.Unmarshal(raw, &value) != nil {
+			return false
+		}
+		return value >= minVal && value <= maxVal
+	}, map[string]any{"type": "integer", "minimum": minVal, "maximum": maxVal}}
+}
+
 // Pickers can return agents enrolled before IDs were fixed-width hex.
 const preferenceAgentMax = 100 // measurement and connection filter limit
 const preferenceInstanceMax = 20
@@ -162,14 +176,28 @@ var uiPreferenceRules = map[string]map[string]preferenceRule{
 		"topo_groups_collapsed": preferenceBool,
 	},
 	"topology": {
-		"history_range":  preferenceEnum("1h", "6h", "24h", "7d"),
-		"view_mode":      preferenceEnum("flow", "map", "focus", "overview"),
-		"domain_group":   preferenceEnum("", "all", "domain:multihop", "domain:apac", "domain:emea", "domain:amer", "domain:cross", "domain:external"),
-		"selected_group": preferenceText(40),
-		"focus_viz":      preferenceEnum("flow", "map"),
-		"status_filter":  preferenceEnum("all", "abnormal", "running", "multihop", "paused"),
-		"sort_by":        preferenceEnum("default", "abnormal", "latency_desc", "loss_desc", "name_asc"),
-		"metric_dir":     preferenceEnum("both", "forward", "reverse"),
+		"history_range":                    preferenceEnum("1h", "6h", "24h", "7d"),
+		"view_mode":                        preferenceEnum("flow", "map", "focus", "overview"),
+		"domain_group":                     preferenceEnum("", "all", "domain:multihop", "domain:apac", "domain:emea", "domain:amer", "domain:cross", "domain:external"),
+		"selected_group":                   preferenceText(40),
+		"focus_viz":                        preferenceEnum("flow", "map"),
+		"status_filter":                    preferenceEnum("all", "abnormal", "running", "multihop", "paused"),
+		"sort_by":                          preferenceEnum("default", "abnormal", "latency_desc", "loss_desc", "name_asc"),
+		"metric_dir":                       preferenceEnum("both", "forward", "reverse"),
+		"route_mode":                       preferenceEnum("mtr", "traceroute"),
+		"route_protocol":                   preferenceEnum("icmp", "tcp"),
+		"route_mask_ip":                    preferenceBool,
+		"route_direction":                  preferenceEnum("forward", "reverse"),
+		"default_protocol":                 preferenceEnum("icmp", "tcp"),
+		"default_count":                    preferenceIntRange(1, 100),
+		"default_interval_ms":              preferenceIntRange(200, 5000),
+		"default_timeout_ms":               preferenceIntRange(100, 5000),
+		"default_port":                     preferenceIntRange(1, 65535),
+		"default_size":                     preferenceIntRange(0, 1400),
+		"default_auto_enabled":             preferenceBool,
+		"default_auto_interval_seconds":    preferenceIntRange(15, 3600),
+		"default_bidirectional":            preferenceBool,
+		"default_capture_route_on_anomaly": preferenceBool,
 	},
 	"node-region":    {"region_search": preferenceText(200)},
 	"notifications":  {"tab": preferenceEnum("channels", "rules", "templates", "deliveries", "service"), "template_event": preferenceEnum("task.failed", "agent.offline", "agent.online", "traffic.quota", "traffic.warning", "speed.high", "speed.low", "speed.recovered", "panel.update")},

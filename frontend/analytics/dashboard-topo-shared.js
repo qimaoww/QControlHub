@@ -2,7 +2,12 @@ import { appendChartWash, createSVGEl, monotonePath } from "./dashboard-panel.js
 import { compactDate } from "./appearance.js";
 import { isProbeRunning as isModelProbeRunning } from "../modules/dashboard-model.js";
 import { listen } from "./live-dom.js";
-import { button, node } from "./ui.js";
+import { positionElement } from "./motion.js";
+import { latencyCeiling, tracePaths } from "./measurement-reports.js";
+import { networkKind, networkName } from "./nexttrace-format.js";
+import { measurementText } from "./network-tools-privacy.js";
+import { nodeRegionFlag } from "./node-region.js";
+import { badge, button, muted, node } from "./ui.js";
 import { geoRegionDetails } from "../modules/region-model.js";
 import { PACIFIC_MAP_BOUNDS, projectPacificGeo } from "./pacific-map-data.js";
 
@@ -139,11 +144,30 @@ export function formatLoss(loss) {
   return `${loss.toFixed(loss % 1 === 0 ? 0 : 1)}%`;
 }
 
+export function formatProbeProtocolTag(protocol = "icmp", port = 0) {
+  const proto = String(protocol || "icmp").trim().toLowerCase();
+  if (proto !== "tcp") return "ICMP";
+  const numeric = Number(port);
+  return Number.isInteger(numeric) && numeric > 0 ? `TCP ${numeric}` : "TCP 443";
+}
+
+export function formatHopProtocolSummary(group, hop = null) {
+  if (!group || group.protocol !== "tcp") return "ICMP";
+  const targetHop = hop || (group.hops?.length === 1 ? group.hops[0] : null);
+  const fwdPort = targetHop?.forwardPort || group.port || 443;
+  const revPort = targetHop?.bidirectional ? (targetHop.reversePort || group.port || 443) : 0;
+  if (revPort && revPort !== fwdPort) {
+    return `TCP · 去 ${fwdPort} / 回 ${revPort}`;
+  }
+  return `TCP ${fwdPort}`;
+}
+
 export function formatDirBadgeMetric(dir, { prefix = "", ready = true } = {}) {
   if (!ready && (!dir || !dir.available)) return `${prefix}暂不可用`;
   if (!dir || !dir.available) return `${prefix}待采样`;
   if (!dir.outcome) return `${prefix}待采样`;
   if (dir.outcome === "inconclusive") return `${prefix}未完成`;
+  if (dir.tcpStatus === "refused") return `${prefix}拒绝连接`;
   if (dir.outcome === "unreachable") return `${prefix}不可达`;
   const rtt = formatMsCompact(dir.avgMS);
   const loss = dir.lossPercent > 0 ? ` · ${formatLoss(dir.lossPercent)}` : "";
@@ -170,7 +194,7 @@ export function isProbeUnreachable(probe) {
   if (!probe || probe.unavailableReverse) return false;
   const mode = probe.metricDir || "both";
   const directions = [mode !== "reverse" && probe.forward, mode !== "forward" && probe.bidirectional && probe.reverse];
-  return directions.some(dir => dir?.outcome === "unreachable") && !directions.some(dir => dir?.outcome === "reachable");
+  return directions.some(dir => dir?.outcome === "unreachable" && dir?.tcpStatus !== "refused") && !directions.some(dir => dir?.outcome === "reachable");
 }
 
 export function buildProbePillLabel(probe, compact = false, dense = false, metricDir = null) {
@@ -1753,4 +1777,491 @@ export function planGroupTopologyGraph(group, { maxCols = 4, stacked = false } =
     placements,
     edgeCount: edges.length,
   };
+}
+
+function normalizeRouteASN(geo) {
+  const raw = String(geo?.asnumber || geo?.asn || "").trim();
+  if (!raw || raw === "0") return "";
+  return /^AS/i.test(raw) ? raw.toUpperCase() : `AS${raw}`;
+}
+
+function detectRouteBackbone(geo, ip = "") {
+  const asn = String(geo?.asnumber || geo?.asn || "").replace(/^AS/i, "").trim();
+  const whois = String(geo?.whois || "").toUpperCase();
+  const addr = String(ip || "").trim();
+  if (addr.startsWith("59.43.") || asn === "4809" || whois.includes("CTG-CN")) return "CN2";
+  if (asn === "9929" || whois.includes("CUG-BACKBONE")) return "9929";
+  if (asn === "58807" || whois.includes("CMIN2")) return "CMIN2";
+  if (asn === "23764") return "CTG";
+  if (asn === "10099") return "CUG";
+  if (asn === "4134") return "163";
+  if (asn === "4837") return "4837";
+  if (asn === "9808" || asn === "58453") return "CMI";
+  const net = networkName(geo);
+  return net && net !== "—" ? net.replace(/^\[|\]$/g, "") : "";
+}
+
+function formatRouteGeoText(geo) {
+  if (!geo) return "";
+  const parts = [...new Set([geo.country, geo.prov, geo.city, geo.isp, geo.owner].map(s => String(s || "").trim()).filter(Boolean))];
+  return parts.join(" · ");
+}
+
+function isHighlightBackbone(tag, ip = "") {
+  const upper = String(tag || "").toUpperCase();
+  if (["CN2", "9929", "CMIN2", "CTG", "CUG"].includes(upper)) return true;
+  return networkKind({ asnumber: upper }, ip) === "hop";
+}
+
+function routeRangeBar(avgMS, maxMS, ceiling) {
+  const safeCeiling = Math.max(ceiling || 1, 0.001);
+  const safeMax = Number.isFinite(maxMS) && maxMS >= 0 ? maxMS : (Number.isFinite(avgMS) ? avgMS : 0);
+  const safeAvg = Number.isFinite(avgMS) && avgMS >= 0 ? Math.min(avgMS, safeMax) : 0;
+  const maxPct = Math.min(100, Math.max(0, (safeMax / safeCeiling) * 100));
+  const avgPct = safeMax > 0 ? Math.min(100, Math.max(0, (safeAvg / safeMax) * 100)) : 0;
+  const mean = node("i", { className: "mr-mean" });
+  const extent = node("i", { className: "mr-max" }, mean);
+  positionElement(extent, { width: maxPct }, "%");
+  positionElement(mean, { width: avgPct }, "%");
+  return node("div", { className: "mr-range a-topo-route-bar" }, extent);
+}
+
+function formatAxisNum(value) {
+  if (!Number.isFinite(value)) return "0";
+  return Number(value.toFixed(value >= 10 ? 0 : 1)).toString();
+}
+
+export function normalizeLiveRouteSession(session, targetIP = "") {
+  if (!session) return null;
+  const results = Object.values(session.results || {}).filter(r => r && !String(r.id || "").endsWith("-server"));
+  const result = results[0] || null;
+  const out = result?.output || null;
+  const params = session.request?.parameters || {};
+  const mode = params.tool === "traceroute" ? "traceroute" : "mtr";
+  const protocol = String(params.protocol || "icmp").toLowerCase() === "tcp" ? "tcp" : "icmp";
+  const port = Number(params.port) > 0 ? Number(params.port) : 0;
+  const error = String(result?.error || out?.error || session.error || "").trim();
+  const active = ["preparing", "ready", "running", "stopping"].includes(session.state);
+  const hops = [];
+  let backbone = "";
+  let iteration = 0;
+  const totalRounds = Number(params.count) || (mode === "mtr" ? 30 : 3);
+
+  if (mode === "mtr" && Array.isArray(out?.stats)) {
+    iteration = Number(out.iteration) || 0;
+    for (const h of out.stats) {
+      if (!h) continue;
+      const ip = String(h.ip || "").trim() || "*";
+      const tag = detectRouteBackbone(h.geo, ip);
+      if (tag && (!backbone || isHighlightBackbone(tag, ip))) backbone = tag;
+      const received = Number(h.received) || 0;
+      const sent = Number(h.snt) || 0;
+      hops.push({
+        ttl: Number(h.ttl) || hops.length + 1,
+        ip,
+        host: String(h.host || "").trim(),
+        asn: normalizeRouteASN(h.geo),
+        network_tag: tag,
+        geo: formatRouteGeoText(h.geo),
+        avg_ms: received > 0 && Number.isFinite(Number(h.avg_ms)) ? Number(h.avg_ms) : null,
+        min_ms: received > 0 && Number.isFinite(Number(h.best_ms)) ? Number(h.best_ms) : null,
+        max_ms: received > 0 && Number.isFinite(Number(h.wrst_ms)) ? Number(h.wrst_ms) : null,
+        loss_percent: Number.isFinite(Number(h.loss_percent)) ? Number(h.loss_percent) : (sent > 0 ? ((sent - received) * 100) / sent : 0),
+        sent,
+        received,
+        reached: Boolean(targetIP && ip === targetIP),
+      });
+    }
+  } else if (mode === "traceroute" && Array.isArray(out?.Hops)) {
+    const grouped = tracePaths(out.Hops, totalRounds);
+    for (const group of grouped) {
+      const primary = group.paths[0];
+      if (!primary) continue;
+      const ip = String(primary.ip || "*").trim();
+      const tag = detectRouteBackbone(primary.geo, ip);
+      if (tag && (!backbone || isHighlightBackbone(tag, ip))) backbone = tag;
+      const numericRTTs = (primary.times || [])
+        .map(t => Number(String(t).replace(/,/g, "")))
+        .filter(n => Number.isFinite(n) && n >= 0);
+      const sent = (primary.times || []).filter(t => t !== "—").length || totalRounds;
+      const received = numericRTTs.length;
+      const avgMS = received ? numericRTTs.reduce((s, v) => s + v, 0) / received : null;
+      const maxMS = received ? Math.max(...numericRTTs) : null;
+      const minMS = received ? Math.min(...numericRTTs) : null;
+      hops.push({
+        ttl: group.ttl,
+        ip,
+        host: String(primary.host || "").trim(),
+        asn: normalizeRouteASN(primary.geo),
+        network_tag: tag,
+        geo: formatRouteGeoText(primary.geo),
+        avg_ms: avgMS,
+        min_ms: minMS,
+        max_ms: maxMS,
+        loss_percent: sent > 0 ? ((sent - received) * 100) / sent : 0,
+        sent,
+        received,
+        reached: Boolean(targetIP && ip === targetIP),
+        rtts: primary.times || [],
+        multi_path_count: group.paths.length,
+      });
+    }
+  }
+
+  return {
+    id: session.id,
+    state: session.state,
+    active,
+    mode,
+    protocol,
+    port,
+    iteration,
+    totalRounds,
+    backbone,
+    hops,
+    hopCount: hops.length,
+    error: error === "测量已停止" ? "" : error,
+  };
+}
+
+function formatSnapshotOptionLabel(snap, index) {
+  const kind = index === 0 ? "最新" : (snap.trigger === "anomaly" ? "异常" : "手动");
+  const now = new Date();
+  const captured = new Date(snap.captured_at);
+  const sameDay = Number.isFinite(captured.getTime())
+    && captured.getFullYear() === now.getFullYear()
+    && captured.getMonth() === now.getMonth()
+    && captured.getDate() === now.getDate();
+  const stamp = compactDate(snap.captured_at, { includeDate: !sameDay });
+  const details = [
+    snap.backbone || "",
+    `${snap.hop_count || (snap.hops?.length ?? 0)} 跳`,
+    snap.target_avg_ms != null && Number.isFinite(Number(snap.target_avg_ms)) ? formatMsCompact(Number(snap.target_avg_ms)) : "",
+  ].filter(Boolean).join(" · ");
+  return `${kind} · ${stamp}${details ? ` · ${details}` : ""}`;
+}
+
+export function renderTopologyRoutePane(ctx, {
+  group,
+  hop,
+  direction,
+  mode,
+  protocol,
+  port,
+  maskIP,
+  canExecute,
+  state,
+  agents = [],
+  onDirection,
+  onMode,
+  onProtocol,
+  onPortChange,
+  onMaskIP,
+  onSelectSnapshot,
+  onStart,
+  onStop,
+  onRetry,
+}) {
+  const sourceNode = direction === "reverse" ? hop.to : hop.from;
+  const targetNode = direction === "reverse" ? hop.from : hop.to;
+  const sourceAgent = sourceNode?.agentID ? agents.find(a => a.id === sourceNode.agentID) : null;
+  const targetAgent = targetNode?.agentID ? agents.find(a => a.id === targetNode.agentID) : null;
+
+  const endpointTag = (ep, agentObj) => {
+    const label = ep.kind === "ext" ? measurementText(ep.address || ep.name, maskIP) : (ep.name || ep.address);
+    if (ep.kind === "ext") {
+      return node("span", { className: "a-topo-route-ep" }, label);
+    }
+    return node("span", { className: "a-topo-route-ep" },
+      nodeRegionFlag(ctx, {
+        id: ep.agentID,
+        name: ep.name,
+        region_code: ep.region || agentObj?.region_code || "",
+        labels: agentObj?.labels,
+      }),
+      node("span", { className: "a-topo-route-ep-name", title: ep.name }, label),
+    );
+  };
+
+  const snapshots = Array.isArray(state?.data?.snapshots) ? state.data.snapshots : [];
+  const live = normalizeLiveRouteSession(state?.liveSession, targetNode?.address || "");
+  const isLiveRunning = Boolean(live?.active || state?.starting);
+  const isStopping = Boolean(state?.stopping || live?.state === "stopping");
+  const selectedSnapshot = snapshots.find(s => s.id === state?.selectedSnapshotID) || snapshots[0] || null;
+  const showingLive = Boolean(live && (live.active || (live.hops.length && !selectedSnapshot)));
+
+  const displayMode = showingLive ? live.mode : (selectedSnapshot?.mode || mode);
+  const displayProtocol = showingLive ? live.protocol : (selectedSnapshot?.protocol || protocol);
+  const displayPort = showingLive ? live.port : (selectedSnapshot?.port || port);
+  const displayBackbone = showingLive ? live.backbone : (selectedSnapshot?.backbone || "");
+  const displayHops = showingLive ? live.hops : (Array.isArray(selectedSnapshot?.hops) ? selectedSnapshot.hops : []);
+  const displayHopCount = showingLive ? live.hopCount : (selectedSnapshot?.hop_count || displayHops.length);
+
+  // Snapshot history selector
+  let snapshotSelect = null;
+  if (snapshots.length) {
+    const select = node("select", {
+      name: "topo_route_snapshot",
+      "aria-label": "历史路由快照",
+      "data-refresh-key": "route-snap-select",
+      onchange: (event) => onSelectSnapshot?.(event.currentTarget.value),
+    },
+      node("button", { type: "button", tabindex: "-1" }, node("selectedcontent")),
+      ...snapshots.map((snap, idx) => node("option", { value: snap.id }, formatSnapshotOptionLabel(snap, idx))),
+    );
+    select.value = selectedSnapshot?.id || snapshots[0].id;
+    snapshotSelect = node("div", { className: "a-field a-topo-route-snap-field", "data-refresh-key": "route-snap-wrap" }, select);
+  }
+
+  // Right header summary pill (fixed slot for progress / backbone / protocol)
+  const summaryParts = [];
+  if (isStopping) {
+    summaryParts.push(badge("停止中…", "warn"));
+  } else if (isLiveRunning) {
+    const progressText = live?.mode === "mtr"
+      ? `MTR ${live.iteration || 0}/${live.totalRounds} 轮`
+      : "单次追踪中…";
+    summaryParts.push(badge(progressText, "warn"));
+  } else if (selectedSnapshot) {
+    if (selectedSnapshot.trigger === "anomaly") summaryParts.push(badge("异常抓拍", "warn"));
+    const metaText = [
+      displayBackbone || "",
+      `${displayHopCount} 跳`,
+      formatProbeProtocolTag(displayProtocol, displayPort),
+    ].filter(Boolean).join(" · ");
+    summaryParts.push(muted(metaText));
+  } else if (state?.busy) {
+    summaryParts.push(muted("读取中…"));
+  }
+
+  // Toolbar controls
+  const dirControl = hop.bidirectional
+    ? node("div", { className: "a-view-control a-topo-route-seg", role: "group", "aria-label": "路由方向", "data-refresh-key": "route-dir" },
+        button("去程", () => onDirection?.("forward"), { "aria-pressed": String(direction !== "reverse"), "data-route-dir": "forward" }),
+        button("回程", () => onDirection?.("reverse"), { "aria-pressed": String(direction === "reverse"), "data-route-dir": "reverse" }),
+      )
+    : null;
+
+  const modeControl = node("div", { className: "a-view-control a-topo-route-seg", role: "group", "aria-label": "追踪模式", "data-refresh-key": "route-mode" },
+    button("MTR", () => onMode?.("mtr"), { "aria-pressed": String(mode !== "traceroute"), "data-route-mode": "mtr" }),
+    button("单次", () => onMode?.("traceroute"), { "aria-pressed": String(mode === "traceroute"), "data-route-mode": "traceroute" }),
+  );
+
+  const protoControl = node("div", { className: "a-view-control a-topo-route-seg", role: "group", "aria-label": "路由协议", "data-refresh-key": "route-proto" },
+    button("ICMP", () => onProtocol?.("icmp"), { "aria-pressed": String(protocol !== "tcp"), "data-route-proto": "icmp" }),
+    button("TCP", () => onProtocol?.("tcp"), { "aria-pressed": String(protocol === "tcp"), "data-route-proto": "tcp" }),
+  );
+
+  let portControl = null;
+  if (protocol === "tcp") {
+    const portInput = node("input", {
+      type: "text",
+      inputmode: "numeric",
+      maxlength: "5",
+      name: "topo_route_port",
+      className: "a-topo-route-port-input",
+      value: String(port || 443),
+      placeholder: "443",
+      "aria-label": "路由追踪端口",
+      "data-refresh-key": "route-port",
+      oninput: (event) => onPortChange?.(event.currentTarget.value),
+    });
+    portControl = node("label", { className: "a-topo-route-port-wrap", "data-refresh-key": "route-port-wrap" },
+      node("span", { className: "a-con-label" }, "端口"),
+      portInput,
+    );
+  }
+
+  const maskCheckbox = node("input", {
+    type: "checkbox",
+    name: "route_mask_ip",
+    checked: Boolean(maskIP),
+    "data-refresh-key": "route-mask-ip",
+    onchange: (event) => onMaskIP?.(Boolean(event.currentTarget.checked)),
+  });
+  const maskControl = node("label", { className: "a-check a-topo-route-mask", "data-refresh-key": "route-mask-wrap" },
+    maskCheckbox,
+    node("span", {}, "隐藏 IP"),
+  );
+
+  let actionBtn = null;
+  if (canExecute) {
+    const sourceIssue = sourceNode?.kind !== "ext"
+      ? (!sourceNode.online ? "源节点离线" : !sourceNode.granted ? "源节点未授权" : sourceNode.nextTrace === false ? "缺少 NextTrace" : "")
+      : "";
+    if (isLiveRunning || isStopping) {
+      actionBtn = button(isStopping ? "停止中…" : "停止追踪", () => onStop?.(), {
+        className: "a-topo-route-action-btn",
+        tone: "danger",
+        disabled: isStopping,
+        "data-refresh-key": "route-stop-btn",
+      });
+    } else {
+      actionBtn = button(mode === "traceroute" ? "单次追踪" : "开始追踪", () => onStart?.(), {
+        className: "a-topo-route-action-btn",
+        tone: "primary",
+        disabled: Boolean(sourceIssue),
+        title: sourceIssue || undefined,
+        "data-refresh-key": "route-start-btn",
+      });
+    }
+  }
+
+  // Route change diff line (when viewing a snapshot that changed from its predecessor)
+  let diffStrip = null;
+  if (!showingLive && selectedSnapshot?.changed_from_previous) {
+    const segs = [];
+    if (selectedSnapshot.previous_backbone !== selectedSnapshot.backbone && (selectedSnapshot.previous_backbone || selectedSnapshot.backbone)) {
+      segs.push(`${selectedSnapshot.previous_backbone || "未知"} → ${selectedSnapshot.backbone || "未知"}`);
+    }
+    if (selectedSnapshot.previous_hop_count && selectedSnapshot.previous_hop_count !== selectedSnapshot.hop_count) {
+      segs.push(`${selectedSnapshot.previous_hop_count} → ${selectedSnapshot.hop_count} 跳`);
+    }
+    if (selectedSnapshot.previous_avg_ms != null && selectedSnapshot.target_avg_ms != null) {
+      segs.push(`${formatMsCompact(Number(selectedSnapshot.previous_avg_ms))} → ${formatMsCompact(Number(selectedSnapshot.target_avg_ms))}`);
+    }
+    diffStrip = node("div", { className: "a-topo-route-diff", "data-refresh-key": "route-diff" },
+      badge("路由变化", "warn"),
+      node("span", {}, segs.length ? segs.join(" · ") : "沿途跳点路径发生变化"),
+    );
+  }
+
+  // Error bar (only for persistent trace/load failure; never success feedback)
+  const routeErrorText = live?.error || (state?.error ? "路由快照读取失败" : "");
+  const errorBox = routeErrorText
+    ? node("div", { className: "a-con-link-alert a-topo-route-alert", "data-refresh-key": "route-error" },
+        node("span", {}, measurementText(routeErrorText, maskIP)),
+        state?.error ? button("重试", () => onRetry?.(), { className: "a-topo-mini-btn", "data-refresh-key": "route-retry" }) : null,
+      )
+    : null;
+
+  // Body content: Scheme A 8px flat-cut flush dual bars + 3-point scale
+  let bodyContent = null;
+  if (displayHops.length) {
+    const maxima = displayHops
+      .map(h => (h.max_ms != null && Number.isFinite(Number(h.max_ms)) ? Number(h.max_ms) : (h.avg_ms != null && Number.isFinite(Number(h.avg_ms)) ? Number(h.avg_ms) : null)))
+      .filter(Number.isFinite);
+    const ceiling = latencyCeiling(maxima);
+    const hasLegend = maxima.length > 0;
+    const headRow = node("div", { className: "a-topo-route-row is-head", role: "row", "data-refresh-key": "route-head-row" },
+      muted("跳数"),
+      muted("节点 / 归属"),
+      node("div", { className: "a-topo-route-bar-head" },
+        muted("延迟分布（ms）"),
+        hasLegend ? node("span", { className: "mr-legend a-topo-route-legend" }, node("span", {}, "平均"), node("span", {}, "最大")) : null,
+      ),
+      muted(displayMode === "traceroute" ? "耗时" : "平均"),
+      muted("丢包 · 发/收"),
+    );
+
+    const hopRows = displayHops.map((h, idx) => {
+      const unresponsive = !h.ip || h.ip === "*";
+      const hasRTT = !unresponsive && h.avg_ms != null && Number.isFinite(Number(h.avg_ms));
+      const maskedIP = unresponsive ? "*" : measurementText(h.ip, maskIP);
+      const tag = String(h.network_tag || "").trim();
+      const highlight = tag && isHighlightBackbone(tag, h.ip);
+      const asnText = String(h.asn || "").trim();
+      const geoText = measurementText(String(h.geo || "").trim(), maskIP);
+      const hostText = h.host && h.host !== h.ip ? measurementText(h.host, maskIP) : "";
+      const subParts = unresponsive
+        ? ["未响应"]
+        : [asnText, geoText || hostText].filter(Boolean);
+      const multiPath = Number(h.multi_path_count) > 1 ? `+${Number(h.multi_path_count) - 1} 路径` : "";
+      const rttSummary = displayMode === "traceroute" && Array.isArray(h.rtts) && h.rtts.length
+        ? h.rtts.filter(v => v && v !== "—").join(" / ")
+        : "";
+      const lossVal = Number.isFinite(Number(h.loss_percent)) ? Number(h.loss_percent) : 0;
+      const lossClass = lossVal >= 20 ? "is-bad" : lossVal > 0 ? "is-warn" : "";
+      const lossCountText = (h.sent > 0)
+        ? `${formatLoss(lossVal)} · ${h.sent}/${h.received ?? 0}`
+        : (unresponsive ? "100%" : formatLoss(lossVal));
+
+      return node("div", {
+        className: `a-topo-route-row${h.reached ? " is-target" : ""}${unresponsive ? " is-timeout" : ""}`,
+        role: "row",
+        "data-route-ttl": String(h.ttl ?? idx + 1),
+        "data-refresh-key": `route-hop-${h.ttl ?? idx + 1}-${idx}`,
+      },
+        node("span", { className: "a-topo-route-ttl" }, String(h.ttl ?? idx + 1)),
+        node("div", { className: "a-topo-route-host" },
+          node("div", { className: "a-topo-route-host-main" },
+            node("code", { className: "a-topo-route-ip" }, maskedIP),
+            tag ? node("span", { className: `a-topo-route-tag${highlight ? " is-backbone" : ""}` }, tag) : null,
+            multiPath ? node("span", { className: "a-topo-route-tag" }, multiPath) : null,
+          ),
+          node("span", { className: "a-topo-route-geo" },
+            subParts.join(" · ") || "—",
+            rttSummary ? ` · ${rttSummary} ms` : "",
+          ),
+        ),
+        node("div", { className: "a-topo-route-bar-cell" },
+          hasRTT
+            ? routeRangeBar(Number(h.avg_ms), h.max_ms != null ? Number(h.max_ms) : Number(h.avg_ms), ceiling)
+            : node("div", { className: "mr-range a-topo-route-bar is-empty", "aria-hidden": "true" }),
+        ),
+        node("strong", { className: "a-topo-route-avg" }, hasRTT ? formatMs(Number(h.avg_ms)) : "—"),
+        node("span", { className: `a-topo-route-loss ${lossClass}`.trim() }, lossCountText),
+      );
+    });
+
+    const axisRow = node("div", { className: "a-topo-route-row is-axis", "aria-hidden": "true", "data-refresh-key": "route-axis" },
+      node("span", {}),
+      node("span", {}),
+      node("div", { className: "mr-axis mr-latency-axis a-topo-route-scale" },
+        muted("0 ms"),
+        muted(formatAxisNum(ceiling / 2)),
+        muted(`${formatAxisNum(ceiling)} ms`),
+      ),
+      node("span", {}),
+      node("span", {}),
+    );
+
+    bodyContent = node("div", { className: "a-topo-route-list", role: "table", "aria-label": "逐跳路由详情", "data-refresh-key": "route-list" },
+      headRow,
+      ...hopRows,
+      axisRow,
+    );
+  } else if (isLiveRunning) {
+    bodyContent = node("p", { className: "a-muted a-topo-route-empty", "data-refresh-key": "route-waiting" }, "正在等待首个路由跳点返回…");
+  } else if (state?.busy && !state?.data) {
+    bodyContent = node("p", { className: "a-muted a-topo-route-empty", "data-refresh-key": "route-loading" }, "正在读取路由记录…");
+  } else {
+    const emptyText = canExecute
+      ? (mode === "traceroute" ? "暂无路由快照，点击「单次追踪」获取当前路径。" : "暂无路由快照，点击「开始追踪」查看实时路由。")
+      : "暂无路由快照。";
+    bodyContent = node("p", { className: "a-muted a-topo-route-empty", "data-refresh-key": "route-empty" }, emptyText);
+  }
+
+  return node("section", {
+    className: "a-topo-deck-pane a-topo-route-pane",
+    "aria-label": "实时路由与快照",
+    "aria-busy": state?.busy && !displayHops.length ? "true" : undefined,
+    "data-refresh-key": `deck-route-${group.id}`,
+  },
+    node("div", { className: "a-topo-deck-pane-head a-topo-route-head" },
+      node("div", { className: "a-topo-route-head-main" },
+        node("h3", {}, "路由"),
+        node("div", { className: "a-topo-route-endpoints", "data-refresh-key": "route-endpoints" },
+          endpointTag(sourceNode, sourceAgent),
+          node("span", { className: "a-topo-route-arrow", "aria-hidden": "true" }, "→"),
+          endpointTag(targetNode, targetAgent),
+        ),
+        snapshotSelect,
+      ),
+      node("div", { className: "a-topo-route-summary", "data-refresh-key": "route-summary" }, summaryParts),
+    ),
+    node("div", { className: "a-topo-route-toolbar", "data-refresh-key": "route-toolbar" },
+      node("div", { className: "a-topo-route-controls" },
+        dirControl,
+        modeControl,
+        protoControl,
+        portControl,
+        maskControl,
+      ),
+      actionBtn,
+    ),
+    diffStrip,
+    errorBox,
+    bodyContent,
+  );
 }

@@ -478,8 +478,20 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["summary"] = "查询链路延迟与丢包历史"
 		op["x-resource-scope"] = "仅可读取当前认证所有者的监测链路；其他所有者的链路返回 404。"
 		op["description"] = "UTC 时间桶按时间升序。空桶计数为 0 且无方向统计。延迟仅统计已到达样本；丢包为各样本的平均值，不可达样本按 100% 计算。"
+	case "listDashboardProbeRoutes":
+		op["summary"] = "查询链路跳段路由快照与实时追踪状态"
+		op["x-resource-scope"] = "仅可读取当前认证所有者的监测链路路由快照；其他所有者的链路返回 404。"
+		op["description"] = "返回指定跳段与方向最近保存的 NextTrace 路由快照（按捕获时间倒序，保留路径变迁历史）及当前运行中的实时追踪会话。"
+	case "startDashboardProbeRouteTrace":
+		op["summary"] = "启动监测链路跳段 NextTrace 实时路由追踪"
+		op["x-resource-scope"] = "仅可对当前认证所有者的监测链路发起路由追踪，并校验目标节点诊断授权。"
+		op["description"] = "针对指定跳段和方向按需启动 MTR 或单次 Traceroute（支持 ICMP / TCP），响应头 Location 指向可轮询的诊断会话；结束后自动保存路由快照。"
+	case "stopDashboardProbeRouteTrace":
+		op["summary"] = "停止监测链路实时路由追踪"
+		op["x-resource-scope"] = "仅可停止当前认证所有者监测链路正在进行的路由追踪。"
+		op["description"] = "请求停止当前监测链路正在运行的 NextTrace 实时追踪，并在收到 Agent 收尾回执后保留已观测跳点快照。"
 	case "createDashboardProbePair", "updateDashboardProbePair":
-		op["description"] = "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。"
+		op["description"] = "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP，协议默认 ICMP、可选 TCP 及节点端口覆写，新组默认 5 次 × 1000ms），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。支持 capture_route_on_anomaly 在异常时自动抓拍路由快照。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。"
 	}
 	response := op["responses"].(object)
 	// Both routes return arrays outside the generator's usual writeJSON inference.
@@ -569,6 +581,21 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		})
 		response["200"] = object{"description": "完整时段的时间桶和汇总。", "content": object{"application/json": object{
 			"schema": g.named("core.DashboardProbeHistoryResponse"), "example": example,
+		}}}
+	case "listDashboardProbeRoutes":
+		now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+		avg := 36.2
+		example := core.DashboardProbeRouteHistoryResponse{
+			PairID: "dpb_example", HopIndex: 0, Direction: "forward",
+			Snapshots: []core.DashboardProbeRouteSnapshot{{
+				ID: "drs_0000000000000001", PairID: "dpb_example", HopIndex: 0, Direction: "forward",
+				Mode: "mtr", Protocol: "tcp", Port: 443, Trigger: "manual", Backbone: "CN2", HopCount: 7,
+				Reached: true, TargetAvgMS: &avg, TargetLossPercent: 0, CapturedAt: now,
+				Hops: []core.DashboardProbeRouteHop{{TTL: 7, IP: "203.0.113.10", ASN: "AS13335", AvgMS: &avg, Sent: 6, Received: 6, Reached: true}},
+			}},
+		}
+		response["200"] = object{"description": "指定跳段与方向的路由快照列表及活跃追踪会话。", "content": object{"application/json": object{
+			"schema": g.named("core.DashboardProbeRouteHistoryResponse"), "example": example,
 		}}}
 	case "agentConfigWorkspace":
 		schema := g.named("api.agentConfigWorkspaceResource")

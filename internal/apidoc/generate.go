@@ -537,6 +537,14 @@ func querySchema(path, key string) object {
 			return object{"type": "integer", "minimum": 0, "maximum": 8}
 		}
 	}
+	if path == "/api/v1/dashboard/probes/{id}/routes" {
+		switch key {
+		case "hop":
+			return object{"type": "integer", "minimum": 0, "maximum": 8, "default": 0}
+		case "direction":
+			return object{"type": "string", "enum": []string{"forward", "reverse"}, "default": "forward"}
+		}
+	}
 	s := object{"type": "string"}
 	switch key {
 	case "exclude_topology_probes":
@@ -647,6 +655,14 @@ func queryDescription(path, key string) string {
 		}
 		if key == "hop" {
 			return "从 0 开始的跳点索引，须小于当前链路跳数；省略时查询全链。"
+		}
+	}
+	if path == "/api/v1/dashboard/probes/{id}/routes" {
+		if key == "hop" {
+			return "从 0 开始的跳段索引，须小于当前链路跳数；省略时默认 0。"
+		}
+		if key == "direction" {
+			return "查询方向，可选 forward（去程，默认）或 reverse（回程）。"
 		}
 	}
 	if key == "task_ids" {

@@ -94,7 +94,7 @@ func (c *Client) Run(ctx context.Context) error {
 	if diagnosticErr != nil {
 		slog.Warn("network diagnostics unavailable", "error", diagnosticErr)
 		c.diagnosticCapabilities = core.DiagnosticCapabilities{Tools: map[string]core.DiagnosticTool{}, Providers: map[string]string{}, Addresses: []string{}}
-		for _, tool := range []string{"ping", "nexttrace", "iperf3"} {
+		for _, tool := range []string{"ping", "tcp_probe", "nexttrace", "iperf3"} {
 			c.diagnosticCapabilities.Tools[tool] = core.DiagnosticTool{Error: "诊断状态不可用，请检查 Agent 日志"}
 		}
 	} else {

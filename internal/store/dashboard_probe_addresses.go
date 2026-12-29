@@ -11,7 +11,7 @@ import (
 const sharedProbeAddressReason = "相邻节点使用同一探测 IP，无法区分两端；请选择不同地址"
 
 func sameProbeEndpointSetting(a, b core.DiagnosticEndpoint) bool {
-	return a.AgentID == b.AgentID && a.InstanceID == b.InstanceID &&
+	return a.AgentID == b.AgentID && a.InstanceID == b.InstanceID && a.Port == b.Port &&
 		sameProbeAddressSetting(a, b) && sameProbeAddressSetting(a.SegmentEndpoint(true), b.SegmentEndpoint(true))
 }
 

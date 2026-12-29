@@ -3292,6 +3292,9 @@
           "node1_ping": {
             "type": "boolean"
           },
+          "node1_tcp_probe": {
+            "type": "boolean"
+          },
           "node2_granted": {
             "type": "boolean"
           },
@@ -3299,6 +3302,9 @@
             "type": "boolean"
           },
           "node2_ping": {
+            "type": "boolean"
+          },
+          "node2_tcp_probe": {
             "type": "boolean"
           },
           "ready": {
@@ -3356,10 +3362,29 @@
           "outcome": {
             "$ref": "#/components/schemas/core_DashboardProbeOutcome"
           },
+          "p95_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "port": {
+            "type": "integer"
+          },
+          "protocol": {
+            "type": "string"
+          },
           "reached": {
             "type": "boolean"
           },
           "received": {
+            "type": "integer"
+          },
+          "refused": {
             "type": "integer"
           },
           "sent": {
@@ -3377,6 +3402,9 @@
                 "type": "null"
               }
             ]
+          },
+          "tcp_status": {
+            "type": "string"
           }
         },
         "type": "object"
@@ -3611,14 +3639,23 @@
             "description": "从当前节点到下一节点的选址错误；不影响其他段的地址解析。",
             "type": "string"
           },
+          "nexttrace": {
+            "type": "boolean"
+          },
           "online": {
             "type": "boolean"
           },
           "ping": {
             "type": "boolean"
           },
+          "port": {
+            "type": "integer"
+          },
           "region": {
             "type": "string"
+          },
+          "tcp_probe": {
+            "type": "boolean"
           }
         },
         "type": "object"
@@ -3648,6 +3685,9 @@
             "$ref": "#/components/schemas/core_DashboardProbeAvailability"
           },
           "bidirectional": {
+            "type": "boolean"
+          },
+          "capture_route_on_anomaly": {
             "type": "boolean"
           },
           "chain": {
@@ -3764,6 +3804,9 @@
           "bidirectional": {
             "type": "boolean"
           },
+          "capture_route_on_anomaly": {
+            "type": "boolean"
+          },
           "group_name": {
             "type": "string"
           },
@@ -3791,6 +3834,260 @@
             "type": "integer"
           },
           "target_mode": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "core_DashboardProbeRouteHistoryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "active_session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_DiagnosticSession"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "direction": {
+            "type": "string"
+          },
+          "hop_index": {
+            "type": "integer"
+          },
+          "pair_id": {
+            "type": "string"
+          },
+          "snapshots": {
+            "items": {
+              "$ref": "#/components/schemas/core_DashboardProbeRouteSnapshot"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "core_DashboardProbeRouteHop": {
+        "additionalProperties": false,
+        "properties": {
+          "asn": {
+            "type": "string"
+          },
+          "avg_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "geo": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "ip": {
+            "type": "string"
+          },
+          "loss_percent": {
+            "type": "number"
+          },
+          "max_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "min_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "multi_path_count": {
+            "type": "integer"
+          },
+          "network_tag": {
+            "type": "string"
+          },
+          "reached": {
+            "type": "boolean"
+          },
+          "received": {
+            "type": "integer"
+          },
+          "rtts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sent": {
+            "type": "integer"
+          },
+          "ttl": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "core_DashboardProbeRouteSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "backbone": {
+            "type": "string"
+          },
+          "captured_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "changed_from_previous": {
+            "type": "boolean"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "hop_count": {
+            "type": "integer"
+          },
+          "hop_index": {
+            "type": "integer"
+          },
+          "hops": {
+            "items": {
+              "$ref": "#/components/schemas/core_DashboardProbeRouteHop"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "mode": {
+            "default": "read_only",
+            "description": "省略为 read_only；读写模式不自动增加业务权限。",
+            "type": "string"
+          },
+          "pair_id": {
+            "type": "string"
+          },
+          "path_fingerprint": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "previous_avg_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous_backbone": {
+            "type": "string"
+          },
+          "previous_hop_count": {
+            "type": "integer"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "reached": {
+            "type": "boolean"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "source_address": {
+            "type": "string"
+          },
+          "source_agent_id": {
+            "type": "string"
+          },
+          "source_name": {
+            "type": "string"
+          },
+          "source_region": {
+            "type": "string"
+          },
+          "stop_reason": {
+            "type": "string"
+          },
+          "target_address": {
+            "type": "string"
+          },
+          "target_agent_id": {
+            "type": "string"
+          },
+          "target_avg_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_loss_percent": {
+            "type": "number"
+          },
+          "target_name": {
+            "type": "string"
+          },
+          "target_region": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "core_DashboardProbeRouteTraceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "direction": {
+            "type": "string"
+          },
+          "hop_index": {
+            "type": "integer"
+          },
+          "mode": {
+            "default": "read_only",
+            "description": "省略为 read_only；读写模式不自动增加业务权限。",
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "request_id": {
             "type": "string"
           }
         },
@@ -3953,6 +4250,9 @@
           "next_use_node_ip": {
             "description": "仅指定 next_address 时有效：跟随节点页同族公网地址，否则固定使用 next_address。",
             "type": "boolean"
+          },
+          "port": {
+            "type": "integer"
           },
           "use_node_ip": {
             "description": "托管端点使用节点页公网 IP。工具测量须提供当前 node_ips 中的 address，变更后需刷新；拓扑按该地址族跟随节点 IP。省略或 false 固定地址。自定义 IP 目标不可启用。",
@@ -4194,6 +4494,16 @@
               }
             ],
             "description": "是否来自网络拓扑监测组；手动工具测量为 false。"
+          },
+          "topology_route": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_TopologyRouteContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -6952,6 +7262,24 @@
           "canceled"
         ],
         "type": "string"
+      },
+      "core_TopologyRouteContext": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "type": "string"
+          },
+          "hop_index": {
+            "type": "integer"
+          },
+          "pair_id": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          }
+        },
+        "type": "object"
       },
       "core_TrafficAccounting": {
         "additionalProperties": false,
@@ -22766,14 +23094,17 @@
                         "node1_granted": null,
                         "node1_online": null,
                         "node1_ping": null,
+                        "node1_tcp_probe": null,
                         "node2_granted": null,
                         "node2_online": null,
                         "node2_ping": null,
+                        "node2_tcp_probe": null,
                         "ready": null,
                         "reason": null,
                         "running": null
                       },
                       "bidirectional": false,
+                      "capture_route_on_anomaly": false,
                       "chain": [
                         null
                       ],
@@ -22795,6 +23126,7 @@
                         "name": "example",
                         "next_address": null,
                         "next_use_node_ip": null,
+                        "port": null,
                         "use_node_ip": null
                       },
                       "node1_name": "example",
@@ -22806,6 +23138,7 @@
                         "name": "example",
                         "next_address": null,
                         "next_use_node_ip": null,
+                        "port": null,
                         "use_node_ip": null
                       },
                       "node2_name": "example",
@@ -22893,7 +23226,7 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "post": {
-        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。",
+        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP，协议默认 ICMP、可选 TCP 及节点端口覆写，新组默认 5 次 × 1000ms），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。支持 capture_route_on_anomaly 在异常时自动抓拍路由快照。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。",
         "operationId": "createDashboardProbePair_api_v1_dashboard_probes",
         "requestBody": {
           "content": {
@@ -22932,6 +23265,9 @@
                     "type": "integer"
                   },
                   "bidirectional": {
+                    "type": "boolean"
+                  },
+                  "capture_route_on_anomaly": {
                     "type": "boolean"
                   },
                   "group_name": {
@@ -22985,14 +23321,17 @@
                     "node1_granted": false,
                     "node1_online": false,
                     "node1_ping": false,
+                    "node1_tcp_probe": false,
                     "node2_granted": false,
                     "node2_online": false,
                     "node2_ping": false,
+                    "node2_tcp_probe": false,
                     "ready": false,
                     "reason": "example",
                     "running": false
                   },
                   "bidirectional": false,
+                  "capture_route_on_anomaly": false,
                   "chain": [
                     {
                       "address": "example",
@@ -23002,9 +23341,12 @@
                       "name": "example",
                       "next_address": "example",
                       "next_address_error": "example",
+                      "nexttrace": false,
                       "online": false,
                       "ping": false,
-                      "region": "example"
+                      "port": 1,
+                      "region": "example",
+                      "tcp_probe": false
                     }
                   ],
                   "created_at": "2026-11-10T12:00:00Z",
@@ -23047,6 +23389,7 @@
                     "name": "example",
                     "next_address": "example",
                     "next_use_node_ip": false,
+                    "port": 1,
                     "use_node_ip": false
                   },
                   "node1_name": "example",
@@ -23058,6 +23401,7 @@
                     "name": "example",
                     "next_address": "example",
                     "next_use_node_ip": false,
+                    "port": 1,
                     "use_node_ip": false
                   },
                   "node2_name": "example",
@@ -23070,6 +23414,7 @@
                       "name": "example",
                       "next_address": "example",
                       "next_use_node_ip": false,
+                      "port": 1,
                       "use_node_ip": false
                     }
                   ],
@@ -23224,7 +23569,7 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "put": {
-        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。",
+        "description": "同一认证所有者下每个监测分组仅允许配置一条链路（支持 2 至 10 跳多跳链或自定义单跳 IP，协议默认 ICMP、可选 TCP 及节点端口覆写，新组默认 5 次 × 1000ms），同名分组返回 409 冲突；更新必须传入当前 revision，并发冲突返回 409。支持 capture_route_on_anomaly 在异常时自动抓拍路由快照。中继可用 next_address 单独选择连接下一节点的地址。某段两端均跟随节点 IP 时，首选地址族缺失则改用双方共有的公网地址族，恢复后优先使用原选择。",
         "operationId": "updateDashboardProbePair_api_v1_dashboard_probes_{id}",
         "parameters": [
           {
@@ -23276,6 +23621,9 @@
                     "type": "integer"
                   },
                   "bidirectional": {
+                    "type": "boolean"
+                  },
+                  "capture_route_on_anomaly": {
                     "type": "boolean"
                   },
                   "group_name": {
@@ -23330,14 +23678,17 @@
                     "node1_granted": false,
                     "node1_online": false,
                     "node1_ping": false,
+                    "node1_tcp_probe": false,
                     "node2_granted": false,
                     "node2_online": false,
                     "node2_ping": false,
+                    "node2_tcp_probe": false,
                     "ready": false,
                     "reason": "example",
                     "running": false
                   },
                   "bidirectional": false,
+                  "capture_route_on_anomaly": false,
                   "chain": [
                     {
                       "address": "example",
@@ -23347,9 +23698,12 @@
                       "name": "example",
                       "next_address": "example",
                       "next_address_error": "example",
+                      "nexttrace": false,
                       "online": false,
                       "ping": false,
-                      "region": "example"
+                      "port": 1,
+                      "region": "example",
+                      "tcp_probe": false
                     }
                   ],
                   "created_at": "2026-11-10T12:00:00Z",
@@ -23392,6 +23746,7 @@
                     "name": "example",
                     "next_address": "example",
                     "next_use_node_ip": false,
+                    "port": 1,
                     "use_node_ip": false
                   },
                   "node1_name": "example",
@@ -23403,6 +23758,7 @@
                     "name": "example",
                     "next_address": "example",
                     "next_use_node_ip": false,
+                    "port": 1,
                     "use_node_ip": false
                   },
                   "node2_name": "example",
@@ -23415,6 +23771,7 @@
                       "name": "example",
                       "next_address": "example",
                       "next_use_node_ip": false,
+                      "port": 1,
                       "use_node_ip": false
                     }
                   ],
@@ -23782,6 +24139,429 @@
         "x-resource-scope": "仅可读取当前认证所有者的监测链路；其他所有者的链路返回 404。"
       }
     },
+    "/api/v1/dashboard/probes/{id}/routes": {
+      "get": {
+        "description": "返回指定跳段与方向最近保存的 NextTrace 路由快照（按捕获时间倒序，保留路径变迁历史）及当前运行中的实时追踪会话。",
+        "operationId": "listDashboardProbeRoutes_api_v1_dashboard_probes_{id}_routes",
+        "parameters": [
+          {
+            "description": "实际资源标识，按 URL 编码；不能以名称代替 ID。",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "从 0 开始的跳段索引，须小于当前链路跳数；省略时默认 0。",
+            "in": "query",
+            "name": "hop",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 8,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "查询方向，可选 forward（去程，默认）或 reverse（回程）。",
+            "in": "query",
+            "name": "direction",
+            "required": false,
+            "schema": {
+              "default": "forward",
+              "enum": [
+                "forward",
+                "reverse"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "pair_id": "dpb_example",
+                  "hop_index": 0,
+                  "direction": "forward",
+                  "snapshots": [
+                    {
+                      "id": "drs_0000000000000001",
+                      "pair_id": "dpb_example",
+                      "hop_index": 0,
+                      "direction": "forward",
+                      "mode": "mtr",
+                      "protocol": "tcp",
+                      "port": 443,
+                      "trigger": "manual",
+                      "backbone": "CN2",
+                      "hop_count": 7,
+                      "reached": true,
+                      "target_avg_ms": 36.2,
+                      "target_loss_percent": 0,
+                      "hops": [
+                        {
+                          "ttl": 7,
+                          "ip": "203.0.113.10",
+                          "asn": "AS13335",
+                          "avg_ms": 36.2,
+                          "loss_percent": 0,
+                          "sent": 6,
+                          "received": 6,
+                          "reached": true
+                        }
+                      ],
+                      "captured_at": "2026-11-10T12:00:00Z"
+                    }
+                  ]
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/core_DashboardProbeRouteHistoryResponse"
+                }
+              }
+            },
+            "description": "指定跳段与方向的路由快照列表及活跃追踪会话。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "查询链路跳段路由快照与实时追踪状态",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agents.read",
+            "tasks.read"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": []
+        },
+        "x-resource-scope": "仅可读取当前认证所有者的监测链路路由快照；其他所有者的链路返回 404。"
+      }
+    },
+    "/api/v1/dashboard/probes/{id}/routes/stop": {
+      "post": {
+        "description": "请求停止当前监测链路正在运行的 NextTrace 实时追踪，并在收到 Agent 收尾回执后保留已观测跳点快照。",
+        "operationId": "stopDashboardProbeRouteTrace_api_v1_dashboard_probes_{id}_routes_stop",
+        "parameters": [
+          {
+            "description": "实际资源标识，按 URL 编码；不能以名称代替 ID。",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功；无内容响应为 204。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "停止监测链路实时路由追踪",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "write",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agents.read",
+            "tasks.read",
+            "tasks.execute"
+          ],
+          "write": true
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": []
+        },
+        "x-resource-scope": "仅可停止当前认证所有者监测链路正在进行的路由追踪。"
+      }
+    },
+    "/api/v1/dashboard/probes/{id}/routes/trace": {
+      "post": {
+        "description": "针对指定跳段和方向按需启动 MTR 或单次 Traceroute（支持 ICMP / TCP），响应头 Location 指向可轮询的诊断会话；结束后自动保存路由快照。",
+        "operationId": "startDashboardProbeRouteTrace_api_v1_dashboard_probes_{id}_routes_trace",
+        "parameters": [
+          {
+            "description": "实际资源标识，按 URL 编码；不能以名称代替 ID。",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "count": 1,
+                "direction": "example",
+                "hop_index": 1,
+                "mode": "example",
+                "port": 1,
+                "protocol": "example",
+                "provider": "example",
+                "request_id": "example"
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "direction": {
+                    "type": "string"
+                  },
+                  "hop_index": {
+                    "type": "integer"
+                  },
+                  "mode": {
+                    "default": "read_only",
+                    "description": "省略为 read_only；读写模式不自动增加业务权限。",
+                    "type": "string"
+                  },
+                  "port": {
+                    "type": "integer"
+                  },
+                  "protocol": {
+                    "type": "string"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "byte_limit": 1,
+                  "client_dispatched": false,
+                  "created_at": "2026-11-10T12:00:00Z",
+                  "deadline": "2026-11-10T12:00:00Z",
+                  "dispatched_hops": [
+                    "example"
+                  ],
+                  "id": "resource_example",
+                  "independent_topology_ping": false,
+                  "owner_id": "example",
+                  "regions": {},
+                  "request": {
+                    "bidirectional": false,
+                    "node1": {
+                      "address": "example",
+                      "agent_id": "example",
+                      "instance_id": "example",
+                      "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
+                      "port": 1,
+                      "use_node_ip": false
+                    },
+                    "node2": {
+                      "address": "example",
+                      "agent_id": "example",
+                      "instance_id": "example",
+                      "name": "example",
+                      "next_address": "example",
+                      "next_use_node_ip": false,
+                      "port": 1,
+                      "use_node_ip": false
+                    },
+                    "nodes": [
+                      {
+                        "address": null,
+                        "agent_id": null,
+                        "instance_id": null,
+                        "name": "example",
+                        "next_address": null,
+                        "next_use_node_ip": null,
+                        "port": null,
+                        "use_node_ip": null
+                      }
+                    ],
+                    "parameters": {
+                      "bandwidth": 1,
+                      "count": 1,
+                      "duration": 1,
+                      "interval_ms": 1,
+                      "max_hops": 1,
+                      "port": 1,
+                      "protocol": "example",
+                      "provider": "example",
+                      "reverse": false,
+                      "size": 1,
+                      "streams": 1,
+                      "timeout_ms": 1,
+                      "tool": "example"
+                    },
+                    "request_id": "example",
+                    "target_mode": "example"
+                  },
+                  "reserved_agents": [
+                    "example"
+                  ],
+                  "results": {},
+                  "revoked_agents": [
+                    "example"
+                  ],
+                  "state": "example",
+                  "summary_only": false,
+                  "topology_probe": false,
+                  "topology_route": {
+                    "direction": "example",
+                    "hop_index": 1,
+                    "pair_id": "example",
+                    "trigger": "example"
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/core_DiagnosticSession"
+                }
+              }
+            },
+            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "启动监测链路跳段 NextTrace 实时路由追踪",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "write",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "agents.read",
+            "tasks.read",
+            "tasks.execute"
+          ],
+          "write": true
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": []
+        },
+        "x-resource-scope": "仅可对当前认证所有者的监测链路发起路由追踪，并校验目标节点诊断授权。"
+      }
+    },
     "/api/v1/dashboard/probes/{id}/run": {
       "post": {
         "operationId": "runDashboardProbePair_api_v1_dashboard_probes_{id}_run",
@@ -23809,14 +24589,17 @@
                     "node1_granted": false,
                     "node1_online": false,
                     "node1_ping": false,
+                    "node1_tcp_probe": false,
                     "node2_granted": false,
                     "node2_online": false,
                     "node2_ping": false,
+                    "node2_tcp_probe": false,
                     "ready": false,
                     "reason": "example",
                     "running": false
                   },
                   "bidirectional": false,
+                  "capture_route_on_anomaly": false,
                   "chain": [
                     {
                       "address": "example",
@@ -23826,9 +24609,12 @@
                       "name": "example",
                       "next_address": "example",
                       "next_address_error": "example",
+                      "nexttrace": false,
                       "online": false,
                       "ping": false,
-                      "region": "example"
+                      "port": 1,
+                      "region": "example",
+                      "tcp_probe": false
                     }
                   ],
                   "created_at": "2026-11-10T12:00:00Z",
@@ -23871,6 +24657,7 @@
                     "name": "example",
                     "next_address": "example",
                     "next_use_node_ip": false,
+                    "port": 1,
                     "use_node_ip": false
                   },
                   "node1_name": "example",
@@ -23882,6 +24669,7 @@
                     "name": "example",
                     "next_address": "example",
                     "next_use_node_ip": false,
+                    "port": 1,
                     "use_node_ip": false
                   },
                   "node2_name": "example",
@@ -23894,6 +24682,7 @@
                       "name": "example",
                       "next_address": "example",
                       "next_use_node_ip": false,
+                      "port": 1,
                       "use_node_ip": false
                     }
                   ],
@@ -24003,14 +24792,17 @@
                     "node1_granted": false,
                     "node1_online": false,
                     "node1_ping": false,
+                    "node1_tcp_probe": false,
                     "node2_granted": false,
                     "node2_online": false,
                     "node2_ping": false,
+                    "node2_tcp_probe": false,
                     "ready": false,
                     "reason": "example",
                     "running": false
                   },
                   "bidirectional": false,
+                  "capture_route_on_anomaly": false,
                   "chain": [
                     {
                       "address": "example",
@@ -24020,9 +24812,12 @@
                       "name": "example",
                       "next_address": "example",
                       "next_address_error": "example",
+                      "nexttrace": false,
                       "online": false,
                       "ping": false,
-                      "region": "example"
+                      "port": 1,
+                      "region": "example",
+                      "tcp_probe": false
                     }
                   ],
                   "created_at": "2026-11-10T12:00:00Z",
@@ -24065,6 +24860,7 @@
                     "name": "example",
                     "next_address": "example",
                     "next_use_node_ip": false,
+                    "port": 1,
                     "use_node_ip": false
                   },
                   "node1_name": "example",
@@ -24076,6 +24872,7 @@
                     "name": "example",
                     "next_address": "example",
                     "next_use_node_ip": false,
+                    "port": 1,
                     "use_node_ip": false
                   },
                   "node2_name": "example",
@@ -24088,6 +24885,7 @@
                       "name": "example",
                       "next_address": "example",
                       "next_use_node_ip": false,
+                      "port": 1,
                       "use_node_ip": false
                     }
                   ],
@@ -25247,6 +26045,7 @@
                         "name": "example",
                         "next_address": null,
                         "next_use_node_ip": null,
+                        "port": null,
                         "use_node_ip": null
                       },
                       "node2": {
@@ -25256,6 +26055,7 @@
                         "name": "example",
                         "next_address": null,
                         "next_use_node_ip": null,
+                        "port": null,
                         "use_node_ip": null
                       },
                       "nodes": [
@@ -25288,7 +26088,13 @@
                     ],
                     "state": "example",
                     "summary_only": false,
-                    "topology_probe": false
+                    "topology_probe": false,
+                    "topology_route": {
+                      "direction": "example",
+                      "hop_index": 1,
+                      "pair_id": "example",
+                      "trigger": "example"
+                    }
                   }
                 ],
                 "schema": {
@@ -25449,6 +26255,7 @@
                       "name": "example",
                       "next_address": "example",
                       "next_use_node_ip": false,
+                      "port": 1,
                       "use_node_ip": false
                     },
                     "node2": {
@@ -25458,6 +26265,7 @@
                       "name": "example",
                       "next_address": "example",
                       "next_use_node_ip": false,
+                      "port": 1,
                       "use_node_ip": false
                     },
                     "nodes": [
@@ -25468,6 +26276,7 @@
                         "name": "example",
                         "next_address": null,
                         "next_use_node_ip": null,
+                        "port": null,
                         "use_node_ip": null
                       }
                     ],
@@ -25498,7 +26307,13 @@
                   ],
                   "state": "example",
                   "summary_only": false,
-                  "topology_probe": false
+                  "topology_probe": false,
+                  "topology_route": {
+                    "direction": "example",
+                    "hop_index": 1,
+                    "pair_id": "example",
+                    "trigger": "example"
+                  }
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_DiagnosticSession"
@@ -25923,6 +26738,7 @@
                       "name": "example",
                       "next_address": "example",
                       "next_use_node_ip": false,
+                      "port": 1,
                       "use_node_ip": false
                     },
                     "node2": {
@@ -25932,6 +26748,7 @@
                       "name": "example",
                       "next_address": "example",
                       "next_use_node_ip": false,
+                      "port": 1,
                       "use_node_ip": false
                     },
                     "nodes": [
@@ -25942,6 +26759,7 @@
                         "name": "example",
                         "next_address": null,
                         "next_use_node_ip": null,
+                        "port": null,
                         "use_node_ip": null
                       }
                     ],
@@ -25972,7 +26790,13 @@
                   ],
                   "state": "example",
                   "summary_only": false,
-                  "topology_probe": false
+                  "topology_probe": false,
+                  "topology_route": {
+                    "direction": "example",
+                    "hop_index": 1,
+                    "pair_id": "example",
+                    "trigger": "example"
+                  }
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_DiagnosticSession"
@@ -26078,6 +26902,7 @@
                       "name": "example",
                       "next_address": "example",
                       "next_use_node_ip": false,
+                      "port": 1,
                       "use_node_ip": false
                     },
                     "node2": {
@@ -26087,6 +26912,7 @@
                       "name": "example",
                       "next_address": "example",
                       "next_use_node_ip": false,
+                      "port": 1,
                       "use_node_ip": false
                     },
                     "nodes": [
@@ -26097,6 +26923,7 @@
                         "name": "example",
                         "next_address": null,
                         "next_use_node_ip": null,
+                        "port": null,
                         "use_node_ip": null
                       }
                     ],
@@ -26127,7 +26954,13 @@
                   ],
                   "state": "example",
                   "summary_only": false,
-                  "topology_probe": false
+                  "topology_probe": false,
+                  "topology_route": {
+                    "direction": "example",
+                    "hop_index": 1,
+                    "pair_id": "example",
+                    "trigger": "example"
+                  }
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_DiagnosticSession"
@@ -28442,10 +29275,24 @@
                     "motion": false
                   },
                   "topology": {
+                    "default_auto_enabled": false,
+                    "default_auto_interval_seconds": 1,
+                    "default_bidirectional": false,
+                    "default_capture_route_on_anomaly": false,
+                    "default_count": 1,
+                    "default_interval_ms": 1,
+                    "default_port": 1,
+                    "default_protocol": "icmp",
+                    "default_size": 1,
+                    "default_timeout_ms": 1,
                     "domain_group": "",
                     "focus_viz": "flow",
                     "history_range": "1h",
                     "metric_dir": "both",
+                    "route_direction": "forward",
+                    "route_mask_ip": false,
+                    "route_mode": "mtr",
+                    "route_protocol": "icmp",
                     "selected_group": "example",
                     "sort_by": "default",
                     "status_filter": "all",
@@ -29272,9 +30119,55 @@
                       },
                       "topology": {
                         "additionalProperties": false,
-                        "maxProperties": 8,
+                        "maxProperties": 22,
                         "minProperties": 1,
                         "properties": {
+                          "default_auto_enabled": {
+                            "type": "boolean"
+                          },
+                          "default_auto_interval_seconds": {
+                            "maximum": 3600,
+                            "minimum": 15,
+                            "type": "integer"
+                          },
+                          "default_bidirectional": {
+                            "type": "boolean"
+                          },
+                          "default_capture_route_on_anomaly": {
+                            "type": "boolean"
+                          },
+                          "default_count": {
+                            "maximum": 100,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "default_interval_ms": {
+                            "maximum": 5000,
+                            "minimum": 200,
+                            "type": "integer"
+                          },
+                          "default_port": {
+                            "maximum": 65535,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
+                          "default_protocol": {
+                            "enum": [
+                              "icmp",
+                              "tcp"
+                            ],
+                            "type": "string"
+                          },
+                          "default_size": {
+                            "maximum": 1400,
+                            "minimum": 0,
+                            "type": "integer"
+                          },
+                          "default_timeout_ms": {
+                            "maximum": 5000,
+                            "minimum": 100,
+                            "type": "integer"
+                          },
                           "domain_group": {
                             "enum": [
                               "",
@@ -29309,6 +30202,30 @@
                               "both",
                               "forward",
                               "reverse"
+                            ],
+                            "type": "string"
+                          },
+                          "route_direction": {
+                            "enum": [
+                              "forward",
+                              "reverse"
+                            ],
+                            "type": "string"
+                          },
+                          "route_mask_ip": {
+                            "type": "boolean"
+                          },
+                          "route_mode": {
+                            "enum": [
+                              "mtr",
+                              "traceroute"
+                            ],
+                            "type": "string"
+                          },
+                          "route_protocol": {
+                            "enum": [
+                              "icmp",
+                              "tcp"
                             ],
                             "type": "string"
                           },
