@@ -1,4 +1,4 @@
-import { assert, assertDialogFooter, assertDialogGrid, waitFor, resizeViewport } from "./assertions.mjs";
+import { assert, assertDialogFooter, assertDialogGrid, assertOverlayClearance, waitFor, resizeViewport } from "./assertions.mjs";
 import { startAnalytics } from "../analytics/app.js";
 import { accountStorage } from "../modules/account-storage.js";
 
@@ -373,8 +373,26 @@ function trafficPageButton(label) {
   return [...buttons].find(control => control.textContent === label && control.checkVisibility());
 }
 
-export async function testDenseTrafficLayoutRuntime({ testAPI }) {
+async function checkBatchTargets() {
+  const button = label => [...document.querySelectorAll('.a-traffic-page button')].find(item => item.textContent === label);
+  button('管理').click();
+  button('批量操作').click();
+  const batch = document.querySelector('dialog.a-batch-sheet');
+  batch.querySelector('[name=select-all]').click();
+  batch.querySelector('form').requestSubmit();
+  const targets = await waitFor(() => document.querySelector('.a-confirm-targets'), '缺少流量批量目标');
+  assert.ok(targets.scrollHeight > targets.clientHeight, '大量流量记录未触发滚动');
+  assertOverlayClearance(targets, ':scope > div');
+  targets.closest('dialog').close();
+  await waitFor(() => !targets.isConnected && !document.querySelector('#app[aria-busy=true]'), '取消流量确认未解锁');
+  batch.close();
+  button('管理').click();
+}
+
+export async function testDenseTrafficLayoutRuntime({ testAPI, initialAnchor }) {
   await startTrafficTheme();
+  if (initialAnchor === '#traffic?preview=batch' && new URLSearchParams(location.search).has('preview')) return;
+  await checkBatchTargets();
   const key = index => `policy:${testAPI.trafficPolicies[index].id}`;
   const item = index => document.querySelector(`[data-traffic-key="${key(index)}"]`);
   const quota = (index, expected) => {

@@ -1,6 +1,6 @@
 import { testBatchCoreUpdates } from './agent-batch-core.mjs';
 import { startNativeNodes } from './agent-detail-actions.mjs';
-import { assert, delay, waitFor, toast } from './assertions.mjs';
+import { assert, assertOverlayClearance, delay, waitFor, toast } from './assertions.mjs';
 
 export function selectBatch(input, checked = true) { input.checked = checked; input.dispatchEvent(new Event('change', { bubbles: true })); }
 export const nativeBatchButton = (text, root = document) => [...root.querySelectorAll('button')].find(item => item.textContent === text);
@@ -64,6 +64,7 @@ export async function testStopBatch(fixture, scene) {
   if (scene) testAPI.pendingTasks[before].ok({id:'task-alpha'});
   else testAPI.pendingTasks[before].fail('未收到提交结果');
   await waitFor(() => box.dataset.batchPhase === 'result', '停止后未显示结果');
+  assertOverlayClearance(form.querySelector('.a-batch-targets .a-table-scroll'), '.a-actions button');
   assert.equal(testAPI.pendingTasks.length, before+inFlight, '停止后继续下发');
   assert.match(form.textContent,/未提交 1/);
   if (scene) return;

@@ -357,6 +357,10 @@ body.analytics details:not(.a-traffic-accounting) > summary:hover::before { back
 *::-webkit-scrollbar-thumb:hover { background-color: #71717a; }
 *::-webkit-scrollbar-corner { background: transparent; }
 .a-rail nav, .a-code, .a-table-scroll, .a-field textarea { scrollbar-gutter:stable; }
+/* Overlay scrollbars ignore stable gutters. Keep edge-aligned content clear of the thumb. */
+.a-batch-targets .a-table-scroll, .a-confirm-targets, .ns-region-options {
+  padding-inline-end: calc(var(--rhythm) * 3);
+}
 .a-field select { appearance: none; padding-inline-end: 36px; text-overflow: ellipsis; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%2371717a' stroke-width='1.5' viewBox='0 0 16 16'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
 .a-field select:hover:not(:disabled) { border-color: #a1a1aa; }
 .a-field select option { font: inherit; color: var(--ink); background: var(--paper); }
@@ -410,7 +414,7 @@ body.analytics details:not(.a-traffic-accounting) > summary:hover::before { back
 .a-toast.a-notice { position: relative; display: flex; align-items: center; gap: 10px; margin: 0; padding: 10px 10px 10px 14px; min-height: 48px; min-width: 0; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius); background: var(--paper); color: var(--ink); font-size: var(--text-label); font-weight: 500; line-height: 1.5; box-shadow: 0 4px 16px rgb(24 24 27 / .08), 0 1px 3px rgb(24 24 27 / .04); pointer-events: auto; }
 /* Success feedback can sit above a control that the user is still operating. */
 body > .a-toast-region > .a-toast.ok { pointer-events: none; }
-.a-toast-message { flex: 1; min-width: 0; overflow-wrap: anywhere; max-height: min(240px, 40dvh); overflow-y: auto; }
+.a-toast-message { flex: 1; min-width: 0; padding-inline-end: calc(var(--rhythm) * 2); overflow-wrap: anywhere; max-height: min(240px, 40dvh); overflow-y: auto; }
 @media (max-height:480px) { .a-toast-message { max-height:15dvh; } }
 .a-toast-close { flex: 0 0 auto; width: 28px; min-height: 28px; padding: 4px; border-color: transparent; background: transparent; color: var(--soft-ink); pointer-events: auto; }
 @media (max-width: 56rem) {
@@ -1805,8 +1809,8 @@ qch-telemetry::part(ripple) { transform-box:fill-box; transform-origin:center; a
 .ns-region-selection .a-button { min-height:30px; padding:3px 8px; font-size:12px; }
 .ns-region-picker { grid-column:1/-1; display:grid; gap:7px; }
 .ns-region-options { display:grid; grid-template-columns:repeat(auto-fill,minmax(134px,1fr)); gap:4px; max-height:152px; overflow:auto; overscroll-behavior:contain; }
-.ns-region-options .a-button { min-width:0; justify-content:flex-start; padding:4px 7px; font-size:12px; gap:5px; }
-.ns-region-options .a-button .a-muted { margin-left:auto; }
+.ns-region-options .a-button { min-width:0; justify-content:flex-start; padding:4px 7px; font-size:12px; gap:5px; white-space:normal; text-align:start; }
+.ns-region-options .a-button .a-muted { flex:none; margin-left:auto; }
 .ns-region-options [aria-pressed=true] { border-color:#71717a; background:#f4f4f5; }
 .ns-observations { padding:10px 12px; background:#fafafa; border:1px solid #ececef; border-radius:7px; font-size:12px; overflow-wrap:anywhere; }
 .ns-observations strong { display:block; margin-bottom:5px; font-size:12px; }
