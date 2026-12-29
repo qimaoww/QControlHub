@@ -14,10 +14,12 @@ const (
 	DashboardProbeHistoryLimit     = 20
 	DashboardProbeMinIntervalSec   = 15
 	DashboardProbeMaxIntervalSec   = 3600
+	DashboardProbeDefaultProtocol  = "icmp"
 	DashboardProbeDefaultCount     = 5
-	DashboardProbeDefaultInterval  = 200
-	DashboardProbeDefaultTimeout   = 1000
+	DashboardProbeDefaultInterval  = 1000
+	DashboardProbeDefaultTimeout   = 1500
 	DashboardProbeDefaultSize      = 56
+	DashboardProbeDefaultPort      = 443
 )
 
 type DashboardProbeOutcome string
@@ -27,6 +29,7 @@ const (
 	DashboardProbeUnreachable      DashboardProbeOutcome = "unreachable"
 	DashboardProbeInconclusive     DashboardProbeOutcome = "inconclusive"
 	DiagnosticPingUnreachableError                       = "目标返回 ICMP 不可达"
+	DiagnosticTCPRefusedError                            = "已响应 · 拒绝连接"
 )
 
 // DashboardProbeDirectionMetrics holds parsed latency and packet-loss counters
@@ -34,12 +37,17 @@ const (
 type DashboardProbeDirectionMetrics struct {
 	State       string                `json:"state"`
 	Outcome     DashboardProbeOutcome `json:"outcome,omitempty"`
+	Protocol    string                `json:"protocol,omitempty"`
+	Port        int                   `json:"port,omitempty"`
+	TCPStatus   string                `json:"tcp_status,omitempty"`
 	Sent        int                   `json:"sent,omitempty"`
 	Received    int                   `json:"received,omitempty"`
+	Refused     int                   `json:"refused,omitempty"`
 	LossPercent float64               `json:"loss_percent"`
 	MinMS       *float64              `json:"min_ms,omitempty"`
 	AvgMS       *float64              `json:"avg_ms,omitempty"`
 	MaxMS       *float64              `json:"max_ms,omitempty"`
+	P95MS       *float64              `json:"p95_ms,omitempty"`
 	StdevMS     *float64              `json:"stdev_ms,omitempty"`
 	Reached     bool                  `json:"reached"`
 	Error       string                `json:"error,omitempty"`
@@ -81,9 +89,12 @@ type DashboardProbeNodeStatus struct {
 	Name             string `json:"name,omitempty"`
 	Region           string `json:"region,omitempty"`
 	Address          string `json:"address"`
+	Port             int    `json:"port,omitempty"`
 	Online           bool   `json:"online"`
 	Granted          bool   `json:"granted"`
 	Ping             bool   `json:"ping"`
+	TCPProbe         bool   `json:"tcp_probe,omitempty"`
+	NextTrace        bool   `json:"nexttrace,omitempty"`
 }
 
 // DashboardProbeSample summarizes a single completed chain/pair probe run.
@@ -123,7 +134,7 @@ func (s *DashboardProbeSample) NormalizeOutcomes() {
 		}
 		if dir.Outcome == DashboardProbeInconclusive {
 			dir.Reached, dir.LossPercent = false, 0
-			dir.MinMS, dir.AvgMS, dir.MaxMS, dir.StdevMS = nil, nil, nil, nil
+			dir.MinMS, dir.AvgMS, dir.MaxMS, dir.P95MS, dir.StdevMS = nil, nil, nil, nil, nil
 		}
 	}
 	var forward, reverse []*DashboardProbeDirectionMetrics
@@ -142,47 +153,50 @@ func (s *DashboardProbeSample) NormalizeOutcomes() {
 // DashboardProbeAvailability describes live execution readiness for a saved
 // A/B probe pair without mutating stored configuration.
 type DashboardProbeAvailability struct {
-	Ready        bool   `json:"ready"`
-	Reason       string `json:"reason,omitempty"`
-	Running      bool   `json:"running,omitempty"`
-	Node1Online  bool   `json:"node1_online"`
-	Node1Ping    bool   `json:"node1_ping"`
-	Node1Granted bool   `json:"node1_granted"`
-	Node2Online  bool   `json:"node2_online,omitempty"`
-	Node2Ping    bool   `json:"node2_ping,omitempty"`
-	Node2Granted bool   `json:"node2_granted,omitempty"`
+	Ready         bool   `json:"ready"`
+	Reason        string `json:"reason,omitempty"`
+	Running       bool   `json:"running,omitempty"`
+	Node1Online   bool   `json:"node1_online"`
+	Node1Ping     bool   `json:"node1_ping"`
+	Node1TCPProbe bool   `json:"node1_tcp_probe,omitempty"`
+	Node1Granted  bool   `json:"node1_granted"`
+	Node2Online   bool   `json:"node2_online,omitempty"`
+	Node2Ping     bool   `json:"node2_ping,omitempty"`
+	Node2TCPProbe bool   `json:"node2_tcp_probe,omitempty"`
+	Node2Granted  bool   `json:"node2_granted,omitempty"`
 }
 
 // DashboardProbePair represents one persistent dashboard latency/loss probe
 // target pair or multi-hop chain (A-B-C-D...) with latest result, history, and
 // availability metadata.
 type DashboardProbePair struct {
-	ID                  string                     `json:"id"`
-	Name                string                     `json:"name"`
-	GroupName           string                     `json:"group_name"`
-	TargetMode          string                     `json:"target_mode"`
-	Node1               DiagnosticEndpoint         `json:"node1"`
-	Node2               DiagnosticEndpoint         `json:"node2"`
-	Nodes               []DiagnosticEndpoint       `json:"nodes,omitempty"`
-	Chain               []DashboardProbeNodeStatus `json:"chain,omitempty"`
-	Node1Name           string                     `json:"node1_name,omitempty"`
-	Node1Region         string                     `json:"node1_region,omitempty"`
-	Node2Name           string                     `json:"node2_name,omitempty"`
-	Node2Region         string                     `json:"node2_region,omitempty"`
-	Bidirectional       bool                       `json:"bidirectional"`
-	Parameters          DiagnosticParameters       `json:"parameters"`
-	AutoEnabled         bool                       `json:"auto_enabled"`
-	AutoIntervalSeconds int                        `json:"auto_interval_seconds"`
-	LastSessionID       string                     `json:"last_session_id,omitempty"`
-	ActiveState         string                     `json:"active_state,omitempty"`
-	LastRunAt           *time.Time                 `json:"last_run_at,omitempty"`
-	NextRunAt           *time.Time                 `json:"next_run_at,omitempty"`
-	Revision            int64                      `json:"revision"`
-	CreatedAt           time.Time                  `json:"created_at"`
-	UpdatedAt           time.Time                  `json:"updated_at"`
-	Latest              *DashboardProbeSample      `json:"latest,omitempty"`
-	History             []DashboardProbeSample     `json:"history,omitempty"`
-	Availability        DashboardProbeAvailability `json:"availability"`
+	ID                    string                     `json:"id"`
+	Name                  string                     `json:"name"`
+	GroupName             string                     `json:"group_name"`
+	TargetMode            string                     `json:"target_mode"`
+	Node1                 DiagnosticEndpoint         `json:"node1"`
+	Node2                 DiagnosticEndpoint         `json:"node2"`
+	Nodes                 []DiagnosticEndpoint       `json:"nodes,omitempty"`
+	Chain                 []DashboardProbeNodeStatus `json:"chain,omitempty"`
+	Node1Name             string                     `json:"node1_name,omitempty"`
+	Node1Region           string                     `json:"node1_region,omitempty"`
+	Node2Name             string                     `json:"node2_name,omitempty"`
+	Node2Region           string                     `json:"node2_region,omitempty"`
+	Bidirectional         bool                       `json:"bidirectional"`
+	CaptureRouteOnAnomaly bool                       `json:"capture_route_on_anomaly,omitempty"`
+	Parameters            DiagnosticParameters       `json:"parameters"`
+	AutoEnabled           bool                       `json:"auto_enabled"`
+	AutoIntervalSeconds   int                        `json:"auto_interval_seconds"`
+	LastSessionID         string                     `json:"last_session_id,omitempty"`
+	ActiveState           string                     `json:"active_state,omitempty"`
+	LastRunAt             *time.Time                 `json:"last_run_at,omitempty"`
+	NextRunAt             *time.Time                 `json:"next_run_at,omitempty"`
+	Revision              int64                      `json:"revision"`
+	CreatedAt             time.Time                  `json:"created_at"`
+	UpdatedAt             time.Time                  `json:"updated_at"`
+	Latest                *DashboardProbeSample      `json:"latest,omitempty"`
+	History               []DashboardProbeSample     `json:"history,omitempty"`
+	Availability          DashboardProbeAvailability `json:"availability"`
 }
 
 // DashboardProbeListResponse wraps the caller's dashboard A/B probe pairs.
@@ -193,17 +207,18 @@ type DashboardProbeListResponse struct {
 // DashboardProbePairRequest validates dashboard A/B or multi-hop chain creation/
 // update payloads using the same address and parameter constraints as network_diagnostics.
 type DashboardProbePairRequest struct {
-	Name                string               `json:"name"`
-	GroupName           string               `json:"group_name"`
-	TargetMode          string               `json:"target_mode"`
-	Node1               DiagnosticEndpoint   `json:"node1"`
-	Node2               DiagnosticEndpoint   `json:"node2"`
-	Nodes               []DiagnosticEndpoint `json:"nodes,omitempty"`
-	Bidirectional       bool                 `json:"bidirectional"`
-	Parameters          DiagnosticParameters `json:"parameters"`
-	AutoEnabled         bool                 `json:"auto_enabled"`
-	AutoIntervalSeconds int                  `json:"auto_interval_seconds"`
-	Revision            int64                `json:"revision,omitempty"`
+	Name                  string               `json:"name"`
+	GroupName             string               `json:"group_name"`
+	TargetMode            string               `json:"target_mode"`
+	Node1                 DiagnosticEndpoint   `json:"node1"`
+	Node2                 DiagnosticEndpoint   `json:"node2"`
+	Nodes                 []DiagnosticEndpoint `json:"nodes,omitempty"`
+	Bidirectional         bool                 `json:"bidirectional"`
+	CaptureRouteOnAnomaly bool                 `json:"capture_route_on_anomaly,omitempty"`
+	Parameters            DiagnosticParameters `json:"parameters"`
+	AutoEnabled           bool                 `json:"auto_enabled"`
+	AutoIntervalSeconds   int                  `json:"auto_interval_seconds"`
+	Revision              int64                `json:"revision,omitempty"`
 }
 
 // NormalizeAndValidate fills default Ping/interval bounds and validates every
@@ -350,8 +365,21 @@ func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
 		return errors.New("仪表盘延迟探测仅支持 ping 工具")
 	}
 	if r.Parameters.Protocol == "" {
-		r.Parameters.Protocol = "icmp"
+		r.Parameters.Protocol = DashboardProbeDefaultProtocol
 	}
+	if r.Parameters.Protocol != "icmp" && r.Parameters.Protocol != "tcp" {
+		return errors.New("探测协议仅支持 icmp 或 tcp")
+	}
+	for i := range r.Nodes {
+		if r.Nodes[i].Port < 0 || r.Nodes[i].Port > 65535 {
+			return fmt.Errorf("第 %d 跳节点端口需在 1 至 65535 之间", i+1)
+		}
+		if r.Parameters.Protocol != "tcp" {
+			r.Nodes[i].Port = 0
+		}
+	}
+	r.Node1 = r.Nodes[0]
+	r.Node2 = r.Nodes[len(r.Nodes)-1]
 	if r.Parameters.Provider == "" {
 		r.Parameters.Provider = "disable-geoip"
 	}
@@ -371,7 +399,7 @@ func (r *DashboardProbePairRequest) NormalizeAndValidate() error {
 		r.Parameters.Size = DashboardProbeDefaultSize
 	}
 	if r.Parameters.Port == 0 {
-		r.Parameters.Port = 5201
+		r.Parameters.Port = DashboardProbeDefaultPort
 	}
 	if r.Parameters.Duration == 0 {
 		r.Parameters.Duration = 5

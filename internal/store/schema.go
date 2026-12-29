@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 121
+const currentSchemaVersion = 122
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -1561,6 +1561,7 @@ CREATE TABLE IF NOT EXISTS dashboard_probe_pairs (
 );
 ALTER TABLE dashboard_probe_pairs ADD COLUMN IF NOT EXISTS group_name varchar(40) NOT NULL DEFAULT '';
 ALTER TABLE dashboard_probe_pairs ADD COLUMN IF NOT EXISTS nodes jsonb NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE dashboard_probe_pairs ADD COLUMN IF NOT EXISTS capture_route_on_anomaly boolean NOT NULL DEFAULT false;
 ALTER TABLE dashboard_probe_pairs DROP CONSTRAINT IF EXISTS dashboard_probe_pairs_group_nonempty_check;
 ALTER TABLE dashboard_probe_pairs ADD CONSTRAINT dashboard_probe_pairs_group_nonempty_check CHECK (btrim(group_name) <> '' AND group_name = btrim(group_name));
 CREATE UNIQUE INDEX IF NOT EXISTS dashboard_probe_pairs_owner_group_uidx ON dashboard_probe_pairs(owner_id, group_name);
@@ -1581,6 +1582,38 @@ CREATE TABLE IF NOT EXISTS dashboard_probe_samples (
 );
 ALTER TABLE dashboard_probe_samples ADD COLUMN IF NOT EXISTS hops jsonb NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS dashboard_probe_samples_pair_idx ON dashboard_probe_samples(pair_id, sampled_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS dashboard_probe_route_snapshots (
+ id text PRIMARY KEY,
+ pair_id text NOT NULL REFERENCES dashboard_probe_pairs(id) ON DELETE CASCADE,
+ owner_id text NOT NULL,
+ hop_index integer NOT NULL CHECK (hop_index >= 0),
+ direction varchar(16) NOT NULL CHECK (direction IN ('forward','reverse')),
+ mode varchar(16) NOT NULL CHECK (mode IN ('mtr','traceroute')),
+ protocol varchar(8) NOT NULL CHECK (protocol IN ('icmp','tcp')),
+ port integer NOT NULL DEFAULT 0 CHECK (port BETWEEN 0 AND 65535),
+ trigger_kind varchar(16) NOT NULL CHECK (trigger_kind IN ('manual','anomaly')),
+ session_id text NOT NULL DEFAULT '',
+ path_fingerprint text NOT NULL DEFAULT '',
+ backbone varchar(32) NOT NULL DEFAULT '',
+ hop_count integer NOT NULL DEFAULT 0,
+ reached boolean NOT NULL DEFAULT false,
+ stop_reason text NOT NULL DEFAULT '',
+ target_avg_ms double precision,
+ target_loss_percent double precision NOT NULL DEFAULT 0,
+ changed_from_previous boolean NOT NULL DEFAULT false,
+ previous_backbone varchar(32) NOT NULL DEFAULT '',
+ previous_hop_count integer NOT NULL DEFAULT 0,
+ previous_avg_ms double precision,
+ document jsonb NOT NULL DEFAULT '{}'::jsonb,
+ captured_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS dashboard_probe_route_snapshots_lookup_idx
+ ON dashboard_probe_route_snapshots(pair_id, hop_index, direction, captured_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS dashboard_probe_route_snapshots_owner_idx
+ ON dashboard_probe_route_snapshots(owner_id, captured_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS dashboard_probe_route_snapshots_session_uidx
+ ON dashboard_probe_route_snapshots(pair_id, session_id, hop_index, direction) WHERE session_id <> '';
 
 -- A task can expire before its history or vice versa. Mirror attempt metadata
 -- in the same transaction, including failures without a provider report.

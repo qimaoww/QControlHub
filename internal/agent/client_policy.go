@@ -134,6 +134,7 @@ func (c *Client) advertisedFeatures() []string {
 	features := []string{
 		core.AgentFeatureNetworkDiagnostics,
 		core.AgentFeatureIndependentTopologyPing,
+		core.AgentFeatureTopologyTCPProbe,
 		core.AgentFeatureSelfUpgrade,
 		core.AgentFeatureManagedTLS,
 		core.AgentFeatureSharedProxyIngress,

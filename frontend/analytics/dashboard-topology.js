@@ -29,10 +29,12 @@ import {
 } from "./dashboard-linkmap.js";
 import {
   formatDirBadgeMetric,
+  formatHopProtocolSummary,
   formatLoss,
   formatMs,
   probeHistoryRange,
   renderProbeHistory,
+  renderTopologyRoutePane,
 } from "./dashboard-topo-shared.js";
 
 import { listen, patch } from "./live-dom.js";
@@ -105,7 +107,12 @@ function directionReading(dir, ready) {
   }
   if (!dir.outcome) return { parts: BLANK_FIGURE, note: "待采样" };
   if (dir.outcome === "inconclusive") return { parts: BLANK_FIGURE, note: dir.error || "探测未完成" };
-  if (dir.outcome === "unreachable") return { parts: BLANK_FIGURE, note: "不可达 · 100% 丢包" };
+  if (dir.outcome === "unreachable") {
+    if (dir.tcpStatus === "refused") {
+      return { parts: BLANK_FIGURE, note: dir.error || "已响应 · 拒绝连接" };
+    }
+    return { parts: BLANK_FIGURE, note: "不可达 · 100% 丢包" };
+  }
   return { parts: latencyParts(dir.avgMS) };
 }
 
@@ -126,26 +133,40 @@ function lossTone(loss) {
 function inspectorDetails(readings) {
   const sampled = readings.filter(({ dir, parts }) => dir && parts !== BLANK_FIGURE);
   if (!sampled.length) return null;
-  const details = dir => [
-    dir.minMS != null && dir.maxMS != null ? `${Math.round(dir.minMS)}–${Math.round(dir.maxMS)} ms` : "—",
-    formatMs(dir.stdevMS, 1),
-    formatLoss(dir.lossPercent),
-  ];
+  const details = dir => {
+    const hasP95 = dir.p95MS != null && Number.isFinite(dir.p95MS);
+    const firstLabel = hasP95 ? "P95" : "区间";
+    const firstValue = hasP95
+      ? formatMs(dir.p95MS, 1)
+      : (dir.minMS != null && dir.maxMS != null ? `${Math.round(dir.minMS)}–${Math.round(dir.maxMS)} ms` : "—");
+    return {
+      firstLabel,
+      firstValue,
+      jitter: formatMs(dir.stdevMS, 1),
+      loss: formatLoss(dir.lossPercent),
+    };
+  };
   if (readings.length === 1) {
     const { dir } = sampled[0];
+    const info = details(dir);
     return node("div", { className: "a-topo-detail-band", "data-refresh-key": "detail" },
-      details(dir).map((value, index) => node("div", {},
-        node("span", { className: "a-con-label" }, ["区间", "抖动", "丢包率"][index]),
-        node("strong", { className: index === 2 ? lossTone(dir.lossPercent) : "" }, value),
+      [
+        [info.firstLabel, info.firstValue, ""],
+        ["抖动", info.jitter, ""],
+        ["丢包率", info.loss, lossTone(dir.lossPercent)],
+      ].map(([label, value, tone]) => node("div", {},
+        node("span", { className: "a-con-label" }, label),
+        node("strong", { className: tone }, value),
       )));
   }
   return node("div", { className: "a-topo-detail-band is-dual", "data-refresh-key": "detail" },
     sampled.map(({ short, dir }) => {
-      const [range, jitter, loss] = details(dir);
+      const info = details(dir);
+      const lead = info.firstLabel === "P95" ? `P95 ${info.firstValue}` : info.firstValue;
       return node("div", { className: "a-topo-detail-row", "data-refresh-key": short },
         node("strong", {}, short),
-        node("span", {}, `${range} · 抖动 ${jitter}`),
-        node("strong", { className: lossTone(dir.lossPercent) }, loss),
+        node("span", {}, `${lead} · 抖动 ${info.jitter}`),
+        node("strong", { className: lossTone(dir.lossPercent) }, info.loss),
       );
     }));
 }
@@ -334,6 +355,246 @@ export function createDashboardTopologySection(ctx, {
   let topoSortTouched = false;
   let topoDirTouched = false;
 
+  // Standalone #topology route panel preferences & ephemeral live-trace state
+  let routeMode = "mtr";
+  let routeProtocol = "";
+  let routeMaskIP = false;
+  let routeDirection = "forward";
+  let routeModeTouched = false;
+  let routeProtocolTouched = false;
+  let routeMaskTouched = false;
+  let routeDirectionTouched = false;
+  let routePortDraft = "";
+  let routePortKey = "";
+  let routeState = null;
+  let routeRequest = null;
+  let routePollRequest = null;
+  let routePollTimer = null;
+  let routePollTick = 0;
+
+  const ACTIVE_ROUTE_STATES = new Set(["preparing", "ready", "running", "stopping"]);
+
+  const clearRoutePoller = () => {
+    if (routePollTimer) {
+      clearTimeout(routePollTimer);
+      routePollTimer = null;
+    }
+    routePollRequest?.abort();
+    routePollRequest = null;
+  };
+
+  const stopActiveRouteSession = (prevState, { keepalive = false } = {}) => {
+    const sess = prevState?.liveSession;
+    if (!sess || !["preparing", "ready", "running"].includes(sess.state) || !canExecuteProbes()) return;
+    void ctx.api(`/dashboard/probes/${pathID(prevState.pairID)}/routes/stop`, {
+      method: "POST",
+      ...(keepalive ? { keepalive: true } : {}),
+    }).catch(() => {});
+  };
+
+  const activeRouteHopIndex = (group) => {
+    if (!group?.hops?.length) return 0;
+    const [type, rawIndex] = focusedItemKey.split(":");
+    const index = Number(rawIndex);
+    if (type === "hop" && Number.isInteger(index) && index >= 0 && index < group.hops.length) return index;
+    if (type === "node" && Number.isInteger(index) && index >= 0) return Math.min(index, group.hops.length - 1);
+    return 0;
+  };
+
+  const effectiveRouteDirection = (group, hopIndex) => {
+    const hop = group?.hops?.[hopIndex];
+    if (!hop?.bidirectional) return "forward";
+    return routeDirection === "reverse" ? "reverse" : "forward";
+  };
+
+  const effectiveRouteProtocol = (group) => {
+    if (routeProtocol === "icmp" || routeProtocol === "tcp") return routeProtocol;
+    return group?.protocol === "tcp" ? "tcp" : "icmp";
+  };
+
+  const effectiveRoutePort = (group, hop, dir) => {
+    const basePort = dir === "reverse"
+      ? (hop?.reversePort || group?.port || 443)
+      : (hop?.forwardPort || group?.port || 443);
+    const key = `${group?.id || ""}:${hop?.hopIndex ?? 0}:${dir}`;
+    if (routePortKey !== key) {
+      routePortKey = key;
+      routePortDraft = String(basePort);
+    }
+    const parsed = Number(String(routePortDraft || "").trim());
+    return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : basePort;
+  };
+
+  const scheduleRoutePoll = (state) => {
+    clearRoutePoller();
+    if (!state || routeState !== state || disposed || !ctx.current()) return;
+    const sess = state.liveSession;
+    if (!sess?.id || !ACTIVE_ROUTE_STATES.has(sess.state)) return;
+    routePollTimer = setTimeout(() => {
+      routePollTimer = null;
+      if (routeState !== state || disposed || !ctx.current()) return;
+      const controller = new AbortController();
+      routePollRequest = controller;
+      void (async () => {
+        try {
+          const fresh = await ctx.api(`/network-diagnostics/${pathID(sess.id)}`, {
+            signal: AbortSignal.any([ctx.signal, controller.signal, AbortSignal.timeout(10000)]),
+          });
+          if (routeState !== state || controller.signal.aborted || !ctx.current()) return;
+          state.liveSession = fresh;
+          routePollTick += 1;
+          if (ACTIVE_ROUTE_STATES.has(fresh.state)) {
+            schedulePaint(true);
+            scheduleRoutePoll(state);
+          } else {
+            state.stopping = false;
+            clearRoutePoller();
+            updateRouteHistory(lastActiveGroup, true);
+            schedulePaint(true);
+          }
+        } catch (error) {
+          if (routeState !== state || controller.signal.aborted || !ctx.current() || error.intentionalCancellation) return;
+          scheduleRoutePoll(state);
+        }
+      })();
+    }, 1000);
+  };
+
+  const updateRouteHistory = (group, force = false) => {
+    if (!isStandalonePage) return;
+    const hopIndex = group ? activeRouteHopIndex(group) : 0;
+    const direction = group ? effectiveRouteDirection(group, hopIndex) : "forward";
+    const key = group ? JSON.stringify([group.id, hopIndex, direction]) : "";
+    const stamp = group ? `${group.raw.revision ?? ""}|${group.overall.sampledAt ?? ""}` : "";
+    if (!force && (routeState?.key || "") === key && routeState?.stamp === stamp) return;
+    const prev = routeState;
+    routeRequest?.abort();
+    routeRequest = null;
+    if (prev && prev.key !== key) {
+      clearRoutePoller();
+      stopActiveRouteSession(prev);
+    }
+    if (!group) {
+      routeState = null;
+      return;
+    }
+    const controller = new AbortController();
+    routeRequest = controller;
+    const existing = prev?.key === key ? prev : {};
+    const state = routeState = {
+      ...existing,
+      key,
+      stamp,
+      pairID: group.id,
+      hopIndex,
+      direction,
+      busy: true,
+      error: false,
+    };
+    const query = new URLSearchParams({ hop: String(hopIndex), direction });
+    void (async () => {
+      try {
+        const data = await ctx.api(`/dashboard/probes/${pathID(group.id)}/routes?${query}`, {
+          signal: AbortSignal.any([ctx.signal, controller.signal, AbortSignal.timeout(12000)]),
+        });
+        if (routeState !== state || controller.signal.aborted || !ctx.current()) return;
+        state.data = data;
+        const snapshots = Array.isArray(data?.snapshots) ? data.snapshots : [];
+        if (state.selectedSnapshotID && !snapshots.some(s => s.id === state.selectedSnapshotID)) {
+          state.selectedSnapshotID = snapshots[0]?.id || "";
+        } else if (!state.selectedSnapshotID && snapshots.length) {
+          state.selectedSnapshotID = snapshots[0].id;
+        }
+        if (data?.active_session && ACTIVE_ROUTE_STATES.has(data.active_session.state)) {
+          state.liveSession = data.active_session;
+          scheduleRoutePoll(state);
+        } else if (!state.starting && !state.stopping) {
+          state.liveSession = null;
+          clearRoutePoller();
+        }
+      } catch (error) {
+        if (routeState === state && !controller.signal.aborted && ctx.current() && !error.intentionalCancellation) {
+          state.error = true;
+        }
+      } finally {
+        if (routeState === state && !controller.signal.aborted && ctx.current()) {
+          state.busy = false;
+          schedulePaint(true);
+        }
+      }
+    })();
+  };
+
+  const startRouteTrace = async (group) => {
+    if (!canExecuteProbes() || !group) return;
+    const hopIndex = activeRouteHopIndex(group);
+    const hop = group.hops[hopIndex];
+    if (!hop) return;
+    const direction = effectiveRouteDirection(group, hopIndex);
+    const protocol = effectiveRouteProtocol(group);
+    const port = protocol === "tcp" ? effectiveRoutePort(group, hop, direction) : 0;
+    const key = JSON.stringify([group.id, hopIndex, direction]);
+    const state = routeState?.key === key
+      ? routeState
+      : (routeState = { key, stamp: "", pairID: group.id, hopIndex, direction, busy: false, error: false });
+    if (state.starting || state.stopping) return;
+    state.starting = true;
+    state.error = false;
+    schedulePaint(true);
+    try {
+      const session = await ctx.api(`/dashboard/probes/${pathID(group.id)}/routes/trace`, {
+        method: "POST",
+        body: {
+          hop_index: hopIndex,
+          direction,
+          mode: routeMode,
+          protocol,
+          ...(protocol === "tcp" ? { port } : {}),
+        },
+        signal: ctx.signal,
+      });
+      if (routeState !== state || !ctx.current()) return;
+      state.starting = false;
+      state.liveSession = session;
+      routePollTick += 1;
+      if (ACTIVE_ROUTE_STATES.has(session?.state)) {
+        scheduleRoutePoll(state);
+      } else {
+        updateRouteHistory(group, true);
+      }
+      schedulePaint(true);
+    } catch (error) {
+      if (routeState !== state || !ctx.current() || error.name === "AbortError") return;
+      state.starting = false;
+      ctx.announce(error.message || "启动路由追踪失败", "error");
+      schedulePaint(true);
+    }
+  };
+
+  const stopRouteTrace = async (group) => {
+    if (!canExecuteProbes() || !group || !routeState) return;
+    const state = routeState;
+    if (state.stopping) return;
+    state.stopping = true;
+    schedulePaint(true);
+    try {
+      await ctx.api(`/dashboard/probes/${pathID(group.id)}/routes/stop`, {
+        method: "POST",
+        signal: ctx.signal,
+      });
+      if (routeState !== state || !ctx.current()) return;
+      state.stopping = false;
+      clearRoutePoller();
+      updateRouteHistory(group, true);
+      schedulePaint(true);
+    } catch (error) {
+      if (routeState !== state || !ctx.current() || error.name === "AbortError") return;
+      state.stopping = false;
+      ctx.announce(error.message || "停止路由追踪失败", "error");
+      schedulePaint(true);
+    }
+  };
+
   // Ephemeral inspection & 3D globe state (never persisted)
   let focusedItemKey = "";
   let topoMapShowAll = true;
@@ -398,6 +659,9 @@ export function createDashboardTopologySection(ctx, {
   ctx.signal.addEventListener("abort", () => {
     disposed = true;
     historyRequest?.abort();
+    routeRequest?.abort();
+    clearRoutePoller();
+    stopActiveRouteSession(routeState, { keepalive: true });
     paintScheduled = false;
     stopCameraMotion();
     cancelAnimationFrame(globeDrag.raf);
@@ -453,6 +717,22 @@ export function createDashboardTopologySection(ctx, {
       }
       if (!topoDirTouched && VALID_TOPO_DIRS.has(saved.metric_dir) && saved.metric_dir !== topoMetricDir) {
         topoMetricDir = saved.metric_dir;
+        changed = true;
+      }
+      if (!routeModeTouched && (saved.route_mode === "mtr" || saved.route_mode === "traceroute") && saved.route_mode !== routeMode) {
+        routeMode = saved.route_mode;
+        changed = true;
+      }
+      if (!routeProtocolTouched && (saved.route_protocol === "" || saved.route_protocol === "icmp" || saved.route_protocol === "tcp") && saved.route_protocol !== routeProtocol) {
+        routeProtocol = saved.route_protocol;
+        changed = true;
+      }
+      if (!routeMaskTouched && typeof saved.route_mask_ip === "boolean" && saved.route_mask_ip !== routeMaskIP) {
+        routeMaskIP = saved.route_mask_ip;
+        changed = true;
+      }
+      if (!routeDirectionTouched && (saved.route_direction === "forward" || saved.route_direction === "reverse") && saved.route_direction !== routeDirection) {
+        routeDirection = saved.route_direction;
         changed = true;
       }
     }
@@ -1495,9 +1775,11 @@ export function createDashboardTopologySection(ctx, {
       (topoMetricDir !== "reverse" || !(hop?.bidirectional ?? group.bidirectional)) && reading("去程", target.forward, ready),
       (hop?.bidirectional ?? group.bidirectional) && topoMetricDir !== "forward" && reading("回程", target.reverse, ready),
     ].filter(Boolean);
+    const protoBadge = node("span", { className: "a-badge a-topo-proto-badge", "data-refresh-key": "proto-tag" }, formatHopProtocolSummary(group, hop));
     return node("div", { className: "a-topo-inspector", "data-refresh-key": "topo-inspector" },
       node("div", { className: "a-topo-inspector-content", "data-refresh-key": "content" },
-        node("div", { className: "a-topo-inspector-head", "data-refresh-key": "head" }, pill,
+        node("div", { className: "a-topo-inspector-head", "data-refresh-key": "head" },
+          node("div", { className: "a-topo-inspector-head-tags", "data-refresh-key": "head-tags" }, pill, protoBadge),
           focusKey ? button("返回全链", () => toggleFocus(focusKey), { className: "a-button a-topo-unfocus-pill", "data-refresh-key": "topo-unfocus" }) : refresh,
         ),
         node("div", { className: "a-topo-inspector-subject", "data-refresh-key": "subject" },
@@ -1617,7 +1899,10 @@ export function createDashboardTopologySection(ctx, {
         }, `第 ${hop.hopIndex + 1} 跳`),
         node("div", { className: "a-topo-path-cell" },
           node("span", {}, `${hop.from.name} ${hop.bidirectional ? "⇄" : "→"} ${hop.to.name}`),
-          node("span", { className: "a-topo-addr-cell" }, `${hop.from.address || "—"} → ${hop.to.address || "—"}`),
+          node("span", { className: "a-topo-addr-cell" },
+            group.protocol === "tcp"
+              ? `${hop.from.address || "—"} → ${hop.to.address || "—"} · ${formatHopProtocolSummary(group, hop)}`
+              : `${hop.from.address || "—"} → ${hop.to.address || "—"}`),
         ),
         hopMetric(hop.forward, hop.ready),
         ...(group.bidirectional ? [hopMetric(hop.reverse, hop.ready)] : []),
@@ -1642,7 +1927,7 @@ export function createDashboardTopologySection(ctx, {
     if (showSummary) sampleCols.push("摘要");
     const latency = (dir, includeLoss) => {
       const outcome = probeDirectionOutcome(dir);
-      let value = outcome === "unreachable" ? "不可达" : "—";
+      let value = outcome === "unreachable" ? (dir?.tcp_status === "refused" ? "拒绝连接" : "不可达") : "—";
       if (outcome === "reachable") {
         value = formatMs(dir.avg_ms);
         if (includeLoss) value += ` (${formatLoss(dir.loss_percent)})`;
@@ -1652,13 +1937,15 @@ export function createDashboardTopologySection(ctx, {
     const sampleRows = historyEntries.map(sample => {
       const forward = probeDirectionOutcome(sample.forward);
       const outcomes = group.bidirectional ? [forward, probeDirectionOutcome(sample.reverse)] : [forward];
-      const unreachable = outcomes.includes("unreachable");
+      const dirs = group.bidirectional ? [sample.forward, sample.reverse] : [sample.forward];
+      const refused = dirs.some(dir => dir?.tcp_status === "refused");
+      const hardUnreachable = dirs.some(dir => probeDirectionOutcome(dir) === "unreachable" && dir?.tcp_status !== "refused");
       const complete = outcomes.every(outcome => outcome === "reachable");
-      const state = unreachable ? "不可达" : complete ? "完成" : sample.state === "canceled" ? "已取消" : "探测未完成";
+      const state = hardUnreachable ? "不可达" : refused ? "拒绝连接" : complete ? "完成" : sample.state === "canceled" ? "已取消" : "探测未完成";
       const loss = forward === "reachable" || forward === "unreachable" ? sample.forward.loss_percent : null;
       return [
         node("span", { className: "a-topo-time-cell" }, date(sample.sampled_at)),
-        statusBadge(state, unreachable ? "bad" : complete ? "ok" : "warn"),
+        statusBadge(state, hardUnreachable ? "bad" : complete ? "ok" : "warn"),
         latency(sample.forward, group.bidirectional),
         group.bidirectional ? latency(sample.reverse, true)
           : node("span", { className: `a-topo-metric-cell ${lossTone(loss)}` }, formatLoss(loss)),
@@ -1689,11 +1976,78 @@ export function createDashboardTopologySection(ctx, {
       historyView(group, true),
     );
 
+    const routeHopIndex = activeRouteHopIndex(group);
+    const routeHop = group.hops[routeHopIndex] || group.hops[0];
+    const routeDir = effectiveRouteDirection(group, routeHopIndex);
+    const routeProto = effectiveRouteProtocol(group);
+    const routePort = routeProto === "tcp" ? effectiveRoutePort(group, routeHop, routeDir) : 0;
+    const routePanel = routeHop ? renderTopologyRoutePane(ctx, {
+      group,
+      hop: routeHop,
+      direction: routeDir,
+      mode: routeMode,
+      protocol: routeProto,
+      port: routePort,
+      maskIP: routeMaskIP,
+      canExecute: canExecuteProbes(),
+      state: routeState,
+      agents: getAgents(),
+      onDirection: (nextDir) => {
+        if (nextDir !== "forward" && nextDir !== "reverse") return;
+        routeDirectionTouched = true;
+        if (routeDirection !== nextDir) {
+          routeDirection = nextDir;
+          ctx.preferences?.patch?.("topology", { route_direction: nextDir });
+          paint(true);
+        }
+      },
+      onMode: (nextMode) => {
+        if (nextMode !== "mtr" && nextMode !== "traceroute") return;
+        routeModeTouched = true;
+        if (routeMode !== nextMode) {
+          routeMode = nextMode;
+          ctx.preferences?.patch?.("topology", { route_mode: nextMode });
+          paint(true);
+        }
+      },
+      onProtocol: (nextProto) => {
+        if (nextProto !== "icmp" && nextProto !== "tcp") return;
+        routeProtocolTouched = true;
+        if (routeProtocol !== nextProto) {
+          routeProtocol = nextProto;
+          ctx.preferences?.patch?.("topology", { route_protocol: nextProto });
+          paint(true);
+        }
+      },
+      onPortChange: (raw) => {
+        routePortKey = `${group.id}:${routeHop.hopIndex}:${routeDir}`;
+        routePortDraft = String(raw || "").replace(/[^\d]/g, "").slice(0, 5);
+      },
+      onMaskIP: (checked) => {
+        routeMaskTouched = true;
+        if (routeMaskIP !== checked) {
+          routeMaskIP = checked;
+          ctx.preferences?.patch?.("topology", { route_mask_ip: checked });
+          paint(true);
+        }
+      },
+      onSelectSnapshot: (snapID) => {
+        if (routeState && snapID && routeState.selectedSnapshotID !== snapID) {
+          routeState.selectedSnapshotID = snapID;
+          paint(true);
+        }
+      },
+      onStart: () => void startRouteTrace(group),
+      onStop: () => void stopRouteTrace(group),
+      onRetry: () => { updateRouteHistory(group, true); paint(true); },
+    }) : null;
+
     const samplePageSize = 6;
+    const sampleProtoSummary = formatHopProtocolSummary(group);
     const samplesPanel = node("section", { className: "a-topo-deck-pane a-topo-samples-pane", "data-refresh-key": `deck-samples-${group.id}` },
       node("div", { className: "a-topo-deck-pane-head" },
         node("h3", {}, "最近采样记录"),
-        sampleRows.length <= samplePageSize ? muted(`共 ${sampleRows.length} 条`) : null,
+        muted(sampleRows.length <= samplePageSize ? `${sampleProtoSummary} · 共 ${sampleRows.length} 条` : sampleProtoSummary),
       ),
       table(sampleCols, sampleRows, {
         label: "最近采样记录",
@@ -1708,7 +2062,7 @@ export function createDashboardTopologySection(ctx, {
     );
 
     return node("div", { className: "a-topo-lower-deck", "data-refresh-key": `lower-deck-${group.id}` },
-      hopsPanel, historyPanel, samplesPanel,
+      hopsPanel, historyPanel, routePanel, samplesPanel,
     );
   };
 
@@ -1872,6 +2226,7 @@ export function createDashboardTopologySection(ctx, {
     const denied = !canReadProbes() || probesState === "denied";
     const failed = probesState === "failed";
     updateHistory(denied || fleetActive ? null : activeGroup);
+    updateRouteHistory(denied || fleetActive ? null : activeGroup);
 
     let nextStatus = "";
     if (denied) nextStatus = "无诊断读取权限";
@@ -1890,6 +2245,21 @@ export function createDashboardTopologySection(ctx, {
       topoStatusFilter,
       topoSortBy,
       topoMetricDir,
+      routeMode,
+      routeProtocol,
+      routeMaskIP,
+      routeDirection,
+      routeState?.key || "",
+      Boolean(routeState?.busy),
+      Boolean(routeState?.error),
+      Boolean(routeState?.starting),
+      Boolean(routeState?.stopping),
+      routeState?.selectedSnapshotID || "",
+      routeState?.data?.snapshots?.length || 0,
+      routeState?.data?.snapshots?.[0]?.id || "",
+      routeState?.liveSession?.id || "",
+      routeState?.liveSession?.state || "",
+      routePollTick,
       focusedItemKey,
       fleetPinnedNodeID,
       globeCustom,

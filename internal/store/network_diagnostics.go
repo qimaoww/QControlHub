@@ -81,6 +81,7 @@ type diagnosticEndpointData struct {
 	hasDiagFeat     bool
 	hasCapabilities bool
 	independentPing bool
+	hasTCPProbe     bool
 	region          string
 	metrics         core.HostMetrics
 }
@@ -90,7 +91,7 @@ type diagnosticEndpointData struct {
 // when the caller can also access a different instance on the same host.
 func loadDiagnosticEndpoints(ctx context.Context, ex requestExecutor, selection map[diagnosticEndpointKey]struct{}) ([]diagnosticEndpointData, error) {
 	scope := scopeForConfig(ctx)
-	args := []any{scope.OwnerID, scope.Admin, core.AgentFeatureNetworkDiagnostics, core.AgentFeatureIndependentTopologyPing}
+	args := []any{scope.OwnerID, scope.Admin, core.AgentFeatureNetworkDiagnostics, core.AgentFeatureIndependentTopologyPing, core.AgentFeatureTopologyTCPProbe}
 	instance := `CASE WHEN $2 OR a.owner_id=$1 THEN '' ELSE COALESCE(sh.id,'') END`
 	join := ""
 	if selection != nil {
@@ -104,12 +105,12 @@ func loadDiagnosticEndpoints(ctx context.Context, ex requestExecutor, selection 
 			instances = append(instances, key.instanceID)
 		}
 		args = append(args, agents, instances)
-		join = ` JOIN unnest($5::text[], $6::text[]) requested(agent_id,instance_id) ON requested.agent_id=a.id `
+		join = ` JOIN unnest($6::text[], $7::text[]) requested(agent_id,instance_id) ON requested.agent_id=a.id `
 		instance = `requested.instance_id`
 	}
 	where := agentAccessClause(ctx, "a.id", &args)
 	rows, err := ex.Query(ctx, `
-		SELECT a.id, ep.instance_id, permitted.granted, a.name, a.labels, a.features ? $3, a.features ? $4,
+		SELECT a.id, ep.instance_id, permitted.granted, a.name, a.labels, a.features ? $3, a.features ? $4, a.features ? $5,
 		       a.last_seen, `+agentOfflineThresholdForOwnerSQL("a.owner_id", rootOfflineThresholdSQL)+`,
 		       c.capabilities, ls.metrics, a.observed_public_ip
 		FROM agents a `+join+`
@@ -134,7 +135,7 @@ func loadDiagnosticEndpoints(ctx context.Context, ex requestExecutor, selection 
 		var lastSeen time.Time
 		var threshold int
 		node := &item.node
-		if err := rows.Scan(&node.AgentID, &node.InstanceID, &item.granted, &name, &labelsJSON, &item.hasDiagFeat, &item.independentPing,
+		if err := rows.Scan(&node.AgentID, &node.InstanceID, &item.granted, &name, &labelsJSON, &item.hasDiagFeat, &item.independentPing, &item.hasTCPProbe,
 			&lastSeen, &threshold, &capsJSON, &metricsJSON, &observed); err != nil {
 			return nil, err
 		}
@@ -299,6 +300,10 @@ func sameDiagnosticRequest(a, b core.DiagnosticRequest) bool {
 }
 
 func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticRequest, now, deadline time.Time, dashboardPairID string) (core.DiagnosticSession, error) {
+	return createDiagnosticTxWithRoute(ctx, tx, in, now, deadline, dashboardPairID, nil)
+}
+
+func createDiagnosticTxWithRoute(ctx context.Context, tx pgx.Tx, in core.DiagnosticRequest, now, deadline time.Time, dashboardPairID string, routeCtx *core.TopologyRouteContext) (core.DiagnosticSession, error) {
 	fail := func(e error) (core.DiagnosticSession, error) { return core.DiagnosticSession{}, e }
 	if err := lockAgentUser(ctx, tx); err != nil {
 		return fail(err)
@@ -405,7 +410,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 			return fail(err)
 		}
 	}
-	topologyProbe := dashboardPairID != ""
+	topologyProbe := dashboardPairID != "" || routeCtx != nil
 	var existing []byte
 	if err = tx.QueryRow(ctx, `SELECT document FROM network_diagnostic_sessions WHERE owner_id=$1 AND request_id=$2`, scopeForConfig(ctx).OwnerID, in.RequestID).Scan(&existing); err == nil {
 		var old core.DiagnosticSession
@@ -479,17 +484,24 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 		if tool == "mtr" || tool == "traceroute" {
 			tool = "nexttrace"
 		}
-		t, ok := c.Tools[tool]
-		if idx == 0 && in.Parameters.Reverse && !t.Reverse {
-			return fail(fmt.Errorf("%w: 来源节点未上报 iperf3 反向测速能力", ErrConflict))
-		}
-		if !ok || !t.AutoInstall && (t.Error != "" || t.Version == "") {
-			return fail(fmt.Errorf("%w: %s：%s", ErrConflict, ep.Name, t.Error))
-		}
-		if tool == "nexttrace" {
-			reason, ok := c.Providers[in.Parameters.Provider]
-			if !ok || reason != "" {
-				return fail(fmt.Errorf("%w: %s 查询提供方不可用：%s", ErrConflict, ep.Name, reason))
+		if tool == "ping" && in.Parameters.Protocol == "tcp" {
+			sender := idx == 0 || in.Bidirectional || idx < len(path)-1
+			if sender && !data.hasTCPProbe {
+				return fail(fmt.Errorf("%w: %s：当前 Agent 未上报 TCP 探测能力，请升级或改用 ICMP", ErrConflict, ep.Name))
+			}
+		} else {
+			t, ok := c.Tools[tool]
+			if idx == 0 && in.Parameters.Reverse && !t.Reverse {
+				return fail(fmt.Errorf("%w: 来源节点未上报 iperf3 反向测速能力", ErrConflict))
+			}
+			if !ok || !t.AutoInstall && (t.Error != "" || t.Version == "") {
+				return fail(fmt.Errorf("%w: %s：%s", ErrConflict, ep.Name, t.Error))
+			}
+			if tool == "nexttrace" {
+				reason, ok := c.Providers[in.Parameters.Provider]
+				if !ok || reason != "" {
+					return fail(fmt.Errorf("%w: %s 查询提供方不可用：%s", ErrConflict, ep.Name, reason))
+				}
 			}
 		}
 		if ep.InstanceID != "" && in.Parameters.Tool == "iperf3" {
@@ -528,7 +540,7 @@ func createDiagnosticTx(ctx context.Context, tx pgx.Tx, in core.DiagnosticReques
 	}
 	now = now.UTC()
 	deadline = deadline.UTC()
-	session := core.DiagnosticSession{Regions: regions, TopologyProbe: &topologyProbe, ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline, BindAddresses: snapshot.bindings}
+	session := core.DiagnosticSession{Regions: regions, TopologyProbe: &topologyProbe, TopologyRoute: routeCtx, ID: id, OwnerID: scopeForConfig(ctx).OwnerID, Request: in, State: "preparing", Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: deadline, BindAddresses: snapshot.bindings}
 	if in.Parameters.Tool == "iperf3" && in.Parameters.Protocol == "tcp" && in.Parameters.Bandwidth == 0 {
 		for _, ep := range endpoints {
 			if ep.InstanceID != "" {
@@ -741,7 +753,15 @@ func plannedDiagnosticCommands(d core.DiagnosticSession) []core.DiagnosticComman
 	path := d.Request.PathEndpoints()
 	makeCommand := func(suffix, role string, source, target core.DiagnosticEndpoint) core.DiagnosticCommand {
 		topologyPing := d.TopologyProbe != nil && *d.TopologyProbe && p.Tool == "ping"
-		return core.DiagnosticCommand{TopologyPing: topologyPing, IndependentTopologyPing: d.IndependentTopologyPing, ID: d.ID + suffix, SessionID: d.ID, Role: role, Source: source, Target: target, Parameters: p, Deadline: d.Deadline, ByteLimit: d.ByteLimit}
+		cmdParams := p
+		if p.Tool == "ping" && p.Protocol == "tcp" {
+			if target.Port > 0 {
+				cmdParams.Port = target.Port
+			} else if cmdParams.Port <= 0 {
+				cmdParams.Port = core.DashboardProbeDefaultPort
+			}
+		}
+		return core.DiagnosticCommand{TopologyPing: topologyPing, IndependentTopologyPing: d.IndependentTopologyPing, ID: d.ID + suffix, SessionID: d.ID, Role: role, Source: source, Target: target, Parameters: cmdParams, Deadline: d.Deadline, ByteLimit: d.ByteLimit}
 	}
 	if p.Tool != "iperf3" {
 		if len(path) >= 3 && d.Request.TargetMode != "ip" {
@@ -1127,6 +1147,9 @@ func (s *Store) completeDiagnosticCommand(ctx context.Context, agentID string, r
 	if (r.State == "ready" || r.Terminal()) && (r.State != old.State || r.Cleaned != old.Cleaned) {
 		s.signalDiagnosticRequestParticipantsAfterCommit(ctx, d.Request)
 	}
+	if isTopologyProbe(d) && d.TopologyRoute == nil && d.Request.Parameters.Tool == "ping" && slices.Contains([]string{"succeeded", "failed"}, d.State) {
+		s.maybeTriggerAnomalyRouteCapture(context.WithoutCancel(ctx), d)
+	}
 	return nil
 }
 
@@ -1162,6 +1185,9 @@ func (s *Store) retireAgentDiagnostics(ctx context.Context, tx pgx.Tx, agentID s
 func syncDiagnosticOutcome(ctx context.Context, tx pgx.Tx, d core.DiagnosticSession) error {
 	if !slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State) {
 		return nil
+	}
+	if d.TopologyRoute != nil {
+		return syncDashboardProbeRouteSnapshotTx(ctx, tx, d)
 	}
 	if isTopologyProbe(d) {
 		// Only a run already in progress at upgrade has a task to retire.

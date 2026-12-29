@@ -536,7 +536,12 @@ export function probeDirectionStatus(dir, availability, activeState = "") {
   const outcome = probeDirectionOutcome(dir);
   if (!outcome) return { label: "待采样", tone: "", available: true };
   if (outcome === "inconclusive") return { label: "探测未完成", tone: "warn", available: true };
-  if (outcome === "unreachable") return { label: "不可达", tone: "bad", available: true };
+  if (outcome === "unreachable") {
+    if (dir?.tcp_status === "refused") {
+      return { label: "拒绝连接", tone: "warn", available: true };
+    }
+    return { label: "不可达", tone: "bad", available: true };
+  }
   if (dir.loss_percent >= 20) return { label: `高丢包 ${Number(dir.loss_percent).toFixed(0)}%`, tone: "bad", available: true };
   if (dir.loss_percent > 0) return { label: `丢包 ${Number(dir.loss_percent).toFixed(1)}%`, tone: "warn", available: true };
   if (isHighJitter(dir)) return { label: "高抖动", tone: "warn", available: true };
@@ -759,10 +764,15 @@ function normalizeDirectionMetrics(dir, availability, activeState = "") {
   const avgMS = reached && dir.avg_ms != null && dir.avg_ms !== "" && finiteNonNegative(Number(dir.avg_ms)) ? Number(dir.avg_ms) : null;
   const minMS = reached && dir.min_ms != null && dir.min_ms !== "" && finiteNonNegative(Number(dir.min_ms)) ? Number(dir.min_ms) : null;
   const maxMS = reached && dir.max_ms != null && dir.max_ms !== "" && finiteNonNegative(Number(dir.max_ms)) ? Number(dir.max_ms) : null;
+  const p95MS = reached && dir.p95_ms != null && dir.p95_ms !== "" && finiteNonNegative(Number(dir.p95_ms)) ? Number(dir.p95_ms) : null;
   const stdevMS = reached && dir.stdev_ms != null && dir.stdev_ms !== "" && finiteNonNegative(Number(dir.stdev_ms)) ? Number(dir.stdev_ms) : null;
   const lossPercent = measured && dir.loss_percent != null && dir.loss_percent !== "" && finiteNonNegative(Number(dir.loss_percent)) ? Number(dir.loss_percent) : null;
   const sent = hasDir && dir.sent != null && dir.sent !== "" && finiteNonNegative(Number(dir.sent)) ? Number(dir.sent) : null;
   const received = hasDir && dir.received != null && dir.received !== "" && finiteNonNegative(Number(dir.received)) ? Number(dir.received) : null;
+  const refused = hasDir && dir.refused != null && dir.refused !== "" && finiteNonNegative(Number(dir.refused)) ? Number(dir.refused) : 0;
+  const protocol = String(dir?.protocol || "").trim().toLowerCase();
+  const port = hasDir && Number.isInteger(Number(dir.port)) && Number(dir.port) > 0 ? Number(dir.port) : 0;
+  const tcpStatus = String(dir?.tcp_status || "").trim();
   const jitterHigh = reached && isHighJitter(dir);
   const latencyHigh = reached && isHighLatency(dir);
   const jitterRatio = (avgMS > 0 && stdevMS != null) ? stdevMS / avgMS : null;
@@ -771,13 +781,18 @@ function normalizeDirectionMetrics(dir, availability, activeState = "") {
     state: dir?.state || "",
     outcome,
     reached,
+    protocol,
+    port,
+    tcpStatus,
     avgMS,
     minMS,
     maxMS,
+    p95MS,
     stdevMS,
     lossPercent,
     sent,
     received,
+    refused,
     error: String(dir?.error || ""),
     jitterHigh,
     latencyHigh,
@@ -801,12 +816,16 @@ function nodeRoleLabel(index, total, isExternal) {
   return `中继 ${index}`;
 }
 
-function nodeIssueLabel(meta, ep, isExternal) {
+function nodeIssueLabel(meta, ep, isExternal, protocol = "icmp") {
   if (isExternal) return "";
   if (!meta) return "";
-  if (!meta.name && !meta.online && !meta.granted && !meta.ping) return "节点不可访问或已删除";
+  if (!meta.name && !meta.online && !meta.granted && !meta.ping && !meta.tcp_probe) return "节点不可访问或已删除";
   if (meta.granted === false) return ep?.instance_id && ep.instance_id !== "main" ? "共享未授权" : "无探测权限";
   if (meta.online === false) return "节点离线";
+  if (protocol === "tcp") {
+    if (Object.hasOwn(meta, "tcp_probe") && meta.tcp_probe === false) return "能力不支持";
+    return "";
+  }
   if (meta.ping === false) return "缺少 ping";
   return "";
 }
@@ -816,8 +835,11 @@ function buildGroupStatusBadge({ availability, forward, reverse, hops, bidirecti
     return { label: "节点不可用", tone: "warn" };
   }
   const directions = [forward, reverse, ...hops.flatMap(hop => [hop.forward, hop.reverse])].filter(Boolean);
-  if (directions.some(dir => dir.outcome === "unreachable")) {
+  if (directions.some(dir => dir.outcome === "unreachable" && dir.tcpStatus !== "refused")) {
     return { label: "不可达", tone: "bad" };
+  }
+  if (directions.some(dir => dir.tcpStatus === "refused")) {
+    return { label: "拒绝连接", tone: "warn" };
   }
   const worstTone = pickSeverityTone(directions.map(dir => dir.status.tone));
   if (worstTone === "bad") return { label: "链路异常", tone: "bad" };
@@ -858,6 +880,11 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
   return (pairs || []).map((pair, pairIdx) => {
     const isExternal = pair?.target_mode === "ip";
     const bidirectional = Boolean(pair?.bidirectional) && !isExternal;
+    const protocol = String(pair?.parameters?.protocol || "icmp").trim().toLowerCase() === "tcp" ? "tcp" : "icmp";
+    const groupPort = protocol === "tcp"
+      ? (Number.isInteger(Number(pair?.parameters?.port)) && Number(pair?.parameters?.port) > 0 ? Number(pair.parameters.port) : 443)
+      : 0;
+    const captureRouteOnAnomaly = Boolean(pair?.capture_route_on_anomaly);
     const running = isProbeRunning(pair);
     const availability = {
       ready: pair?.availability?.ready !== false,
@@ -879,6 +906,10 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       const nextAddress = ep?.next_use_node_ip && meta
         ? meta.next_address || ""
         : meta?.next_address || ep?.next_address || address;
+      const epPort = Number.isInteger(Number(ep?.port)) && Number(ep?.port) > 0
+        ? Number(ep.port)
+        : (Number.isInteger(Number(meta?.port)) && Number(meta?.port) > 0 ? Number(meta.port) : 0);
+      const effectivePort = protocol === "tcp" ? (epPort || groupPort || 443) : 0;
       const name = ext
         ? (address || ep?.name || "公网目标")
         : String(meta?.name || ep?.name || liveAgent?.name || agentID || address || `节点 ${idx + 1}`);
@@ -914,7 +945,9 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       const online = ext ? true : (meta ? Boolean(meta.online) : liveAgent ? liveAgent.status === "online" : false);
       const granted = ext ? true : (meta ? Boolean(meta.granted) : true);
       const ping = ext ? true : (meta ? Boolean(meta.ping) : true);
-      const issue = nodeIssueLabel(meta || (liveAgent ? { name: liveAgent.name, online: liveAgent.status === "online", granted: true, ping: true } : null), ep, ext);
+      const tcpProbe = ext ? true : (meta && Object.hasOwn(meta, "tcp_probe") ? Boolean(meta.tcp_probe) : true);
+      const nextTrace = ext ? true : (meta && Object.hasOwn(meta, "nexttrace") ? Boolean(meta.nexttrace) : true);
+      const issue = nodeIssueLabel(meta || (liveAgent ? { name: liveAgent.name, online: liveAgent.status === "online", granted: true, ping: true, tcp_probe: true } : null), ep, ext, protocol);
       return {
         index: idx,
         role: nodeRoleLabel(idx, rawNodes.length, ext),
@@ -924,6 +957,8 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
         shared: Boolean(!ext && instanceID && instanceID !== "main"),
         publicIP: ext || ep?.use_node_ip ? address : liveAgent?.node_ips?.find(ip => ip.address.includes(":") === address.includes(":"))?.address || address,
         nextAddress,
+        port: epPort,
+        effectivePort,
         name,
         region,
         geo,
@@ -932,6 +967,8 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
         online,
         granted,
         ping,
+        tcpProbe,
+        nextTrace,
         issue,
       };
     });
@@ -952,10 +989,12 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       const hopBidir = bidirectional && to.kind !== "ext";
       const hopSample = rawHops.find((h) => h?.hop_index === i) || rawHops[i] || null;
       const segmentIssue = chainMeta[i]?.next_address_error || "";
+      const fromToolReady = protocol === "tcp" ? from.tcpProbe : from.ping;
+      const toToolReady = to.kind === "ext" || (protocol === "tcp" ? (!hopBidir || to.tcpProbe) : to.ping);
       const hopAvail = {
         ready: !segmentIssue && (nodes.length > 2 || availability.ready)
-          && from.online && from.granted && from.ping
-          && (to.kind === "ext" || (to.online && to.granted && to.ping)),
+          && from.online && from.granted && fromToolReady
+          && (to.kind === "ext" || (to.online && to.granted && toToolReady)),
         reason: from.issue || to.issue || segmentIssue || (nodes.length === 2 ? availability.reason : ""),
         running,
       };
@@ -965,11 +1004,16 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       const lossList = [fwd.lossPercent, rev?.lossPercent].filter((v) => v != null);
       const worstLoss = lossList.length ? Math.max(...lossList) : null;
       const primaryTone = tone || (!hopAvail.ready ? "warn" : "");
+      const forwardPort = protocol === "tcp" ? (fwd.port || to.effectivePort || groupPort || 443) : 0;
+      const reversePort = protocol === "tcp" && hopBidir ? (rev?.port || from.effectivePort || groupPort || 443) : 0;
       hops.push({
         id: `${pair.id}::hop:${i}`,
         hopIndex: i,
         from,
         to,
+        protocol,
+        forwardPort,
+        reversePort,
         bidirectional: hopBidir,
         forward: fwd,
         reverse: rev,
@@ -1019,6 +1063,9 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       isExternal,
       isMultiHop: nodes.length > 2,
       bidirectional,
+      protocol,
+      port: groupPort,
+      captureRouteOnAnomaly,
       autoEnabled: Boolean(pair?.auto_enabled),
       autoIntervalSeconds: Number(pair?.auto_interval_seconds || 60),
       parameters: pair?.parameters || {},

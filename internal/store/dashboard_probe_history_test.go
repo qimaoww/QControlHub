@@ -138,7 +138,7 @@ func TestDashboardProbeResultsSeparateExecutionAndReachability(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			d := extractPingDirectionMetrics(core.DiagnosticResult{State: tc.state, Error: tc.err, Output: []byte(tc.payload)}, tc.state != "", "failed", 3)
+			d := extractPingDirectionMetrics(core.DiagnosticResult{State: tc.state, Error: tc.err, Output: []byte(tc.payload)}, tc.state != "", "failed", core.DiagnosticParameters{Tool: "ping", Protocol: "icmp", Count: 3})
 			if d.Outcome != tc.expected || (tc.expected == core.DashboardProbeUnreachable) != (d.LossPercent == 100) ||
 				(tc.expected == core.DashboardProbeReachable) != (d.Reached && d.AvgMS != nil) {
 				t.Fatalf("unexpected outcome: %+v", d)
@@ -155,7 +155,7 @@ func TestDashboardProbeResultsSeparateExecutionAndReachability(t *testing.T) {
 
 func TestTopologyPingCountersOverrideReportedLoss(t *testing.T) {
 	result := core.DiagnosticResult{State: "succeeded", Output: []byte(`{"sent":8,"received":7,"avg_ms":25,"min_ms":35,"max_ms":20,"stdev_ms":-1,"loss_percent":0}`)}
-	d := extractPingDirectionMetrics(result, true, "succeeded", 5)
+	d := extractPingDirectionMetrics(result, true, "succeeded", core.DiagnosticParameters{Tool: "ping", Protocol: "icmp", Count: 5})
 	if !d.Reached || d.LossPercent != 12.5 || d.AvgMS == nil || *d.AvgMS != 25 || d.MinMS != nil || d.MaxMS != nil || d.StdevMS != nil {
 		t.Fatalf("invalid partial loss: %+v", d)
 	}

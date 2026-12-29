@@ -9,6 +9,7 @@ import (
 
 const AgentFeatureNetworkDiagnostics = "network-diagnostics-v1"
 const AgentFeatureIndependentTopologyPing = "independent-topology-ping-v1"
+const AgentFeatureTopologyTCPProbe = "topology-tcp-probe-v1"
 
 // Bound background pings separately from a node's foreground diagnostics.
 const MaxConcurrentTopologyPings = 4
@@ -59,7 +60,7 @@ func (p DiagnosticParameters) Validate(ipv6 bool) error {
 	if p.Protocol != "icmp" && p.Protocol != "tcp" && p.Protocol != "udp" {
 		return bad("协议")
 	}
-	if p.Tool == "ping" && p.Protocol != "icmp" || p.Tool == "iperf3" && p.Protocol == "icmp" {
+	if p.Tool == "ping" && p.Protocol != "icmp" && p.Protocol != "tcp" || p.Tool == "iperf3" && p.Protocol == "icmp" {
 		return bad("工具不支持所选协议")
 	}
 	if p.Reverse && p.Tool != "iperf3" {
@@ -150,6 +151,7 @@ type DiagnosticEndpoint struct {
 	NextAddress   string `json:"next_address,omitempty"`
 	NextUseNodeIP bool   `json:"next_use_node_ip,omitempty"`
 	UseNodeIP     bool   `json:"use_node_ip,omitempty"`
+	Port          int    `json:"port,omitempty"`
 	AgentID       string `json:"agent_id"`
 	InstanceID    string `json:"instance_id"`
 	Name          string `json:"name"`
@@ -232,6 +234,7 @@ type DiagnosticSession struct {
 	IndependentTopologyPing bool                        `json:"independent_topology_ping,omitempty"`
 	ReservedAgents          []string                    `json:"reserved_agents,omitempty"`
 	TopologyProbe           *bool                       `json:"topology_probe,omitempty"`
+	TopologyRoute           *TopologyRouteContext       `json:"topology_route,omitempty"`
 	BindAddresses           map[string]string           `json:"bind_addresses,omitempty"`
 	ClientDispatched        bool                        `json:"client_dispatched,omitempty"`
 	DispatchedHops          []string                    `json:"dispatched_hops,omitempty"`

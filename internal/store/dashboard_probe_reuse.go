@@ -13,15 +13,49 @@ import (
 // Use stable resource IDs and addresses, not mutable node names. Endpoints are
 // ordered: a reverse measurement cannot stand in for the forward measurement.
 type dashboardProbeHop struct {
-	source core.DiagnosticEndpoint
-	target core.DiagnosticEndpoint
-	bind   string
+	source   core.DiagnosticEndpoint
+	target   core.DiagnosticEndpoint
+	bind     string
+	protocol string
+	port     int
 }
 
 func dashboardHopOf(c core.DiagnosticCommand, d core.DiagnosticSession) dashboardProbeHop {
 	c.Source.Name, c.Target.Name = "", ""
 	c.Source.UseNodeIP, c.Target.UseNodeIP = false, false
-	return dashboardProbeHop{source: c.Source, target: c.Target, bind: diagnosticBindAddress(d, c.Source)}
+	c.Source.Port, c.Target.Port = 0, 0
+	proto := c.Parameters.Protocol
+	if proto == "" {
+		proto = "icmp"
+	}
+	port := 0
+	if proto == "tcp" {
+		port = c.Parameters.Port
+	}
+	return dashboardProbeHop{
+		source:   c.Source,
+		target:   c.Target,
+		bind:     diagnosticBindAddress(d, c.Source),
+		protocol: proto,
+		port:     port,
+	}
+}
+
+func sameProbeReuseParameters(a, b core.DiagnosticParameters) bool {
+	pa, pb := a.Protocol, b.Protocol
+	if pa == "" {
+		pa = "icmp"
+	}
+	if pb == "" {
+		pb = "icmp"
+	}
+	if a.Tool != b.Tool || pa != pb || a.Count != b.Count || a.IntervalMS != b.IntervalMS || a.TimeoutMS != b.TimeoutMS {
+		return false
+	}
+	if pa == "icmp" && a.Size != b.Size {
+		return false
+	}
+	return true
 }
 
 // Reuse fresh physical receipts from another monitoring group. A direction
@@ -50,7 +84,7 @@ func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticS
 		if err := json.Unmarshal(raw, &previous); err != nil {
 			return err
 		}
-		if previous.Request.Parameters != d.Request.Parameters {
+		if !sameProbeReuseParameters(previous.Request.Parameters, d.Request.Parameters) {
 			continue
 		}
 		since := d.CreatedAt.Add(-time.Duration(freshnessSeconds) * time.Second)
@@ -65,7 +99,7 @@ func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticS
 				!result.At.After(d.Results[id].At) {
 				continue
 			}
-			if extractPingDirectionMetrics(result, true, previous.State, cmd.Parameters.Count).Outcome == core.DashboardProbeInconclusive {
+			if extractPingDirectionMetrics(result, true, previous.State, cmd.Parameters).Outcome == core.DashboardProbeInconclusive {
 				continue
 			}
 			// Preserve the original measurement timestamp. Reused IDs are not

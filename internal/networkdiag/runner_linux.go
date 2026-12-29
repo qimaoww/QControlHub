@@ -41,6 +41,7 @@ const NextTracePath = "/usr/local/lib/qagent/network-tools/nexttrace"
 func Capabilities(ctx context.Context) core.DiagnosticCapabilities {
 	c := core.DiagnosticCapabilities{Tools: map[string]core.DiagnosticTool{}, Providers: map[string]string{}, Addresses: []string{}}
 	c.Tools["ping"] = pingCapability()
+	c.Tools["tcp_probe"] = tcpProbeCapability()
 	c.Tools["nexttrace"] = nextTraceCapability(ctx)
 	for name, path := range map[string]string{"iperf3": "iperf3"} {
 		b, e := probeDiagnosticCommand(ctx, path, "--version")
@@ -310,6 +311,9 @@ func runProcess(ctx context.Context, c core.DiagnosticCommand, ready func(), lau
 		return r
 	}
 	if c.Parameters.Tool == "ping" {
+		if c.Parameters.Protocol == "tcp" {
+			return tcpProbe(ctx, c)
+		}
 		return ping(ctx, c)
 	}
 	streaming := c.Parameters.Tool == "traceroute" || c.Parameters.Tool == "mtr"
@@ -591,16 +595,22 @@ func ownsListener(pid, port int) bool {
 }
 
 type pingReport struct {
-	Sent         int     `json:"sent"`
-	Received     int     `json:"received"`
-	Loss         float64 `json:"loss_percent"`
-	Min          float64 `json:"min_ms"`
-	Avg          float64 `json:"avg_ms"`
-	Max          float64 `json:"max_ms"`
-	Stddev       float64 `json:"stdev_ms"`
-	Reached      bool    `json:"reached"`
-	Unreachable  int     `json:"unreachable"`
-	VerifiedLoss bool    `json:"verified_loss,omitempty"`
+	Sent         int       `json:"sent"`
+	Received     int       `json:"received"`
+	Loss         float64   `json:"loss_percent"`
+	Min          float64   `json:"min_ms"`
+	Avg          float64   `json:"avg_ms"`
+	Max          float64   `json:"max_ms"`
+	P95          float64   `json:"p95_ms,omitempty"`
+	Stddev       float64   `json:"stdev_ms"`
+	Reached      bool      `json:"reached"`
+	Unreachable  int       `json:"unreachable"`
+	Refused      int       `json:"refused,omitempty"`
+	Protocol     string    `json:"protocol,omitempty"`
+	Port         int       `json:"port,omitempty"`
+	TCPStatus    string    `json:"tcp_status,omitempty"`
+	VerifiedLoss bool      `json:"verified_loss,omitempty"`
+	samples      []float64 `json:"-"`
 }
 
 func ping(ctx context.Context, c core.DiagnosticCommand) core.DiagnosticResult {
@@ -638,6 +648,12 @@ func measurePing(ctx context.Context, c core.DiagnosticCommand, round func(conte
 	if report.Sent > 0 {
 		report.Loss = 100 * float64(report.Sent-report.Received) / float64(report.Sent)
 	}
+	if report.Protocol == "" {
+		report.Protocol = "icmp"
+	}
+	if len(report.samples) > 0 {
+		report.P95 = percentileMS(report.samples, 95)
+	}
 	if report.Sent > 0 || r.State == "succeeded" {
 		r.Output, _ = json.Marshal(report)
 	}
@@ -665,6 +681,10 @@ func completePingRound(r core.DiagnosticResult, report pingReport, count int) bo
 func (p *pingReport) merge(other pingReport) {
 	p.Sent += other.Sent
 	p.Unreachable += other.Unreachable
+	p.Refused += other.Refused
+	if len(other.samples) > 0 {
+		p.samples = append(p.samples, other.samples...)
+	}
 	if other.Received == 0 {
 		return
 	}
@@ -680,6 +700,9 @@ func (p *pingReport) merge(other pingReport) {
 	p.Stddev = math.Sqrt(variance)
 	p.Received += other.Received
 	p.Reached = true
+	if len(p.samples) > 0 {
+		p.P95 = percentileMS(p.samples, 95)
+	}
 }
 
 func pingRound(ctx context.Context, c core.DiagnosticCommand, count int) (core.DiagnosticResult, pingReport) {
@@ -810,6 +833,7 @@ func exchangeEchoes(ctx context.Context, conn net.PacketConn, c core.DiagnosticC
 		}
 		ms := float64(at.Sub(start)) / float64(time.Millisecond)
 		report.Received++
+		report.samples = append(report.samples, ms)
 		sum += ms
 		sum2 += ms * ms
 		if report.Received == 1 || ms < report.Min {
@@ -820,6 +844,7 @@ func exchangeEchoes(ctx context.Context, conn net.PacketConn, c core.DiagnosticC
 		report.Reached = true
 		report.Avg = sum / float64(report.Received)
 		report.Stddev = math.Sqrt(math.Max(0, sum2/float64(report.Received)-report.Avg*report.Avg))
+		report.P95 = percentileMS(report.samples, 95)
 	}
 	return report, ctx.Err()
 }
