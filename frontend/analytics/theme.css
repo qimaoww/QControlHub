@@ -2755,6 +2755,11 @@ body.analytics[data-page="settings"] .a-settings-sections .a-card { border:0; bo
 .a-settings-sections .a-card-head { min-height:0; padding:0; margin-bottom:14px; }
 .a-settings-sections .a-card-head h2 { font-size:var(--text-section); }
 .a-settings-sections .a-card-body { padding:0; }
+.a-settings-sections .a-form-grid:has(#panel-web-access) > .a-field:has(input) {
+  align-self:stretch; grid-template-rows:auto 1fr;
+}
+/* Keep the fields behind a picker from showing through its option text. */
+#panel-settings-form select::picker(select) { opacity:1; transition-property:translate; }
 .a-settings-sections > .a-stack > :is(#panel-settings-form,.a-card):not([hidden]) ~ .a-card:not([hidden]) {
   margin-top:4px; padding-top:20px; border-top:1px solid var(--line);
 }

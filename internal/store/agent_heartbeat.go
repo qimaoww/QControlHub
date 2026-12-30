@@ -107,30 +107,35 @@ func (s *Store) HeartbeatWithPublicIPProbeTrust(ctx context.Context, id string, 
 			return fmt.Errorf("%w: invalid proxy report", ErrInvalid)
 		}
 	}
-	command, err := s.pool.Exec(ctx, `
+	if metricsState == nil {
+		command, err := s.pool.Exec(ctx, `
 			UPDATE agents SET last_seen=now(), version=CASE WHEN $2='' THEN version ELSE $2 END, runtime=$3,
 			                  features=$4::jsonb, managed_proxies=$8,
 			                  os=CASE WHEN $5='' THEN os ELSE $5 END,
 			                  arch=CASE WHEN $6='' THEN arch ELSE $6 END,
 			                  observed_public_ip_changed_at=CASE WHEN $7<>'' AND observed_public_ip<>'' AND observed_public_ip<>$7 THEN now() ELSE observed_public_ip_changed_at END,
-                                  observed_public_ip_at=CASE WHEN $7<>'' THEN now() ELSE observed_public_ip_at END,
-                                  observed_public_ip=CASE WHEN $7='' THEN observed_public_ip ELSE $7 END
+			                  observed_public_ip_at=CASE WHEN $7<>'' THEN now() ELSE observed_public_ip_at END,
+			                  observed_public_ip=CASE WHEN $7='' THEN observed_public_ip ELSE $7 END
 			WHERE id=$1 AND revoked_at IS NULL`, id, heartbeat.Version, runtimeState, featuresState, heartbeat.OS, heartbeat.Arch, observedPublicIP, heartbeat.ManagedProxies)
-	if err != nil {
-		return err
-	}
-	if command.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	// The Agent-reported snapshot is large and changes on every push, so it is
-	// written to its own narrow table where the update can stay on-page. A
-	// heartbeat without metrics reports that this Agent can no longer probe.
-	if metricsState == nil {
+		if err != nil {
+			return err
+		}
+		if command.RowsAffected() == 0 {
+			return ErrNotFound
+		}
 		if err := s.clearAgentLiveStateProbes(ctx, id); err != nil {
 			return err
 		}
-	} else if err := s.recordAgentLiveState(ctx, id, metricsState); err != nil {
-		return err
+	} else {
+		// Combine the agent metadata refresh and live metrics upsert into one
+		// statement so each heartbeat pays one round trip and one WAL commit.
+		command, err := s.pool.Exec(ctx, heartbeatWithLiveStateSQL, id, metricsState, heartbeat.Version, runtimeState, featuresState, heartbeat.OS, heartbeat.Arch, observedPublicIP, heartbeat.ManagedProxies)
+		if err != nil {
+			return fmt.Errorf("store agent heartbeat live state: %w", err)
+		}
+		if command.RowsAffected() == 0 {
+			return ErrNotFound
+		}
 	}
 	if err := s.UpdatePortTrafficUsage(ctx, id, heartbeat.TrafficUsage, receivedAt); err != nil {
 		return err
@@ -233,7 +238,8 @@ func (s *Store) UpdateAgentMetricsWithPublicIPProbeTrust(ctx context.Context, id
 	if err != nil {
 		return err
 	}
-	command, err := s.pool.Exec(ctx, updateAgentMetricsAndLiveStateSQL, id, metricsState)
+	asyncCommit := ctx.Value(requestTransactionKey{}) == nil
+	command, err := s.pool.Exec(ctx, updateAgentMetricsAndLiveStateSQL, id, metricsState, asyncCommit)
 	if err != nil {
 		return fmt.Errorf("store agent live state: %w", err)
 	}
@@ -249,6 +255,12 @@ func (s *Store) UpdateAgentMetricsWithPublicIPProbeTrust(ctx context.Context, id
 // overwrite it. An empty value removes a stale observation so the resolver
 // falls back to the current interface snapshot.
 func (s *Store) UpdateAgentObservedPublicIP(ctx context.Context, id, address string) error {
+	return s.UpdateAgentPeerIPs(ctx, id, address, address)
+}
+
+// UpdateAgentPeerIPs records both observations atomically. A LAN peer may
+// qualify for web access but must never become a public client endpoint.
+func (s *Store) UpdateAgentPeerIPs(ctx context.Context, id, address, webIP string) error {
 	address = strings.TrimSpace(address)
 	if address != "" {
 		address = authn.NormalizePublicIP(address)
@@ -260,11 +272,19 @@ func (s *Store) UpdateAgentObservedPublicIP(ctx context.Context, id, address str
 			address = ""
 		}
 	}
+	if webIP != "" {
+		peer, err := netip.ParseAddr(webIP)
+		if err != nil || (!peer.IsPrivate() && peer.Unmap().String() != address) {
+			webIP = ""
+		} else {
+			webIP = peer.Unmap().String()
+		}
+	}
 	command, err := s.pool.Exec(ctx, `
-		UPDATE agents SET observed_public_ip=$2,
+		UPDATE agents SET observed_public_ip=$2,web_access_ip=$3,
 		observed_public_ip_at=CASE WHEN $2<>'' THEN now() END,
 		observed_public_ip_changed_at=CASE WHEN observed_public_ip<>'' AND observed_public_ip<>$2 THEN now() ELSE observed_public_ip_changed_at END
-		WHERE id=$1 AND revoked_at IS NULL`, id, address)
+		WHERE id=$1 AND revoked_at IS NULL`, id, address, webIP)
 	if err != nil {
 		return err
 	}

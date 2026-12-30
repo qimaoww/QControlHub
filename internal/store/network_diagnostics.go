@@ -388,12 +388,19 @@ func createDiagnosticTxWithRoute(ctx context.Context, tx pgx.Tx, in core.Diagnos
 		}
 	}
 	slices.Sort(ids)
-	locked, err := tx.Exec(ctx, `SELECT id FROM agents WHERE id=ANY($1::text[]) AND revoked_at IS NULL ORDER BY id FOR UPDATE`, ids)
+	// Lock agents FOR KEY SHARE so concurrent revocations (which lock FOR UPDATE)
+	// still serialize, without conflicting with high-frequency last_seen updates
+	// or core log uploads. Serialize diagnostic concurrency reservations separately
+	// with transaction-scoped advisory locks in sorted node order.
+	locked, err := tx.Exec(ctx, `SELECT id FROM agents WHERE id=ANY($1::text[]) AND revoked_at IS NULL ORDER BY id FOR KEY SHARE`, ids)
 	if err != nil {
 		return fail(err)
 	}
 	if locked.RowsAffected() != int64(len(ids)) {
 		return fail(ErrNotFound)
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('qch:diag-agent:' || id, 0)) FROM unnest($1::text[]) WITH ORDINALITY AS t(id, ord) ORDER BY ord`, ids); err != nil {
+		return fail(err)
 	}
 	// Read grants and live state after acquiring all locks. Replays must be
 	// authorized too, but need not have currently healthy endpoints.
@@ -912,103 +919,242 @@ func diagnosticComplete(d *core.DiagnosticSession) {
 	}
 }
 
+type diagnosticCommandSig struct {
+	id   string
+	role string
+}
+
+func effectiveDiagnosticAgentCommands(d core.DiagnosticSession) map[string][]diagnosticCommandSig {
+	if slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State) {
+		return nil
+	}
+	commands := diagnosticCommands(d)
+	clientDone := d.Results[d.ID+"-client"].Terminal()
+	serverResult := d.Results[d.ID+"-server"]
+	serverFailed := serverResult.State == "failed" || serverResult.State == "canceled" || serverResult.Terminal() && time.Since(serverResult.At) > 10*time.Second
+	out := make(map[string][]diagnosticCommandSig)
+	for _, c := range commands {
+		if c.Source.AgentID == "" {
+			continue
+		}
+		r := d.Results[c.ID]
+		if r.Terminal() && r.Cleaned {
+			continue
+		}
+		role := c.Role
+		if d.State == "stopping" || d.State == "cleanup_pending" || c.Role == "server" && clientDone || c.Role == "client" && d.Request.TargetMode != "ip" && serverFailed {
+			role = "stop"
+		}
+		out[c.Source.AgentID] = append(out[c.Source.AgentID], diagnosticCommandSig{id: c.ID, role: role})
+	}
+	return out
+}
+
+const agentDiagnosticSessionsBaseSQL = `SELECT ds.document,ds.owner_admin,ds.api_key_id,
+		COALESCE((SELECT features ? $2 FROM agents WHERE id=$1), false),
+		CASE
+			WHEN ds.owner_id<>'' AND NOT starts_with(ds.owner_id,'token_')
+				THEN COALESCE((SELECT u.role='admin' FROM panel_users u WHERE u.id=ds.owner_id), false)
+			ELSE ds.owner_admin
+		END,
+		(
+			(ds.owner_id='' OR starts_with(ds.owner_id,'token_')
+				OR EXISTS(SELECT 1 FROM panel_users u WHERE u.id=ds.owner_id AND NOT u.disabled
+					AND (u.role='admin' OR u.permissions @> '["tasks.execute","tasks.read","agents.read"]'::jsonb)))
+			AND (ds.api_key_id=''
+				OR EXISTS(SELECT 1 FROM admin_api_keys k WHERE k.id=ds.api_key_id
+					AND NOT k.disabled AND k.revoked_at IS NULL
+					AND (k.expires_at IS NULL OR k.expires_at>now())
+					AND k.mode='read_write'
+					AND k.permissions @> '["tasks.execute","tasks.read","agents.read"]'::jsonb))
+			AND NOT EXISTS(SELECT 1 FROM api_key_work w WHERE w.kind='network-diagnostic' AND w.work_id=ds.id
+				AND NOT EXISTS(SELECT 1 FROM admin_api_keys k WHERE k.id=w.api_key_id
+					AND NOT k.disabled AND k.revoked_at IS NULL
+					AND (k.expires_at IS NULL OR k.expires_at>clock_timestamp())
+					AND k.mode='read_write' AND k.permissions @> w.permissions
+					AND ((k.creator_type='environment' AND EXISTS(SELECT 1 FROM api_key_environment_creators e WHERE e.id=k.creator_id))
+						OR EXISTS(SELECT 1 FROM panel_users u WHERE u.id=k.creator_id AND NOT u.disabled
+							AND (u.role='admin' OR u.permissions @> (w.permissions - ARRAY['certificates.read','certificates.manage','certificates.grant','preferences.read','preferences.write','agent-access.read','agent-access.write']::text[]))))))
+		)
+		FROM network_diagnostic_sessions ds
+		WHERE (ds.node1=$1 OR ds.node2=$1 OR $1=ANY(ds.node_ids))
+		AND ds.state IN ('preparing','running','stopping','cleanup_pending')
+		ORDER BY ds.id`
+
+const agentDiagnosticEndpointsBatchSQL = `SELECT req.idx,
+		(
+			EXISTS(
+				SELECT 1 FROM agents a
+				WHERE a.id=req.agent_id AND a.revoked_at IS NULL
+				  AND (NOT a.admin_hidden OR a.owner_id=req.owner_id
+				       OR (NOT req.is_admin AND EXISTS(
+				           SELECT 1 FROM agent_shares vs
+				           WHERE vs.user_id=req.owner_id AND vs.agent_id=a.id
+				             AND vs.enabled AND vs.status='accepted' AND cardinality(vs.engines)>0)))
+				  AND (req.is_admin OR starts_with(req.owner_id,'token_')
+				       OR EXISTS(
+				           SELECT 1 FROM panel_users au
+				           WHERE au.id=req.owner_id AND NOT au.disabled
+				             AND (a.owner_id=req.owner_id
+				                  OR EXISTS(
+				                      SELECT 1 FROM agent_shares as_sh
+				                      WHERE as_sh.user_id=au.id AND as_sh.agent_id=a.id
+				                        AND as_sh.enabled AND as_sh.status='accepted' AND cardinality(as_sh.engines)>0))))
+				  AND (
+				      (req.instance_id='' AND (req.is_admin OR a.owner_id=req.owner_id OR starts_with(req.owner_id,'token_')))
+				      OR (req.instance_id<>'' AND EXISTS(
+				          SELECT 1 FROM agent_shares sh
+				          JOIN network_diagnostic_grants g ON g.share_id=sh.id
+				          WHERE sh.id=req.instance_id AND sh.agent_id=a.id AND sh.user_id=req.owner_id
+				            AND sh.enabled AND sh.status='accepted' AND cardinality(sh.engines)>0 AND g.enabled))
+				  )
+			)
+			AND (
+				NOT req.check_iperf3
+				OR EXISTS(
+					SELECT 1 FROM agent_shares sh
+					WHERE sh.id=req.instance_id
+					  AND (sh.limit_bytes=0 OR sh.used_bytes<=sh.limit_bytes)
+					  AND (req.skip_port_check OR sh.ports_unrestricted
+					       OR EXISTS(SELECT 1 FROM agent_share_ports sp WHERE sp.share_id=sh.id AND sp.port=req.iperf3_port))
+				)
+			)
+		)
+		FROM unnest($1::int[],$2::text[],$3::boolean[],$4::text[],$5::text[],$6::boolean[],$7::int[],$8::boolean[])
+		     AS req(idx,owner_id,is_admin,agent_id,instance_id,check_iperf3,iperf3_port,skip_port_check)`
+
 // Every reconciliation rechecks the creator and both allocations, even for
 // work dispatched on the other node. Cleanup commands bypass revoked grants.
+// Idle polls and steady-state renewals execute lock-free; FOR UPDATE is only
+// acquired when a session actually needs a persisted state or dispatch update.
 func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]core.DiagnosticCommand, error) {
+	if ctx.Value(requestTransactionKey{}) == nil {
+		result, mutated, err := s.reconcileAgentDiagnosticCommands(ctx, s.pool, agentID, false)
+		if err != nil || !mutated {
+			return result, err
+		}
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT ds.document,ds.owner_admin,ds.api_key_id,
-		COALESCE((SELECT features ? $2 FROM agents WHERE id=$1), false)
-		FROM network_diagnostic_sessions ds
-		WHERE (ds.node1=$1 OR ds.node2=$1 OR $1=ANY(ds.node_ids))
-		AND ds.state IN ('preparing','running','stopping','cleanup_pending')
-		ORDER BY ds.id FOR UPDATE`, agentID, core.AgentFeatureIndependentTopologyPing)
+	result, _, err := s.reconcileAgentDiagnosticCommands(ctx, tx, agentID, true)
 	if err != nil {
 		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (s *Store) reconcileAgentDiagnosticCommands(ctx context.Context, ex requestExecutor, agentID string, write bool) ([]core.DiagnosticCommand, bool, error) {
+	query := agentDiagnosticSessionsBaseSQL
+	if write {
+		query += " FOR UPDATE"
+	}
+	rows, err := ex.Query(ctx, query, agentID, core.AgentFeatureIndependentTopologyPing)
+	if err != nil {
+		return nil, false, err
 	}
 	type pending struct {
 		d               core.DiagnosticSession
 		admin           bool
 		key             string
 		independentPing bool
+		currentAdmin    bool
+		principalValid  bool
 	}
 	list := []pending{}
 	for rows.Next() {
 		var b []byte
 		var p pending
-		if err = rows.Scan(&b, &p.admin, &p.key, &p.independentPing); err != nil {
+		if err = rows.Scan(&b, &p.admin, &p.key, &p.independentPing, &p.currentAdmin, &p.principalValid); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, false, err
 		}
 		if err = json.Unmarshal(b, &p.d); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, false, err
 		}
 		list = append(list, p)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	if len(list) == 0 {
+		return []core.DiagnosticCommand{}, false, nil
+	}
+
+	// Batch all endpoint authorization and shared-quota checks across active
+	// sessions in one round trip instead of N*2 per-endpoint queries.
+	sessionEndpointsAllowed := make([]bool, len(list))
+	for i := range sessionEndpointsAllowed {
+		sessionEndpointsAllowed[i] = true
+	}
+	var epIdxs []int32
+	var epOwners, epAgents, epInstances []string
+	var epAdmins, epCheckIperf3, epSkipPort []bool
+	var epPorts []int32
+	for i, p := range list {
+		for _, ep := range diagnosticEndpoints(p.d.Request) {
+			epIdxs = append(epIdxs, int32(i))
+			epOwners = append(epOwners, p.d.OwnerID)
+			epAdmins = append(epAdmins, p.currentAdmin)
+			epAgents = append(epAgents, ep.AgentID)
+			epInstances = append(epInstances, ep.InstanceID)
+			checkIperf3 := p.d.Request.Parameters.Tool == "iperf3" && ep.InstanceID != ""
+			epCheckIperf3 = append(epCheckIperf3, checkIperf3)
+			epPorts = append(epPorts, int32(p.d.Request.Parameters.Port))
+			epSkipPort = append(epSkipPort, ep.AgentID != p.d.Request.Node2.AgentID)
+		}
+	}
+	if len(epIdxs) > 0 {
+		epRows, err := ex.Query(ctx, agentDiagnosticEndpointsBatchSQL,
+			epIdxs, epOwners, epAdmins, epAgents, epInstances, epCheckIperf3, epPorts, epSkipPort)
+		if err != nil {
+			return nil, false, err
+		}
+		for epRows.Next() {
+			var idx int32
+			var allowed bool
+			if err = epRows.Scan(&idx, &allowed); err != nil {
+				epRows.Close()
+				return nil, false, err
+			}
+			if !allowed && int(idx) >= 0 && int(idx) < len(sessionEndpointsAllowed) {
+				sessionEndpointsAllowed[idx] = false
+			}
+		}
+		err = epRows.Err()
+		epRows.Close()
+		if err != nil {
+			return nil, false, err
+		}
+	}
+
+	tx, _ := ex.(pgx.Tx)
 	result := []core.DiagnosticCommand{}
-	for _, p := range list {
+	anyMutated := false
+	now := time.Now()
+	for i, p := range list {
 		d := p.d
+		origState := d.State
+		origClientDispatched := d.ClientDispatched
+		origDispatchedCount := len(d.DispatchedHops)
+
 		// A downgraded Agent must not start commands admitted to a separate
 		// lane. End the affected run; later runs use the current features.
 		if d.IndependentTopologyPing && !p.independentPing && slices.Contains(d.ReservedAgents, agentID) && d.State != "cleanup_pending" {
 			d.State = "stopping"
 		}
-		currentAdmin := p.admin
-		if d.OwnerID != "" && !strings.HasPrefix(d.OwnerID, "token_") {
-			var currentRole string
-			if e := tx.QueryRow(ctx, `SELECT role FROM panel_users WHERE id=$1`, d.OwnerID).Scan(&currentRole); errors.Is(e, pgx.ErrNoRows) {
-				d.State = "stopping"
-				currentAdmin = false
-			} else if e != nil {
-				return nil, e
-			} else {
-				currentAdmin = currentRole == "admin"
-			}
-		}
-		scoped := WithConfigScope(ctx, d.OwnerID, currentAdmin)
-		var valid bool
-		if err = tx.QueryRow(ctx, `SELECT ($1='' OR starts_with($1,'token_') OR EXISTS(SELECT 1 FROM panel_users WHERE id=$1)) AND NOT EXISTS(SELECT 1 FROM panel_users WHERE id=$1 AND (disabled OR (role<>'admin' AND NOT permissions @> '["tasks.execute","tasks.read","agents.read"]'::jsonb))) AND ($2='' OR EXISTS(SELECT 1 FROM admin_api_keys WHERE id=$2 AND NOT disabled AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) AND mode='read_write' AND permissions @> '["tasks.execute","tasks.read","agents.read"]'::jsonb))`, d.OwnerID, p.key).Scan(&valid); err != nil {
-			return nil, err
-		}
-		if !valid {
+		if !p.principalValid || !sessionEndpointsAllowed[i] {
 			d.State = "stopping"
 		}
-		keyAllowed, e := apiKeyWorkAllowed(ctx, tx, "network-diagnostic", d.ID)
-		if e != nil {
-			return nil, e
-		}
-		if !keyAllowed {
-			d.State = "stopping"
-		}
-
-		for _, ep := range diagnosticEndpoints(d.Request) {
-			if d.Request.Parameters.Tool == "iperf3" && ep.InstanceID != "" {
-				var resources bool
-				if e := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM agent_shares sh WHERE sh.id=$1 AND (sh.limit_bytes=0 OR sh.used_bytes<=sh.limit_bytes) AND ($3 OR sh.ports_unrestricted OR EXISTS(SELECT 1 FROM agent_share_ports sp WHERE sp.share_id=sh.id AND sp.port=$2)))`, ep.InstanceID, d.Request.Parameters.Port, ep.AgentID != d.Request.Node2.AgentID).Scan(&resources); e != nil {
-					return nil, e
-				}
-				if !resources {
-					d.State = "stopping"
-				}
-			}
-			if e := diagnosticEndpointAccess(scoped, tx, ep); e != nil {
-				if errors.Is(e, ErrForbidden) || errors.Is(e, ErrNotFound) {
-					d.State = "stopping"
-				} else {
-					return nil, e
-				}
-			}
-		}
-		if time.Now().After(d.Deadline) {
+		if now.After(d.Deadline) {
 			d.State = "cleanup_pending"
 		}
 		commands := diagnosticCommands(d)
@@ -1044,18 +1190,21 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 			d.State = "running"
 		}
 		diagnosticComplete(&d)
-		b, _ := json.Marshal(d)
-		if err = syncDiagnosticOutcome(ctx, tx, d); err != nil {
-			return nil, err
-		}
-		if _, err = tx.Exec(ctx, `UPDATE network_diagnostic_sessions SET document=$2,state=$3 WHERE id=$1 AND document IS DISTINCT FROM $2`, d.ID, b, d.State); err != nil {
-			return nil, err
+		sessionMutated := d.State != origState || d.ClientDispatched != origClientDispatched || len(d.DispatchedHops) != origDispatchedCount
+		if sessionMutated {
+			anyMutated = true
+			if write && tx != nil {
+				b, _ := json.Marshal(d)
+				if err = syncDiagnosticOutcome(ctx, tx, d); err != nil {
+					return nil, false, err
+				}
+				if _, err = tx.Exec(ctx, `UPDATE network_diagnostic_sessions SET document=$2,state=$3 WHERE id=$1 AND document IS DISTINCT FROM $2`, d.ID, b, d.State); err != nil {
+					return nil, false, err
+				}
+			}
 		}
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return nil, err
-	}
-	return result, nil
+	return result, anyMutated, nil
 }
 func (s *Store) CompleteDiagnosticCommand(ctx context.Context, agentID string, r core.DiagnosticResult) error {
 	return s.completeDiagnosticCommand(ctx, agentID, r, false)
@@ -1108,7 +1257,7 @@ func (s *Store) completeDiagnosticCommand(ctx context.Context, agentID string, r
 		return ErrForbidden
 	}
 	if slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State) {
-		return nil
+		return tx.Commit(ctx)
 	}
 	if exists {
 		if old.Sequence > r.Sequence {
@@ -1119,7 +1268,7 @@ func (s *Store) completeDiagnosticCommand(ctx context.Context, agentID string, r
 			expired := !d.Deadline.IsZero() && time.Now().After(d.Deadline.Add(core.DiagnosticCommandLease))
 			if !stopping || (d.Request.Parameters.Tool != "ping" && !expired) ||
 				r.Sequence != 0 || r.State != "canceled" || !r.Cleaned || len(r.Output) != 0 || r.Error != "" || r.Stderr != "" {
-				return nil
+				return tx.Commit(ctx)
 			}
 			// This receipt attests cleanup only, not a new measurement.
 			r = old
@@ -1129,22 +1278,22 @@ func (s *Store) completeDiagnosticCommand(ctx context.Context, agentID string, r
 			}
 		}
 		if old.Terminal() && old.Cleaned {
-			return nil
+			return tx.Commit(ctx)
 		}
 		if old.State == "ready" && r.State == "running" {
-			return nil
+			return tx.Commit(ctx)
 		}
 		// JSONB may reorder keys in Output. A repeated sequenced snapshot
 		// identifies the same progress even when its JSON bytes differ.
 		if r.Sequence != 0 && old.Sequence == r.Sequence && old.State == r.State && old.Cleaned == r.Cleaned {
-			return nil
+			return tx.Commit(ctx)
 		}
 		incoming := r
 		incoming.At = old.At
 		oldJSON, _ := json.Marshal(old)
 		incomingJSON, _ := json.Marshal(incoming)
 		if string(oldJSON) == string(incomingJSON) {
-			return nil
+			return tx.Commit(ctx)
 		}
 		// A cleanup-only receipt ends the command but is not a replacement
 		// for route observations already streamed by the Agent.
@@ -1155,26 +1304,42 @@ func (s *Store) completeDiagnosticCommand(ctx context.Context, agentID string, r
 			}
 		}
 	}
+	beforeSignals := effectiveDiagnosticAgentCommands(d)
 	r.Stderr = core.DiagnosticText(r.Stderr)
 	r.Error = core.DiagnosticText(r.Error)
 	r.At = time.Now().UTC()
 	d.Results[r.ID] = r
 	diagnosticComplete(&d)
+	afterSignals := effectiveDiagnosticAgentCommands(d)
 	if err = syncDiagnosticOutcome(ctx, tx, d); err != nil {
 		return err
 	}
 	b, _ = json.Marshal(d)
-	if _, err = tx.Exec(ctx, `UPDATE network_diagnostic_sessions SET document=$2,state=$3 WHERE id=$1`, id, b, d.State); err != nil {
+	// Non-terminal progress snapshots are superseded by the terminal receipt;
+	// skip per-progress WAL fsync when standalone while keeping terminal and
+	// readiness transitions synchronous.
+	asyncProgress := ctx.Value(requestTransactionKey{}) == nil && r.State == "running" && !slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State)
+	if _, err = tx.Exec(ctx, `UPDATE network_diagnostic_sessions SET document=$2,state=$3 WHERE id=$1 AND (NOT $4 OR set_config('synchronous_commit','off',true) IS NOT NULL)`, id, b, d.State, asyncProgress); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
 	// A progress receipt is an answer to a poll, not a reason to poll
-	// both Agents again. Only readiness and terminal transitions change
-	// the commands a participant should receive before the next renewal.
-	if (r.State == "ready" || r.Terminal()) && (r.State != old.State || r.Cleaned != old.Cleaned) {
-		s.signalDiagnosticRequestParticipantsAfterCommit(ctx, d.Request)
+	// participants again. Only wake agents whose effective command list
+	// actually changed (e.g. iperf3 client unlock, server stop, or next hop);
+	// a completed session needs no wake-up at all.
+	if (r.State == "ready" || r.Terminal()) && (r.State != old.State || r.Cleaned != old.Cleaned) && len(afterSignals) > 0 {
+		agentsToSignal := make([]string, 0, len(afterSignals))
+		for participant, cmds := range afterSignals {
+			if len(cmds) > 0 && !slices.Equal(beforeSignals[participant], cmds) {
+				agentsToSignal = append(agentsToSignal, participant)
+			}
+		}
+		slices.Sort(agentsToSignal)
+		for _, participant := range agentsToSignal {
+			s.signalDiagnosticReadyAfterCommit(ctx, participant)
+		}
 	}
 	s.captureProbeAnomalyAfterCommit(ctx, d)
 	return nil

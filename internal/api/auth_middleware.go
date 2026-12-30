@@ -65,7 +65,8 @@ func (s *Server) requirePermissions(permissions []core.Permission, anyPermission
 			}()
 			policy, allowed := apiKeyPolicies[request.Pattern]
 			effective, _ := s.sessionPermissions(request)
-			if !allowed || !policy.allows(k.Mode, effective) {
+			role, _ := s.sessionRole(request)
+			if !allowed || (policy.AdminOnly && role != core.RoleAdmin) || !policy.allows(k.Mode, effective) {
 				writeError(w, 403, "API Key 模式或权限不允许此操作")
 				return
 			}
@@ -289,6 +290,27 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		}
 		if s.secureTransport {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		if s.store != nil && requiresWebAccess(request.URL.Path) {
+			// Bound pool acquisition and the policy read even before the route's
+			// own deadline starts. Never serve a request on a failed lookup.
+			ctx, cancel := context.WithTimeout(request.Context(), coreLogReadTimeout)
+			allowed, err := s.store.WebAccessAllowed(ctx, authn.VerifiedWebIP(request, s.trustedProxies))
+			if err != nil {
+				writeCoreLogReadError(w, request.WithContext(ctx), err)
+				cancel()
+				return
+			}
+			cancel()
+			if !allowed {
+				writeError(w, http.StatusForbidden, "当前 IP 不允许访问面板。")
+				return
+			}
+			// Nginx auth_request checks static files before serving any bytes.
+			if request.URL.Path == "/internal/web-access" && request.Method == http.MethodGet {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
 		origin := request.Header.Get("Origin")
 		if origin != "" {

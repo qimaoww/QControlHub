@@ -359,6 +359,13 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("separate legacy topology probes from tasks: %w", err)
 		}
 	}
+	if appliedVersion < 124 {
+		// Never seed from legacy metrics without a control-plane observation.
+		if _, err := tx.Exec(ctx, `UPDATE agents SET web_access_ip=observed_public_ip
+			WHERE observed_public_ip_at IS NOT NULL AND observed_public_ip<>'' AND revoked_at IS NULL`); err != nil {
+			return fmt.Errorf("initialize observed web access addresses: %w", err)
+		}
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO qcontrolhub_schema_migrations (version) VALUES ($1)`, currentSchemaVersion); err != nil {
 		return fmt.Errorf("record schema migration version: %w", err)
 	}

@@ -215,6 +215,15 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		if method == "put" {
 			op["operationId"] = "updateSiteBranding_api_v1_settings_branding"
 		}
+	case "/api/v1/settings/web-access":
+		op["x-resource-scope"] = "全站生效，仅站点管理员或其具备 settings.manage 的读写 Key 可管理。"
+		op["summary"] = "查询面板 IP 访问限制"
+		op["description"] = "默认关闭。开启后，面板页面、登录和管理 API 仅接受未撤销节点最近一次已认证连接的来源 IP（含离线节点），仍需正常鉴权。节点安装、注册、连接和健康检查不受影响。"
+		if method == "put" {
+			op["summary"] = "设置面板 IP 访问限制"
+			op["description"] = "最多 1024 字节。两个字段必填且不能为 null；true 开启、false 关闭。开启时请求来源须匹配已有节点，否则返回 400。使用 GET 读取的 revision，重复提交旧值返回 409；超时或冲突后重新查询。成功立即生效。"
+			op["requestBody"] = object{"required": true, "content": object{"application/json": object{"schema": g.named("store.WebAccess")}}}
+		}
 	case "/api/v1/preferences/ui":
 		op["summary"] = "查询界面偏好"
 		if method == "patch" {
@@ -266,6 +275,10 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			copySchema["properties"].(object)["operation_id"] = object{"type": []string{"string", "null"}, "pattern": "^([0-9a-f]{32}|)$", "description": "预存随机操作 ID；空串、null、缺省保留原行为。创建和续期共用同账号、原 Key 的标识空间；同输入复用，冲突 409。"}
 		}
 		switch handler {
+		case "putWebAccess":
+			required = []string{"node_ip_only", "revision"}
+			copySchema["additionalProperties"] = false
+			media["example"] = store.WebAccess{NodeIPOnly: true, Revision: 1}
 		case "previewForwardChain", "submitForwardChain":
 			draft := object{"nodes": []object{
 				{"agent_id": "agt_0000000000000001", "engine": "xray", "instance_id": "", "expected_version": 0, "tag": "entry", "listen": "0.0.0.0", "port": 21001},
@@ -521,6 +534,14 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}}}
 	}
 	switch handler {
+	case "getWebAccess", "putWebAccess":
+		schema := g.named("store.WebAccess")
+		model := g.resolve(schema)
+		model["required"] = []string{"node_ip_only", "revision"}
+		model["properties"].(object)["revision"].(object)["minimum"] = 1
+		response["200"] = object{"description": "当前已生效的访问限制。", "content": object{"application/json": object{
+			"schema": schema, "example": store.WebAccess{NodeIPOnly: true, Revision: 2},
+		}}}
 	case "listForwardInstances":
 		response["200"] = object{"description": "实例数组或编辑器数据。", "content": object{"application/json": object{
 			"schema":  object{"anyOf": []object{{"type": "array", "items": g.named("api.forwardInstance")}, g.named("api.forwardEditor")}},

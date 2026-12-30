@@ -101,6 +101,7 @@ func TestWebFrontendDropsRootQueryString(t *testing.T) {
 		t.Fatal(err)
 	}
 	const expected = `location = / {
+      auth_request /_web_access;
       absolute_redirect off;
       if ($args != "") { return 302 /; }
       try_files /index.html =404;

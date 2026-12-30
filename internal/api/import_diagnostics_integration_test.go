@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -247,6 +248,16 @@ func executionTasks(t *testing.T, tasks []core.Task) []core.Task {
 	return result
 }
 
+type closePoolOnRead struct {
+	io.Reader
+	db *store.Store
+}
+
+func (r closePoolOnRead) Read(p []byte) (int, error) {
+	r.db.Close()
+	return r.Reader.Read(p)
+}
+
 func TestFailureRetentionDatabaseFaultPreservesOriginalResponse(t *testing.T) {
 	base := os.Getenv("QCH_TEST_DATABASE_URL")
 	if base == "" {
@@ -276,9 +287,10 @@ func TestFailureRetentionDatabaseFaultPreservesOriginalResponse(t *testing.T) {
 	}
 	token := strings.Repeat("f", 48)
 	handler := New(db, Config{AdminToken: token}).Handler()
-	check := func() {
+	const invalidBody = `{"unknown_field":true}`
+	check := func(input io.Reader) {
 		t.Helper()
-		request := httptest.NewRequest("POST", "/api/v1/tasks", strings.NewReader(`{"unknown_field":true}`))
+		request := httptest.NewRequest("POST", "/api/v1/tasks", input)
 		request.Header.Set("Authorization", "Bearer "+token)
 		request.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
@@ -296,11 +308,20 @@ func TestFailureRetentionDatabaseFaultPreservesOriginalResponse(t *testing.T) {
 			t.Fatalf("original failure replaced or false retention: %s", response.Body.String())
 		}
 	}
-	check()
+	check(strings.NewReader(invalidBody))
 	var count int
 	if err = connection.QueryRow(ctx, `SELECT count(*) FROM tasks`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("retention recursively scheduled: %d %v", count, err)
 	}
-	db.Close()
-	check()
+	// An already admitted request still returns its original validation error
+	// if the pool closes before retention. New requests must fail closed at
+	// the earlier, database-backed IP gate, before parsing any business input.
+	check(closePoolOnRead{Reader: strings.NewReader(invalidBody), db: db})
+	request := httptest.NewRequest("POST", "/api/v1/tasks", strings.NewReader(invalidBody))
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusInternalServerError || strings.Contains(response.Body.String(), "unknown_field") {
+		t.Fatalf("unavailable policy lookup did not block the request: %d", response.Code)
+	}
 }
