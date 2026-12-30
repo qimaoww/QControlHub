@@ -62,13 +62,10 @@ func walkRetentionPlan(node retentionPlanNode, visit func(retentionPlanNode) boo
 	return false
 }
 
+// Root Plan buffers in EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) already
+// include all descendant nodes and CTEs.
 func retentionPlanBlocks(plan retentionPlanSnapshot) int64 {
-	var total float64
-	walkRetentionPlan(plan.Plan, func(node retentionPlanNode) bool {
-		total += node.SharedHitBlocks + node.SharedReadBlocks
-		return false
-	})
-	return int64(total)
+	return int64(plan.Plan.SharedHitBlocks + plan.Plan.SharedReadBlocks)
 }
 
 func TestRetentionOwnerDiscoveryUsesIndexSkipScans(t *testing.T) {
@@ -292,10 +289,11 @@ func TestRetentionBatchesBoundScansPrunePartitionsAndAvoidJIT(t *testing.T) {
 			t.Fatalf("%s: 0-expired tasks performed a sequential scan", mode)
 		}
 
-		// 4. tools with 0 expired rows must stay bounded via index scan.
+		// 4. tools with 0 expired rows must seek (owner_id, created_at) via
+		// network_diagnostic_archive_idx and touch only a handful of blocks.
 		toolPlan := explainInTx("tools", pruneToolsSQL, policiesJSON, retentionBatchSize, *activePolicy.Tools)
-		if blocks := retentionPlanBlocks(toolPlan); blocks > 200 {
-			t.Fatalf("%s: 0-expired tools read %d blocks (want <= 200)", mode, blocks)
+		if blocks := retentionPlanBlocks(toolPlan); blocks > 50 {
+			t.Fatalf("%s: 0-expired tools read %d blocks (want <= 50)", mode, blocks)
 		}
 		if walkRetentionPlan(toolPlan.Plan, func(n retentionPlanNode) bool {
 			return n.RelationName == "network_diagnostic_sessions" && strings.EqualFold(n.NodeType, "Seq Scan") && n.ActualLoops > 0

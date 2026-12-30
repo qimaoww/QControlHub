@@ -279,11 +279,19 @@ const pruneQualitySQL = retentionPolicySQL + `expired AS (
 ) DELETE FROM ip_quality_history WHERE id = ANY(ARRAY(SELECT id FROM expired))`
 
 // Retain only the authorization receipt while its task still exists.
+// Drive the archive index per active owner via LATERAL so PostgreSQL seeks
+// (owner_id, created_at < cutoff) directly on both PG 17 and PG 18.
 const pruneToolsSQL = retentionPolicySQL + `expired AS MATERIALIZED (
- SELECT ds.id FROM network_diagnostic_sessions ds JOIN policy p USING(owner_id)
- WHERE p.tools IS NOT NULL AND ds.created_at<$3 AND ds.created_at<p.tools AND ds.state IN ('succeeded','failed','canceled')
- AND dependent_task_id IS NULL AND NOT ` + diagnosticIsTopologyProbe + `
- ORDER BY ds.created_at,ds.id LIMIT $2 FOR UPDATE OF ds
+ SELECT candidate.id FROM policy p
+ CROSS JOIN LATERAL (
+  SELECT ds.id, ds.created_at FROM network_diagnostic_sessions ds
+  WHERE ds.owner_id=p.owner_id AND ds.created_at<$3 AND ds.created_at<p.tools
+    AND ds.state IN ('succeeded','failed','canceled')
+    AND dependent_task_id IS NULL AND NOT ` + diagnosticIsTopologyProbe + `
+  ORDER BY ds.created_at,ds.id LIMIT $2 FOR UPDATE OF ds
+ ) candidate
+ WHERE p.tools IS NOT NULL
+ ORDER BY candidate.created_at,candidate.id LIMIT $2
 ), linked AS MATERIALIZED (
             SELECT id FROM tasks JOIN expired USING(id) FOR KEY SHARE OF tasks
         ), receipts AS (
@@ -294,11 +302,11 @@ const pruneToolsSQL = retentionPolicySQL + `expired AS MATERIALIZED (
                 'node2',jsonb_build_object('instance_id',document#>>'{request,node2,instance_id}'),
                 'nodes',COALESCE((SELECT jsonb_agg(jsonb_build_object('agent_id',ep->>'agent_id','instance_id',ep->>'instance_id'))
                     FROM jsonb_array_elements(document#>'{request,nodes}') ep),'[]'::jsonb)))
-            WHERE id IN (SELECT id FROM linked)
+            WHERE id = ANY(ARRAY(SELECT id FROM linked))
         ), removed_keys AS (
-            DELETE FROM api_key_work WHERE kind='network-diagnostic' AND work_id IN (SELECT id FROM expired EXCEPT SELECT id FROM linked)
+            DELETE FROM api_key_work WHERE kind='network-diagnostic' AND work_id = ANY(ARRAY(SELECT id FROM expired EXCEPT SELECT id FROM linked))
         ), removed AS (
-            DELETE FROM network_diagnostic_sessions WHERE id IN (SELECT id FROM expired EXCEPT SELECT id FROM linked)
+            DELETE FROM network_diagnostic_sessions WHERE id = ANY(ARRAY(SELECT id FROM expired EXCEPT SELECT id FROM linked))
         ) SELECT id FROM expired`
 
 const pruneTasksSQL = retentionPolicySQL + `expired AS (
