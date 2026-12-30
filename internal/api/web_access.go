@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/qimaoww/qcontrolhub/internal/authn"
 	"github.com/qimaoww/qcontrolhub/internal/store"
@@ -14,6 +15,11 @@ func requiresWebAccess(path string) bool {
 	case "/healthz", "/readyz", "/agent/v1/enroll", "/agent/v1/connect", "/agent/v1/binary",
 		"/api/v1/agent-installer", "/api/v1/agent-binary":
 		return false
+	}
+	if rest, ok := strings.CutPrefix(path, "/agent/v1/tasks/"); ok {
+		if id, ok := strings.CutSuffix(rest, "/diagnostics"); ok && id != "" && !strings.Contains(id, "/") {
+			return false
+		}
 	}
 	return true
 }
