@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -109,6 +111,9 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	// Only heartbeat and metrics frames advance the peer's wire baseline.
 	// Policy pushes and task settlements do not replace that ordered sample.
 	var lastTrafficUsage []core.PortTrafficUsage
+	persistedTraffic := make(map[string]persistedTrafficState)
+	var lastDiagCapsJSON []byte
+	var diagCapsSent bool
 	nowInit := time.Now()
 	allInboundBucket := newWSRateBucket(wsInboundGlobalRatePerSec, wsInboundGlobalBurst, nowInit)
 	telemetryBucket := newWSRateBucket(wsInboundTelemetryRatePerSec, wsInboundTelemetryBurst, nowInit)
@@ -417,8 +422,17 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 				compactTelemetryCapable = agentHasFeature(message.Heartbeat.Features, core.AgentFeatureCompactTelemetry)
 				trafficWatermarks = compactTelemetryCapable && agentHasFeature(message.Heartbeat.Features, core.AgentFeatureTrafficWatermarks)
 				networkDiagnostics = agentHasFeature(message.Heartbeat.Features, core.AgentFeatureNetworkDiagnostics)
-				if err := s.store.UpdateDiagnosticCapabilities(ctx, id, message.Heartbeat.Diagnostics); err != nil {
-					return
+				if message.Heartbeat.Diagnostics != nil {
+					capsRaw, capsErr := json.Marshal(message.Heartbeat.Diagnostics)
+					if capsErr != nil || !diagCapsSent || !bytes.Equal(capsRaw, lastDiagCapsJSON) {
+						if err := s.store.UpdateDiagnosticCapabilities(ctx, id, message.Heartbeat.Diagnostics); err != nil {
+							return
+						}
+						if capsErr == nil {
+							lastDiagCapsJSON = capsRaw
+							diagCapsSent = true
+						}
+					}
 				}
 				if message.Heartbeat.Metrics != nil {
 					message.Heartbeat.Metrics.ObservedPublicIP = observedPublicIP
@@ -446,6 +460,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 				// Like metrics, each heartbeat owns freshly decoded rows. The
 				// store normalizes a copy; task settlements never replace this baseline.
 				lastTrafficUsage = message.Heartbeat.TrafficUsage
+				recordPersistedTrafficUsage(persistedTraffic, message.Heartbeat.TrafficUsage, now)
 				if message.Heartbeat.Metrics != nil {
 					lastStoredMetrics = mergeCompactHostMetrics(lastStoredMetrics, *message.Heartbeat.Metrics)
 					lastMetricsTrust = trust
@@ -585,6 +600,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 				if message.TelemetryFullSync {
 					telemetryResyncNeeded = false
 					lastTrafficUsage = nil
+					clear(persistedTraffic)
 				}
 				message.Metrics.ObservedPublicIP = observedPublicIP
 				trust := publicIPProbeTrust()
@@ -606,10 +622,17 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 				if err := reconcileTimeZoneMetrics(message.Metrics); err != nil {
 					return
 				}
-				if len(message.TrafficUsage) > 0 && (message.TelemetryFullSync || !samePortTrafficUsageSlice(lastTrafficUsage, message.TrafficUsage)) {
-					if err := s.store.UpdatePortTrafficUsage(ctx, id, message.TrafficUsage, now.UTC()); err != nil {
-						slog.Error("store agent traffic metrics", "agent_id", id, "error", err)
-						return
+				if len(message.TrafficUsage) > 0 {
+					toPersist := message.TrafficUsage
+					if !message.TelemetryFullSync {
+						toPersist = filterTrafficUsageForPersist(persistedTraffic, message.TrafficUsage, now)
+					}
+					if len(toPersist) > 0 {
+						if err := s.store.UpdatePortTrafficUsage(ctx, id, toPersist, now.UTC()); err != nil {
+							slog.Error("store agent traffic metrics", "agent_id", id, "error", err)
+							return
+						}
+						recordPersistedTrafficUsage(persistedTraffic, toPersist, now)
 					}
 					// The reader decodes each frame into fresh storage, and the store
 					// copies it before normalization. Keep this session's immutable rows.

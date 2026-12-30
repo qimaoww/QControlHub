@@ -97,7 +97,7 @@ func (s *Store) UpdatePortTrafficUsage(ctx context.Context, agentID string, usag
                    AND sh.agent_id=port_traffic_policies.agent_id AND sh.ports_unrestricted))
 		FROM port_traffic_policies
 		WHERE id=ANY($1::text[]) AND agent_id=$2 AND monitoring_enabled=true
-		ORDER BY id FOR UPDATE`, ids, agentID)
+		ORDER BY id FOR NO KEY UPDATE`, ids, agentID)
 	if err != nil {
 		return err
 	}
@@ -357,7 +357,11 @@ func (s *Store) UpdatePortTrafficUsage(ctx context.Context, agentID string, usag
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, applyTrafficUsageSQL, agentID, reportedAt, payload); err != nil {
+		// High-frequency traffic usage samples are self-healing from the Agent's
+		// monotonic lifetime counters on reconnect. Avoid per-sample WAL fsync
+		// stalls on standalone telemetry writes without altering outer caller txs.
+		asyncCommit := ctx.Value(requestTransactionKey{}) == nil
+		if _, err := tx.Exec(ctx, applyTrafficUsageSQL, agentID, reportedAt, payload, asyncCommit); err != nil {
 			return err
 		}
 	}
@@ -424,7 +428,9 @@ type trafficUsageWrite struct {
 }
 
 const applyTrafficUsageSQL = `
-	WITH input AS (
+	WITH cfg AS MATERIALIZED (
+		SELECT CASE WHEN $4 THEN set_config('synchronous_commit', 'off', true) END
+	), input AS (
 		SELECT * FROM jsonb_to_recordset($3::jsonb) AS value(
 			id text,generation bigint,received bigint,sent bigint,used bigint,receive_bps bigint,send_bps bigint,
 			period_start timestamptz,period_end timestamptz,blocked boolean,enforcement_available boolean,
@@ -451,7 +457,7 @@ const applyTrafficUsageSQL = `
 			reported_lifetime_sent_bytes=CASE WHEN input.record_sample THEN input.lifetime_sent ELSE policy.reported_lifetime_sent_bytes END,
 			reported_received_bytes=CASE WHEN input.record_sample THEN input.reported_received ELSE policy.reported_received_bytes END,
 			reported_sent_bytes=CASE WHEN input.record_sample THEN input.reported_sent ELSE policy.reported_sent_bytes END
-		FROM input WHERE policy.id=input.id AND policy.agent_id=$1 AND policy.reset_generation=input.generation
+		FROM input, cfg WHERE policy.id=input.id AND policy.agent_id=$1 AND policy.reset_generation=input.generation
 		RETURNING policy.id,policy.agent_id,policy.name,policy.engine,policy.port,policy.protocol,policy.share_id
     ), share_totals AS (
         SELECT updated.share_id,SUM(input.used_delta) AS delta

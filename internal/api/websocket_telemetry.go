@@ -15,6 +15,7 @@ const (
 	wsInboundTelemetryBurst        = 10.0
 	wsMaxDroppedTelemetryFrames    = 25
 	wsMaxUnchangedMetricsKeepalive = 5 * time.Second
+	wsMaxIdleTrafficKeepalive      = 30 * time.Second
 )
 
 type wsRateBucket struct {
@@ -212,4 +213,59 @@ func samePortTrafficUsageSlice(a, b []core.PortTrafficUsage) bool {
 		}
 	}
 	return true
+}
+
+type persistedTrafficState struct {
+	usage      core.PortTrafficUsage
+	storedAt   time.Time
+	activeRate bool
+}
+
+func trafficCountersChanged(prev, cur core.PortTrafficUsage) bool {
+	return prev.ReceivedBytes != cur.ReceivedBytes ||
+		prev.SentBytes != cur.SentBytes ||
+		prev.LifetimeReceivedBytes != cur.LifetimeReceivedBytes ||
+		prev.LifetimeSentBytes != cur.LifetimeSentBytes ||
+		prev.ShareUsedBytes != cur.ShareUsedBytes
+}
+
+// filterTrafficUsageForPersist selects the subset of policies that must be
+// persisted on this metrics tick. Active byte counters, rate decay to zero,
+// status/epoch/period changes, UTC day rollovers, legacy timestamp-less rows,
+// and periodic idle checkpoints are always persisted; idle zero-rate ports are
+// coalesced between checkpoints so they do not rewrite three tables every 2s.
+func filterTrafficUsageForPersist(persisted map[string]persistedTrafficState, current []core.PortTrafficUsage, now time.Time) []core.PortTrafficUsage {
+	if len(current) == 0 {
+		return nil
+	}
+	var selected []core.PortTrafficUsage
+	for _, row := range current {
+		prev, ok := persisted[row.PolicyID]
+		if !ok ||
+			row.CollectedAt.IsZero() ||
+			prev.usage.CollectedAt.IsZero() ||
+			!prev.usage.SameReading(&row) ||
+			prev.activeRate ||
+			row.ReceiveBPS > 0 || row.SendBPS > 0 ||
+			!core.UTCDate(prev.usage.CollectedAt).Equal(core.UTCDate(row.CollectedAt)) ||
+			now.Sub(prev.storedAt) >= wsMaxIdleTrafficKeepalive {
+			selected = append(selected, row)
+		}
+	}
+	return selected
+}
+
+func recordPersistedTrafficUsage(persisted map[string]persistedTrafficState, written []core.PortTrafficUsage, now time.Time) {
+	for _, row := range written {
+		prev, hadPrev := persisted[row.PolicyID]
+		activeRate := row.ReceiveBPS > 0 || row.SendBPS > 0
+		if !activeRate && hadPrev {
+			activeRate = trafficCountersChanged(prev.usage, row)
+		}
+		persisted[row.PolicyID] = persistedTrafficState{
+			usage:      row,
+			storedAt:   now,
+			activeRate: activeRate,
+		}
+	}
 }
