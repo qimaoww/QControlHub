@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -231,6 +232,9 @@ func (s *Server) getAPIKeyAuthorization(w http.ResponseWriter, r *http.Request) 
 	}
 	permissions, _ := s.sessionPermissions(r)
 	endpoints := apiKeyRouteList(k.Mode, permissions)
+	if role, ok := s.sessionRole(r); !ok || role != core.RoleAdmin {
+		endpoints = slices.DeleteFunc(endpoints, func(pattern string) bool { return apiKeyPolicies[pattern].AdminOnly })
+	}
 	sort.Strings(endpoints)
 	ip := authn.ClientIP(r, s.trustedProxies)
 	if addr, err := netip.ParseAddr(ip); err == nil {

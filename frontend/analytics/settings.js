@@ -27,9 +27,54 @@ const numericFields = [
     .map(([key, label]) => [key, label, panelSettingOptions[key].map(days => days || [0, "不清理"])]),
 ];
 
+// This policy applies before login, independently of personal settings and
+// their unsaved form values. Never let a late refresh undo a committed write.
+function webAccessSettings(ctx) {
+  const path = '/settings/web-access';
+  // No form name: this site-wide choice must not enter the account snapshot or PUT.
+  const element = field('面板与 API 访问（立即生效）', null, '', {
+    id: 'panel-web-access', disabled: true, options: [['all', '不限 IP'], ['nodes', '仅限已有节点 IP']],
+  });
+  const select = element.querySelector('select');
+  let saved;
+  function apply(value) {
+    if (saved && value && value.revision < saved.revision) return;
+    saved = value;
+    select.value = saved ? (saved.node_ip_only ? 'nodes' : 'all') : '';
+    select.disabled = !saved || select.hasAttribute('aria-busy');
+  }
+  const read = readRegion(ctx, '面板访问限制', signal => ctx.api(path, { signal }), apply,
+    { view: element, clear: () => apply(null) });
+  select.addEventListener('change', async () => {
+    const body = { node_ip_only: select.value === 'nodes', revision: saved.revision };
+    apply(saved);
+    await ctx.mutate(select, async () => {
+      read.stop();
+      try {
+        const result = await ctx.api(path, { method: 'PUT', body });
+        if (!ctx.current()) return;
+        apply(result);
+        ctx.announce(result.node_ip_only ? '已限制面板访问' : '已解除面板访问限制');
+      } catch (error) {
+        if (ctx.current()) {
+          read.stop();
+          if (error.status === 401 || error.status === 403) apply(null);
+          await read.load();
+        }
+        throw error;
+      }
+    });
+    if (ctx.current()) apply(saved);
+  });
+  void read.load();
+  return { element, retry: read.element, refresh: read.load };
+}
+
 export async function settingsPage(ctx) {
   let settings = {}, ready = false;
   const writable = ctx.can("settings.manage");
+  const manageSite = ctx.session.role === "admin" && writable;
+  const webAccess = manageSite ? webAccessSettings(ctx) : null;
   let brandingDirty = false;
   const input = (name, label, attrs = {}) => field(label, name, settings[name] ?? "", { ...attrs, disabled: true });
   const numeric = numericFields.map(([name, label, options]) => {
@@ -49,14 +94,18 @@ export async function settingsPage(ctx) {
     });
     sync();
   }, {disabled:true});
+  const description = input("panel_description", "面板说明", { maxlength: 120 });
   const content = [
-    section("基础设置", node("div", { className: "a-card-body a-form-grid" },
-      input("panel_name", "面板名称", { required: true, maxlength: 40 }),
-      input("panel_description", "面板说明", { maxlength: 120 }),
-      input("time_zone", "时间区域", { options: [["browser", "跟随浏览器"], ["Asia/Shanghai", "中国标准时间"], ["UTC", "UTC"]] }),
-      input("time_display", "时间显示", { options: [["absolute-relative", "日期与相对时间"], ["absolute", "日期时间"]] }),
-      input("ui_font_scale", "文字大小", { options: [[90, "较小"], [100, "标准"], [110, "较大"]] }),
-      input("default_config_editor", "默认配置编辑器", { options: [["structured", "结构化编辑"], ["source", "源码编辑"]] }))),
+    section("基础设置", node("div", { className: "a-card-body a-stack a-form-fields" },
+      node("div", { className: "a-form-grid" },
+        input("panel_name", "面板名称", { required: true, maxlength: 40 }), webAccess?.element ?? description),
+      webAccess?.retry,
+      webAccess && description,
+      node("div", { className: "a-form-grid" },
+        input("time_zone", "时间区域", { options: [["browser", "跟随浏览器"], ["Asia/Shanghai", "中国标准时间"], ["UTC", "UTC"]] }),
+        input("time_display", "时间显示", { options: [["absolute-relative", "日期与相对时间"], ["absolute", "日期时间"]] }),
+        input("ui_font_scale", "文字大小", { options: [[90, "较小"], [100, "标准"], [110, "较大"]] }),
+        input("default_config_editor", "默认配置编辑器", { options: [["structured", "结构化编辑"], ["source", "源码编辑"]] })))),
     section("默认内核能力", node("div", { className: "a-card-body a-settings-engines" },
       engineIDs.map(engine => field(engine, `engine:${engine}`, settings.default_agent_engines?.includes(engine), { type: "checkbox", role:"switch", disabled: !ready || !writable })))),
     section("节点上报", node("div", { className: "a-card-body a-stack" },
@@ -129,7 +178,7 @@ export async function settingsPage(ctx) {
   form.addEventListener("change", changed);
   submit.addEventListener("mutationend", sync);
   let warnedRevision;
-  const branding = ctx.session.role === "admin" && writable ? siteBrandingSettings(ctx, changed => { brandingDirty = changed; sync(); }) : null;
+  const branding = manageSite ? siteBrandingSettings(ctx, changed => { brandingDirty = changed; sync(); }) : null;
   let refreshSequence = 0;
   const refreshSettings = async () => {
     const sequence = ++refreshSequence;
@@ -235,7 +284,7 @@ export async function settingsPage(ctx) {
     const saved = ctx.preferences.get("settings").tab;
     if (saved && tabs.some(([id]) => id === saved)) select(saved);
   });
-  ctx.onRefresh(() => Promise.all([settingsRead.load(), deploymentRead.load(), branding?.refresh(), selected === "proxies" && proxy?.load()]));
+  ctx.onRefresh(() => Promise.all([settingsRead.load(), deploymentRead.load(), branding?.refresh(), webAccess?.refresh(), selected === "proxies" && proxy?.load()]));
   void settingsRead.load(); void deploymentRead.load();
   return workspace;
 }

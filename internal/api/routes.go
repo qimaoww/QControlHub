@@ -21,6 +21,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/branding", s.getPublicBranding)
 	mux.Handle("GET /api/v1/settings/branding", s.requirePermission(core.PermissionSettingsManage, http.HandlerFunc(s.siteBranding)))
 	mux.Handle("PUT /api/v1/settings/branding", s.requirePermission(core.PermissionSettingsManage, http.HandlerFunc(s.siteBranding)))
+	mux.Handle("GET /api/v1/settings/web-access", s.requirePermission(core.PermissionSettingsManage, http.HandlerFunc(s.getWebAccess)))
+	mux.Handle("PUT /api/v1/settings/web-access", s.requirePermission(core.PermissionSettingsManage, http.HandlerFunc(s.putWebAccess)))
 	mux.HandleFunc("POST /api/v1/auth/logout", s.logout)
 	mux.HandleFunc("GET /api/v1/agent-installer", s.serveAgentInstaller)
 

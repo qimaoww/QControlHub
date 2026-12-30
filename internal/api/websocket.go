@@ -56,7 +56,7 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	agentPolicy, effectivePublicIPProbe := buildAgentSessionPolicy(s.publicIPProbe, panelSettings)
-	if err := s.store.UpdateAgentObservedPublicIP(ctx, id, observedPublicIP); err != nil {
+	if err := s.store.UpdateAgentPeerIPs(ctx, id, observedPublicIP, authn.VerifiedWebIP(request, s.trustedProxies)); err != nil {
 		// Address discovery is best-effort and must never take an authenticated
 		// Agent offline. Do not log the observed address.
 		slog.Warn("update agent WSS address observation", "agent_id", id, "error", err)

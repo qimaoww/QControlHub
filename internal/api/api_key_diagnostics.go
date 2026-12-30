@@ -11,6 +11,7 @@ import (
 )
 
 type apiKeyPolicy struct {
+	AdminOnly   bool
 	Write       bool
 	Any         bool
 	Permissions []core.Permission

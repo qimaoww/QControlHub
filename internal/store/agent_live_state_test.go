@@ -235,6 +235,40 @@ func TestAgentObservedPublicIPSurvivesMetricsPush(t *testing.T) {
 	}
 }
 
+func TestWebAccessMigrationOnlySeedsObservedPeers(t *testing.T) {
+	s := openPerformanceStore(t)
+	ctx := t.Context()
+	observed := seedLiveStateAgent(t, s, "observed")
+	legacy := seedLiveStateAgent(t, s, "legacy snapshot")
+	if _, err := s.pool.Exec(ctx, `DROP TABLE panel_web_access;
+		ALTER TABLE agents DROP COLUMN web_access_ip;
+		DELETE FROM qcontrolhub_schema_migrations;
+		INSERT INTO qcontrolhub_schema_migrations(version) VALUES(123)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE agents SET observed_public_ip=CASE WHEN id=$1 THEN '8.8.4.4' ELSE '9.9.9.9' END,
+		observed_public_ip_at=CASE WHEN id=$1 THEN now() END WHERE id IN ($1,$2)`, observed, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := s.WebAccess(ctx); err != nil || state.NodeIPOnly || state.Revision != 1 {
+		t.Fatalf("upgrade changed access: %+v %v", state, err)
+	}
+	if _, err := s.SaveWebAccess(ctx, WebAccess{NodeIPOnly: true, Revision: 1}, "8.8.4.4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateAgentMetrics(ctx, observed, core.HostMetrics{PublicIPv4: "9.9.9.9"}); err != nil {
+		t.Fatal(err)
+	}
+	for ip, want := range map[string]bool{"8.8.4.4": true, "9.9.9.9": false, "": false} {
+		if got, err := s.WebAccessAllowed(ctx, ip); err != nil || got != want {
+			t.Fatalf("access for %q = %t, want %t: %v", ip, got, want, err)
+		}
+	}
+}
+
 type tableWriteStats struct{ updates, hot int64 }
 
 // readTableWriteStats waits for the statistics collector to publish the writes
