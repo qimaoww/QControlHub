@@ -155,8 +155,6 @@ export async function testNotifications(signal) {
   const notifications = createNotifications({
     current: () => !signal.aborted,
     own: cleanup => signal.addEventListener('abort', cleanup, {once:true}),
-    timer: (fn, delay) => setTimeout(fn, delay),
-    clearTimer: timer => clearTimeout(timer),
   });
   return (message, tone) => {
     const card = notifications.show(message, tone);

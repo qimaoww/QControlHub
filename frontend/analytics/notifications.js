@@ -97,8 +97,12 @@ export function createNotifications(scope) {
     if (entries.size && target !== document.body) stopTracking = placeInDialog(target);
   }
   function dismiss(card, animate = false) {
-    const entry=entries.get(card);if(!entry)return;
-    scope.clearTimer(entry.timer);entries.delete(card);if(animate)scope.motion?.notificationExit(card);card.remove();
+    const entry = entries.get(card);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    entries.delete(card);
+    if (animate) scope.motion?.notificationExit(card);
+    card.remove();
     if (!entries.size) {
       stopTracking?.(); stopTracking = null;
       try { region.hidePopover(); } catch { /* Native fallback. */ }
@@ -122,14 +126,23 @@ export function createNotifications(scope) {
       dismiss(card,true);
       owner?.querySelector('.a-dialog-head [aria-label="关闭"]')?.focus({preventScroll:true});
     });
-    const entry={timer:null};entries.set(card,entry);region.append(card);position();
-    const arm=()=>{
-      scope.clearTimer(entry.timer);
-      if(!card.matches(':hover')&&!card.contains(document.activeElement))entry.timer=scope.timer(()=>dismiss(card,true),tone==='error'?9000:5000);
+    const entry = {timer: null};
+    entries.set(card, entry);
+    region.append(card);
+    position();
+    // Theme timers are cancelled when motion stops or the tab is hidden.
+    // The notification owns its timeout until dismissal or scope disposal.
+    const pause = () => clearTimeout(entry.timer);
+    const arm = () => {
+      if (!entries.has(card)) return;
+      pause();
+      if (card.matches(':hover') || card.contains(document.activeElement)) return;
+      entry.timer = setTimeout(() => dismiss(card, true), tone === 'error' ? 9000 : 5000);
     };
-    const pause=()=>scope.clearTimer(entry.timer);
-    card.addEventListener('pointerenter',pause);card.addEventListener('pointerleave',arm);
-    card.addEventListener('focusin',pause);card.addEventListener('focusout',()=>queueMicrotask(()=>{if(entries.has(card)&&scope.current())arm();}));
+    card.addEventListener('pointerenter', pause);
+    card.addEventListener('pointerleave', arm);
+    card.addEventListener('focusin', pause);
+    card.addEventListener('focusout', () => queueMicrotask(arm));
     arm();
     return card;
   }
