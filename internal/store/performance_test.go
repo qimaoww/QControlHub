@@ -153,6 +153,11 @@ func TestRemoteDatabaseQueryBudgets(t *testing.T) {
 	for index := range entries {
 		entries[index] = core.CoreLogEntry{Engine: core.EngineMihomo, Level: "warning", Message: "budget test"}
 	}
+	modernAgent, modern := seedPerformanceAgent(t, base, 64)
+	at := prepareTrafficSamples(t, modern)
+	if err := base.UpdatePortTrafficUsage(ctx, modernAgent, modern, at); err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name             string
 		queries, batches int64
@@ -182,6 +187,12 @@ func TestRemoteDatabaseQueryBudgets(t *testing.T) {
 			return measured.StoreCoreLogs(ctx, agentID, core.CoreLogBatch{ID: "log_0000000000000002", Entries: connections})
 		}},
 		{"traffic64", 4, 0, func() error { return measured.UpdatePortTrafficUsage(ctx, agentID, usages, time.Now()) }},
+		{"steady epoch traffic64", 4, 0, func() error {
+			for i := range modern {
+				modern[i].CollectedAt = at.Add(time.Second)
+			}
+			return measured.UpdatePortTrafficUsage(ctx, modernAgent, modern, at.Add(time.Second))
+		}},
 		{"idle task", 1, 0, func() error { _, err := measured.ClaimTask(ctx, agentID); return err }},
 		{"presence", 1, 0, func() error { _, err := measured.AgentPresenceTransitions(ctx, time.Now(), 45*time.Second); return err }},
 		{"quota", 1, 0, func() error { _, err := measured.ClaimTrafficQuotaTransitions(ctx); return err }},
@@ -340,5 +351,74 @@ func TestLocalLatestDeploymentPlanIsBounded(t *testing.T) {
 	got, err = s.LatestDeployments(ctx)
 	if err != nil || len(got) != 799 {
 		t.Fatalf("failed deployment included: %d, %v", len(got), err)
+	}
+}
+
+// Count actual PostgreSQL work in just this transaction. A constant number of
+// SQL statements can still hide one history scan or extra update per log line.
+func TestConnectionLogWriteBudget(t *testing.T) {
+	db := openPerformanceStore(t)
+	ctx := context.Background()
+	agentID, _ := seedPerformanceAgent(t, db, 0)
+	entries := seedNamedConnectionLogs(t, db, agentID)
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	request := context.WithValue(ctx, requestTransactionKey{}, tx)
+	// Deliver the same observations in distinct, valid batches. Keep both
+	// sets of raw logs but write the derived windows just once.
+	for i := range 2 {
+		batch := core.CoreLogBatch{ID: fmt.Sprintf("log_%016x", i+1), Entries: entries}
+		if err := db.StoreCoreLogs(request, agentID, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var scanned, inserted, updated, resolved, logs int
+	if err := tx.QueryRow(ctx, `SELECT
+		(SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid='tasks'::regclass),
+		n_tup_ins, n_tup_upd, (SELECT count(*) FROM client_connections WHERE inbound_port=8443),
+		(SELECT count(*) FROM core_logs) FROM pg_stat_xact_user_tables WHERE relid='client_connections'::regclass`).
+		Scan(&scanned, &inserted, &updated, &resolved, &logs); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("deployment reads=%d, observation inserts=%d updates=%d, resolved=%d, logs=%d", scanned, inserted, updated, resolved, logs)
+	if scanned > 2*connectionDeploymentHistory || inserted != len(entries) || updated != 0 || resolved != len(entries) || logs != 2*len(entries) {
+		t.Fatal("expected at most one deployment scan per batch, one insert per observation and no rewrites")
+	}
+}
+
+func TestTrafficSteadyStateWriteBudget(t *testing.T) {
+	db := openPerformanceStore(t)
+	ctx := context.Background()
+	agentID, usages := seedPerformanceAgent(t, db, 64)
+	at := prepareTrafficSamples(t, usages)
+	if err := db.UpdatePortTrafficUsage(ctx, agentID, usages, at); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	request := context.WithValue(ctx, requestTransactionKey{}, tx)
+	at = at.Add(time.Second)
+	for i := range usages {
+		usages[i].CollectedAt = at
+	}
+	if err := db.UpdatePortTrafficUsage(request, agentID, usages, at); err != nil {
+		t.Fatal(err)
+	}
+	var rewrites, samples, epochs int
+	if err := tx.QueryRow(ctx, `SELECT n_tup_upd,
+		(SELECT count(*) FROM port_traffic_daily_usage WHERE sample_count=2 AND used_bytes=100),
+		(SELECT count(*) FROM port_traffic_accounting_epochs WHERE last_collected_at=$1)
+		FROM pg_stat_xact_user_tables WHERE relid='port_traffic_daily_accounting'::regclass`, at).
+		Scan(&rewrites, &samples, &epochs); err != nil {
+		t.Fatal(err)
+	}
+	if rewrites != 0 || samples != len(usages) || epochs != len(usages) {
+		t.Fatalf("idle sample: redundant source ledger updates=%d, current samples=%d, current epochs=%d", rewrites, samples, epochs)
 	}
 }

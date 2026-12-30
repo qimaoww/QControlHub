@@ -14,10 +14,12 @@ import (
 func (s *Store) storeClientConnectionLogs(ctx context.Context, tx pgx.Tx, agentID string, entries []core.CoreLogEntry) error {
 	type observation struct {
 		core.ClientConnection
-		LoggedAt time.Time `json:"logged_at"`
+		LoggedAt    time.Time `json:"logged_at"`
+		InboundPort int       `json:"inbound_port"`
 	}
 	observations := make([]observation, 0, len(entries))
 	var receivedAt time.Time
+	var named []core.ClientConnectionRecord
 	// sing-box logs the source before the handshake, so a source is recorded
 	// only when the same connection also logged the post-handshake route line
 	// within this batch.
@@ -27,11 +29,27 @@ func (s *Store) storeClientConnectionLogs(ctx context.Context, tx pgx.Tx, agentI
 			receivedAt = entry.ReceivedAt
 		}
 		if connection, ok := clientConnectionFromLog(entry, routed); ok {
-			observations = append(observations, observation{connection, entry.LoggedAt.UTC()})
+			at := entry.LoggedAt.UTC()
+			if connection.Inbound != "" {
+				named = append(named, core.ClientConnectionRecord{
+					ID: int64(len(observations)), AgentID: agentID, ClientConnection: connection, FirstSeen: at, LastSeen: at,
+				})
+			}
+			observations = append(observations, observation{ClientConnection: connection, LoggedAt: at})
 		}
 	}
 	if receivedAt.IsZero() {
 		return nil
+	}
+	// Resolve single-timestamp observations before inserting them. Otherwise
+	// every new named connection rewrites the row and all its indexes just to
+	// replace the provisional NULL. Do this read before locking the per-node
+	// source row; the upsert still handles concurrent window expansion.
+	if err := s.resolveClientConnectionPorts(ctx, tx, named); err != nil {
+		return err
+	}
+	for _, record := range named {
+		observations[record.ID].InboundPort = record.LocalPort
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO client_connection_sources(agent_id,updated_at,status,detail,truncated,source)
  VALUES($1,$2,'ok','panel core logs',false,'core_logs') ON CONFLICT(agent_id) DO UPDATE
@@ -48,35 +66,31 @@ func (s *Store) storeClientConnectionLogs(ctx context.Context, tx pgx.Tx, agentI
 	}
 	// Group within each minute before ON CONFLICT: one log batch may contain
 	// multiple events for the same tuple, including out-of-order replayed logs.
-	rows, err := tx.Query(ctx, `INSERT INTO client_connections(agent_id,bucket,engine,protocol,inbound,transport,client_ip,client_port,local_ip,local_port,first_seen,last_seen,source,inbound_port)
- SELECT $1,date_trunc('minute',logged_at),engine,protocol,inbound,transport,client_ip::inet,client_port,local_ip::inet,local_port,min(logged_at),max(logged_at),'core_logs',CASE WHEN inbound='' THEN local_port END
- FROM jsonb_to_recordset($2::jsonb) AS x(engine text,protocol text,inbound text,transport text,client_ip text,client_port integer,local_ip text,local_port integer,logged_at timestamptz)
+	rows, err := tx.Query(ctx, `WITH changed AS (
+ INSERT INTO client_connections(agent_id,bucket,engine,protocol,inbound,transport,client_ip,client_port,local_ip,local_port,first_seen,last_seen,source,inbound_port)
+ SELECT $1,date_trunc('minute',logged_at),engine,protocol,inbound,transport,client_ip::inet,client_port,local_ip::inet,local_port,min(logged_at),max(logged_at),'core_logs',
+ CASE WHEN inbound='' THEN local_port WHEN min(logged_at)=max(logged_at) THEN min(inbound_port) END
+ FROM jsonb_to_recordset($2::jsonb) AS x(engine text,protocol text,inbound text,transport text,client_ip text,client_port integer,local_ip text,local_port integer,logged_at timestamptz,inbound_port integer)
  GROUP BY date_trunc('minute',logged_at),engine,protocol,inbound,transport,client_ip,client_port,local_ip,local_port
  ON CONFLICT(agent_id,bucket,engine,protocol,inbound,transport,client_ip,client_port,local_ip,local_port)
  DO UPDATE SET inbound_port=CASE
   WHEN client_connections.first_seen>EXCLUDED.first_seen OR client_connections.last_seen<EXCLUDED.last_seen
   THEN CASE WHEN EXCLUDED.inbound='' THEN EXCLUDED.local_port END ELSE client_connections.inbound_port END,
  first_seen=LEAST(client_connections.first_seen,EXCLUDED.first_seen),last_seen=GREATEST(client_connections.last_seen,EXCLUDED.last_seen),source='core_logs'
- RETURNING id,agent_id,engine,inbound,local_port,first_seen,last_seen,inbound_port`, agentID, payload)
+ WHERE client_connections.first_seen>EXCLUDED.first_seen OR client_connections.last_seen<EXCLUDED.last_seen
+    OR client_connections.source<>'core_logs' OR client_connections.inbound_port IS NULL
+ RETURNING id,agent_id,engine,inbound,local_port,first_seen,last_seen,inbound_port
+ ) SELECT id,agent_id,engine,inbound,local_port,first_seen,last_seen FROM changed WHERE inbound_port IS NULL`, agentID, payload)
 	if err != nil {
 		return err
 	}
-	var records []core.ClientConnectionRecord
-	for rows.Next() {
+	// Only an expanded or previously unresolved window needs a second lookup.
+	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.ClientConnectionRecord, error) {
 		var record core.ClientConnectionRecord
-		var savedPort *int
-		if err := rows.Scan(&record.ID, &record.AgentID, &record.Engine, &record.Inbound, &record.LocalPort, &record.FirstSeen, &record.LastSeen, &savedPort); err != nil {
-			rows.Close()
-			return err
-		}
-		// Preserve captured metadata on duplicate delivery. Expanded observation
-		// windows are resolved again to avoid guessing across deployments.
-		if savedPort == nil {
-			records = append(records, record)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+		err := row.Scan(&record.ID, &record.AgentID, &record.Engine, &record.Inbound, &record.LocalPort, &record.FirstSeen, &record.LastSeen)
+		return record, err
+	})
+	if err != nil {
 		return err
 	}
 	return s.persistClientConnectionPorts(ctx, tx, records)

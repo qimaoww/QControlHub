@@ -157,7 +157,10 @@ func (s *Store) UpdatePortTrafficUsage(ctx context.Context, agentID string, usag
 	var historyIDs, historyEpochs []string
 	var historyGenerations []int64
 	for _, usage := range usages {
-		if _, ok := baselines[usage.PolicyID]; ok && usage.CounterEpoch != "" {
+		// For the active epoch the locked policy already holds the exact
+		// baseline. Only transitions can need a prior epoch's checkpoint.
+		current, ok := baselines[usage.PolicyID]
+		if ok && current.generation == usage.ResetGeneration && usage.CounterEpoch != "" && usage.CounterEpoch != current.epoch {
 			historyIDs = append(historyIDs, usage.PolicyID)
 			historyEpochs = append(historyEpochs, usage.CounterEpoch)
 			historyGenerations = append(historyGenerations, int64(usage.ResetGeneration))
@@ -474,6 +477,10 @@ const applyTrafficUsageSQL = `
 		undated_sent_bytes=LEAST(9223372036854775807::numeric,port_traffic_daily_accounting.undated_sent_bytes::numeric+EXCLUDED.undated_sent_bytes)::bigint,
 		received_bytes=LEAST(9223372036854775807::numeric,port_traffic_daily_accounting.received_bytes::numeric+EXCLUDED.received_bytes)::bigint,
 			sent_bytes=LEAST(9223372036854775807::numeric,port_traffic_daily_accounting.sent_bytes::numeric+EXCLUDED.sent_bytes)::bigint
+		-- Keep the first row for a quiet day/source. Subsequent zero deltas
+		-- only advance the sample and epoch clocks, not this byte ledger.
+		WHERE EXCLUDED.received_bytes<>0 OR EXCLUDED.sent_bytes<>0
+			OR EXCLUDED.undated_received_bytes<>0 OR EXCLUDED.undated_sent_bytes<>0
 	), epochs AS (
 		INSERT INTO port_traffic_accounting_epochs (policy_id,agent_id,reset_generation,counter_epoch,accounting,
 			lifetime_received_bytes,lifetime_sent_bytes,first_collected_at,last_collected_at)
