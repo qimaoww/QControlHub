@@ -86,12 +86,22 @@ func TestDashboardProbeRoutesPermissionsIsolationAndDefaultsPreferences(t *testi
 
 	// Owner read-write key starts a live trace and completes it into a snapshot.
 	var session core.DiagnosticSession
-	rwKey.call("POST", tracePath, core.DashboardProbeRouteTraceRequest{
+	trace := core.DashboardProbeRouteTraceRequest{
 		HopIndex: 0, Direction: "forward", Mode: "mtr", Protocol: "tcp", Port: 8443,
-	}, http.StatusCreated, &session)
+		RequestID: "topology-retry",
+	}
+	rwKey.call("POST", tracePath, trace, http.StatusCreated, &session)
 	if session.ID == "" {
 		t.Fatal("expected diagnostic session ID from routes/trace")
 	}
+	var replay core.DiagnosticSession
+	rwKey.call("POST", tracePath, trace, http.StatusCreated, &replay)
+	if replay.ID != session.ID {
+		t.Fatal("retry started a second trace")
+	}
+	changed := trace
+	changed.Port++
+	rwKey.call("POST", tracePath, changed, http.StatusConflict, nil)
 
 	cmds, err := db.AgentDiagnosticCommands(ctx, a.ID)
 	if err != nil || len(cmds) != 1 {
@@ -111,6 +121,18 @@ func TestDashboardProbeRoutesPermissionsIsolationAndDefaultsPreferences(t *testi
 	readonlyKey.call("GET", routesPath+"?hop=0&direction=forward", nil, 200, &routesResp)
 	if len(routesResp.Snapshots) != 1 || routesResp.Snapshots[0].Backbone != "CN2" || routesResp.Snapshots[0].Port != 8443 {
 		t.Fatalf("expected persisted CN2 snapshot on port 8443, got %+v", routesResp)
+	}
+	rwKey.call("POST", tracePath, trace, http.StatusCreated, &replay)
+	if replay.ID != session.ID || replay.State != "succeeded" {
+		t.Fatalf("completed retry returned %+v", replay)
+	}
+	grantPath := "/agents/" + b.ID + "/diagnostic-grants/" + n2.InstanceID
+	admin.call("PUT", grantPath, map[string]any{"enabled": false, "revision": 1}, 204, nil)
+	readonlyKey.call("GET", routesPath, nil, http.StatusForbidden, nil)
+	admin.call("PUT", grantPath, map[string]any{"enabled": true, "revision": 2}, 204, nil)
+	readonlyKey.call("GET", routesPath, nil, 200, &routesResp)
+	if len(routesResp.Snapshots) != 1 || routesResp.Snapshots[0].SessionID != session.ID {
+		t.Fatalf("expected the original snapshot after restoring the grant, got %+v", routesResp)
 	}
 
 	// Verify stop returns 204 for owner even when idle.

@@ -417,8 +417,19 @@ func createDiagnosticTxWithRoute(ctx context.Context, tx pgx.Tx, in core.Diagnos
 		if err = json.Unmarshal(existing, &old); err != nil {
 			return fail(err)
 		}
-		if old.ID == "" || isTopologyProbe(old) != topologyProbe || !sameDiagnosticRequest(old.Request, in) {
+		sameRoute := old.TopologyRoute == nil && routeCtx == nil ||
+			old.TopologyRoute != nil && routeCtx != nil && *old.TopologyRoute == *routeCtx
+		if old.ID == "" || isTopologyProbe(old) != topologyProbe || !sameRoute || !sameDiagnosticRequest(old.Request, in) {
 			return fail(fmt.Errorf("%w: 请求标识已用于其他参数", ErrConflict))
+		}
+		if routeCtx != nil {
+			var current bool
+			if err := tx.QueryRow(ctx, `SELECT $2::timestamptz >= `+probeSeriesStartSQL+` FROM dashboard_probe_pairs WHERE id=$1`, routeCtx.PairID, old.CreatedAt).Scan(&current); err != nil {
+				return fail(err)
+			}
+			if !current {
+				return fail(fmt.Errorf("%w: 请求标识已用于之前的监测配置", ErrConflict))
+			}
 		}
 		return old, nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -565,6 +576,12 @@ func createDiagnosticTxWithRoute(ctx context.Context, tx pgx.Tx, in core.Diagnos
 	if session.State == "preparing" {
 		reserve := ids
 		limit := 1
+		if routeCtx != nil {
+			// Only the source executes NextTrace. The target remains part of
+			// authorization and address validation, not execution capacity.
+			session.ReservedAgents = []string{in.Node1.AgentID}
+			reserve = session.ReservedAgents
+		}
 		if topologyProbe && in.Parameters.Tool == "ping" {
 			session.IndependentTopologyPing = true
 			for _, command := range plannedDiagnosticCommands(session) {
@@ -995,6 +1012,7 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 			d.State = "cleanup_pending"
 		}
 		commands := diagnosticCommands(d)
+		before := len(result)
 		// A completed client immediately releases its dedicated server.
 		clientDone := d.Results[d.ID+"-client"].Terminal()
 		serverResult := d.Results[d.ID+"-server"]
@@ -1022,7 +1040,7 @@ func (s *Store) AgentDiagnosticCommands(ctx context.Context, agentID string) ([]
 			}
 			result = append(result, c)
 		}
-		if d.State == "preparing" {
+		if d.State == "preparing" && len(result) > before {
 			d.State = "running"
 		}
 		diagnosticComplete(&d)
@@ -1127,6 +1145,14 @@ func (s *Store) completeDiagnosticCommand(ctx context.Context, agentID string, r
 		incomingJSON, _ := json.Marshal(incoming)
 		if string(oldJSON) == string(incomingJSON) {
 			return nil
+		}
+		// A cleanup-only receipt ends the command but is not a replacement
+		// for route observations already streamed by the Agent.
+		if d.TopologyRoute != nil && len(old.Output) > 0 && (r.State == "canceled" || r.State == "failed") {
+			hops, _, _, _, _ := parseNextTraceRouteOutput(d.Request, r.Output)
+			if len(hops) == 0 {
+				r.Output = old.Output
+			}
 		}
 	}
 	r.Stderr = core.DiagnosticText(r.Stderr)

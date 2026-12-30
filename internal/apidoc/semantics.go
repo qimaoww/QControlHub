@@ -47,9 +47,6 @@ func (g *generator) annotateField(name string, field object) {
 		field["minimum"] = 1
 	case "expected_instance_id":
 		field["description"] = "必须提供实际目标实例；配置任务主实例用空字符串，共享实例用实际 shr_… ID；不自动选择。"
-	case "mode":
-		field["default"] = "read_only"
-		field["description"] = "省略为 read_only；读写模式不自动增加业务权限。"
 	case "permissions":
 		field["description"] = "显式业务权限数组。Key 至少一项；创建/更新不得超过调用者当前可授予权限。"
 	case "content":
@@ -80,6 +77,21 @@ func (g *generator) annotateModel(name string, schema object) {
 	}
 	states := []string{"succeeded", "failed", "rolled_back", "recovery_incomplete"}
 	switch name {
+	case "core.APIKey", "core.APIKeyInput":
+		fields["mode"].(object)["default"] = "read_only"
+		fields["mode"].(object)["description"] = "省略为 read_only；读写模式不自动增加业务权限。"
+	case "core.DashboardProbeRouteTraceRequest":
+		fields["hop_index"] = object{"type": "integer", "minimum": 0, "maximum": core.DashboardProbeMaxHops - 2, "default": 0}
+		fields["direction"] = object{"type": "string", "enum": []string{"", "forward", "reverse"}, "default": "forward"}
+		fields["mode"] = object{"type": "string", "enum": []string{"", "mtr", "traceroute"}, "default": "mtr"}
+		fields["protocol"] = object{"type": "string", "enum": []string{"", "icmp", "tcp"}, "description": "省略或为空时沿用监测组协议。"}
+		fields["provider"] = object{"type": "string", "enum": []string{"", "NextTrace-API", "IP.SB", "IPInfo", "IPInsight", "IPAPI.com", "IPInfoLocal", "ipdb.one", "chunzhen", "DN42", "disable-geoip"}, "description": "省略或为空时按源节点能力选择。"}
+		fields["port"] = object{"type": "integer", "minimum": 0, "maximum": 65535, "description": "TCP 目标端口；0 或省略时依次使用目标节点、监测组或系统默认端口。"}
+		fields["count"] = object{"type": "integer", "minimum": 0, "maximum": 100, "description": "MTR 为 1 至 100 轮，单次 Traceroute 为 1 至 5 次。0 或省略时分别默认 30 轮和 3 次。"}
+		fields["request_id"] = object{"type": "string", "maxLength": 80, "description": "最多 80 字节，不能含换行或 NUL；空值由服务端生成。"}
+	case "core.DashboardProbeRouteSnapshot":
+		fields["mode"] = object{"type": "string", "enum": []string{"mtr", "traceroute"}}
+		fields["target_loss_percent"].(object)["description"] = "仅 reached 为 true 时表示终点丢包率。"
 	case "core.Task":
 		fields["engine"] = object{"anyOf": []any{g.named("core.Engine"), object{"const": ""}}, "description": "主机级操作返回空字符串。"}
 	case "core.Certificate":
@@ -365,6 +377,8 @@ func (g *generator) annotate(op object, handler, method, path string) {
 					"count": 5, "interval_ms": 200, "timeout_ms": 1000, "max_hops": 30, "size": 56,
 					"port": 5201, "duration": 5, "streams": 1, "bandwidth": 0},
 			}
+		case "startDashboardProbeRouteTrace":
+			media["example"] = object{"request_id": "route-001", "hop_index": 0, "direction": "forward", "mode": "mtr", "protocol": "icmp", "count": 5, "provider": "disable-geoip"}
 		case "createDashboardProbePair", "updateDashboardProbePair":
 			fields := copySchema["properties"].(object)
 			fields["group_name"] = object{"type": "string", "maxLength": 40, "description": "监测分组名称；省略或留空时（且未显式关闭 group_name_auto）默认按所选节点名称与方向自动生成并持续跟随节点改名，超过 40 字符自动压缩、同账号重名自动追加序号后缀。传入非空值时固定为自定义名称。"}
@@ -482,12 +496,12 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		op["description"] = "UTC 时间桶按时间升序。空桶计数为 0 且无方向统计。延迟仅统计已到达样本；丢包为各样本的平均值，不可达样本按 100% 计算。"
 	case "listDashboardProbeRoutes":
 		op["summary"] = "查询链路跳段路由快照与实时追踪状态"
-		op["x-resource-scope"] = "仅可读取当前认证所有者的监测链路路由快照；其他所有者的链路返回 404。"
-		op["description"] = "返回指定跳段与方向最近保存的 NextTrace 路由快照（按捕获时间倒序，保留路径变迁历史）及当前运行中的实时追踪会话。"
+		op["x-resource-scope"] = "仅可读取当前认证所有者的监测链路，并校验该跳段托管节点的当前诊断授权；其他所有者的链路返回 404。"
+		op["description"] = "返回指定跳段与方向最近保存的 NextTrace 路由快照（按捕获时间倒序）及当前实时追踪会话。仅在 reached 为 true 时读取终点延迟和丢包率；未到达时保留已观测的跳点，不能将 target_loss_percent 的默认值视为零丢包。"
 	case "startDashboardProbeRouteTrace":
 		op["summary"] = "启动监测链路跳段 NextTrace 实时路由追踪"
 		op["x-resource-scope"] = "仅可对当前认证所有者的监测链路发起路由追踪，并校验目标节点诊断授权。"
-		op["description"] = "针对指定跳段和方向按需启动 MTR 或单次 Traceroute（支持 ICMP / TCP），响应头 Location 指向可轮询的诊断会话；结束后自动保存路由快照。"
+		op["description"] = "针对指定跳段和方向启动 MTR 或单次 Traceroute（支持 ICMP / TCP），响应头 Location 指向可轮询的诊断会话；结束后保存已观测跳点。相同 request_id 重试同组、同一监测序列和相同追踪参数时返回原会话，跨组、参数变化或与另一追踪冲突时返回 409。"
 	case "stopDashboardProbeRouteTrace":
 		op["summary"] = "停止监测链路实时路由追踪"
 		op["x-resource-scope"] = "仅可停止当前认证所有者监测链路正在进行的路由追踪。"
@@ -599,6 +613,27 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		response["200"] = object{"description": "指定跳段与方向的路由快照列表及活跃追踪会话。", "content": object{"application/json": object{
 			"schema": g.named("core.DashboardProbeRouteHistoryResponse"), "example": example,
 		}}}
+	case "startDashboardProbeRouteTrace":
+		created := response["201"].(object)
+		created["description"] = "返回新建或复用的追踪会话；按 Location 查询运行状态。"
+		created["headers"] = object{"Location": object{"required": true, "schema": object{"type": "string", "format": "uri-reference"}}}
+		now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+		created["content"].(object)["application/json"].(object)["example"] = core.DiagnosticSession{
+			ID: "ndg_0000000000000001", OwnerID: "usr_0000000000000001", State: "preparing",
+			TopologyProbe: new(true), ReservedAgents: []string{"agt_0000000000000001"},
+			TopologyRoute: &core.TopologyRouteContext{PairID: "dpb_0000000000000001", Direction: "forward", Trigger: "manual"},
+			Request: core.DiagnosticRequest{
+				RequestID: "route-001",
+				Node1:     core.DiagnosticEndpoint{AgentID: "agt_0000000000000001", Address: "192.0.2.1"},
+				Node2:     core.DiagnosticEndpoint{AgentID: "agt_0000000000000002", Address: "192.0.2.2"},
+				Parameters: core.DiagnosticParameters{Tool: "mtr", Protocol: "icmp", Provider: "disable-geoip", Count: 5,
+					IntervalMS: 1000, TimeoutMS: 2000, MaxHops: 30, Size: 64, Port: core.DashboardProbeDefaultPort, Duration: 5, Streams: 1},
+			},
+			Results: map[string]core.DiagnosticResult{}, CreatedAt: now, Deadline: now.Add(90 * time.Second),
+		}
+	case "stopDashboardProbeRouteTrace":
+		delete(response, "200")
+		response["204"] = object{"description": "已请求停止或当前没有活跃追踪；按原会话查询收尾状态。"}
 	case "agentConfigWorkspace":
 		schema := g.named("api.agentConfigWorkspaceResource")
 		if strings.HasSuffix(path, "/workspace") {

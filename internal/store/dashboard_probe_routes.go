@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -43,7 +44,12 @@ func (s *Store) DashboardProbeRoutes(ctx context.Context, pairID string, hopInde
 		return core.DashboardProbeRouteHistoryResponse{}, fmt.Errorf("%w: 方向必须为 forward 或 reverse", ErrInvalid)
 	}
 	ownerID := scopeForConfig(ctx).OwnerID
-	pair, err := scanDashboardProbePairTx(ctx, s.pool, pairID, ownerID, "")
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return core.DashboardProbeRouteHistoryResponse{}, err
+	}
+	defer tx.Rollback(ctx)
+	pair, err := scanDashboardProbePairTx(ctx, tx, pairID, ownerID, "")
 	if err != nil {
 		return core.DashboardProbeRouteHistoryResponse{}, err
 	}
@@ -55,7 +61,16 @@ func (s *Store) DashboardProbeRoutes(ctx context.Context, pairID string, hopInde
 		return core.DashboardProbeRouteHistoryResponse{}, fmt.Errorf("%w: 当前链路不支持回程路由", ErrInvalid)
 	}
 
-	rows, err := s.pool.Query(ctx, `
+	// Snapshots and live sessions both include addresses and node metadata.
+	// Owning the group does not preserve a revoked diagnostic grant.
+	for _, ep := range eps[hopIndex : hopIndex+2] {
+		if ep.AgentID != "" {
+			if err := diagnosticEndpointAccess(ctx, tx, ep); err != nil {
+				return core.DashboardProbeRouteHistoryResponse{}, err
+			}
+		}
+	}
+	rows, err := tx.Query(ctx, `
 		SELECT id, pair_id, hop_index, direction, mode, protocol, port, trigger_kind, session_id,
 		       path_fingerprint, backbone, hop_count, reached, stop_reason, target_avg_ms, target_loss_percent,
 		       changed_from_previous, previous_backbone, previous_hop_count, previous_avg_ms, document, captured_at
@@ -91,6 +106,13 @@ func (s *Store) DashboardProbeRoutes(ctx context.Context, pairID string, hopInde
 		} else {
 			item.Hops = []core.DashboardProbeRouteHop{}
 		}
+		// Older snapshots copied the last relay's metrics to the destination.
+		if !item.Reached {
+			item.TargetAvgMS, item.TargetLossPercent = nil, 0
+			if len(snapshots) > 0 {
+				snapshots[len(snapshots)-1].PreviousAvgMS = nil
+			}
+		}
 		snapshots = append(snapshots, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -106,7 +128,7 @@ func (s *Store) DashboardProbeRoutes(ctx context.Context, pairID string, hopInde
 
 	// Surface any currently active live trace session for this exact hop/direction.
 	var activeRaw []byte
-	err = s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		SELECT document FROM network_diagnostic_sessions
 		WHERE owner_id=$1
 		  AND created_at >= (SELECT `+probeSeriesStartSQL+` FROM dashboard_probe_pairs WHERE id=$2)
@@ -124,7 +146,7 @@ func (s *Store) DashboardProbeRoutes(ctx context.Context, pairID string, hopInde
 	} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return core.DashboardProbeRouteHistoryResponse{}, err
 	}
-	return resp, nil
+	return resp, tx.Commit(ctx)
 }
 
 // StartDashboardProbeRouteTrace launches an on-demand NextTrace MTR or single
@@ -184,13 +206,13 @@ func (s *Store) startDashboardProbeRouteTrace(ctx context.Context, pairID string
 		isCustomTarget = false
 	}
 
-	// Reject overlapping route traces on the same monitoring group.
+	// A retry still has to pass the endpoint and request identity checks below.
 	var activeCount int
 	if err := tx.QueryRow(ctx, `
 		SELECT count(*) FROM network_diagnostic_sessions
-		WHERE owner_id=$1
+		WHERE owner_id=$1 AND request_id<>$3
 		  AND state IN ('preparing','running','stopping','cleanup_pending')
-		  AND document->'topology_route'->>'pair_id'=$2`, ownerID, pairID).Scan(&activeCount); err != nil {
+		  AND document->'topology_route'->>'pair_id'=$2`, ownerID, pairID, req.RequestID).Scan(&activeCount); err != nil {
 		return core.DiagnosticSession{}, err
 	}
 	if activeCount > 0 {
@@ -422,7 +444,7 @@ func syncDashboardProbeRouteSnapshotTx(ctx context.Context, tx pgx.Tx, d core.Di
 	if !ok || len(res.Output) == 0 {
 		return nil
 	}
-	hops, reached, stopReason, targetAvgMS, targetLoss := parseNextTraceRouteOutput(d.Request.Parameters.Tool, res.Output, d.Request.Parameters.Count)
+	hops, reached, stopReason, targetAvgMS, targetLoss := parseNextTraceRouteOutput(d.Request, res.Output)
 	if len(hops) == 0 {
 		return nil
 	}
@@ -438,7 +460,7 @@ func syncDashboardProbeRouteSnapshotTx(ctx context.Context, tx pgx.Tx, d core.Di
 	var prevAvgMS *float64
 	hasPrev := false
 	err := tx.QueryRow(ctx, `
-		SELECT path_fingerprint, backbone, hop_count, target_avg_ms
+		SELECT path_fingerprint, backbone, hop_count, CASE WHEN reached THEN target_avg_ms END
 		FROM dashboard_probe_route_snapshots
 		WHERE pair_id=$1 AND hop_index=$2 AND direction=$3
 		  AND ($4::timestamptz IS NULL OR captured_at >= $4)
@@ -509,11 +531,25 @@ func syncDashboardProbeRouteSnapshotTx(ctx context.Context, tx pgx.Tx, d core.Di
 	return err
 }
 
-func parseNextTraceRouteOutput(tool string, raw json.RawMessage, probeCount int) ([]core.DashboardProbeRouteHop, bool, string, *float64, float64) {
-	if tool == "traceroute" {
-		return parseTracerouteOutput(raw, probeCount)
+func parseNextTraceRouteOutput(req core.DiagnosticRequest, raw json.RawMessage) ([]core.DashboardProbeRouteHop, bool, string, *float64, float64) {
+	target, _ := netip.ParseAddr(req.Node2.Address)
+	if req.Parameters.Tool == "traceroute" {
+		return parseTracerouteOutput(raw, target)
 	}
-	return parseMTROutput(raw)
+	return parseMTROutput(raw, target)
+}
+
+type nextTracePathEnd struct {
+	Hop    int    `json:"hop"`
+	Reason string `json:"reason"`
+}
+
+func (end nextTracePathEnd) isDestination(ttl int, ip string, target netip.Addr) bool {
+	if end.Reason != "destination_reached" || end.Hop > 0 && end.Hop != ttl {
+		return false
+	}
+	addr, err := netip.ParseAddr(ip)
+	return err == nil && addr.Unmap() == target
 }
 
 type nextTraceGeoJSON struct {
@@ -591,7 +627,7 @@ func formatGeoSummary(g *nextTraceGeoJSON) string {
 	return strings.Join(parts, " · ")
 }
 
-func parseMTROutput(raw json.RawMessage) ([]core.DashboardProbeRouteHop, bool, string, *float64, float64) {
+func parseMTROutput(raw json.RawMessage, target netip.Addr) ([]core.DashboardProbeRouteHop, bool, string, *float64, float64) {
 	var parsed struct {
 		Stats []struct {
 			TTL         int               `json:"ttl"`
@@ -599,29 +635,25 @@ func parseMTROutput(raw json.RawMessage) ([]core.DashboardProbeRouteHop, bool, s
 			Host        string            `json:"host"`
 			Snt         int               `json:"snt"`
 			Received    int               `json:"received"`
-			LossPercent float64           `json:"loss_percent"`
+			LossPercent *float64          `json:"loss_percent"`
 			AvgMS       float64           `json:"avg_ms"`
 			BestMS      float64           `json:"best_ms"`
 			WrstMS      float64           `json:"wrst_ms"`
 			Geo         *nextTraceGeoJSON `json:"geo"`
 		} `json:"stats"`
-		PathEnd *struct {
-			Reason string `json:"reason"`
-		} `json:"path_end"`
-		Reached bool `json:"reached"`
+		PathEnd nextTracePathEnd `json:"path_end"`
+		Reached bool             `json:"reached"`
 	}
 	if json.Unmarshal(raw, &parsed) != nil || len(parsed.Stats) == 0 {
 		return nil, false, "", nil, 0
 	}
-	stopReason := ""
-	if parsed.PathEnd != nil {
-		stopReason = parsed.PathEnd.Reason
+	if parsed.PathEnd.Reason == "" && parsed.Reached {
+		parsed.PathEnd.Reason = "destination_reached"
 	}
-	reached := parsed.Reached || stopReason == "destination_reached"
 	hops := make([]core.DashboardProbeRouteHop, 0, len(parsed.Stats))
 	var targetAvg *float64
 	var targetLoss float64
-	for i, st := range parsed.Stats {
+	for _, st := range parsed.Stats {
 		if st.TTL <= 0 {
 			continue
 		}
@@ -629,7 +661,12 @@ func parseMTROutput(raw json.RawMessage) ([]core.DashboardProbeRouteHop, bool, s
 		if ip == "" {
 			ip = "*"
 		}
-		isLast := i == len(parsed.Stats)-1
+		var loss float64
+		if st.LossPercent != nil {
+			loss = *st.LossPercent
+		} else if st.Snt > 0 && st.Received >= 0 && st.Received <= st.Snt {
+			loss = 100 * float64(st.Snt-st.Received) / float64(st.Snt)
+		}
 		hop := core.DashboardProbeRouteHop{
 			TTL:         st.TTL,
 			IP:          ip,
@@ -637,29 +674,26 @@ func parseMTROutput(raw json.RawMessage) ([]core.DashboardProbeRouteHop, bool, s
 			ASN:         formatGeoASN(st.Geo),
 			NetworkTag:  formatGeoTag(st.Geo, ip),
 			Geo:         formatGeoSummary(st.Geo),
-			LossPercent: math.Round(st.LossPercent*100) / 100,
+			LossPercent: math.Round(loss*100) / 100,
 			Sent:        st.Snt,
 			Received:    st.Received,
-			Reached:     isLast && reached && st.Received > 0,
+			Reached:     st.Received > 0 && parsed.PathEnd.isDestination(st.TTL, ip, target),
 		}
 		if st.Received > 0 && ip != "*" {
 			avg := math.Round(st.AvgMS*100) / 100
 			minV := math.Round(st.BestMS*100) / 100
 			maxV := math.Round(st.WrstMS*100) / 100
 			hop.AvgMS, hop.MinMS, hop.MaxMS = &avg, &minV, &maxV
-			if isLast {
-				targetAvg = &avg
+			if hop.Reached {
+				targetAvg, targetLoss = hop.AvgMS, hop.LossPercent
 			}
-		}
-		if isLast {
-			targetLoss = hop.LossPercent
 		}
 		hops = append(hops, hop)
 	}
-	return hops, reached, stopReason, targetAvg, targetLoss
+	return hops, targetAvg != nil, parsed.PathEnd.Reason, targetAvg, targetLoss
 }
 
-func parseTracerouteOutput(raw json.RawMessage, probeCount int) ([]core.DashboardProbeRouteHop, bool, string, *float64, float64) {
+func parseTracerouteOutput(raw json.RawMessage, target netip.Addr) ([]core.DashboardProbeRouteHop, bool, string, *float64, float64) {
 	var parsed struct {
 		Hops [][]struct {
 			Success  bool              `json:"Success"`
@@ -669,18 +703,11 @@ func parseTracerouteOutput(raw json.RawMessage, probeCount int) ([]core.Dashboar
 			Address  json.RawMessage   `json:"Address"`
 			Geo      *nextTraceGeoJSON `json:"Geo"`
 		} `json:"Hops"`
-		StopReason *struct {
-			Reason string `json:"reason"`
-		} `json:"StopReason"`
+		StopReason nextTracePathEnd `json:"StopReason"`
 	}
 	if json.Unmarshal(raw, &parsed) != nil || len(parsed.Hops) == 0 {
 		return nil, false, "", nil, 0
 	}
-	stopReason := ""
-	if parsed.StopReason != nil {
-		stopReason = parsed.StopReason.Reason
-	}
-	reached := stopReason == "destination_reached"
 	extractAddr := func(raw json.RawMessage) string {
 		var s string
 		if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
@@ -706,8 +733,9 @@ func parseTracerouteOutput(raw json.RawMessage, probeCount int) ([]core.Dashboar
 		primaryHost := ""
 		var primaryGeo *nextTraceGeoJSON
 		seenIPs := map[string]bool{}
-		rtts := make([]string, 0, max(probeCount, len(group)))
-		var sumMS, minMS, maxMS float64
+		rtts := make([]string, 0, len(group))
+		var sumMS, minMS, maxMS, targetSumMS float64
+		targetRecv := 0
 		recv := 0
 		sent := len(group)
 		for _, item := range group {
@@ -723,14 +751,19 @@ func parseTracerouteOutput(raw json.RawMessage, probeCount int) ([]core.Dashboar
 				continue
 			}
 			seenIPs[ip] = true
-			if primaryIP == "*" {
+			ms := item.RTT / 1e6
+			destination := parsed.StopReason.isDestination(item.TTL, ip, target)
+			if destination {
+				targetRecv++
+				targetSumMS += ms
+			}
+			if primaryIP == "*" || destination && primaryIP != ip {
 				primaryIP = ip
 				primaryHost = strings.TrimSpace(item.Hostname)
 				primaryGeo = item.Geo
-			} else if primaryGeo == nil && item.Geo != nil {
+			} else if primaryIP == ip && primaryGeo == nil && item.Geo != nil {
 				primaryGeo = item.Geo
 			}
-			ms := item.RTT / 1e6
 			rtts = append(rtts, fmt.Sprintf("%.1f", ms))
 			recv++
 			sumMS += ms
@@ -760,6 +793,7 @@ func parseTracerouteOutput(raw json.RawMessage, probeCount int) ([]core.Dashboar
 			Received:       recv,
 			RTTs:           rtts,
 			MultiPathCount: len(seenIPs),
+			Reached:        targetRecv > 0,
 		}
 		if recv > 0 {
 			avg := math.Round((sumMS/float64(recv))*100) / 100
@@ -767,15 +801,15 @@ func parseTracerouteOutput(raw json.RawMessage, probeCount int) ([]core.Dashboar
 			maxR := math.Round(maxMS*100) / 100
 			hop.AvgMS, hop.MinMS, hop.MaxMS = &avg, &minR, &maxR
 		}
+		if hop.Reached {
+			// A single TTL may include replies from both a relay and the target.
+			avg := math.Round(targetSumMS/float64(targetRecv)*100) / 100
+			targetAvg = &avg
+			targetLoss = math.Round(10000*float64(sent-targetRecv)/float64(sent)) / 100
+		}
 		hops = append(hops, hop)
 	}
-	if len(hops) > 0 {
-		last := &hops[len(hops)-1]
-		last.Reached = reached && last.Received > 0
-		targetAvg = last.AvgMS
-		targetLoss = last.LossPercent
-	}
-	return hops, reached, stopReason, targetAvg, targetLoss
+	return hops, targetAvg != nil, parsed.StopReason.Reason, targetAvg, targetLoss
 }
 
 func computeRouteFingerprint(hops []core.DashboardProbeRouteHop) string {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -254,6 +255,136 @@ func TestDashboardProbeRouteSnapshotsAndABATransition(t *testing.T) {
 	}
 }
 
+func TestDashboardProbeRouteRequiresDestinationEvidence(t *testing.T) {
+	req := core.DiagnosticRequest{Node2: core.DiagnosticEndpoint{Address: "192.0.2.12"}}
+	for _, tc := range []struct{ tool, output string }{
+		{"mtr", `{"path_end":{"reason":"max_hops"},"stats":[{"ttl":1,"ip":"192.0.2.1","snt":4,"received":3,"avg_ms":21,"loss_percent":25}]}`},
+		{"mtr", `{"path_end":{"reason":"destination_reached","hop":2},"stats":[{"ttl":1,"ip":"192.0.2.12","snt":1,"received":1,"avg_ms":7}]}`},
+		{"traceroute", `{"StopReason":{"reason":"unreachable"},"Hops":[[{"TTL":1,"Success":true,"Address":{"IP":"192.0.2.1"},"RTT":21000000},{"TTL":1}]]}`},
+		{"traceroute", `{"StopReason":{"reason":"destination_reached"},"Hops":[[{"TTL":1,"Success":false}]]}`},
+	} {
+		req.Parameters.Tool = tc.tool
+		hops, reached, _, avg, loss := parseNextTraceRouteOutput(req, json.RawMessage(tc.output))
+		if len(hops) != 1 || reached || hops[0].Reached || avg != nil || loss != 0 {
+			t.Errorf("%s inflated an intermediate observation into a target result: %+v, reached=%v avg=%v loss=%v", tc.tool, hops, reached, avg, loss)
+		}
+	}
+	for _, tc := range []struct{ tool, output string }{
+		{"mtr", `{"path_end":{"reason":"destination_reached","hop":1},"stats":[{"ttl":1,"ip":"192.0.2.12","snt":2,"received":1,"avg_ms":7},{"ttl":1,"ip":"192.0.2.1","snt":2,"received":1,"avg_ms":21}]}`},
+		{"traceroute", `{"StopReason":{"reason":"destination_reached","hop":1},"Hops":[[{"TTL":1,"Success":true,"Address":"192.0.2.1","RTT":21000000},{"TTL":1,"Success":true,"Address":{"IP":"192.0.2.12"},"RTT":7000000}]]}`},
+	} {
+		req.Parameters.Tool = tc.tool
+		hops, reached, _, avg, loss := parseNextTraceRouteOutput(req, json.RawMessage(tc.output))
+		if !reached || avg == nil || *avg != 7 || loss != 50 || !hops[0].Reached || hops[0].IP != req.Node2.Address {
+			t.Errorf("%s mixed target metrics with another responder: %+v, avg=%v loss=%v", tc.tool, hops, avg, loss)
+		}
+	}
+}
+
+func TestDashboardProbeRouteStopRetainsObservedProgress(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	points := topologyTestEndpoints(t, ctx, db)
+	pair, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{GroupName: "partial-route", Nodes: points})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ tool, progress, final string }{
+		{"mtr", `{"partial":true,"stats":[{"ttl":1,"ip":"192.0.2.1","snt":4,"received":3,"avg_ms":21,"loss_percent":25}]}`, `{"stats":[]}`},
+		{"traceroute", `{"Hops":[[{"TTL":1,"Success":true,"Address":"192.0.2.1","RTT":21000000}]]}`, ""},
+	} {
+		session, err := db.StartDashboardProbeRouteTrace(ctx, pair.ID, core.DashboardProbeRouteTraceRequest{Mode: tc.tool})
+		if err != nil {
+			t.Fatal(err)
+		}
+		source := points[0].AgentID
+		cmds, err := db.AgentDiagnosticCommands(ctx, source)
+		if err != nil || len(cmds) != 1 {
+			t.Fatalf("dispatch %s: %+v, %v", tc.tool, cmds, err)
+		}
+		progress := core.DiagnosticResult{ID: cmds[0].ID, State: "running", Sequence: 1, Output: json.RawMessage(tc.progress)}
+		if err := db.CompleteDiagnosticCommand(ctx, source, progress); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.StopDashboardProbeRouteTrace(ctx, pair.ID); err != nil {
+			t.Fatal(err)
+		}
+		stop := core.DiagnosticResult{ID: cmds[0].ID, State: "canceled", Sequence: 2, Cleaned: true}
+		if tc.final != "" {
+			stop.Output = json.RawMessage(tc.final)
+		}
+		if err := db.CompleteDiagnosticCommand(ctx, source, stop); err != nil {
+			t.Fatal(err)
+		}
+		done, err := db.GetDiagnostic(ctx, session.ID)
+		if err != nil || done.State != "canceled" || done.Results[stop.ID].Sequence != 2 {
+			t.Fatalf("stop not preserved: %+v, %v", done, err)
+		}
+		routes, err := db.DashboardProbeRoutes(ctx, pair.ID, 0, "forward")
+		if err != nil || routes.ActiveSession != nil || len(routes.Snapshots) == 0 || routes.Snapshots[0].SessionID != session.ID {
+			t.Errorf("lost %s progress: %+v, %v", tc.tool, routes, err)
+			continue
+		}
+		snap := routes.Snapshots[0]
+		if snap.Reached || snap.TargetAvgMS != nil || snap.PreviousAvgMS != nil || len(snap.Hops) != 1 || snap.Hops[0].AvgMS == nil || *snap.Hops[0].AvgMS != 21 {
+			t.Errorf("invalid partial snapshot: %+v", snap)
+		}
+	}
+}
+
+func TestDashboardProbeRouteAdmissionAndUndispatchedExpiry(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	points := topologyTestEndpoints(t, ctx, db)
+	create := func(name string) string {
+		t.Helper()
+		pair, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{GroupName: name, Nodes: points, Bidirectional: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pair.ID
+	}
+	first, second := create("route-one"), create("route-two")
+	req := core.DashboardProbeRouteTraceRequest{RequestID: "route-retry", Mode: "traceroute"}
+	queued, err := db.StartDashboardProbeRouteTrace(ctx, first, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.StartDashboardProbeRouteTrace(ctx, second, req); !errors.Is(err, ErrConflict) {
+		t.Errorf("request ID was reusable across groups: %v", err)
+	}
+	if cmds, err := db.AgentDiagnosticCommands(ctx, points[1].AgentID); err != nil || len(cmds) != 0 {
+		t.Fatalf("passive endpoint received work: %+v, %v", cmds, err)
+	}
+	if d, err := db.GetDiagnostic(ctx, queued.ID); err != nil || d.State != "preparing" {
+		t.Errorf("passive poll changed the trace to %q, err=%v", d.State, err)
+	}
+	if err := db.RunDueDashboardProbes(ctx, queued.Deadline.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := db.GetDiagnostic(ctx, queued.ID); err != nil || d.State != "failed" {
+		t.Errorf("expired unissued trace still reserved the agent: %q, err=%v", d.State, err)
+	}
+	issued, err := db.StartDashboardProbeRouteTrace(ctx, first, core.DashboardProbeRouteTraceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cmds, err := db.AgentDiagnosticCommands(ctx, points[0].AgentID); err != nil || len(cmds) != 1 {
+		t.Fatalf("failed to issue trace: %+v, %v", cmds, err)
+	}
+	if err := db.RunDueDashboardProbes(ctx, issued.Deadline.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	reverse := core.DashboardProbeRouteTraceRequest{Direction: "reverse"}
+	if _, err := db.StartDashboardProbeRouteTrace(ctx, first, reverse); !errors.Is(err, ErrConflict) {
+		t.Fatalf("admitted concurrent traces in one group: %v", err)
+	}
+	if _, err := db.StartDashboardProbeRouteTrace(ctx, second, core.DashboardProbeRouteTraceRequest{}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("released a dispatched command without a cleanup receipt: %v", err)
+	}
+	if _, err := db.StartDashboardProbeRouteTrace(ctx, second, reverse); err != nil {
+		t.Fatalf("passive endpoint needlessly reserved: %v", err)
+	}
+}
+
 func TestDashboardProbeRouteTracePassiveTargetNATAndLifecycleCleanup(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
 
@@ -477,19 +608,21 @@ func TestAnomalyRouteCaptureRotatesAndResetsOnProtocolChange(t *testing.T) {
 		finish(0, "ping", `{"sent":5,"received":5,"avg_ms":600}`)
 		finish(1, "ping", `{"sent":5,"received":5,"avg_ms":40,"stdev_ms":15}`)
 	}
-	const trace = `{"Hops":[[{"TTL":1,"Success":true,"Address":"192.0.2.22","RTT":3000000}]],"StopReason":{"reason":"destination_reached"}}`
+	trace := func(source int) string {
+		return `{"Hops":[[{"TTL":1,"Success":true,"Address":"` + points[1-source].Address + `","RTT":3000000}]],"StopReason":{"reason":"destination_reached"}}`
+	}
 	for i, direction := range []string{"forward", "reverse"} {
 		run()
 		routes, err := db.DashboardProbeRoutes(ctx, pair.ID, 0, direction)
 		if err != nil || routes.ActiveSession == nil || routes.ActiveSession.TopologyRoute.Trigger != "anomaly" {
 			t.Fatalf("expected capture for %s: %+v, %v", direction, routes, err)
 		}
-		finish(i, "traceroute", trace)
+		finish(i, "traceroute", trace(i))
 	}
 	run()
 	for _, direction := range []string{"forward", "reverse"} {
 		routes, err := db.DashboardProbeRoutes(ctx, pair.ID, 0, direction)
-		if err != nil || routes.ActiveSession != nil || len(routes.Snapshots) != 1 {
+		if err != nil || routes.ActiveSession != nil || len(routes.Snapshots) != 1 || !routes.Snapshots[0].Reached {
 			t.Fatalf("cooldown failed for %s: %+v, %v", direction, routes, err)
 		}
 	}
@@ -501,7 +634,8 @@ func TestAnomalyRouteCaptureRotatesAndResetsOnProtocolChange(t *testing.T) {
 	if err != nil || len(pair.History) != 3 {
 		t.Fatalf("rename lost samples: %+v, %v", pair, err)
 	}
-	if _, err := db.StartDashboardProbeRouteTrace(ctx, pair.ID, core.DashboardProbeRouteTraceRequest{Mode: "traceroute"}); err != nil {
+	manualTrace := core.DashboardProbeRouteTraceRequest{RequestID: "before-edit", Mode: "traceroute", Protocol: "icmp", Port: 443}
+	if _, err := db.StartDashboardProbeRouteTrace(ctx, pair.ID, manualTrace); err != nil {
 		t.Fatal(err)
 	}
 	for i, port := range []int{443, 8443} {
@@ -512,7 +646,10 @@ func TestAnomalyRouteCaptureRotatesAndResetsOnProtocolChange(t *testing.T) {
 			t.Fatalf("stale measurement after edit: %+v, %v", pair, err)
 		}
 		if i == 0 {
-			finish(0, "traceroute", trace) // late receipt from the stopped ICMP trace
+			finish(0, "traceroute", trace(0)) // late receipt from the stopped ICMP trace
+			if _, err := db.StartDashboardProbeRouteTrace(ctx, pair.ID, manualTrace); !errors.Is(err, ErrConflict) {
+				t.Fatalf("replayed a trace from an older monitoring series: %v", err)
+			}
 		}
 		routes, err := db.DashboardProbeRoutes(ctx, pair.ID, 0, "forward")
 		if err != nil || routes.ActiveSession != nil || len(routes.Snapshots) != 0 {
@@ -523,7 +660,7 @@ func TestAnomalyRouteCaptureRotatesAndResetsOnProtocolChange(t *testing.T) {
 			t.Fatalf("mixed probe series: %+v, %v", history.Summary, err)
 		}
 		run()
-		finish(0, "traceroute", trace)
+		finish(0, "traceroute", trace(0))
 		routes, err = db.DashboardProbeRoutes(ctx, pair.ID, 0, "forward")
 		if err != nil || len(routes.Snapshots) != 1 || routes.Snapshots[0].Port != port || routes.Snapshots[0].PreviousHopCount != 0 {
 			t.Fatalf("new series did not start independently: %+v, %v", routes, err)

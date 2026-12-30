@@ -1601,15 +1601,21 @@ func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.
 	// Ping commands are bounded by their deadline and the Agent lease and
 	// leave no listener. Reap expired topology runs even if editing or
 	// deleting their group detached the session before the Agent replied.
+	// External route tools need a cleanup receipt unless never dispatched.
 	rows, err := s.pool.Query(ctx, `
 		SELECT ds.id FROM network_diagnostic_sessions ds
 		WHERE ds.state IN ('preparing','running','stopping','cleanup_pending')
-		  AND ds.deadline <= $1 AND ds.document->'request'->'parameters'->>'tool' = 'ping'
-		  AND `+diagnosticIsTopologyProbe+`
-		  AND (ds.deadline <= $2 OR NOT (
-			ds.document->'dispatched_hops'->>0 IS NOT NULL
-			AND EXISTS (SELECT 1 FROM dashboard_probe_pairs p WHERE p.last_session_id=ds.id)
-		  ))
+		  AND ds.deadline <= $1 AND `+diagnosticIsTopologyProbe+`
+		  AND (
+		    (ds.document->'request'->'parameters'->>'tool' = 'ping' AND (
+		      ds.deadline <= $2 OR ds.document->'dispatched_hops'->>0 IS NULL
+		      OR NOT EXISTS (SELECT 1 FROM dashboard_probe_pairs p WHERE p.last_session_id=ds.id)
+		    )) OR (
+		      ds.document->'topology_route'->>'pair_id' IS NOT NULL
+		      AND ds.document->'dispatched_hops'->>0 IS NULL
+		      AND COALESCE(ds.document->'results','{}') IN ('{}','null')
+		    )
+		  )
 		ORDER BY ds.deadline, ds.id
 		LIMIT 32`, now, now.Add(-core.TopologyProbeReceiptGrace))
 	if err != nil {
@@ -1637,16 +1643,22 @@ func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.
 			_ = tx.Rollback(ctx)
 			continue
 		}
+		// A source poll may have won the row lock after candidate selection.
+		if d.TopologyRoute != nil && (len(d.DispatchedHops) != 0 || len(d.Results) != 0) {
+			_ = tx.Rollback(ctx)
+			continue
+		}
 		if d.Results == nil {
 			d.Results = map[string]core.DiagnosticResult{}
 		}
 		for _, cmd := range plannedDiagnosticCommands(d) {
 			if r, ok := d.Results[cmd.ID]; !ok || !r.Terminal() {
 				d.Results[cmd.ID] = core.DiagnosticResult{
-					ID:    cmd.ID,
-					State: "failed",
-					Error: "探测超时或节点离线",
-					At:    now,
+					ID:      cmd.ID,
+					State:   "failed",
+					Cleaned: d.TopologyRoute != nil,
+					Error:   "探测超时或节点离线",
+					At:      now,
 				}
 			}
 		}
