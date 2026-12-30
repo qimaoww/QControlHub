@@ -226,14 +226,14 @@ func TestRetentionBatchesRecheckPolicyAndResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := db.pruneAccountBatch(ctx, plan, pruneTasksSQL); err != nil || n != retentionBatchSize {
+	if n, err := db.pruneAccountBatch(ctx, plan, pruneTasksBatch); err != nil || n != retentionBatchSize {
 		t.Fatalf("first batch=%d %v", n, err)
 	}
 	remaining := retentionBatchSize + 2
 	count(remaining)
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := db.pruneAccountBatch(canceled, plan, pruneTasksSQL); !errors.Is(err, context.Canceled) {
+	if _, err := db.pruneAccountBatch(canceled, plan, pruneTasksBatch); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled batch: %v", err)
 	}
 	// A revision committed after selection but before the final fence must
@@ -243,7 +243,7 @@ func TestRetentionBatchesRecheckPolicyAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if n, err := pruneRetentionBatch(ctx, tx, pruneTasksSQL, plan.policies); err != nil || n != retentionBatchSize {
+	if n, err := pruneRetentionBatch(ctx, tx, pruneTasksSQL, plan.policies, plan.maxTasksCutoff); err != nil || n != retentionBatchSize {
 		t.Fatalf("second batch=%d %v", n, err)
 	}
 	saved.TaskRetentionDays = 0

@@ -110,6 +110,33 @@ func (s *Store) pruneCoreLogPartitions(ctx context.Context, olderThan time.Time,
 	return dropped, nil
 }
 
+// detachLegacyCoreLogSequences removes sequence ownership from a superseded
+// heap table before dropping it, so shared sequences like core_logs_id_seq
+// remain available to the partitioned core_logs table.
+func detachLegacyCoreLogSequences(ctx context.Context, tx pgx.Tx, table string) error {
+	rows, err := tx.Query(ctx, `
+		SELECT seq.relname
+		FROM pg_depend d
+		JOIN pg_class seq ON seq.oid = d.objid AND seq.relkind = 'S'
+		JOIN pg_class tbl ON tbl.oid = d.refobjid
+		JOIN pg_namespace ns ON ns.oid = tbl.relnamespace
+		WHERE tbl.relname = $1 AND ns.nspname = current_schema()
+		  AND d.deptype = 'a'`, table)
+	if err != nil {
+		return fmt.Errorf("inspect legacy core log sequences for %s: %w", table, err)
+	}
+	sequences, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, seq := range sequences {
+		if _, err := tx.Exec(ctx, "ALTER SEQUENCE "+pgx.Identifier{seq}.Sanitize()+" OWNED BY NONE"); err != nil {
+			return fmt.Errorf("detach sequence %s from %s: %w", seq, table, err)
+		}
+	}
+	return nil
+}
+
 // DropLegacyCoreLogs removes the pre-partition heap table once its grace period
 // has passed, releasing the disk its heap and indexes still occupy.
 func (s *Store) DropLegacyCoreLogs(ctx context.Context, now time.Time) (int, error) {
@@ -126,10 +153,35 @@ func (s *Store) DropLegacyCoreLogs(ctx context.Context, now time.Time) (int, err
 		if now.UTC().Sub(renamedAt) < legacyCoreLogsGraceDays*24*time.Hour {
 			continue
 		}
-		if _, err := s.pool.Exec(ctx, "DROP TABLE "+pgx.Identifier{name}.Sanitize()); err != nil {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return dropped, err
+		}
+		if err := detachLegacyCoreLogSequences(ctx, tx, name); err != nil {
+			_ = tx.Rollback(ctx)
+			return dropped, err
+		}
+		if _, err := tx.Exec(ctx, "DROP TABLE "+pgx.Identifier{name}.Sanitize()); err != nil {
+			_ = tx.Rollback(ctx)
 			return dropped, fmt.Errorf("drop legacy core logs %s: %w", name, err)
 		}
+		if err := tx.Commit(ctx); err != nil {
+			return dropped, fmt.Errorf("commit drop legacy core logs %s: %w", name, err)
+		}
 		dropped++
+	}
+	if dropped > 0 {
+		partitioned, err := s.coreLogsIsPartitioned(ctx)
+		if err != nil {
+			return dropped, err
+		}
+		if partitioned {
+			// Earlier v49 upgrades left core_logs_received_idx on the set-aside
+			// heap table, causing CREATE INDEX IF NOT EXISTS on core_logs to skip.
+			if _, err := s.pool.Exec(ctx, `CREATE INDEX IF NOT EXISTS core_logs_received_idx ON core_logs(received_at)`); err != nil {
+				return dropped, fmt.Errorf("ensure core_logs_received_idx: %w", err)
+			}
+		}
 	}
 	return dropped, nil
 }
@@ -143,6 +195,9 @@ func dropLegacyCoreLogTables(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	for _, name := range legacy {
+		if err := detachLegacyCoreLogSequences(ctx, tx, name); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, "DROP TABLE "+pgx.Identifier{name}.Sanitize()); err != nil {
 			return fmt.Errorf("drop previous legacy core logs %s: %w", name, err)
 		}
