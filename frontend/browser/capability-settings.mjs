@@ -49,20 +49,34 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   assert.equal(document.querySelectorAll('button[form="panel-settings-form"]').length, 1, '同一设置重复保存入口');
   assert.ok(save.disabled, '未修改时仍要求保存'); assert.equal(status(), ''); assert.ok(form.querySelector('[role=status]').hidden);
   document.querySelector('[data-panel-tab=basics]').click();
-  const toggle = await waitFor(() => document.querySelector('[name=node_ip_only]:enabled'), '访问限制未就绪');
-  assert.ok(!toggle.checked && !toggle.form);
+  const access = await waitFor(() => form.querySelector('select#panel-web-access:enabled'), '访问限制未就绪');
+  assert.equal(access.value, 'all');
+  assert.ok(!access.name && !new FormData(form).has('node_ip_only'), '全站访问范围混入个人设置');
+  const chooseAccess = value => {
+    access.value = value;
+    access.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const name = form.elements.panel_name.getBoundingClientRect();
+  const range = access.getBoundingClientRect();
+  const label = access.labels[0].getBoundingClientRect();
+  assert.ok(label.bottom <= range.top && range.bottom <= form.elements.panel_description.getBoundingClientRect().top, '访问选项与相邻文字重叠');
+  if (name.right <= range.left) {
+    assert.ok(Math.abs(name.top - range.top) <= 1 && Math.abs(name.bottom - range.bottom) <= 1, '访问范围未与面板名称等高对齐');
+  } else {
+    assert.ok(name.bottom <= label.top && Math.abs(name.left - range.left) <= 1, '窄屏访问范围与面板名称错位');
+  }
   changed('panel_name', '暂存名称');
   testAPI.webAccessDenied = true;
-  toggle.click();
-  await waitFor(() => !toggle.disabled && toast('请先通过已有节点'), '未提示来源限制');
-  assert.ok(!toggle.checked && testAPI.webAccess.revision === 1);
+  chooseAccess('nodes');
+  await waitFor(() => !access.disabled && toast('请先通过已有节点'), '未提示来源限制');
+  assert.ok(access.value === 'all' && testAPI.webAccess.revision === 1);
   testAPI.webAccessDenied = false;
-  toggle.click();
-  await waitFor(() => !toggle.disabled && toggle.checked && testAPI.webAccess.node_ip_only, '未开启访问限制');
+  chooseAccess('nodes');
+  await waitFor(() => !access.disabled && access.value === 'nodes' && testAPI.webAccess.node_ip_only, '未开启访问限制');
   assert.equal(form.elements.panel_name.value, '暂存名称');
-  assert.equal(writes(), 0, '开关意外提交个人设置');
-  toggle.click();
-  await waitFor(() => !toggle.disabled && !toggle.checked && testAPI.webAccess.revision === 3, '未解除访问限制');
+  assert.equal(writes(), 0, '选择访问范围意外提交个人设置');
+  chooseAccess('all');
+  await waitFor(() => !access.disabled && access.value === 'all' && testAPI.webAccess.revision === 3, '未解除访问限制');
   changed('panel_name', testAPI.settings.panel_name);
   for (const ratio of [0, 0.5, 1]) {
     window.scrollTo(0, (document.documentElement.scrollHeight - innerHeight) * ratio); await delay(70);

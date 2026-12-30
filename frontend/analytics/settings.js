@@ -31,25 +31,24 @@ const numericFields = [
 // their unsaved form values. Never let a late refresh undo a committed write.
 function webAccessSettings(ctx) {
   const path = '/settings/web-access';
-  const label = field('仅允许已有节点 IP 访问面板', 'node_ip_only', false, {
-    type: 'checkbox', role: 'switch', disabled: true, 'aria-describedby': 'panel-web-access-hint',
+  // No form name: this site-wide choice must not enter the account snapshot or PUT.
+  const element = field('面板与 API 访问（立即生效）', null, '', {
+    id: 'panel-web-access', disabled: true, options: [['all', '不限 IP'], ['nodes', '仅限已有节点 IP']],
   });
-  const toggle = label.querySelector('input');
-  const hint = muted('立即对全站和管理 API 生效。以面板确认的节点连接 IP 为准。');
-  hint.id = 'panel-web-access-hint';
+  const select = element.querySelector('select');
   let saved;
   function apply(value) {
     if (saved && value && value.revision < saved.revision) return;
     saved = value;
-    toggle.checked = Boolean(saved?.node_ip_only);
-    toggle.disabled = !saved || toggle.hasAttribute('aria-busy');
+    select.value = saved ? (saved.node_ip_only ? 'nodes' : 'all') : '';
+    select.disabled = !saved || select.hasAttribute('aria-busy');
   }
   const read = readRegion(ctx, '面板访问限制', signal => ctx.api(path, { signal }), apply,
-    { view: label, clear: () => apply(null) });
-  toggle.addEventListener('change', async () => {
-    const body = { node_ip_only: toggle.checked, revision: saved.revision };
-    toggle.checked = saved.node_ip_only;
-    await ctx.mutate(toggle, async () => {
+    { view: element, clear: () => apply(null) });
+  select.addEventListener('change', async () => {
+    const body = { node_ip_only: select.value === 'nodes', revision: saved.revision };
+    apply(saved);
+    await ctx.mutate(select, async () => {
       read.stop();
       try {
         const result = await ctx.api(path, { method: 'PUT', body });
@@ -68,12 +67,14 @@ function webAccessSettings(ctx) {
     if (ctx.current()) apply(saved);
   });
   void read.load();
-  return { element: node('div', { id: 'panel-web-access' }, label, hint, read.element), refresh: read.load };
+  return { element, retry: read.element, refresh: read.load };
 }
 
 export async function settingsPage(ctx) {
   let settings = {}, ready = false;
   const writable = ctx.can("settings.manage");
+  const manageSite = ctx.session.role === "admin" && writable;
+  const webAccess = manageSite ? webAccessSettings(ctx) : null;
   let brandingDirty = false;
   const input = (name, label, attrs = {}) => field(label, name, settings[name] ?? "", { ...attrs, disabled: true });
   const numeric = numericFields.map(([name, label, options]) => {
@@ -93,14 +94,18 @@ export async function settingsPage(ctx) {
     });
     sync();
   }, {disabled:true});
+  const description = input("panel_description", "面板说明", { maxlength: 120 });
   const content = [
-    section("基础设置", node("div", { className: "a-card-body a-form-grid" },
-      input("panel_name", "面板名称", { required: true, maxlength: 40 }),
-      input("panel_description", "面板说明", { maxlength: 120 }),
-      input("time_zone", "时间区域", { options: [["browser", "跟随浏览器"], ["Asia/Shanghai", "中国标准时间"], ["UTC", "UTC"]] }),
-      input("time_display", "时间显示", { options: [["absolute-relative", "日期与相对时间"], ["absolute", "日期时间"]] }),
-      input("ui_font_scale", "文字大小", { options: [[90, "较小"], [100, "标准"], [110, "较大"]] }),
-      input("default_config_editor", "默认配置编辑器", { options: [["structured", "结构化编辑"], ["source", "源码编辑"]] }))),
+    section("基础设置", node("div", { className: "a-card-body a-stack a-form-fields" },
+      node("div", { className: "a-form-grid" },
+        input("panel_name", "面板名称", { required: true, maxlength: 40 }), webAccess?.element ?? description),
+      webAccess?.retry,
+      webAccess && description,
+      node("div", { className: "a-form-grid" },
+        input("time_zone", "时间区域", { options: [["browser", "跟随浏览器"], ["Asia/Shanghai", "中国标准时间"], ["UTC", "UTC"]] }),
+        input("time_display", "时间显示", { options: [["absolute-relative", "日期与相对时间"], ["absolute", "日期时间"]] }),
+        input("ui_font_scale", "文字大小", { options: [[90, "较小"], [100, "标准"], [110, "较大"]] }),
+        input("default_config_editor", "默认配置编辑器", { options: [["structured", "结构化编辑"], ["source", "源码编辑"]] })))),
     section("默认内核能力", node("div", { className: "a-card-body a-settings-engines" },
       engineIDs.map(engine => field(engine, `engine:${engine}`, settings.default_agent_engines?.includes(engine), { type: "checkbox", role:"switch", disabled: !ready || !writable })))),
     section("节点上报", node("div", { className: "a-card-body a-stack" },
@@ -173,9 +178,7 @@ export async function settingsPage(ctx) {
   form.addEventListener("change", changed);
   submit.addEventListener("mutationend", sync);
   let warnedRevision;
-  const manageSite = ctx.session.role === "admin" && writable;
   const branding = manageSite ? siteBrandingSettings(ctx, changed => { brandingDirty = changed; sync(); }) : null;
-  const webAccess = manageSite ? webAccessSettings(ctx) : null;
   let refreshSequence = 0;
   const refreshSettings = async () => {
     const sequence = ++refreshSequence;
@@ -241,7 +244,7 @@ export async function settingsPage(ctx) {
   ];
   if (api) tabs.push(["api", "API", "terminal"]);
   const groups = {
-    basics: [content[0], webAccess?.element, branding?.element].filter(Boolean), engines: [content[1]], agents: [content[2]],
+    basics: [content[0], branding?.element].filter(Boolean), engines: [content[1]], agents: [content[2]],
     tasks: [content[3]], retention: [content[4]], cleanup: [content[5]], certificates: [content[6]],
     proxies: [deployment, proxy?.element].filter(Boolean), api: api ? [api] : [],
   };
@@ -269,7 +272,7 @@ export async function settingsPage(ctx) {
     if (id === "proxies") void proxy?.load();
   }
   const workspace = node("div", { className: "a-panel-split a-settings-sections" }, nav.element,
-    stack(settingsRead.element, form, webAccess?.element, branding?.element, deployment, api, proxy?.element));
+    stack(settingsRead.element, form, branding?.element, deployment, api, proxy?.element));
   // Reveal invalid fields before the form's validator moves keyboard focus.
   workspace.addEventListener("invalid", event => {
     const target = Object.entries(groups).find(([,parts]) => parts.some(part => part.contains(event.target)));

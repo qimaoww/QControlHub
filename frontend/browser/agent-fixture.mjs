@@ -584,7 +584,7 @@ window.fetch = async (input, options = {}) => {
   if (method === "GET" && path === "/settings/notifications/deliveries") return json([]);
   if (path === "/branding") return json({logo: testAPI.branding?.logo || ""});
   if (path === "/settings/web-access") {
-    testAPI.webAccess ||= { node_ip_only: false, revision: 1 };
+    testAPI.webAccess ||= { node_ip_only: initialAnchor === '#settings?node_ip_only=true', revision: 1 };
     if (method === 'GET') return json(testAPI.webAccess);
     const body = JSON.parse(options.body);
     assert.equal(Object.keys(body).sort().join(','), 'node_ip_only,revision');
