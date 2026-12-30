@@ -5,6 +5,7 @@ package networkdiag
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -134,6 +135,25 @@ func TestTCPProbeTimeoutRunsConfirmationRound(t *testing.T) {
 	}
 	if !report.VerifiedLoss || report.Sent != 8 || report.Received != 0 || report.TCPStatus != "timeout" {
 		t.Fatalf("unexpected timeout report: %+v", report)
+	}
+}
+
+func TestTCPProbeMixedLocalFailureDoesNotProveLoss(t *testing.T) {
+	cmd := core.DiagnosticCommand{TopologyPing: true, Parameters: core.DiagnosticParameters{Count: 2, Protocol: "tcp", Port: 443}}
+	for name, other := range map[string]tcpProbeOutcome{
+		"timeout": {}, "connected": {connected: true, rttMS: 12}, "refused": {refused: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rounds := 0
+			result := measureTCPProbe(t.Context(), cmd, func(context.Context, core.DiagnosticCommand, int) (core.DiagnosticResult, pingReport) {
+				rounds++
+				return summarizeTCPRound(core.DiagnosticResult{Cleaned: true}, 443, []tcpProbeOutcome{other, {err: errors.New("bind failed")}})
+			})
+			var report pingReport
+			if json.Unmarshal(result.Output, &report) != nil || rounds != 1 || result.State != "failed" || report.TCPStatus != "error" || report.VerifiedLoss {
+				t.Fatalf("local failure counted as a network outcome: %+v, %+v, rounds=%d", result, report, rounds)
+			}
+		})
 	}
 }
 

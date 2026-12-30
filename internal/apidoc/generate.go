@@ -145,6 +145,29 @@ func source(e ast.Node) string {
 func (g *generator) permission(e ast.Expr) string {
 	return g.constants[strings.ReplaceAll(source(e), "core.", "core.")]
 }
+
+// Some route groups share a local []core.Permission literal. The selectors
+// in that declaration are outside the handler expression walked by addRoute.
+func (g *generator) localPermissions(expr ast.Expr) []string {
+	ident, ok := expr.(*ast.Ident)
+	if !ok || ident.Obj == nil {
+		return nil
+	}
+	assignment, ok := ident.Obj.Decl.(*ast.AssignStmt)
+	if !ok || len(assignment.Rhs) != 1 {
+		return nil
+	}
+	list, ok := assignment.Rhs[0].(*ast.CompositeLit)
+	if !ok || source(list.Type) != "[]core.Permission" {
+		return nil
+	}
+	var permissions []string
+	for _, item := range list.Elts {
+		permissions = append(permissions, g.permission(item))
+	}
+	return permissions
+}
+
 func (g *generator) policies() map[string]object {
 	result := map[string]object{}
 	for _, f := range g.files {
@@ -195,6 +218,11 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 	agent := false
 	authenticated := false
 	ast.Inspect(expr, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && len(call.Args) > 0 {
+			if method, ok := call.Fun.(*ast.SelectorExpr); ok && (method.Sel.Name == "requireAllPermissions" || method.Sel.Name == "requireAnyPermission") {
+				required = append(required, g.localPermissions(call.Args[0])...)
+			}
+		}
 		if s, ok := n.(*ast.SelectorExpr); ok {
 			if x, ok := s.X.(*ast.Ident); ok && x.Name == "s" {
 				switch s.Sel.Name {

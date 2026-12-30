@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,7 +31,16 @@ func TestAPIContractMatchesSourceAndEveryKeyPolicy(t *testing.T) {
 			Security  []map[string][]string      `json:"security"`
 			Responses map[string]json.RawMessage `json:"responses"`
 			Key       bool                       `json:"x-api-key"`
-			Policy    struct {
+			Access    struct {
+				Any         bool              `json:"any"`
+				Permissions []core.Permission `json:"permissions"`
+			} `json:"x-permissions"`
+			RequestBody struct {
+				Content map[string]struct {
+					Example json.RawMessage `json:"example"`
+				} `json:"content"`
+			} `json:"requestBody"`
+			Policy struct {
 				Write       bool              `json:"write"`
 				Any         bool              `json:"any"`
 				Permissions []core.Permission `json:"permissions"`
@@ -87,6 +97,19 @@ func TestAPIContractMatchesSourceAndEveryKeyPolicy(t *testing.T) {
 	if len(deletion["204"]) == 0 {
 		t.Fatal("dashboard probe deletion must declare 204 No Content")
 	}
+	const routes = "/api/v1/dashboard/probes/{id}/routes"
+	start := document.Paths[routes+"/trace"]["post"]
+	var trace core.DashboardProbeRouteTraceRequest
+	if err := json.Unmarshal(start.RequestBody.Content["application/json"].Example, &trace); err != nil {
+		t.Fatal(err)
+	}
+	if err := trace.NormalizeAndValidate(); err != nil || trace.HopIndex != 0 || trace.Mode != "mtr" {
+		t.Fatalf("invalid route example: %+v, %v", trace, err)
+	}
+	stop := document.Paths[routes+"/stop"]["post"].Responses
+	if !bytes.Contains(start.Responses["201"], []byte(`"Location"`)) || len(stop["204"]) == 0 || len(stop["200"]) != 0 {
+		t.Fatal("route start must document the polling location and stop must return 204")
+	}
 	ids := map[string]string{}
 	seen := map[string]bool{}
 	for path, methods := range document.Paths {
@@ -114,6 +137,9 @@ func TestAPIContractMatchesSourceAndEveryKeyPolicy(t *testing.T) {
 				continue
 			}
 			seen[pattern] = true
+			if strings.HasPrefix(path, "/api/v1/dashboard/probes") && (operation.Access.Any || !slices.Equal(operation.Access.Permissions, policy.Permissions)) {
+				t.Fatalf("topology session permissions differ from the registered Key permissions: %s", pattern)
+			}
 			raw, _ := json.Marshal(policy.Permissions)
 			declared, _ := json.Marshal(operation.Policy.Permissions)
 			if policy.Write != operation.Policy.Write || policy.Any != operation.Policy.Any || (len(policy.Permissions) > 0 && !bytes.Equal(raw, declared)) {

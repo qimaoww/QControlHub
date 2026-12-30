@@ -166,6 +166,47 @@ func TestTopologyPingCountersOverrideReportedLoss(t *testing.T) {
 	}
 }
 
+func TestDashboardProbeTCPRequiresConsistentEvidence(t *testing.T) {
+	params := core.DiagnosticParameters{Protocol: "tcp", Port: 443, Count: 3}
+	for _, tc := range []struct{ name, state, payload string }{
+		{"canceled after RST", "canceled", `{"sent":3,"received":0,"refused":1,"tcp_status":"refused"}`},
+		{"local failure", "failed", `{"sent":3,"received":0,"refused":1,"tcp_status":"refused"}`},
+		{"wrong port", "succeeded", `{"sent":3,"received":3,"port":8443}`},
+		{"wrong protocol", "succeeded", `{"sent":3,"received":3,"protocol":"icmp"}`},
+		{"contradictory refusal", "succeeded", `{"sent":3,"received":2,"refused":1,"tcp_status":"refused"}`},
+		{"contradictory timeout", "succeeded", `{"sent":6,"received":0,"refused":1,"verified_loss":true}`},
+		{"impossible connection", "succeeded", `{"sent":6,"received":0,"verified_loss":true,"tcp_status":"connected"}`},
+		{"execution error", "succeeded", `{"sent":6,"received":0,"verified_loss":true,"tcp_status":"error"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := extractPingDirectionMetrics(core.DiagnosticResult{State: tc.state, Output: []byte(tc.payload)}, true, tc.state, params)
+			if d.Outcome != core.DashboardProbeInconclusive || d.Reached || d.LossPercent != 0 || d.TCPStatus == "refused" || isAnomalousDirection(d) {
+				t.Fatalf("unreliable receipt became a network measurement: %+v", d)
+			}
+		})
+	}
+}
+
+func TestDashboardProbeTCPChainStatusInBothDirections(t *testing.T) {
+	connected := &core.DashboardProbeDirectionMetrics{Protocol: "tcp", Outcome: core.DashboardProbeReachable, TCPStatus: "connected"}
+	refused := &core.DashboardProbeDirectionMetrics{Protocol: "tcp", Outcome: core.DashboardProbeUnreachable, TCPStatus: "refused"}
+	timeout := &core.DashboardProbeDirectionMetrics{Protocol: "tcp", Outcome: core.DashboardProbeUnreachable, TCPStatus: "timeout"}
+	for _, tc := range []struct {
+		first, second *core.DashboardProbeDirectionMetrics
+		want          string
+	}{
+		{connected, connected, "connected"}, {connected, nil, ""}, {connected, refused, "refused"},
+		{connected, timeout, "timeout"}, {refused, timeout, "timeout"}, {nil, timeout, "timeout"},
+	} {
+		for _, reverse := range []bool{false, true} {
+			chain := aggregateChainDirectionMetrics([]*core.DashboardProbeDirectionMetrics{tc.first, tc.second}, make([]core.DiagnosticEndpoint, 3), reverse, "failed")
+			if chain.TCPStatus != tc.want || chain.Reached != (tc.want == "connected") {
+				t.Fatalf("expected %q, reverse=%v, got %+v", tc.want, reverse, chain)
+			}
+		}
+	}
+}
+
 func TestDashboardProbeHistorySparseChain(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
 	agent, _ := enrollTaskTestAgent(t, ctx, db)

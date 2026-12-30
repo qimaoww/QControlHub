@@ -242,3 +242,50 @@ func TestTopologyReusesRecentABWhileOnlyBCExecutes(t *testing.T) {
 		t.Fatalf("stopping a topology group disturbed the foreground: %+v, %v", activeForeground, err)
 	}
 }
+
+func TestTopologyReuseNeedsNewEvidenceAfterFailure(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	points := topologyTestEndpoints(t, ctx, db)
+	start := func(name string) core.DashboardProbePair {
+		t.Helper()
+		pair, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{GroupName: name, Nodes: points})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pair, err = db.RunDashboardProbePair(ctx, pair.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pair
+	}
+	finish := func(pair core.DashboardProbePair, result core.DiagnosticResult) {
+		t.Helper()
+		cmds, err := db.AgentDiagnosticCommands(ctx, points[0].AgentID)
+		if err != nil || len(cmds) != 1 || cmds[0].SessionID != pair.LastSessionID {
+			t.Fatalf("expected fresh physical measurement: %+v, %v", cmds, err)
+		}
+		result.ID, result.Cleaned = cmds[0].ID, true
+		if err := db.CompleteDiagnosticCommand(ctx, points[0].AgentID, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	success := core.DiagnosticResult{State: "succeeded", Output: json.RawMessage(`{"sent":5,"received":5,"avg_ms":14}`)}
+	finish(start("source"), success)
+	second := start("consumer")
+	if second.Latest == nil || !second.Latest.Forward.Reached {
+		t.Fatalf("expected first run to reuse fresh evidence: %+v", second.Latest)
+	}
+	second, err := db.RunDashboardProbePair(ctx, second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(second, core.DiagnosticResult{State: "failed", Error: "socket unavailable"})
+	third := start("newer failure")
+	if third.Latest != nil {
+		t.Fatalf("older success masked a newer failure: %+v", third.Latest)
+	}
+	finish(third, success)
+	if recovered := start("recovered"); recovered.Latest == nil || !recovered.Latest.Forward.Reached {
+		t.Fatalf("new physical success failed to restore reuse: %+v", recovered.Latest)
+	}
+}

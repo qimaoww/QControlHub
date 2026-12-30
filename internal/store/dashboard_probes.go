@@ -23,6 +23,15 @@ const (
 	dashboardProbeHopReuseWindow     = 30 * time.Second
 )
 
+// Keep the series boundary with the saved probe settings, not in the public
+// command sent to Agents. Unedited groups retain their entire legacy history.
+type storedProbeParameters struct {
+	core.DiagnosticParameters
+	SeriesStart *time.Time `json:"series_start,omitempty"`
+}
+
+const probeSeriesStartSQL = `COALESCE((parameters->>'series_start')::timestamptz, '-infinity'::timestamptz)`
+
 func dashboardProbeDeadline(now time.Time, params core.DiagnosticParameters, hopCount int) time.Time {
 	count := max(1, params.Count)
 	perProbeMS := max(params.IntervalMS, params.TimeoutMS)
@@ -676,15 +685,16 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 	var curRevision int64
 	var curGroupName, curTargetMode, curN1ID, curN1Inst, curN1Addr, curN2ID, curN2Inst, curN2Addr, curLastSessionID string
 	var curNodesJSON []byte
-	var curGroupNameAuto, curBidirectional, curAutoEnabled bool
+	var curParams storedProbeParameters
+	var curBidirectional, curAutoEnabled bool
 	var curLastRunAt, curNextRunAt *time.Time
 	err = tx.QueryRow(ctx, `
-		SELECT revision, group_name, group_name_auto, target_mode, node1_agent_id, node1_instance_id, node1_address,
+		SELECT revision, group_name, parameters, target_mode, node1_agent_id, node1_instance_id, node1_address,
 		       node2_agent_id, node2_instance_id, node2_address, nodes, bidirectional, auto_enabled, last_session_id, last_run_at, next_run_at
 		FROM dashboard_probe_pairs
 		WHERE id=$1 AND owner_id=$2
 		FOR UPDATE`, id, ownerID).Scan(
-		&curRevision, &curGroupName, &curGroupNameAuto, &curTargetMode, &curN1ID, &curN1Inst, &curN1Addr,
+		&curRevision, &curGroupName, &curParams, &curTargetMode, &curN1ID, &curN1Inst, &curN1Addr,
 		&curN2ID, &curN2Inst, &curN2Addr, &curNodesJSON, &curBidirectional, &curAutoEnabled, &curLastSessionID, &curLastRunAt, &curNextRunAt,
 	)
 	if err != nil {
@@ -703,8 +713,12 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 			{AgentID: curN2ID, InstanceID: curN2Inst, Address: curN2Addr},
 		}
 	}
-	nodesChanged := req.TargetMode != curTargetMode || !endpointsEqual(curNodes, req.Nodes)
-	topologyChanged := nodesChanged || req.Bidirectional != curBidirectional
+	if curParams.Protocol == "" {
+		curParams.Protocol = core.DashboardProbeDefaultProtocol
+	}
+	topologyChanged := req.TargetMode != curTargetMode || !endpointsEqual(curNodes, req.Nodes) ||
+		req.Bidirectional != curBidirectional || req.Parameters.Protocol != curParams.Protocol ||
+		req.Parameters.Protocol == "tcp" && req.Parameters.Port != curParams.Port
 	if err := validateDashboardProbePathTx(ctx, tx, req, req.AutoEnabled || topologyChanged); err != nil {
 		return core.DashboardProbePair{}, err
 	}
@@ -723,13 +737,11 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 			return core.DashboardProbePair{}, err
 		}
 	}
-	_ = curGroupNameAuto
-
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	nextRunAt := curNextRunAt
 	if !req.AutoEnabled {
 		nextRunAt = nil
-	} else if !curAutoEnabled || nodesChanged {
+	} else if !curAutoEnabled || topologyChanged {
 		next := now
 		nextRunAt = &next
 	} else if curLastRunAt != nil {
@@ -775,7 +787,13 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 		}
 		nextLastSessionID = ""
 	}
-	paramsRaw, _ := json.Marshal(req.Parameters)
+	if topologyChanged {
+		// Take the boundary after waiting for earlier terminal receipts.
+		curParams.SeriesStart = new(time.Now().UTC().Truncate(time.Microsecond))
+		curLastRunAt = nil
+	}
+	curParams.DiagnosticParameters = req.Parameters
+	paramsRaw, _ := json.Marshal(curParams)
 	nodesRaw, _ := json.Marshal(req.Nodes)
 	if _, err := tx.Exec(ctx, `
 		UPDATE dashboard_probe_pairs
@@ -783,13 +801,13 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 		    node1_agent_id=$7, node1_instance_id=$8, node1_address=$9,
 		    node2_agent_id=$10, node2_instance_id=$11, node2_address=$12,
 		    nodes=$13, bidirectional=$14, capture_route_on_anomaly=$15, parameters=$16, auto_enabled=$17, auto_interval_seconds=$18,
-		    last_session_id=$19, next_run_at=$20, revision=revision+1, updated_at=$21
+		    last_session_id=$19, next_run_at=$20, revision=revision+1, updated_at=$21, last_run_at=$22
 		WHERE id=$1 AND owner_id=$2`,
 		id, ownerID, req.Name, req.GroupName, groupNameAuto, req.TargetMode,
 		req.Node1.AgentID, req.Node1.InstanceID, req.Node1.Address,
 		req.Node2.AgentID, req.Node2.InstanceID, req.Node2.Address,
 		nodesRaw, req.Bidirectional, req.CaptureRouteOnAnomaly, paramsRaw, req.AutoEnabled, req.AutoIntervalSeconds,
-		nextLastSessionID, nextRunAt, now,
+		nextLastSessionID, nextRunAt, now, curLastRunAt,
 	); err != nil {
 		return core.DashboardProbePair{}, mapError(err)
 	}
@@ -928,6 +946,7 @@ func (s *Store) RunDashboardProbePair(ctx context.Context, id string) (core.Dash
 		return core.DashboardProbePair{}, err
 	}
 	s.signalDiagnosticRequestParticipantsAfterCommit(ctx, session.Request)
+	s.captureProbeAnomalyAfterCommit(ctx, session)
 	return s.GetDashboardProbePair(ctx, id)
 }
 
@@ -1047,16 +1066,17 @@ func (s *Store) listDashboardProbePairs(ctx context.Context, filterID string) ([
 	}
 
 	sampleRows, err := s.pool.Query(ctx, `
-		SELECT pair_id, id, session_id, state, forward, reverse, hops, error, sampled_at
-		FROM unnest($1::text[]) AS pairs(pid)
+		SELECT recent.*
+		FROM dashboard_probe_pairs p
 		CROSS JOIN LATERAL (
 			SELECT pair_id, id, session_id, state, forward, reverse, hops, error, sampled_at
 			FROM dashboard_probe_samples
-			WHERE pair_id = pairs.pid
+			WHERE pair_id = p.id AND sampled_at >= `+probeSeriesStartSQL+`
 			ORDER BY sampled_at DESC, id DESC
 			LIMIT $2
 		) recent
-		ORDER BY sampled_at ASC, id ASC`, pairIDs, core.DashboardProbeHistoryLimit)
+		WHERE p.id = ANY($1::text[])
+		ORDER BY sampled_at ASC, recent.id ASC`, pairIDs, core.DashboardProbeHistoryLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -1173,27 +1193,43 @@ func extractPingDirectionMetrics(res core.DiagnosticResult, ok bool, sessionStat
 		parsed.Refused < 0 || parsed.Refused > parsed.Sent-*parsed.Received {
 		return out
 	}
-	if parsed.Protocol == "tcp" || parsed.Protocol == "icmp" {
-		out.Protocol = parsed.Protocol
+	// Older Agents omit the protocol and port. Explicit fields, however,
+	// must identify the command that was actually issued.
+	if parsed.Protocol != "" && parsed.Protocol != proto {
+		return out
 	}
-	if out.Protocol == "tcp" && parsed.Port > 0 {
-		out.Port = parsed.Port
+	if proto == "tcp" {
+		if (parsed.Port != 0 && parsed.Port != out.Port) || parsed.Unreachable != 0 {
+			return out
+		}
+	} else if parsed.Refused != 0 || parsed.TCPStatus != "" {
+		return out
 	}
 	out.Sent, out.Received, out.Refused = parsed.Sent, *parsed.Received, parsed.Refused
-	if parsed.TCPStatus != "" {
-		out.TCPStatus = parsed.TCPStatus
+	if parsed.TCPStatus == "error" {
+		out.TCPStatus = "error"
+		return out
 	}
 	// A loss check can extend a completed round only after at least one miss.
 	confirmedRound := out.Sent == count+core.TopologyPingConfirmationCount(count) && out.Received < out.Sent
-	if (out.Sent != count && !confirmedRound) || (parsed.VerifiedLoss && out.Received != 0) {
+	if (out.Sent != count && !confirmedRound) || (parsed.VerifiedLoss && (out.Received != 0 || out.Refused != 0)) {
 		return out
 	}
 	complete := res.State == "succeeded" && out.Error == ""
-	icmpUnreachable := res.State == "failed" && res.Error == core.DiagnosticPingUnreachableError &&
+	icmpUnreachable := proto == "icmp" && res.State == "failed" && res.Error == core.DiagnosticPingUnreachableError &&
 		parsed.Unreachable > 0
-	tcpRefused := out.Protocol == "tcp" && out.Received == 0 && out.Refused > 0 &&
-		(res.Error == core.DiagnosticTCPRefusedError || parsed.TCPStatus == "refused")
-	if tcpRefused {
+	if parsed.TCPStatus != "" {
+		expected := "timeout"
+		if out.Received > 0 {
+			expected = "connected"
+		} else if out.Refused > 0 {
+			expected = "refused"
+		}
+		if parsed.TCPStatus != expected {
+			return out
+		}
+	}
+	if out.Received == 0 && out.Refused > 0 && (complete || res.State == "failed" && res.Error == core.DiagnosticTCPRefusedError) {
 		// Explicit target RST proves host reachability but closed port: never mark green!
 		out.Outcome, out.LossPercent, out.TCPStatus = core.DashboardProbeUnreachable, 100, "refused"
 		out.Error = core.DiagnosticTCPRefusedError
@@ -1214,7 +1250,7 @@ func extractPingDirectionMetrics(res core.DiagnosticResult, ok bool, sessionStat
 		// Successful older Agents can attach advisory text. A recorded echo
 		// reply is positive evidence; proving loss still requires a clean run.
 		out.Outcome, out.Reached = core.DashboardProbeReachable, true
-		if out.Protocol == "tcp" && out.TCPStatus == "" {
+		if out.Protocol == "tcp" {
 			out.TCPStatus = "connected"
 		}
 		out.LossPercent = 100 * float64(out.Sent-out.Received) / float64(out.Sent)
@@ -1283,9 +1319,6 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 		totalSent += d.Sent
 		totalRecv += d.Received
 		totalRefused += d.Refused
-		if d.TCPStatus == "refused" || (tcpStatus == "" && d.TCPStatus != "") {
-			tcpStatus = d.TCPStatus
-		}
 		if d.State == "failed" {
 			state = "failed"
 		} else if d.State == "canceled" && state != "failed" {
@@ -1296,6 +1329,11 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 		switch d.MeasurementOutcome() {
 		case core.DashboardProbeUnreachable:
 			outcome = core.DashboardProbeUnreachable
+			// A timeout on any segment is a harder failure than a closed
+			// port elsewhere, regardless of the traversal direction.
+			if tcpStatus != "timeout" {
+				tcpStatus = d.TCPStatus
+			}
 			survival = 0
 		case core.DashboardProbeInconclusive:
 			if outcome != core.DashboardProbeUnreachable {
@@ -1336,6 +1374,9 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 		combinedLoss = min(99.99, math.Round((1-survival)*10000)/100)
 	}
 	allReached := outcome == core.DashboardProbeReachable
+	if protocol == "tcp" && allReached {
+		tcpStatus = "connected"
+	}
 	out := &core.DashboardProbeDirectionMetrics{
 		State:       state,
 		Outcome:     outcome,
@@ -1560,15 +1601,21 @@ func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.
 	// Ping commands are bounded by their deadline and the Agent lease and
 	// leave no listener. Reap expired topology runs even if editing or
 	// deleting their group detached the session before the Agent replied.
+	// External route tools need a cleanup receipt unless never dispatched.
 	rows, err := s.pool.Query(ctx, `
 		SELECT ds.id FROM network_diagnostic_sessions ds
 		WHERE ds.state IN ('preparing','running','stopping','cleanup_pending')
-		  AND ds.deadline <= $1 AND ds.document->'request'->'parameters'->>'tool' = 'ping'
-		  AND `+diagnosticIsTopologyProbe+`
-		  AND (ds.deadline <= $2 OR NOT (
-			ds.document->'dispatched_hops'->>0 IS NOT NULL
-			AND EXISTS (SELECT 1 FROM dashboard_probe_pairs p WHERE p.last_session_id=ds.id)
-		  ))
+		  AND ds.deadline <= $1 AND `+diagnosticIsTopologyProbe+`
+		  AND (
+		    (ds.document->'request'->'parameters'->>'tool' = 'ping' AND (
+		      ds.deadline <= $2 OR ds.document->'dispatched_hops'->>0 IS NULL
+		      OR NOT EXISTS (SELECT 1 FROM dashboard_probe_pairs p WHERE p.last_session_id=ds.id)
+		    )) OR (
+		      ds.document->'topology_route'->>'pair_id' IS NOT NULL
+		      AND ds.document->'dispatched_hops'->>0 IS NULL
+		      AND COALESCE(ds.document->'results','{}') IN ('{}','null')
+		    )
+		  )
 		ORDER BY ds.deadline, ds.id
 		LIMIT 32`, now, now.Add(-core.TopologyProbeReceiptGrace))
 	if err != nil {
@@ -1596,16 +1643,22 @@ func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.
 			_ = tx.Rollback(ctx)
 			continue
 		}
+		// A source poll may have won the row lock after candidate selection.
+		if d.TopologyRoute != nil && (len(d.DispatchedHops) != 0 || len(d.Results) != 0) {
+			_ = tx.Rollback(ctx)
+			continue
+		}
 		if d.Results == nil {
 			d.Results = map[string]core.DiagnosticResult{}
 		}
 		for _, cmd := range plannedDiagnosticCommands(d) {
 			if r, ok := d.Results[cmd.ID]; !ok || !r.Terminal() {
 				d.Results[cmd.ID] = core.DiagnosticResult{
-					ID:    cmd.ID,
-					State: "failed",
-					Error: "探测超时或节点离线",
-					At:    now,
+					ID:      cmd.ID,
+					State:   "failed",
+					Cleaned: d.TopologyRoute != nil,
+					Error:   "探测超时或节点离线",
+					At:      now,
 				}
 			}
 		}
@@ -1622,8 +1675,31 @@ func (s *Store) expireStaleDashboardProbeSessions(ctx context.Context, now time.
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
+		s.captureProbeAnomalyAfterCommit(ctx, d)
 	}
 	return nil
+}
+
+func dashboardProbeWorkContext(ctx context.Context, db storeExecutor, pairID, ownerID string) (context.Context, error) {
+	admin := ownerID == ""
+	if ownerID != "" && !strings.HasPrefix(ownerID, "token_") {
+		var role core.Role
+		var disabled bool
+		var perms []core.Permission
+		err := db.QueryRow(ctx, `SELECT role, disabled, permissions FROM panel_users WHERE id=$1 FOR SHARE`, ownerID).Scan(&role, &disabled, &perms)
+		if errors.Is(err, pgx.ErrNoRows) || disabled {
+			return ctx, ErrForbidden
+		}
+		if err != nil {
+			return ctx, err
+		}
+		admin = role == core.RoleAdmin
+		if !admin && (!core.HasPermission(perms, core.PermissionAgentsRead) ||
+			!core.HasPermission(perms, core.PermissionTasksRead) || !core.HasPermission(perms, core.PermissionTasksExecute)) {
+			return ctx, ErrForbidden
+		}
+	}
+	return apiKeyWorkContext(WithConfigScope(ctx, ownerID, admin), db, "dashboard-probe", pairID)
 }
 
 func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID string, now time.Time) error {
@@ -1633,35 +1709,10 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 	}
 	defer tx.Rollback(ctx)
 
-	admin, authorized := ownerID == "", true
-	if ownerID != "" && !strings.HasPrefix(ownerID, "token_") {
-		var role core.Role
-		var disabled bool
-		var permRaw []byte
-		err := tx.QueryRow(ctx, `SELECT role, disabled, permissions FROM panel_users WHERE id=$1 FOR SHARE`, ownerID).Scan(&role, &disabled, &permRaw)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		admin = err == nil && role == core.RoleAdmin
-		authorized = err == nil && !disabled
-		if authorized && !admin {
-			var perms []core.Permission
-			_ = json.Unmarshal(permRaw, &perms)
-			authorized = core.HasPermission(perms, core.PermissionAgentsRead) &&
-				core.HasPermission(perms, core.PermissionTasksRead) &&
-				core.HasPermission(perms, core.PermissionTasksExecute)
-		}
-	}
-	scoped := WithConfigScope(ctx, ownerID, admin)
-	if authorized {
-		if keyCtx, keyErr := apiKeyWorkContext(scoped, tx, "dashboard-probe", pairID); keyErr != nil {
-			if !errors.Is(keyErr, ErrForbidden) {
-				return keyErr
-			}
-			authorized = false
-		} else {
-			scoped = keyCtx
-		}
+	scoped, err := dashboardProbeWorkContext(ctx, tx, pairID, ownerID)
+	authorized := !errors.Is(err, ErrForbidden)
+	if err != nil && authorized {
+		return err
 	}
 
 	// Scheduling changes no group keys. Let sample inserts take their foreign
@@ -1735,6 +1786,7 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 		return err
 	}
 	s.signalDiagnosticRequestParticipantsAfterCommit(ctx, session.Request)
+	s.captureProbeAnomalyAfterCommit(ctx, session)
 	return nil
 }
 
