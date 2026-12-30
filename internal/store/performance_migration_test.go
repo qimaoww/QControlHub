@@ -38,6 +38,8 @@ func TestPerformanceIndexesMigrateFromV40(t *testing.T) {
 		`CREATE INDEX core_logs_agent_engine_recent_idx ON core_logs(agent_id,engine,id DESC)`,
 		`CREATE INDEX core_logs_agent_recent_idx ON core_logs(agent_id,id DESC)`,
 		`CREATE INDEX core_logs_engine_recent_idx ON core_logs(engine,id DESC)`,
+		`CREATE INDEX core_logs_received_idx ON core_logs(received_at)`,
+		`ALTER SEQUENCE core_logs_id_seq OWNED BY core_logs.id`,
 	} {
 		if _, err := s.pool.Exec(ctx, statement); err != nil {
 			t.Fatal(err)

@@ -163,10 +163,17 @@ func (s *Store) migrate(ctx context.Context) error {
 				"core_logs_agent_engine_recent_idx",
 				"core_logs_agent_recent_idx",
 				"core_logs_engine_recent_idx",
+				"core_logs_received_idx",
 			} {
 				if _, err := tx.Exec(ctx, "DROP INDEX IF EXISTS "+index); err != nil {
 					return fmt.Errorf("drop superseded core log index %s: %w", index, err)
 				}
+			}
+			// Detach shared sequences such as core_logs_id_seq before moving the
+			// heap table aside so dropping the legacy table after the grace period
+			// cannot fail with SQLSTATE 2BP01.
+			if err := detachLegacyCoreLogSequences(ctx, tx, "core_logs"); err != nil {
+				return err
 			}
 			// Copies left by earlier interrupted attempts are released before
 			// this one contributes its own.

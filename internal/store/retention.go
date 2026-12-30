@@ -38,8 +38,8 @@ func (s *Store) PruneTasks(ctx context.Context, olderThan time.Time) (int64, err
 	where := workspaceOwnerClause(ctx, "t.owner_id", &args)
 	return s.drainRetention(ctx, `WITH expired AS (
 		SELECT t.id FROM tasks t WHERE status IN ('succeeded','failed','canceled') AND COALESCE(finished_at,created_at) < $1
-		`+keepDeploymentTasksSQL+where+` ORDER BY t.created_at,t.id LIMIT $2 FOR UPDATE OF t
-	) DELETE FROM tasks WHERE id IN (SELECT id FROM expired)`, args...)
+		`+keepDeploymentTasksSQL+where+` ORDER BY COALESCE(t.finished_at,t.created_at),t.id LIMIT $2 FOR UPDATE OF t
+	) DELETE FROM tasks WHERE id = ANY(ARRAY(SELECT id FROM expired))`, args...)
 }
 
 func (s *Store) PruneConfigRevisions(ctx context.Context, keep int) (int64, error) {
@@ -64,15 +64,43 @@ const retentionBatchSize = 512
 func (s *Store) drainRetention(ctx context.Context, query string, args ...any) (int64, error) {
 	var total int64
 	for {
-		tag, err := s.pool.Exec(ctx, query, args...)
+		n, err := s.execRetentionNoJIT(ctx, query, args...)
 		if err != nil {
 			return total, err
 		}
-		total += tag.RowsAffected()
-		if tag.RowsAffected() < retentionBatchSize {
+		total += n
+		if n < retentionBatchSize {
 			return total, nil
 		}
 	}
+}
+
+func (s *Store) execRetentionNoJIT(ctx context.Context, query string, args ...any) (int64, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
+	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	committed = true
+	return tag.RowsAffected(), nil
 }
 
 // The history index leads with pair_id. Keep both passes out of the
@@ -88,23 +116,77 @@ func (s *Store) pruneDashboardProbeSamples(ctx context.Context, now time.Time) e
 		ORDER BY created_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
 	), removed_keys AS (
 		DELETE FROM api_key_work WHERE kind='network-diagnostic' AND work_id IN (SELECT id FROM expired)
-	) DELETE FROM network_diagnostic_sessions WHERE id IN (SELECT id FROM expired)`, now.Add(-core.DashboardProbeRetentionWindow), retentionBatchSize); err != nil {
+	) DELETE FROM network_diagnostic_sessions WHERE id = ANY(ARRAY(SELECT id FROM expired))`, now.Add(-core.DashboardProbeRetentionWindow), retentionBatchSize); err != nil {
 		return fmt.Errorf("prune topology sessions: %w", err)
 	}
-	for _, pass := range []struct {
-		condition string
-		value     any
-	}{
-		{`AND sampled_at < $1 ORDER BY sampled_at,id`, now.Add(-core.DashboardProbeRetentionWindow)},
-		{`ORDER BY sampled_at DESC,id DESC OFFSET $1`, dashboardProbeMaxRetainedSamples},
-	} {
-		_, err := s.drainRetention(ctx, `WITH expired AS (
-			SELECT candidate.id FROM dashboard_probe_pairs pair CROSS JOIN LATERAL (
-				SELECT id FROM dashboard_probe_samples WHERE pair_id=pair.id `+pass.condition+` LIMIT $2
-			) candidate LIMIT $2
-		) DELETE FROM dashboard_probe_samples WHERE id IN (SELECT id FROM expired)`, pass.value, retentionBatchSize)
+	if _, err := s.drainRetention(ctx, `WITH expired AS (
+		SELECT candidate.id FROM dashboard_probe_pairs pair CROSS JOIN LATERAL (
+			SELECT id FROM dashboard_probe_samples WHERE pair_id=pair.id AND sampled_at < $1 ORDER BY sampled_at,id LIMIT $2
+		) candidate LIMIT $2
+	) DELETE FROM dashboard_probe_samples WHERE id = ANY(ARRAY(SELECT id FROM expired))`, now.Add(-core.DashboardProbeRetentionWindow), retentionBatchSize); err != nil {
+		return fmt.Errorf("prune dashboard probe samples: %w", err)
+	}
+	if err := s.pruneExcessDashboardProbeSamples(ctx); err != nil {
+		return fmt.Errorf("prune dashboard probe samples: %w", err)
+	}
+	return nil
+}
+
+const dashboardProbeExcessPairsSQL = `
+	SELECT pair.id
+	FROM dashboard_probe_pairs pair
+	WHERE EXISTS (
+		SELECT 1 FROM dashboard_probe_samples
+		WHERE pair_id=pair.id
+		OFFSET $1 LIMIT 1
+	)`
+
+// Avoid sorting every pair's sample history with OFFSET when no pair exceeds
+// the retained sample cap. For an over-limit pair, locate the exact boundary
+// once and drain strictly older rows by keyset without re-walking OFFSET.
+func (s *Store) pruneExcessDashboardProbeSamples(ctx context.Context) error {
+	var overLimit []string
+	if err := s.withReadOnlyNoJIT(ctx, "", func(reader requestExecutor) error {
+		rows, err := reader.Query(ctx, dashboardProbeExcessPairsSQL, dashboardProbeMaxRetainedSamples)
 		if err != nil {
-			return fmt.Errorf("prune dashboard probe samples: %w", err)
+			return err
+		}
+		overLimit, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, pairID := range overLimit {
+		var cutoffAt time.Time
+		var cutoffID string
+		var found bool
+		if err := s.withReadOnlyNoJIT(ctx, "", func(reader requestExecutor) error {
+			err := reader.QueryRow(ctx, `
+				SELECT sampled_at, id FROM dashboard_probe_samples
+				WHERE pair_id=$1
+				ORDER BY sampled_at DESC, id DESC
+				OFFSET $2 LIMIT 1`, pairID, dashboardProbeMaxRetainedSamples-1).Scan(&cutoffAt, &cutoffID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			found = true
+			return nil
+		}); err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		if _, err := s.drainRetention(ctx, `WITH expired AS (
+			SELECT id FROM dashboard_probe_samples
+			WHERE pair_id=$1 AND (sampled_at, id) < ($2, $3)
+			ORDER BY sampled_at ASC, id ASC LIMIT $4
+		) DELETE FROM dashboard_probe_samples WHERE id = ANY(ARRAY(SELECT id FROM expired))`,
+			pairID, cutoffAt, cutoffID, retentionBatchSize); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -191,16 +273,25 @@ const retentionPolicySQL = `WITH policy AS (
 
 const pruneQualitySQL = retentionPolicySQL + `expired AS (
  SELECT h.id FROM ip_quality_history h JOIN policy p USING(owner_id)
- WHERE p.quality IS NOT NULL AND h.status IN ('succeeded','failed','canceled') AND COALESCE(h.finished_at,h.created_at)<p.quality
+ WHERE p.quality IS NOT NULL AND h.status IN ('succeeded','failed','canceled')
+   AND COALESCE(h.finished_at,h.created_at)<$3 AND COALESCE(h.finished_at,h.created_at)<p.quality
  ORDER BY h.created_at,h.id LIMIT $2 FOR UPDATE OF h
-) DELETE FROM ip_quality_history WHERE id IN (SELECT id FROM expired)`
+) DELETE FROM ip_quality_history WHERE id = ANY(ARRAY(SELECT id FROM expired))`
 
 // Retain only the authorization receipt while its task still exists.
+// Drive the archive index per active owner via LATERAL so PostgreSQL seeks
+// (owner_id, created_at < cutoff) directly on both PG 17 and PG 18.
 const pruneToolsSQL = retentionPolicySQL + `expired AS MATERIALIZED (
- SELECT ds.id FROM network_diagnostic_sessions ds JOIN policy p USING(owner_id)
- WHERE p.tools IS NOT NULL AND ds.created_at<p.tools AND ds.state IN ('succeeded','failed','canceled')
- AND dependent_task_id IS NULL AND NOT ` + diagnosticIsTopologyProbe + `
- ORDER BY ds.created_at,ds.id LIMIT $2 FOR UPDATE OF ds
+ SELECT candidate.id FROM policy p
+ CROSS JOIN LATERAL (
+  SELECT ds.id, ds.created_at FROM network_diagnostic_sessions ds
+  WHERE ds.owner_id=p.owner_id AND ds.created_at<$3 AND ds.created_at<p.tools
+    AND ds.state IN ('succeeded','failed','canceled')
+    AND dependent_task_id IS NULL AND NOT ` + diagnosticIsTopologyProbe + `
+  ORDER BY ds.created_at,ds.id LIMIT $2 FOR UPDATE OF ds
+ ) candidate
+ WHERE p.tools IS NOT NULL
+ ORDER BY candidate.created_at,candidate.id LIMIT $2
 ), linked AS MATERIALIZED (
             SELECT id FROM tasks JOIN expired USING(id) FOR KEY SHARE OF tasks
         ), receipts AS (
@@ -211,62 +302,179 @@ const pruneToolsSQL = retentionPolicySQL + `expired AS MATERIALIZED (
                 'node2',jsonb_build_object('instance_id',document#>>'{request,node2,instance_id}'),
                 'nodes',COALESCE((SELECT jsonb_agg(jsonb_build_object('agent_id',ep->>'agent_id','instance_id',ep->>'instance_id'))
                     FROM jsonb_array_elements(document#>'{request,nodes}') ep),'[]'::jsonb)))
-            WHERE id IN (SELECT id FROM linked)
+            WHERE id = ANY(ARRAY(SELECT id FROM linked))
         ), removed_keys AS (
-            DELETE FROM api_key_work WHERE kind='network-diagnostic' AND work_id IN (SELECT id FROM expired EXCEPT SELECT id FROM linked)
+            DELETE FROM api_key_work WHERE kind='network-diagnostic' AND work_id = ANY(ARRAY(SELECT id FROM expired EXCEPT SELECT id FROM linked))
         ), removed AS (
-            DELETE FROM network_diagnostic_sessions WHERE id IN (SELECT id FROM expired EXCEPT SELECT id FROM linked)
+            DELETE FROM network_diagnostic_sessions WHERE id = ANY(ARRAY(SELECT id FROM expired EXCEPT SELECT id FROM linked))
         ) SELECT id FROM expired`
 
 const pruneTasksSQL = retentionPolicySQL + `expired AS (
 		SELECT t.id FROM tasks t JOIN policy p USING(owner_id) WHERE p.tasks IS NOT NULL AND t.status IN ('succeeded','failed','canceled')
-		AND COALESCE(t.finished_at,t.created_at)<p.tasks ` + keepDeploymentTasksSQL + `
-		ORDER BY t.created_at,t.id LIMIT $2 FOR UPDATE OF t SKIP LOCKED
-	) DELETE FROM tasks WHERE id IN (SELECT id FROM expired)`
+		AND COALESCE(t.finished_at,t.created_at)<$3 AND COALESCE(t.finished_at,t.created_at)<p.tasks ` + keepDeploymentTasksSQL + `
+		ORDER BY COALESCE(t.finished_at,t.created_at),t.id LIMIT $2 FOR UPDATE OF t SKIP LOCKED
+	) DELETE FROM tasks WHERE id = ANY(ARRAY(SELECT id FROM expired))`
 
-var accountRetentionBatches = []string{
-	retentionPolicySQL + `expired AS (
+const pruneConnectionsSQL = retentionPolicySQL + `expired AS (
 		SELECT c.id FROM client_connections c JOIN agents a ON a.id=c.agent_id JOIN policy p ON p.owner_id=a.owner_id
-		WHERE p.connections IS NOT NULL AND c.bucket<p.connections AND c.last_seen<p.connections ORDER BY c.bucket,c.id LIMIT $2 FOR UPDATE OF c SKIP LOCKED
-	) DELETE FROM client_connections WHERE id IN (SELECT id FROM expired)`,
-	retentionPolicySQL + `expired AS (
+		WHERE p.connections IS NOT NULL AND c.bucket<$3 AND c.last_seen<$3 AND c.bucket<p.connections AND c.last_seen<p.connections
+		ORDER BY c.bucket,c.id LIMIT $2 FOR UPDATE OF c SKIP LOCKED
+	) DELETE FROM client_connections WHERE id = ANY(ARRAY(SELECT id FROM expired))`
+
+const pruneMetricsSQL = retentionPolicySQL + `expired AS (
 		SELECT m.agent_id,m.sampled_at FROM metric_samples m JOIN agents a ON a.id=m.agent_id JOIN policy p ON p.owner_id=a.owner_id
-		WHERE m.sampled_at<p.metrics ORDER BY m.sampled_at,m.agent_id LIMIT $2 FOR UPDATE OF m SKIP LOCKED
-	) DELETE FROM metric_samples WHERE (agent_id,sampled_at) IN (SELECT * FROM expired)`,
-	retentionPolicySQL + `expired AS (
-		SELECT a.id FROM audit_logs a JOIN policy p USING(owner_id) WHERE p.audit IS NOT NULL AND a.acted_at<p.audit
+		WHERE p.metrics IS NOT NULL AND m.sampled_at<$3 AND m.sampled_at<p.metrics
+		ORDER BY m.sampled_at,m.agent_id LIMIT $2 FOR UPDATE OF m SKIP LOCKED
+	) DELETE FROM metric_samples WHERE (agent_id,sampled_at) IN (SELECT * FROM expired)`
+
+const pruneAuditSQL = retentionPolicySQL + `expired AS (
+		SELECT a.id FROM audit_logs a JOIN policy p USING(owner_id)
+		WHERE p.audit IS NOT NULL AND a.acted_at<$3 AND a.acted_at<p.audit
 		ORDER BY a.acted_at,a.id LIMIT $2 FOR UPDATE OF a SKIP LOCKED
-	) DELETE FROM audit_logs WHERE id IN (SELECT id FROM expired)`,
-	pruneQualitySQL, pruneToolsSQL,
-	pruneTasksSQL,
-	retentionPolicySQL + `ranked AS (
+	) DELETE FROM audit_logs WHERE id = ANY(ARRAY(SELECT id FROM expired))`
+
+const pruneConfigRevisionsSQL = retentionPolicySQL + `ranked AS (
 		SELECT r.config_id,r.version,p.keep,row_number() OVER (PARTITION BY r.config_id ORDER BY r.version DESC) AS position
 		FROM config_revisions r JOIN configs c ON c.id=r.config_id JOIN policy p ON p.owner_id=c.owner_id WHERE p.keep>0
 	), expired AS (
 		SELECT revision.config_id,revision.version FROM ranked revision WHERE position>keep ` + keepActiveRevisionsSQL + `
 		ORDER BY revision.config_id,revision.version LIMIT $2
-	) DELETE FROM config_revisions WHERE (config_id,version) IN (SELECT * FROM expired)`,
-	retentionPolicySQL + `expired AS (
+	) DELETE FROM config_revisions WHERE (config_id,version) IN (SELECT * FROM expired)`
+
+const pruneCoreLogsSQL = retentionPolicySQL + `expired AS MATERIALIZED (
 		SELECT l.id,l.received_at FROM core_logs l JOIN agents a ON a.id=l.agent_id JOIN policy p ON p.owner_id=a.owner_id
-		WHERE l.received_at<p.logs ORDER BY l.received_at,l.id LIMIT $2 FOR UPDATE OF l SKIP LOCKED
-	) DELETE FROM core_logs WHERE (id,received_at) IN (SELECT * FROM expired)`,
+		WHERE p.logs IS NOT NULL AND l.received_at<$3 AND l.received_at<p.logs
+		ORDER BY l.received_at,l.id LIMIT $2 FOR UPDATE OF l SKIP LOCKED
+	) DELETE FROM core_logs WHERE received_at<$3 AND id = ANY(ARRAY(SELECT id FROM expired))
+		AND (id,received_at) IN (SELECT id,received_at FROM expired)`
+
+// Each retention category passes the latest active cutoff as a scalar bound so
+// PostgreSQL can prune partitions and range-scan retention indexes instead of
+// scanning full tables against jsonb_to_recordset columns. Categories disabled
+// by every account are skipped entirely.
+type retentionBatchSpec struct {
+	query  string
+	cutoff func(retentionPlan) (*time.Time, bool)
 }
 
-func pruneRetentionBatch(ctx context.Context, tx pgx.Tx, query string, policies []byte) (int64, error) {
+var (
+	pruneConnectionsBatch = retentionBatchSpec{pruneConnectionsSQL, func(p retentionPlan) (*time.Time, bool) { return p.maxConnectionsCutoff, p.maxConnectionsCutoff != nil }}
+	pruneMetricsBatch     = retentionBatchSpec{pruneMetricsSQL, func(p retentionPlan) (*time.Time, bool) { return p.maxMetricsCutoff, p.maxMetricsCutoff != nil }}
+	pruneAuditBatch       = retentionBatchSpec{pruneAuditSQL, func(p retentionPlan) (*time.Time, bool) { return p.maxAuditCutoff, p.maxAuditCutoff != nil }}
+	pruneQualityBatch     = retentionBatchSpec{pruneQualitySQL, func(p retentionPlan) (*time.Time, bool) { return p.maxQualityCutoff, p.maxQualityCutoff != nil }}
+	pruneToolsBatch       = retentionBatchSpec{pruneToolsSQL, func(p retentionPlan) (*time.Time, bool) { return p.maxToolsCutoff, p.maxToolsCutoff != nil }}
+	pruneTasksBatch       = retentionBatchSpec{pruneTasksSQL, func(p retentionPlan) (*time.Time, bool) { return p.maxTasksCutoff, p.maxTasksCutoff != nil }}
+	pruneConfigRevBatch   = retentionBatchSpec{pruneConfigRevisionsSQL, func(p retentionPlan) (*time.Time, bool) { return nil, p.hasConfigRevisionRetention }}
+	pruneCoreLogsBatch    = retentionBatchSpec{pruneCoreLogsSQL, func(p retentionPlan) (*time.Time, bool) { return p.maxLogsCutoff, p.maxLogsCutoff != nil }}
+)
+
+var accountRetentionBatches = []retentionBatchSpec{
+	pruneConnectionsBatch,
+	pruneMetricsBatch,
+	pruneAuditBatch,
+	pruneQualityBatch,
+	pruneToolsBatch,
+	pruneTasksBatch,
+	pruneConfigRevBatch,
+	pruneCoreLogsBatch,
+}
+
+func pruneRetentionBatch(ctx context.Context, tx pgx.Tx, query string, policies []byte, scalarCutoff *time.Time) (int64, error) {
 	// For tools the SELECT command tag counts both reduced receipts and
 	// removed sessions. Other batches report their DELETE count directly.
-	tag, err := tx.Exec(ctx, query, policies, retentionBatchSize)
-	return tag.RowsAffected(), err
+	var (
+		tag interface{ RowsAffected() int64 }
+		err error
+	)
+	if scalarCutoff != nil {
+		tag, err = tx.Exec(ctx, query, policies, retentionBatchSize, *scalarCutoff)
+	} else {
+		tag, err = tx.Exec(ctx, query, policies, retentionBatchSize)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
 
 // The legacy administrator has a separate settings row. Missing account rows
 // use defaults, including deleted owners and compatibility tokens. Never take
 // a runtime JSON shortcut: old rows may not have that projection.
 type retentionPlan struct {
-	policies  []byte
-	revisions map[string]int64
-	logCutoff time.Time
+	policies                   []byte
+	revisions                  map[string]int64
+	logCutoff                  time.Time
+	maxConnectionsCutoff       *time.Time
+	maxMetricsCutoff           *time.Time
+	maxAuditCutoff             *time.Time
+	maxQualityCutoff           *time.Time
+	maxToolsCutoff             *time.Time
+	maxTasksCutoff             *time.Time
+	maxLogsCutoff              *time.Time
+	hasConfigRevisionRetention bool
 }
+
+func (plan *retentionPlan) includePolicy(policy retentionPolicy) {
+	extendMaxCutoff(&plan.maxConnectionsCutoff, policy.Connections)
+	extendMaxCutoff(&plan.maxMetricsCutoff, policy.Metrics)
+	extendMaxCutoff(&plan.maxAuditCutoff, policy.Audit)
+	extendMaxCutoff(&plan.maxQualityCutoff, policy.Quality)
+	extendMaxCutoff(&plan.maxToolsCutoff, policy.Tools)
+	extendMaxCutoff(&plan.maxTasksCutoff, policy.Tasks)
+	extendMaxCutoff(&plan.maxLogsCutoff, policy.Logs)
+	if policy.Keep > 0 {
+		plan.hasConfigRevisionRetention = true
+	}
+}
+
+func extendMaxCutoff(target **time.Time, candidate *time.Time) {
+	if candidate == nil {
+		return
+	}
+	if *target == nil || candidate.After(**target) {
+		value := *candidate
+		*target = &value
+	}
+}
+
+// Discover distinct owners from large history tables using recursive index
+// skip scans over their leading-owner_id B-tree indexes instead of full table
+// scans. Keep direct scans on the small metadata tables (configs only has a
+// partial index for active rows).
+const retentionOwnersSQL = `WITH RECURSIVE
+	task_owners(owner_id) AS (
+		(SELECT owner_id FROM tasks ORDER BY owner_id LIMIT 1)
+		UNION ALL
+		SELECT (SELECT t.owner_id FROM tasks t WHERE t.owner_id > o.owner_id ORDER BY t.owner_id LIMIT 1)
+		FROM task_owners o WHERE o.owner_id IS NOT NULL
+	),
+	audit_owners(owner_id) AS (
+		(SELECT owner_id FROM audit_logs ORDER BY owner_id LIMIT 1)
+		UNION ALL
+		SELECT (SELECT a.owner_id FROM audit_logs a WHERE a.owner_id > o.owner_id ORDER BY a.owner_id LIMIT 1)
+		FROM audit_owners o WHERE o.owner_id IS NOT NULL
+	),
+	quality_owners(owner_id) AS (
+		(SELECT owner_id FROM ip_quality_history ORDER BY owner_id LIMIT 1)
+		UNION ALL
+		SELECT (SELECT h.owner_id FROM ip_quality_history h WHERE h.owner_id > o.owner_id ORDER BY h.owner_id LIMIT 1)
+		FROM quality_owners o WHERE o.owner_id IS NOT NULL
+	),
+	diagnostic_owners(owner_id) AS (
+		(SELECT owner_id FROM network_diagnostic_sessions ORDER BY owner_id LIMIT 1)
+		UNION ALL
+		SELECT (SELECT d.owner_id FROM network_diagnostic_sessions d WHERE d.owner_id > o.owner_id ORDER BY d.owner_id LIMIT 1)
+		FROM diagnostic_owners o WHERE o.owner_id IS NOT NULL
+	)
+SELECT o.owner_id,p.content,p.revision,p.updated_at FROM (
+	SELECT owner_id FROM user_panel_settings
+	UNION SELECT owner_id FROM agents
+	UNION SELECT owner_id FROM configs
+	UNION SELECT owner_id FROM task_owners WHERE owner_id IS NOT NULL
+	UNION SELECT owner_id FROM audit_owners WHERE owner_id IS NOT NULL
+	UNION SELECT owner_id FROM quality_owners WHERE owner_id IS NOT NULL
+	UNION SELECT owner_id FROM diagnostic_owners WHERE owner_id IS NOT NULL
+) o LEFT JOIN user_panel_settings p USING(owner_id) WHERE o.owner_id<>''`
 
 func (s *Store) accountRetentionPlan(ctx context.Context, now time.Time) (retentionPlan, error) {
 	var plan retentionPlan
@@ -274,17 +482,15 @@ func (s *Store) accountRetentionPlan(ctx context.Context, now time.Time) (retent
 	if err != nil {
 		return plan, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT o.owner_id,p.content,p.revision,p.updated_at FROM (
-		SELECT owner_id FROM user_panel_settings UNION SELECT owner_id FROM agents UNION SELECT owner_id FROM configs
-		UNION SELECT owner_id FROM tasks UNION SELECT owner_id FROM audit_logs
-		UNION SELECT owner_id FROM ip_quality_history UNION SELECT owner_id FROM network_diagnostic_sessions
-	) o LEFT JOIN user_panel_settings p USING(owner_id) WHERE o.owner_id<>''`)
+	rows, err := s.pool.Query(ctx, retentionOwnersSQL)
 	if err != nil {
 		return plan, err
 	}
 	defer rows.Close()
 	plan.revisions = map[string]int64{"": admin.Revision}
-	policies := []retentionPolicy{retentionFor("", admin, now)}
+	adminPolicy := retentionFor("", admin, now)
+	plan.includePolicy(adminPolicy)
+	policies := []retentionPolicy{adminPolicy}
 	longest := admin.CoreLogRetentionDays
 	var failures []error
 	for rows.Next() {
@@ -306,7 +512,9 @@ func (s *Store) accountRetentionPlan(ctx context.Context, now time.Time) (retent
 			}
 		}
 		longest = max(longest, settings.CoreLogRetentionDays)
-		policies = append(policies, retentionFor(owner, settings, now))
+		ownerPolicy := retentionFor(owner, settings, now)
+		plan.includePolicy(ownerPolicy)
+		policies = append(policies, ownerPolicy)
 	}
 	if err := rows.Err(); err != nil {
 		return retentionPlan{}, err
@@ -338,17 +546,36 @@ func (plan retentionPlan) commit(ctx context.Context, tx pgx.Tx) error {
 	return tx.Commit(ctx)
 }
 
-func (s *Store) pruneAccountBatch(ctx context.Context, plan retentionPlan, query string) (int64, error) {
+func (s *Store) pruneAccountBatch(ctx context.Context, plan retentionPlan, batch retentionBatchSpec) (int64, error) {
+	cutoff, enabled := batch.cutoff(plan)
+	if !enabled {
+		return 0, nil
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback(ctx)
-	n, err := pruneRetentionBatch(ctx, tx, query, plan.policies)
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
+	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+		return 0, err
+	}
+	n, err := pruneRetentionBatch(ctx, tx, batch.query, plan.policies, cutoff)
 	if err != nil || n == 0 {
 		return 0, err
 	}
-	return n, plan.commit(ctx, tx)
+	if err := plan.commit(ctx, tx); err != nil {
+		return 0, err
+	}
+	committed = true
+	return n, nil
 }
 
 const retentionConflictAttempts = 3
@@ -389,8 +616,8 @@ func (s *Store) PruneAccountData(ctx context.Context, now time.Time) error {
 			pending := slices.Clone(accountRetentionBatches)
 			for len(pending) > 0 && !conflicted {
 				next := pending[:0]
-				for _, query := range pending {
-					n, err := s.pruneAccountBatch(ctx, plan, query)
+				for _, batch := range pending {
+					n, err := s.pruneAccountBatch(ctx, plan, batch)
 					if err != nil {
 						if errors.Is(err, ErrConflict) {
 							conflicted = true
@@ -403,7 +630,7 @@ func (s *Store) PruneAccountData(ctx context.Context, now time.Time) error {
 							return errors.Join(failures...)
 						}
 					} else if n == retentionBatchSize {
-						next = append(next, query)
+						next = append(next, batch)
 					}
 				}
 				pending = next
@@ -439,6 +666,9 @@ func (s *Store) PruneMeasurementHistory(ctx context.Context, now time.Time, revi
 		return counts, err
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
+		return core.MeasurementCleanup{}, err
+	}
 	settings, err := s.panelSettingsForOwner(ctx, tx, owner)
 	if err != nil {
 		return counts, err
@@ -446,16 +676,21 @@ func (s *Store) PruneMeasurementHistory(ctx context.Context, now time.Time, revi
 	if settings.Revision != revision {
 		return counts, ErrConflict
 	}
-	policies, err := json.Marshal([]retentionPolicy{retentionFor(owner, settings, now)})
+	policy := retentionFor(owner, settings, now)
+	policies, err := json.Marshal([]retentionPolicy{policy})
 	if err != nil {
 		return counts, err
 	}
 	for _, job := range []struct {
-		query string
-		count *int64
-	}{{pruneQualitySQL, &counts.IPQuality}, {pruneToolsSQL, &counts.Tools}} {
+		query  string
+		cutoff *time.Time
+		count  *int64
+	}{{pruneQualitySQL, policy.Quality, &counts.IPQuality}, {pruneToolsSQL, policy.Tools, &counts.Tools}} {
+		if job.cutoff == nil {
+			continue
+		}
 		for {
-			n, err := pruneRetentionBatch(ctx, tx, job.query, policies)
+			n, err := pruneRetentionBatch(ctx, tx, job.query, policies, job.cutoff)
 			if err != nil {
 				return core.MeasurementCleanup{}, err
 			}
