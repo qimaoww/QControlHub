@@ -583,6 +583,16 @@ window.fetch = async (input, options = {}) => {
   });
   if (method === "GET" && path === "/settings/notifications/deliveries") return json([]);
   if (path === "/branding") return json({logo: testAPI.branding?.logo || ""});
+  if (path === "/settings/web-access") {
+    testAPI.webAccess ||= { node_ip_only: false, revision: 1 };
+    if (method === 'GET') return json(testAPI.webAccess);
+    const body = JSON.parse(options.body);
+    assert.equal(Object.keys(body).sort().join(','), 'node_ip_only,revision');
+    if (testAPI.webAccessDenied) return json({ error: '请先通过已有节点的 IP 访问面板。' }, 400);
+    if (body.revision !== testAPI.webAccess.revision) return json({ error: '面板访问限制已更改' }, 409);
+    testAPI.webAccess = { node_ip_only: body.node_ip_only, revision: body.revision + 1 };
+    return json(testAPI.webAccess);
+  }
   if (path === "/settings/branding") {
     testAPI.branding ||= {logo:"",revision:1};
     if (method === "GET") return json(testAPI.branding);

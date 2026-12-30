@@ -116,6 +116,20 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 		t.Fatal("effective authorization not loaded")
 	}
 	run(server.URL+"/api/v1", "GET", "/openapi.json", nil, true)
+	_, webKey := testCreateBusinessKey(t, admin, []core.Permission{core.PermissionSettingsManage})
+	var access store.WebAccess
+	for i, method := range []string{"GET", "PUT"} {
+		var body any
+		if method == "PUT" {
+			body = access
+		}
+		raw := runWithKey(webKey.Secret, base, method, "/settings/web-access", body, true)
+		var fields map[string]any
+		if json.Unmarshal(raw, &fields) != nil || len(fields) != 2 || fields["node_ip_only"] != false ||
+			json.Unmarshal(raw, &access) != nil || access.Revision != int64(i+1) {
+			t.Fatalf("%s web access projection missing or unexpected fields", method)
+		}
+	}
 	var archive core.MeasurementPage
 	if err := json.Unmarshal(run(base, "GET", "/network-diagnostics/records", nil, true), &archive); err != nil || archive.Records == nil || archive.Dates == nil || archive.Limit != 10 || archive.Page != 1 {
 		t.Fatalf("archive client: %+v %v", archive, err)

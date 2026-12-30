@@ -9559,6 +9559,24 @@
           }
         },
         "type": "object"
+      },
+      "store_WebAccess": {
+        "additionalProperties": false,
+        "properties": {
+          "node_ip_only": {
+            "type": "boolean"
+          },
+          "revision": {
+            "description": "并发校验标识；编辑时回传最新读取值；不在界面展示内部编号。",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "node_ip_only",
+          "revision"
+        ],
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -32749,6 +32767,177 @@
           ]
         },
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
+      }
+    },
+    "/api/v1/settings/web-access": {
+      "get": {
+        "description": "默认关闭。开启后，面板页面、登录和管理 API 仅接受未撤销节点最近一次已认证连接的来源 IP（含离线节点），仍需正常鉴权。节点安装、注册、连接和健康检查不受影响。",
+        "operationId": "getWebAccess_api_v1_settings_web-access",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "node_ip_only": true,
+                  "revision": 2
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/store_WebAccess"
+                }
+              }
+            },
+            "description": "当前已生效的访问限制。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "查询面板 IP 访问限制",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "read",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "settings.manage"
+          ],
+          "write": false
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "settings.manage"
+          ]
+        },
+        "x-resource-scope": "全站生效，仅站点管理员或其具备 settings.manage 的读写 Key 可管理。"
+      },
+      "put": {
+        "description": "最多 1024 字节。两个字段必填且不能为 null；true 开启、false 关闭。开启时请求来源须匹配已有节点，否则返回 400。使用 GET 读取的 revision，重复提交旧值返回 409；超时或冲突后重新查询。成功立即生效。",
+        "operationId": "putWebAccess_api_v1_settings_web-access",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "example": {
+                "node_ip_only": true,
+                "revision": 1
+              },
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "node_ip_only": {
+                    "type": "boolean"
+                  },
+                  "revision": {
+                    "description": "并发校验标识；编辑时回传最新读取值；不在界面展示内部编号。",
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "node_ip_only",
+                  "revision"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "node_ip_only": true,
+                  "revision": 2
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/store_WebAccess"
+                }
+              }
+            },
+            "description": "当前已生效的访问限制。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "environmentToken": []
+          },
+          {
+            "apiKey": []
+          }
+        ],
+        "summary": "设置面板 IP 访问限制",
+        "x-api-key": true,
+        "x-authentication": "session_or_api_key",
+        "x-effect": "write",
+        "x-key-policy": {
+          "any": false,
+          "permissions": [
+            "settings.manage"
+          ],
+          "write": true
+        },
+        "x-permissions": {
+          "any": false,
+          "permissions": [
+            "settings.manage"
+          ]
+        },
+        "x-resource-scope": "全站生效，仅站点管理员或其具备 settings.manage 的读写 Key 可管理。"
       }
     },
     "/api/v1/substore-sync": {

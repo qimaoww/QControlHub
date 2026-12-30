@@ -249,6 +249,12 @@ func (s *Store) UpdateAgentMetricsWithPublicIPProbeTrust(ctx context.Context, id
 // overwrite it. An empty value removes a stale observation so the resolver
 // falls back to the current interface snapshot.
 func (s *Store) UpdateAgentObservedPublicIP(ctx context.Context, id, address string) error {
+	return s.UpdateAgentPeerIPs(ctx, id, address, address)
+}
+
+// UpdateAgentPeerIPs records both observations atomically. A LAN peer may
+// qualify for web access but must never become a public client endpoint.
+func (s *Store) UpdateAgentPeerIPs(ctx context.Context, id, address, webIP string) error {
 	address = strings.TrimSpace(address)
 	if address != "" {
 		address = authn.NormalizePublicIP(address)
@@ -260,11 +266,19 @@ func (s *Store) UpdateAgentObservedPublicIP(ctx context.Context, id, address str
 			address = ""
 		}
 	}
+	if webIP != "" {
+		peer, err := netip.ParseAddr(webIP)
+		if err != nil || (!peer.IsPrivate() && peer.Unmap().String() != address) {
+			webIP = ""
+		} else {
+			webIP = peer.Unmap().String()
+		}
+	}
 	command, err := s.pool.Exec(ctx, `
-		UPDATE agents SET observed_public_ip=$2,
+		UPDATE agents SET observed_public_ip=$2,web_access_ip=$3,
 		observed_public_ip_at=CASE WHEN $2<>'' THEN now() END,
 		observed_public_ip_changed_at=CASE WHEN observed_public_ip<>'' AND observed_public_ip<>$2 THEN now() ELSE observed_public_ip_changed_at END
-		WHERE id=$1 AND revoked_at IS NULL`, id, address)
+		WHERE id=$1 AND revoked_at IS NULL`, id, address, webIP)
 	if err != nil {
 		return err
 	}

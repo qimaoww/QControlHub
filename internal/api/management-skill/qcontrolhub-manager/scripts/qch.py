@@ -607,6 +607,8 @@ def project(path, value, contract):
             result["mode"] = value["mode"]
         return result
     if isinstance(value, dict):
+        if path == "/settings/web-access":
+            return telemetry(value, booleans=("node_ip_only",), integers=("revision",))
         if path == "/dashboard/probes":
             if isinstance(value.get("pairs"), list):
                 return {"pairs": project_rows(value["pairs"], dashboard_probe_pair)}

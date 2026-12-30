@@ -133,7 +133,11 @@ func TestStaticAssetsUseBuildGeneratedCacheKeys(t *testing.T) {
 	nginx := string(mustReadFrontendFile(t, "nginx.conf"))
 	for _, required := range []string{
 		`map "$uri:$arg_v" $qcontrol_cache_control`,
-		`public, max-age=31536000, immutable`,
+		`private, max-age=31536000, immutable`,
+		`location /assets/ { auth_request /_web_access;`,
+		`location / { auth_request /_web_access;`,
+		`proxy_pass $control_plane/internal/web-access;`,
+		`add_header Cache-Control $qcontrol_response_cache always;`,
 		`gzip on`,
 		`gzip_static on`,
 		`gzip_types application/javascript application/json image/svg+xml text/css`,

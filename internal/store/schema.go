@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 123
+const currentSchemaVersion = 124
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -13,6 +13,12 @@ CREATE TABLE IF NOT EXISTS site_branding (
  updated_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO site_branding(id) VALUES(1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS panel_web_access (
+ id integer PRIMARY KEY CHECK (id=1),
+ node_ip_only boolean NOT NULL DEFAULT false,
+ revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0)
+);
+INSERT INTO panel_web_access(id) VALUES(1) ON CONFLICT DO NOTHING;
 CREATE TABLE IF NOT EXISTS account_traffic_orders (
  account_id text PRIMARY KEY,
  port_keys text[] NOT NULL DEFAULT '{}',
@@ -92,6 +98,10 @@ CREATE TABLE IF NOT EXISTS agents (
 	ALTER TABLE agents ADD COLUMN IF NOT EXISTS observed_public_ip text NOT NULL DEFAULT '';
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS observed_public_ip_at timestamptz;
 ALTER TABLE agents ADD COLUMN IF NOT EXISTS observed_public_ip_changed_at timestamptz;
+	-- Only authenticated connection establishment writes this private or public
+	-- peer address. Heartbeats and interface reports never grant panel access.
+	ALTER TABLE agents ADD COLUMN IF NOT EXISTS web_access_ip text NOT NULL DEFAULT '';
+	CREATE INDEX IF NOT EXISTS agents_web_access_ip_idx ON agents(web_access_ip) WHERE revoked_at IS NULL;
 	ALTER TABLE agents ADD COLUMN IF NOT EXISTS owner_id text NOT NULL DEFAULT '';
 	ALTER TABLE agents ADD COLUMN IF NOT EXISTS sharing_revision bigint NOT NULL DEFAULT 1;
 	ALTER TABLE agents ADD COLUMN IF NOT EXISTS admin_hidden boolean NOT NULL DEFAULT false;

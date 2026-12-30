@@ -39,6 +39,8 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   assert.match(page.textContent, /控制面发行版本/); assert.match(page.textContent, /QAgent 安装包版本/); assert.match(page.textContent, /可信代理/);
   assert.ok(!/Webhook|通知渠道|通知规则|通知模板|投递记录/.test(page.textContent), '面板设置仍包含通知配置或状态');
   if (mode.endsWith('-readonly')) {
+    assert.equal(document.querySelector('#panel-web-access'), null, '普通账号出现全站访问限制');
+    assert.ok(!testAPI.calls.some(call => call.path === '/settings/web-access'));
     assert.equal(document.querySelector('#site-branding-form'), null, '普通账号出现站点品牌入口');
     assert.ok(inputs.every(input => input.disabled), '只读用户可改内核'); assert.ok(acme.disabled, '只读用户可改邮箱'); assert.equal(save, null, '只读用户出现保存入口');
     form.requestSubmit(); await delay(40); assert.equal(writes(), 0, '只读表单提交触发写入'); return;
@@ -46,6 +48,22 @@ export async function testCapabilitySettingsRuntime({ mode, testAPI }) {
   assert.ok(save && save.form === form && !form.contains(save), '顶部保存按钮未关联完整表单');
   assert.equal(document.querySelectorAll('button[form="panel-settings-form"]').length, 1, '同一设置重复保存入口');
   assert.ok(save.disabled, '未修改时仍要求保存'); assert.equal(status(), ''); assert.ok(form.querySelector('[role=status]').hidden);
+  document.querySelector('[data-panel-tab=basics]').click();
+  const toggle = await waitFor(() => document.querySelector('[name=node_ip_only]:enabled'), '访问限制未就绪');
+  assert.ok(!toggle.checked && !toggle.form);
+  changed('panel_name', '暂存名称');
+  testAPI.webAccessDenied = true;
+  toggle.click();
+  await waitFor(() => !toggle.disabled && toast('请先通过已有节点'), '未提示来源限制');
+  assert.ok(!toggle.checked && testAPI.webAccess.revision === 1);
+  testAPI.webAccessDenied = false;
+  toggle.click();
+  await waitFor(() => !toggle.disabled && toggle.checked && testAPI.webAccess.node_ip_only, '未开启访问限制');
+  assert.equal(form.elements.panel_name.value, '暂存名称');
+  assert.equal(writes(), 0, '开关意外提交个人设置');
+  toggle.click();
+  await waitFor(() => !toggle.disabled && !toggle.checked && testAPI.webAccess.revision === 3, '未解除访问限制');
+  changed('panel_name', testAPI.settings.panel_name);
   for (const ratio of [0, 0.5, 1]) {
     window.scrollTo(0, (document.documentElement.scrollHeight - innerHeight) * ratio); await delay(70);
     const rect = save.getBoundingClientRect();

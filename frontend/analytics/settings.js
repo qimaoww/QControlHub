@@ -27,6 +27,50 @@ const numericFields = [
     .map(([key, label]) => [key, label, panelSettingOptions[key].map(days => days || [0, "不清理"])]),
 ];
 
+// This policy applies before login, independently of personal settings and
+// their unsaved form values. Never let a late refresh undo a committed write.
+function webAccessSettings(ctx) {
+  const path = '/settings/web-access';
+  const label = field('仅允许已有节点 IP 访问面板', 'node_ip_only', false, {
+    type: 'checkbox', role: 'switch', disabled: true, 'aria-describedby': 'panel-web-access-hint',
+  });
+  const toggle = label.querySelector('input');
+  const hint = muted('立即对全站和管理 API 生效。以面板确认的节点连接 IP 为准。');
+  hint.id = 'panel-web-access-hint';
+  let saved;
+  function apply(value) {
+    if (saved && value && value.revision < saved.revision) return;
+    saved = value;
+    toggle.checked = Boolean(saved?.node_ip_only);
+    toggle.disabled = !saved || toggle.hasAttribute('aria-busy');
+  }
+  const read = readRegion(ctx, '面板访问限制', signal => ctx.api(path, { signal }), apply,
+    { view: label, clear: () => apply(null) });
+  toggle.addEventListener('change', async () => {
+    const body = { node_ip_only: toggle.checked, revision: saved.revision };
+    toggle.checked = saved.node_ip_only;
+    await ctx.mutate(toggle, async () => {
+      read.stop();
+      try {
+        const result = await ctx.api(path, { method: 'PUT', body });
+        if (!ctx.current()) return;
+        apply(result);
+        ctx.announce(result.node_ip_only ? '已限制面板访问' : '已解除面板访问限制');
+      } catch (error) {
+        if (ctx.current()) {
+          read.stop();
+          if (error.status === 401 || error.status === 403) apply(null);
+          await read.load();
+        }
+        throw error;
+      }
+    });
+    if (ctx.current()) apply(saved);
+  });
+  void read.load();
+  return { element: node('div', { id: 'panel-web-access' }, label, hint, read.element), refresh: read.load };
+}
+
 export async function settingsPage(ctx) {
   let settings = {}, ready = false;
   const writable = ctx.can("settings.manage");
@@ -129,7 +173,9 @@ export async function settingsPage(ctx) {
   form.addEventListener("change", changed);
   submit.addEventListener("mutationend", sync);
   let warnedRevision;
-  const branding = ctx.session.role === "admin" && writable ? siteBrandingSettings(ctx, changed => { brandingDirty = changed; sync(); }) : null;
+  const manageSite = ctx.session.role === 'admin' && writable;
+  const branding = manageSite ? siteBrandingSettings(ctx, changed => { brandingDirty = changed; sync(); }) : null;
+  const webAccess = manageSite ? webAccessSettings(ctx) : null;
   let refreshSequence = 0;
   const refreshSettings = async () => {
     const sequence = ++refreshSequence;
@@ -195,7 +241,7 @@ export async function settingsPage(ctx) {
   ];
   if (api) tabs.push(["api", "API", "terminal"]);
   const groups = {
-    basics: [content[0], branding?.element].filter(Boolean), engines: [content[1]], agents: [content[2]],
+    basics: [content[0], webAccess?.element, branding?.element].filter(Boolean), engines: [content[1]], agents: [content[2]],
     tasks: [content[3]], retention: [content[4]], cleanup: [content[5]], certificates: [content[6]],
     proxies: [deployment, proxy?.element].filter(Boolean), api: api ? [api] : [],
   };
@@ -223,7 +269,7 @@ export async function settingsPage(ctx) {
     if (id === "proxies") void proxy?.load();
   }
   const workspace = node("div", { className: "a-panel-split a-settings-sections" }, nav.element,
-    stack(settingsRead.element, form, branding?.element, deployment, api, proxy?.element));
+    stack(settingsRead.element, form, webAccess?.element, branding?.element, deployment, api, proxy?.element));
   // Reveal invalid fields before the form's validator moves keyboard focus.
   workspace.addEventListener("invalid", event => {
     const target = Object.entries(groups).find(([,parts]) => parts.some(part => part.contains(event.target)));
@@ -235,7 +281,7 @@ export async function settingsPage(ctx) {
     const saved = ctx.preferences.get("settings").tab;
     if (saved && tabs.some(([id]) => id === saved)) select(saved);
   });
-  ctx.onRefresh(() => Promise.all([settingsRead.load(), deploymentRead.load(), branding?.refresh(), selected === "proxies" && proxy?.load()]));
+  ctx.onRefresh(() => Promise.all([settingsRead.load(), deploymentRead.load(), branding?.refresh(), webAccess?.refresh(), selected === "proxies" && proxy?.load()]));
   void settingsRead.load(); void deploymentRead.load();
   return workspace;
 }

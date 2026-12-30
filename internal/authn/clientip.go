@@ -92,6 +92,16 @@ func PublicClientIP(request *http.Request, trustedProxies []*net.IPNet) string {
 // ambiguity and returns "" so the caller never stores a relay as the Agent
 // address. PublicClientIP is unchanged for authentication/rate-limit use.
 func VerifiedAgentPublicIP(request *http.Request, trustedProxies []*net.IPNet) string {
+	return NormalizePublicIP(verifiedPeerIP(request, trustedProxies, false))
+}
+
+// VerifiedWebIP accepts LAN nodes too, but never treats an unconfigured
+// forwarding proxy as a node shared by every client behind that proxy.
+func VerifiedWebIP(request *http.Request, trustedProxies []*net.IPNet) string {
+	return verifiedPeerIP(request, trustedProxies, true)
+}
+
+func verifiedPeerIP(request *http.Request, trustedProxies []*net.IPNet, forWebAccess bool) string {
 	remoteHost, _, err := net.SplitHostPort(request.RemoteAddr)
 	if err != nil {
 		remoteHost = request.RemoteAddr
@@ -101,17 +111,14 @@ func VerifiedAgentPublicIP(request *http.Request, trustedProxies []*net.IPNet) s
 		return ""
 	}
 	if !ipTrusted(remote, trustedProxies) {
-		if address, ok := netip.AddrFromSlice(remote); ok && netpolicy.IsCloudflareAddress(address) {
-			// Cloudflare is a relay, not a directly authenticated Agent peer. It
-			// is intentionally not trusted unless its CIDRs were explicitly
-			// configured above, and its X-Forwarded-For must never be honored here.
+		if forWebAccess && len(request.Header.Values("X-Forwarded-For")) != 0 {
 			return ""
 		}
 		// The direct peer is an untrusted public client. A forwarding header it
 		// sends is attacker-controlled and must never be honored.
-		return NormalizePublicIP(remote.String())
+		return normalizedPeerIP(remote)
 	}
-	forwarded := strings.Split(request.Header.Get("X-Forwarded-For"), ",")
+	forwarded := strings.Split(strings.Join(request.Header.Values("X-Forwarded-For"), ","), ",")
 	chain := make([]net.IP, 0, len(forwarded)+1)
 	for _, value := range forwarded {
 		address := net.ParseIP(strings.TrimSpace(value))
@@ -130,12 +137,6 @@ func VerifiedAgentPublicIP(request *http.Request, trustedProxies []*net.IPNet) s
 			continue
 		}
 		candidate = chain[index]
-		if address, ok := netip.AddrFromSlice(candidate); ok && netpolicy.IsCloudflareAddress(address) {
-			// An unconfigured relay in the right-edge chain cannot prove the
-			// Agent source. An explicitly configured Cloudflare CIDR is skipped
-			// above and may be stripped like any other trusted proxy.
-			return ""
-		}
 		for left := index - 1; left >= 0; left-- {
 			if !ipTrusted(chain[left], trustedProxies) {
 				return ""
@@ -146,7 +147,19 @@ func VerifiedAgentPublicIP(request *http.Request, trustedProxies []*net.IPNet) s
 	if candidate == nil {
 		return ""
 	}
-	return NormalizePublicIP(candidate.String())
+	return normalizedPeerIP(candidate)
+}
+
+func normalizedPeerIP(address net.IP) string {
+	// A Cloudflare edge is a relay, not the client. Only explicitly trusted
+	// edges can be stripped from the forwarding chain above.
+	if addr, ok := netip.AddrFromSlice(address); ok && netpolicy.IsCloudflareAddress(addr) {
+		return ""
+	}
+	if address.IsPrivate() {
+		return address.String()
+	}
+	return NormalizePublicIP(address.String())
 }
 
 // NormalizePublicIP canonicalizes publicly routable IPv4 and IPv6 addresses.
