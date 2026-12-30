@@ -173,7 +173,7 @@ export async function settingsPage(ctx) {
   form.addEventListener("change", changed);
   submit.addEventListener("mutationend", sync);
   let warnedRevision;
-  const manageSite = ctx.session.role === 'admin' && writable;
+  const manageSite = ctx.session.role === "admin" && writable;
   const branding = manageSite ? siteBrandingSettings(ctx, changed => { brandingDirty = changed; sync(); }) : null;
   const webAccess = manageSite ? webAccessSettings(ctx) : null;
   let refreshSequence = 0;
