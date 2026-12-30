@@ -227,3 +227,101 @@ func BenchmarkLocalDeploymentHistory(b *testing.B) {
 		}
 	}
 }
+
+const connectionDeploymentHistory = 1000
+
+func seedNamedConnectionLogs(tb testing.TB, db *Store, agentID string) []core.CoreLogEntry {
+	tb.Helper()
+	ctx := context.Background()
+	if _, err := db.pool.Exec(ctx, `UPDATE agents SET capabilities='["xray"]',supported_capabilities='["xray"]' WHERE id=$1`, agentID); err != nil {
+		tb.Fatal(err)
+	}
+	config, err := db.SaveAgentConfig(ctx, core.Config{AgentID: agentID, Engine: core.EngineXray, Name: "fixture", Content: `{"inbounds":[{"tag":"entry","protocol":"vless","port":8443}]}`}, 0)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Minute)
+	if _, err := db.pool.Exec(ctx, `INSERT INTO tasks(id,agent_id,action,engine,config_id,config_version,status,created_at,finished_at)
+		SELECT 'tsk_history_'||n,$1,'deploy','xray',$2,1,'succeeded',stamp,stamp
+		FROM generate_series(1,$3::int) n CROSS JOIN LATERAL (SELECT $4::timestamptz-n*interval '1 minute' AS stamp) d`, agentID, config.ID, connectionDeploymentHistory, at); err != nil {
+		tb.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `ANALYZE tasks`); err != nil {
+		tb.Fatal(err)
+	}
+	entries := make([]core.CoreLogEntry, core.MaxCoreLogBatchEntries)
+	for i := range entries {
+		entries[i] = core.CoreLogEntry{Engine: core.EngineXray, Level: "warning", LoggedAt: at.Add(time.Duration(i) * time.Millisecond),
+			Message: fmt.Sprintf("from 198.51.100.9:%d accepted tcp:example.invalid:443 [entry -> direct]", 10000+i)}
+	}
+	return entries
+}
+
+func prepareTrafficSamples(tb testing.TB, usages []core.PortTrafficUsage) time.Time {
+	tb.Helper()
+	at := core.UTCDate(usages[0].PeriodStart).Add(time.Hour)
+	for i := range usages {
+		u := &usages[i]
+		start, end, err := core.TrafficPeriodAt(u.PeriodStart, core.TrafficCycleMonthly, at)
+		if err != nil {
+			tb.Fatal(err)
+		}
+		u.PeriodStart, u.PeriodEnd = start, end
+		u.CounterEpoch = "0123456789abcdef0123456789abcdef"
+		u.LifetimeReceivedBytes = u.ReceivedBytes
+		u.CollectedAt = at
+		u.Accounting = &core.TrafficAccounting{Source: "core-api", Inbound: "entry", ClientReceived: u.ReceivedBytes}
+	}
+	return at
+}
+
+// Exercise the actual upload and accounting paths. The other local database
+// benchmarks intentionally retain the older, timestamp-less Agent fixtures.
+func BenchmarkPostgresHotWrites(b *testing.B) {
+	ctx := context.Background()
+	b.Run("named-logs", func(b *testing.B) {
+		db := openPerformanceStore(b)
+		agent, _ := seedPerformanceAgent(b, db, 0)
+		entries := seedNamedConnectionLogs(b, db, agent)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := range b.N {
+			for j := range entries {
+				port := 10000 + (i*len(entries)+j)%50000
+				entries[j].Message = fmt.Sprintf("from 198.51.100.9:%d accepted tcp:example.invalid:443 [entry -> direct]", port)
+			}
+			batch := core.CoreLogBatch{ID: fmt.Sprintf("log_%016x", i+1), Entries: entries}
+			if err := db.StoreCoreLogs(ctx, agent, batch); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	for _, active := range []bool{false, true} {
+		b.Run(fmt.Sprintf("traffic64/active=%t", active), func(b *testing.B) {
+			db := openPerformanceStore(b)
+			agent, usages := seedPerformanceAgent(b, db, 64)
+			at := prepareTrafficSamples(b, usages)
+			if err := db.UpdatePortTrafficUsage(ctx, agent, usages, at); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				at = at.Add(time.Second)
+				for i := range usages {
+					u := &usages[i]
+					u.CollectedAt = at
+					if active {
+						u.ReceivedBytes++
+						u.UsedBytes++
+						u.LifetimeReceivedBytes++
+						u.Accounting.ClientReceived++
+					}
+				}
+				if err := db.UpdatePortTrafficUsage(ctx, agent, usages, at); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

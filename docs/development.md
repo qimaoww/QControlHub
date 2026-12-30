@@ -40,6 +40,23 @@ COLUMNS=40 NO_COLOR=1 bash scripts/preview-quick-start.sh update
 
 可选参数为 `menu`、`mode`、`update`、`unchanged`、`result`、`all`。
 
+## 性能回归约定
+
+改动高频上报、轮询、定时任务、批量读写或历史查询时，在 PR 的 Validation 中说明负载规模、优化前后同口径结果和正确性验证。复用对应模块的常规测试固定工作量上限，不用单次耗时或机器 CPU 百分比作为通过条件。
+
+- 高频写入：覆盖空闲、有变化、重试和并发。核对 SQL 往返、实际更新行数和锁范围；无变化不重写派生数据，不能靠降低采样频率、漏记历史或提前确认来提速。
+- 批量与历史查询：同时扩大批量和历史规模，核对实际扫描行数或缓冲块。不要只数 SQL 条数；一个批量语句中的关联子查询也可能逐条重扫历史。
+- 对照测量：在独立测试库上固定数据、并发、数据库版本和资源限制，预热后重复运行。区分操作耗时、数据库 CPU 时间与整机占用。若新增缓存或汇总，同时核对失效、迟到数据、重启恢复和归属隔离。
+
+例如，在已设置 `QCH_TEST_DATABASE_URL` 的环境下复测连接日志和流量上报：
+
+```sh
+go test ./internal/store -count=1 -run '^Test(RemoteDatabaseQueryBudgets|ConnectionLogWriteBudget|TrafficSteadyStateWriteBudget)$' -v
+go test ./internal/store -run '^$' -bench '^BenchmarkPostgresHotWrites$' -benchtime=100x -count=3 -benchmem
+```
+
+第一条随常规数据库测试执行。第二条用于同机前后对比，输出的 `ns/op` 是端到端耗时；数据库 CPU 需在同一负载窗口另行采样。
+
 ## 源码与生成文件
 
 - 后端入口位于 [cmd/](../cmd)，业务模块位于 [internal/](../internal)。
