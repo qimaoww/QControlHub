@@ -60,8 +60,10 @@ func (s *Store) StoreCoreLogs(ctx context.Context, agentID string, batch core.Co
 	// connection. PostgreSQL executes them in order; any failed read or write
 	// still rolls the complete transaction back before an ACK can be sent.
 	prelude := &pgx.Batch{}
+	// FOR KEY SHARE serializes with DeleteAgent/PurgeUser (which lock FOR UPDATE)
+	// while remaining compatible with high-frequency last_seen heartbeats.
 	prelude.Queue(`SELECT `+agentRuntimeSettingSQL("agents", "core_log_minimum_level", "$2::text")+`
-		,agents.owner_id FROM agents WHERE id=$1 AND revoked_at IS NULL FOR SHARE OF agents`, agentID, core.DefaultPanelSettings().CoreLogMinimumLevel)
+		,agents.owner_id FROM agents WHERE id=$1 AND revoked_at IS NULL FOR KEY SHARE OF agents`, agentID, core.DefaultPanelSettings().CoreLogMinimumLevel)
 	prelude.Queue(`INSERT INTO core_log_batches (id,agent_id,received_at) VALUES ($1,$2,$3)
 		ON CONFLICT (id) DO NOTHING`, batch.ID, agentID, receivedAt)
 	results := tx.SendBatch(ctx, prelude)
@@ -192,11 +194,13 @@ func (s *Store) PruneCoreLogBatches(ctx context.Context, olderThan time.Time) (i
 
 // coreLogBatchPruneSQL is split out so the plan can be inspected against the
 // production statement itself rather than a copy, which keeps the two from
-// drifting apart.
+// drifting apart. Every log row inherits its batch's received_at in the same
+// transaction, so bounding log.received_at < $1 lets PostgreSQL prune newer
+// daily partitions before anti-joining.
 var coreLogBatchPruneSQL = fmt.Sprintf(`
 		DELETE FROM core_log_batches WHERE id = ANY(ARRAY(
 			SELECT batch.id FROM core_log_batches batch WHERE batch.received_at < $1
-			AND NOT EXISTS (SELECT 1 FROM core_logs log WHERE log.batch_id = batch.id)
+			AND NOT EXISTS (SELECT 1 FROM core_logs log WHERE log.batch_id = batch.id AND log.received_at < $1)
 			ORDER BY batch.received_at,batch.id LIMIT %d))`, retentionBatchSize)
 
 // coreLogWindowStatement renders the window query and its arguments.

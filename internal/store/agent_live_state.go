@@ -58,8 +58,30 @@ const upsertAgentLiveStateSQL = `
 	ON CONFLICT (agent_id) DO UPDATE SET` + upsertAgentLiveStateConflictBodySQL
 
 const updateAgentMetricsAndLiveStateSQL = `
-	WITH updated AS (
+	WITH cfg AS MATERIALIZED (
+		SELECT CASE WHEN $3 THEN set_config('synchronous_commit', 'off', true) END
+	), active AS (
+		SELECT id, last_seen < now() - interval '4 seconds' AS touch_seen
+		FROM agents
+		WHERE id=$1 AND revoked_at IS NULL
+	), touched AS (
 		UPDATE agents SET last_seen=now()
+		FROM active
+		WHERE agents.id=active.id AND active.touch_seen
+	)
+	INSERT INTO agent_live_state (agent_id,metrics,updated_at)
+	SELECT active.id,$2::jsonb,now() FROM active, cfg
+	ON CONFLICT (agent_id) DO UPDATE SET` + upsertAgentLiveStateConflictBodySQL
+
+const heartbeatWithLiveStateSQL = `
+	WITH updated AS (
+		UPDATE agents SET last_seen=now(), version=CASE WHEN $3='' THEN version ELSE $3 END, runtime=$4,
+		                  features=$5::jsonb, managed_proxies=$9,
+		                  os=CASE WHEN $6='' THEN os ELSE $6 END,
+		                  arch=CASE WHEN $7='' THEN arch ELSE $7 END,
+		                  observed_public_ip_changed_at=CASE WHEN $8<>'' AND observed_public_ip<>'' AND observed_public_ip<>$8 THEN now() ELSE observed_public_ip_changed_at END,
+		                  observed_public_ip_at=CASE WHEN $8<>'' THEN now() ELSE observed_public_ip_at END,
+		                  observed_public_ip=CASE WHEN $8='' THEN observed_public_ip ELSE $8 END
 		WHERE id=$1 AND revoked_at IS NULL
 		RETURNING id
 	)

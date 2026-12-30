@@ -38,14 +38,20 @@ func (s *Store) DeleteAgent(ctx context.Context, id string) (err error) {
 	}
 	var enrollmentID *string
 	stage = "revoke identity"
+	// Lock FOR UPDATE so every revocation path (matching PurgeUser) serializes
+	// against FOR KEY SHARE readers (core log uploads and diagnostic creation)
+	// without forcing those hot paths to conflict with last_seen heartbeats.
 	err = tx.QueryRow(ctx, `
-		UPDATE agents SET revoked_at=now()
+		SELECT enrollment_id FROM agents
 		WHERE id=$1 AND revoked_at IS NULL
-		RETURNING enrollment_id`, id).Scan(&enrollmentID)
+		FOR UPDATE`, id).Scan(&enrollmentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
 	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE agents SET revoked_at=now() WHERE id=$1`, id); err != nil {
 		return err
 	}
 	legacyEnrollmentID := ""

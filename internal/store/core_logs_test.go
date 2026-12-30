@@ -114,7 +114,14 @@ func TestCoreLogsStoreQueryAndDeduplicateWithPostgreSQL(t *testing.T) {
 	if err := dataStore.StoreCoreLogs(ctx, agent.ID, invalid); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("oversized log error = %v", err)
 	}
-	if _, err := dataStore.pool.Exec(ctx, `UPDATE core_log_batches SET received_at=$2 WHERE id=$1`, batch.ID, time.Now().UTC().Add(-2*time.Hour)); err != nil {
+	backdated := time.Now().UTC().Add(-2 * time.Hour)
+	if err := dataStore.ensureCoreLogPartitionsFrom(ctx, backdated); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dataStore.pool.Exec(ctx, `UPDATE core_log_batches SET received_at=$2 WHERE id=$1`, batch.ID, backdated); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dataStore.pool.Exec(ctx, `UPDATE core_logs SET received_at=$2 WHERE batch_id=$1`, batch.ID, backdated); err != nil {
 		t.Fatal(err)
 	}
 	retained, err := dataStore.ListCoreLogs(ctx, CoreLogQuery{AgentID: agent.ID, Limit: 20})

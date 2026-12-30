@@ -161,3 +161,77 @@ func TestSamePortTrafficUsageSliceAndClone(t *testing.T) {
 		t.Fatal("Accounting map mutation leaked into clone")
 	}
 }
+
+func TestFilterTrafficUsageForPersistCoalescesIdleAndDecaysRates(t *testing.T) {
+	base := time.Date(2026, 11, 15, 23, 59, 50, 0, time.UTC)
+	makeRow := func(id string, at time.Time, rx uint64) core.PortTrafficUsage {
+		return core.PortTrafficUsage{
+			PolicyID:              id,
+			ResetGeneration:       1,
+			CollectedAt:           at,
+			CounterEpoch:          "epoch-1",
+			EnforcementAvailable:  true,
+			ReceivedBytes:         rx,
+			UsedBytes:             rx,
+			LifetimeReceivedBytes: rx,
+		}
+	}
+	persisted := make(map[string]persistedTrafficState)
+
+	// Initial sample for both policies always persists.
+	t0 := base
+	s0 := []core.PortTrafficUsage{makeRow("pol1", t0, 100), makeRow("pol2", t0, 50)}
+	got := filterTrafficUsageForPersist(persisted, s0, t0)
+	if len(got) != 2 {
+		t.Fatalf("initial sample persisted %d rows, want 2", len(got))
+	}
+	recordPersistedTrafficUsage(persisted, got, t0)
+
+	// Idle 2s later: zero counters changed and neither had active rate -> coalesced.
+	t1 := t0.Add(2 * time.Second)
+	s1 := []core.PortTrafficUsage{makeRow("pol1", t1, 100), makeRow("pol2", t1, 50)}
+	if got := filterTrafficUsageForPersist(persisted, s1, t1); len(got) != 0 {
+		t.Fatalf("idle sample persisted %d rows, want 0", len(got))
+	}
+
+	// Only pol1 receives traffic: only pol1 persists (pol2 stays coalesced).
+	t2 := t1.Add(2 * time.Second)
+	s2 := []core.PortTrafficUsage{makeRow("pol1", t2, 300), makeRow("pol2", t2, 50)}
+	got = filterTrafficUsageForPersist(persisted, s2, t2)
+	if len(got) != 1 || got[0].PolicyID != "pol1" {
+		t.Fatalf("mixed sample persisted %+v, want only pol1", got)
+	}
+	recordPersistedTrafficUsage(persisted, got, t2)
+
+	// Next tick after traffic stops: pol1 MUST persist once to decay live BPS back to 0.
+	t3 := t2.Add(2 * time.Second)
+	s3 := []core.PortTrafficUsage{makeRow("pol1", t3, 300), makeRow("pol2", t3, 50)}
+	got = filterTrafficUsageForPersist(persisted, s3, t3)
+	if len(got) != 1 || got[0].PolicyID != "pol1" {
+		t.Fatalf("rate-decay sample persisted %+v, want only pol1", got)
+	}
+	recordPersistedTrafficUsage(persisted, got, t3)
+
+	// Next idle tick: both pol1 and pol2 are now coalesced.
+	t4 := t3.Add(2 * time.Second)
+	s4 := []core.PortTrafficUsage{makeRow("pol1", t4, 300), makeRow("pol2", t4, 50)}
+	if got := filterTrafficUsageForPersist(persisted, s4, t4); len(got) != 0 {
+		t.Fatalf("post-decay idle sample persisted %d rows, want 0", len(got))
+	}
+
+	// Crossing UTC midnight persists immediately even before wsMaxIdleTrafficKeepalive.
+	tMidnight := base.Add(12 * time.Second) // 00:00:02 next UTC day
+	sMidnight := []core.PortTrafficUsage{makeRow("pol1", tMidnight, 300), makeRow("pol2", tMidnight, 50)}
+	got = filterTrafficUsageForPersist(persisted, sMidnight, tMidnight)
+	if len(got) != 2 {
+		t.Fatalf("UTC day rollover persisted %d rows, want 2", len(got))
+	}
+	recordPersistedTrafficUsage(persisted, got, tMidnight)
+
+	// After wsMaxIdleTrafficKeepalive elapses, idle checkpoint persists again.
+	tKeepalive := tMidnight.Add(wsMaxIdleTrafficKeepalive)
+	sKeepalive := []core.PortTrafficUsage{makeRow("pol1", tKeepalive, 300), makeRow("pol2", tKeepalive, 50)}
+	if got := filterTrafficUsageForPersist(persisted, sKeepalive, tKeepalive); len(got) != 2 {
+		t.Fatalf("idle keepalive checkpoint persisted %d rows, want 2", len(got))
+	}
+}
