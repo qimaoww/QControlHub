@@ -9,8 +9,31 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
+
+// Inspect the real lookup on its own transaction (including nested savepoints),
+// rather than explaining a separate query after its local settings are gone.
+type probeReusePlanTx struct {
+	pgx.Tx
+	inspect func(pgx.Tx, string, ...any)
+}
+
+func (tx probeReusePlanTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	child, err := tx.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return probeReusePlanTx{child, tx.inspect}, nil
+}
+
+func (tx probeReusePlanTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if sql == dashboardProbeReuseSQL {
+		tx.inspect(tx.Tx, sql, args...)
+	}
+	return tx.Tx.Query(ctx, sql, args...)
+}
 
 func TestTopologyReuseOnlyScansFreshSamples(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
@@ -96,6 +119,47 @@ func TestTopologyReuseOnlyScansFreshSamples(t *testing.T) {
 	}
 	if rows.Err() != nil || count != 14 {
 		t.Fatalf("fresh samples within the source cadence: got %d, err %v", count, rows.Err())
+	}
+}
+
+func TestTopologyReuseDoesNotCompileUnderAgentLocks(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	// Even a tiny fixture must exercise the high estimated cost failure mode.
+	if _, err := tx.Exec(ctx, `SET LOCAL jit = on; SET LOCAL jit_above_cost = 0`); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode); err != nil {
+			t.Fatal(err)
+		}
+		inspected := false
+		probe := probeReusePlanTx{tx, func(reader pgx.Tx, query string, args ...any) {
+			inspected = true
+			var setting string
+			if err := reader.QueryRow(ctx, "SHOW jit").Scan(&setting); err != nil || setting != "off" {
+				t.Fatalf("%s: lookup jit=%q: %v", mode, setting, err)
+			}
+			var plan []struct{ JIT json.RawMessage }
+			if err := reader.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+query, args...).Scan(&plan); err != nil {
+				t.Fatal(err)
+			}
+			if len(plan) != 1 || len(plan[0].JIT) != 0 {
+				t.Fatalf("%s: unexpected JIT under agent locks: %s", mode, plan)
+			}
+		}}
+		session := core.DiagnosticSession{CreatedAt: time.Now().UTC()}
+		if err := reuseDashboardProbeHops(ctx, probe, &session, "pair", "", []string{"agent"}); err != nil {
+			t.Fatal(err)
+		}
+		var jit string
+		if err := tx.QueryRow(ctx, "SHOW jit").Scan(&jit); err != nil || !inspected || jit != "on" {
+			t.Fatalf("%s: inspected=%t, caller jit=%q: %v", mode, inspected, jit, err)
+		}
 	}
 }
 

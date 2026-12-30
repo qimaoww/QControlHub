@@ -59,12 +59,17 @@ func (p *requestPool) BeginTx(ctx context.Context, o pgx.TxOptions) (pgx.Tx, err
 	}
 	return p.Pool.BeginTx(ctx, o)
 }
-func (s *Store) withReadOnlyNoJIT(ctx context.Context, isolation pgx.TxIsoLevel, read func(requestExecutor) error) (err error) {
+func (s *Store) withReadOnlyNoJIT(ctx context.Context, isolation pgx.TxIsoLevel, read func(requestExecutor) error) error {
 	// Compiling the access predicates can cost more than reading a whole page.
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
+	return readAndRollbackNoJIT(ctx, tx, read)
+}
+
+// readAndRollbackNoJIT takes ownership of a fresh transaction or savepoint.
+func readAndRollbackNoJIT(ctx context.Context, tx pgx.Tx, read func(requestExecutor) error) (err error) {
 	defer func() {
 		// Roll back even on success: releasing a nested savepoint would carry
 		// SET LOCAL into the rest of the caller's request transaction.

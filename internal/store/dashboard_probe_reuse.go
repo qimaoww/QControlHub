@@ -63,13 +63,25 @@ func sameProbeReuseParameters(a, b core.DiagnosticParameters) bool {
 // caller has already authorized and locked the endpoints. Never wait for an
 // in-progress group or use receipts from other owners or keys.
 func reuseDashboardProbeHops(ctx context.Context, tx pgx.Tx, d *core.DiagnosticSession, pairID, keyID string, agentIDs []string) error {
-	rows, err := tx.Query(ctx, dashboardProbeReuseSQL, d.OwnerID, pairID, keyID, d.CreatedAt, agentIDs,
-		int(dashboardProbeHopReuseWindow.Seconds()), int(dashboardProbeBusyRetryDelay.Seconds()))
+	// With long histories the planner can estimate thousands of fresh samples
+	// per pair and spend far longer compiling than reading them. Keep the
+	// lookup on the locked connection, but scope its JIT setting to this read.
+	lookup, err := tx.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	return readAndRollbackNoJIT(ctx, lookup, func(reader requestExecutor) error {
+		rows, err := reader.Query(ctx, dashboardProbeReuseSQL, d.OwnerID, pairID, keyID, d.CreatedAt, agentIDs,
+			int(dashboardProbeHopReuseWindow.Seconds()), int(dashboardProbeBusyRetryDelay.Seconds()))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		return applyDashboardProbeHops(rows, d)
+	})
+}
 
+func applyDashboardProbeHops(rows pgx.Rows, d *core.DiagnosticSession) error {
 	needed := make(map[dashboardProbeHop]string)
 	latest := make(map[string]time.Time)
 	for _, target := range plannedDiagnosticCommands(*d) {
