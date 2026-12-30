@@ -162,11 +162,16 @@ func TestCoreLogPipelinedRollbackAndConcurrentDeduplication(t *testing.T) {
 	}
 	// A cancelled lock wait cannot leave a dedup marker, nor can a revoked
 	// node recreate logs even though the pipelined insert has been sent.
+	// Match DeleteAgent's FOR UPDATE revocation lock protocol so FOR KEY SHARE
+	// readers serialize with revocation without conflicting with last_seen updates.
 	tx, err := db.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM agents WHERE id=$1 FOR UPDATE`, agent); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tx.Exec(ctx, `UPDATE agents SET revoked_at=now() WHERE id=$1`, agent); err != nil {
 		t.Fatal(err)
 	}
