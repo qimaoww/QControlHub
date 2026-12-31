@@ -9819,10 +9819,42 @@
                 }
               }
             },
-            "description": "单个经验证的 IPv4 或 IPv6 地址，不可缓存。"
+            "description": "单个经验证的 IPv4 或 IPv6 地址，不可缓存。",
+            "headers": {
+              "CDN-Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-QControlHub-Nonce": {
+                "description": "原样回传本次已签名请求的 nonce，Agent 拒绝与本次请求不匹配的缓存响应。",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "204": {
-            "description": "探测已关闭或无法确认公网来源，无响应体。"
+            "description": "探测已关闭或无法确认公网来源，无响应体。",
+            "headers": {
+              "CDN-Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-QControlHub-Nonce": {
+                "description": "原样回传本次已签名请求的 nonce，Agent 拒绝与本次请求不匹配的缓存响应。",
+                "required": true,
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/error400"

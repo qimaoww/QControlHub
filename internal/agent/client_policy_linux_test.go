@@ -117,6 +117,7 @@ func TestRunWebSocketAppliesCapabilityGatedPublicIPProbeMessage(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
+			w.Header().Set(authn.HeaderNonce, request.Header.Get(authn.HeaderNonce))
 			_, _ = w.Write([]byte("198.35.26.96"))
 			return
 		}

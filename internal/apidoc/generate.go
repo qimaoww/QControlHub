@@ -433,8 +433,12 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 	if handler == "agentPublicIP" {
 		op["summary"] = "查询签名 Agent 本次连接的公网地址"
 		op["x-resource-scope"] = "仅返回当前签名请求的来源地址。需提供 Agent ID、时间戳、nonce 和签名，不支持会话或 API Key。"
-		response["200"] = object{"description": "单个经验证的 IPv4 或 IPv6 地址，不可缓存。", "content": object{"text/plain": object{"schema": object{"type": "string", "maxLength": 45}, "example": "2001:db8::1"}}}
-		response["204"] = object{"description": "探测已关闭或无法确认公网来源，无响应体。"}
+		headers := object{
+			"X-QControlHub-Nonce": object{"description": "原样回传本次已签名请求的 nonce，Agent 拒绝与本次请求不匹配的缓存响应。", "required": true, "schema": object{"type": "string"}},
+			"CDN-Cache-Control":   object{"required": true, "schema": object{"type": "string", "const": "no-store"}},
+		}
+		response["200"] = object{"headers": headers, "description": "单个经验证的 IPv4 或 IPv6 地址，不可缓存。", "content": object{"text/plain": object{"schema": object{"type": "string", "maxLength": 45}, "example": "2001:db8::1"}}}
+		response["204"] = object{"headers": headers, "description": "探测已关闭或无法确认公网来源，无响应体。"}
 	}
 	if handler == "listCoreLogs" {
 		params = append(params, object{"name": "If-None-Match", "in": "header", "required": false, "schema": object{"type": "string"},

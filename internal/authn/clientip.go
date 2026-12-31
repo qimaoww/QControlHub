@@ -36,11 +36,7 @@ func ParseTrustedProxies(values []string) ([]*net.IPNet, error) {
 }
 
 func ClientIP(request *http.Request, trustedProxies []*net.IPNet) string {
-	remoteHost, _, err := net.SplitHostPort(request.RemoteAddr)
-	if err != nil {
-		remoteHost = request.RemoteAddr
-	}
-	remote := net.ParseIP(strings.Trim(remoteHost, "[]"))
+	remote := requestPeer(request)
 	if remote == nil {
 		return ""
 	}
@@ -50,25 +46,16 @@ func ClientIP(request *http.Request, trustedProxies []*net.IPNet) string {
 	if len(request.Header.Values("X-Forwarded-For")) == 0 {
 		return remote.String()
 	}
-	forwarded := strings.Split(strings.Join(request.Header.Values("X-Forwarded-For"), ","), ",")
-	chain := make([]net.IP, 0, len(forwarded)+1)
-	for _, value := range forwarded {
-		address := net.ParseIP(strings.TrimSpace(value))
-		if address == nil {
-			return ""
-		}
-		chain = append(chain, address)
+	chain := forwardingChain(request, remote)
+	if len(chain) == 0 {
+		return ""
 	}
-	chain = append(chain, remote)
 	for index := len(chain) - 1; index >= 0; index-- {
 		if !ipTrusted(chain[index], trustedProxies) {
 			return chain[index].String()
 		}
 	}
-	if len(chain) > 0 {
-		return chain[0].String()
-	}
-	return remoteHost
+	return chain[0].String()
 }
 
 // PublicClientIP applies the same trusted-proxy chain used for authentication
@@ -101,12 +88,35 @@ func VerifiedWebIP(request *http.Request, trustedProxies []*net.IPNet) string {
 	return verifiedPeerIP(request, trustedProxies, true)
 }
 
-func verifiedPeerIP(request *http.Request, trustedProxies []*net.IPNet, forWebAccess bool) string {
+func requestPeer(request *http.Request) net.IP {
 	remoteHost, _, err := net.SplitHostPort(request.RemoteAddr)
 	if err != nil {
 		remoteHost = request.RemoteAddr
 	}
-	remote := net.ParseIP(strings.Trim(remoteHost, "[]"))
+	return net.ParseIP(strings.Trim(remoteHost, "[]"))
+}
+
+// Parse the complete forwarding chain, including the immediate peer. Skipping
+// even one malformed address could make an untrusted hop appear trusted.
+func forwardingChain(request *http.Request, remote net.IP) []net.IP {
+	values := request.Header.Values("X-Forwarded-For")
+	if len(values) == 0 {
+		return []net.IP{remote}
+	}
+	forwarded := strings.Split(strings.Join(values, ","), ",")
+	chain := make([]net.IP, 0, len(forwarded)+1)
+	for _, value := range forwarded {
+		address := net.ParseIP(strings.TrimSpace(value))
+		if address == nil {
+			return nil
+		}
+		chain = append(chain, address)
+	}
+	return append(chain, remote)
+}
+
+func verifiedPeerIP(request *http.Request, trustedProxies []*net.IPNet, forWebAccess bool) string {
+	remote := requestPeer(request)
 	if remote == nil {
 		return ""
 	}
@@ -118,16 +128,7 @@ func verifiedPeerIP(request *http.Request, trustedProxies []*net.IPNet, forWebAc
 		// sends is attacker-controlled and must never be honored.
 		return normalizedPeerIP(remote)
 	}
-	forwarded := strings.Split(strings.Join(request.Header.Values("X-Forwarded-For"), ","), ",")
-	chain := make([]net.IP, 0, len(forwarded)+1)
-	for _, value := range forwarded {
-		address := net.ParseIP(strings.TrimSpace(value))
-		if address == nil {
-			return ""
-		}
-		chain = append(chain, address)
-	}
-	chain = append(chain, remote)
+	chain := forwardingChain(request, remote)
 	// Strip trusted proxies from the right edge. Accept a single untrusted entry
 	// only when no untrusted entry appears to its left; otherwise the candidate
 	// itself forwarded the request and is a relay, not the Agent.

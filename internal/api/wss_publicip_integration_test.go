@@ -74,7 +74,8 @@ func TestWSSManagedPublicIPProbeUsesCurrentSessionCapabilityWithPostgreSQL(t *te
 	}).Handler()
 	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/agent/v1/connect" {
-			r.Header.Set("X-Forwarded-For", "198.35.26.96")
+			r.Header.Set("X-Forwarded-For", "198.35.26.96, 172.69.135.152")
+			r.Header.Set("CF-Connecting-IP", "198.35.26.96")
 		}
 		handler.ServeHTTP(w, r)
 	}))
@@ -93,6 +94,9 @@ func TestWSSManagedPublicIPProbeUsesCurrentSessionCapabilityWithPostgreSQL(t *te
 		contents, err := io.ReadAll(response.Body)
 		if err != nil || response.StatusCode != status || response.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("probe status = %d, want %d, err = %v", response.StatusCode, status, err)
+		}
+		if status < 300 && (response.Header.Get(authn.HeaderNonce) != request.Header.Get(authn.HeaderNonce) || response.Header.Get("CDN-Cache-Control") != "no-store") {
+			t.Error("signed address response lacks cache protection")
 		}
 		if status < 300 && string(contents) != address {
 			t.Errorf("wrong panel observation: %q", contents)
@@ -117,6 +121,13 @@ func TestWSSManagedPublicIPProbeUsesCurrentSessionCapabilityWithPostgreSQL(t *te
 		}
 		check(request, tc.status, tc.want)
 	}
+	request.Header.Set("X-Forwarded-For", "242.1.2.3, 2606:4700::1")
+	request.Header.Set("CF-Connecting-IP", "242.1.2.3")
+	request.Header.Set("CF-Connecting-IPv6", "2001:4860:4860::8844")
+	if err := authn.SignRequest(request, nil, agentID, privateKey, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	check(request, http.StatusOK, "2001:4860:4860::8844")
 	check(request, http.StatusUnauthorized, "") // replay
 	connection := dialPublicIPProbeWSS(t, ctx, httpServer.URL, agentID, privateKey)
 	defer connection.Close(websocket.StatusNormalClosure, "test complete")

@@ -20,6 +20,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/qimaoww/qcontrolhub/internal/authn"
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
@@ -34,6 +35,47 @@ func testManagedProber(t testing.TB, initialIP string) *PublicIPProber {
 		t.Fatal(err)
 	}
 	return prober
+}
+
+func probeResponseHeaders(r *http.Request) http.Header {
+	headers := make(http.Header)
+	headers.Set(authn.HeaderNonce, r.Header.Get(authn.HeaderNonce))
+	return headers
+}
+
+func TestPublicIPProbeRejectsCachedResponse(t *testing.T) {
+	var previous string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Cache-Control") != "no-cache, no-store" {
+			t.Error("cache bypass missing")
+		}
+		if previous == "" {
+			previous = r.Header.Get(authn.HeaderNonce)
+		}
+		w.Header().Set(authn.HeaderNonce, previous)
+		_, _ = w.Write([]byte("198.35.26.96"))
+	}))
+	defer server.Close()
+	panel := testPanelProbe(server.URL)
+	if ip, err := panel.request(t.Context(), server.Client(), true); err != nil || ip != "198.35.26.96" {
+		t.Fatal("fresh response rejected", err)
+	}
+	if ip, err := panel.request(t.Context(), server.Client(), true); err == nil || ip != "" {
+		t.Fatal("accepted an address cached for a previous probe")
+	}
+	for _, mode := range []string{"missing", "duplicate"} {
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			headers := make(http.Header)
+			if mode == "duplicate" {
+				headers = probeResponseHeaders(r)
+				headers.Add(authn.HeaderNonce, previous)
+			}
+			return &http.Response{Header: headers, StatusCode: 200, Body: io.NopCloser(strings.NewReader("198.35.26.96"))}, nil
+		})}
+		if ip, err := panel.request(t.Context(), client, true); err == nil || ip != "" {
+			t.Errorf("accepted %s response nonce", mode)
+		}
+	}
 }
 
 func TestProbePublicIPEndpointValidatesResponse(t *testing.T) {
@@ -60,7 +102,8 @@ func TestProbePublicIPEndpointValidatesResponse(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(authn.HeaderNonce, r.Header.Get(authn.HeaderNonce))
 				w.WriteHeader(testCase.status)
 				_, _ = w.Write([]byte(testCase.body))
 			}))
@@ -83,7 +126,8 @@ func TestProbePublicIPEndpointValidatesResponse(t *testing.T) {
 }
 
 func TestProbePublicIPEndpointRejectsOversizedBody(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(authn.HeaderNonce, r.Header.Get(authn.HeaderNonce))
 		_, _ = w.Write(make([]byte, publicIPProbeMaxBodyBytes+2))
 	}))
 	defer server.Close()
@@ -121,7 +165,8 @@ func TestPublicIPProbeDoesNotSeedFromOutboundProxy(t *testing.T) {
 func TestPublicIPProbeClientIgnoresEnvironmentProxy(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(authn.HeaderNonce, r.Header.Get(authn.HeaderNonce))
 		_, _ = w.Write([]byte("198.35.26.96"))
 	}))
 	defer server.Close()
@@ -132,7 +177,8 @@ func TestPublicIPProbeClientIgnoresEnvironmentProxy(t *testing.T) {
 
 func TestPublicIPProbeUsesFreshConnection(t *testing.T) {
 	var connections atomic.Int32
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(authn.HeaderNonce, r.Header.Get(authn.HeaderNonce))
 		_, _ = w.Write([]byte("198.35.26.96"))
 	}))
 	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
@@ -159,12 +205,12 @@ func TestPublicIPProberRechecksRotatedInterface(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const oldIP, newIP = "2001:4860:4860::8844", "2001:4860:4860::8888"
 		prober := testManagedProber(t, "198.35.26.96")
-		prober.httpV4 = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-			return &http.Response{StatusCode: 204, Body: http.NoBody}, nil
+		prober.httpV4 = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{Header: probeResponseHeaders(r), StatusCode: 204, Body: http.NoBody}, nil
 		})}
 		var calls atomic.Int32
 		release := make(chan struct{})
-		prober.httpV6 = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		prober.httpV6 = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			address := oldIP
 			switch calls.Add(1) {
 			case 2:
@@ -172,7 +218,7 @@ func TestPublicIPProberRechecksRotatedInterface(t *testing.T) {
 			case 3:
 				address = newIP
 			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(address))}, nil
+			return &http.Response{Header: probeResponseHeaders(r), StatusCode: 200, Body: io.NopCloser(strings.NewReader(address))}, nil
 		})}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -210,12 +256,12 @@ func TestPublicIPProberRefreshesFamiliesIndependently(t *testing.T) {
 		prober := testManagedProber(t, "")
 		var calls4, calls6 atomic.Int32
 		release := make(chan struct{})
-		prober.httpV4 = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		prober.httpV4 = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			calls4.Add(1)
 			<-release
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(v4))}, nil
+			return &http.Response{Header: probeResponseHeaders(r), StatusCode: 200, Body: io.NopCloser(strings.NewReader(v4))}, nil
 		})}
-		prober.httpV6 = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		prober.httpV6 = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			address := oldV6
 			switch calls6.Add(1) {
 			case 2, 4, 5:
@@ -223,7 +269,7 @@ func TestPublicIPProberRefreshesFamiliesIndependently(t *testing.T) {
 			case 3:
 				address = newV6
 			}
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(address))}, nil
+			return &http.Response{Header: probeResponseHeaders(r), StatusCode: 200, Body: io.NopCloser(strings.NewReader(address))}, nil
 		})}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -299,7 +345,8 @@ func TestPublicIPProbeFamilyRedactsEndpointFromDebugLog(t *testing.T) {
 	defer slog.SetDefault(previous)
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBytes, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(authn.HeaderNonce, r.Header.Get(authn.HeaderNonce))
 		_, _ = w.Write([]byte("198.35.26.96"))
 	}))
 	const secretPath = "/vendor-private-probe-path-7f3"
@@ -356,7 +403,8 @@ func TestPublicIPProbeFamilyLogsTLSCategory(t *testing.T) {
 	defer slog.SetDefault(previous)
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logBytes, &slog.HandlerOptions{Level: slog.LevelDebug})))
 
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(authn.HeaderNonce, r.Header.Get(authn.HeaderNonce))
 		_, _ = w.Write([]byte("198.35.26.96"))
 	}))
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
@@ -415,7 +463,8 @@ func TestProbePublicIPEndpointRedactsMalformedEndpoint(t *testing.T) {
 }
 
 func TestProbePublicIPEndpointRedactsResponseAddress(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(authn.HeaderNonce, r.Header.Get(authn.HeaderNonce))
 		_, _ = w.Write([]byte("999.999.999.999"))
 	}))
 	defer server.Close()
@@ -430,7 +479,8 @@ func TestProbePublicIPEndpointRedactsResponseAddress(t *testing.T) {
 
 func TestPublicIPProberClearsFailedFamilyWithoutPollutingOtherFamily(t *testing.T) {
 	var requests int
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(authn.HeaderNonce, r.Header.Get(authn.HeaderNonce))
 		requests++
 		if requests > 1 {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -478,7 +528,7 @@ func TestManagedPublicIPProbeSeedsOnlyVerifiedFamilyAndClearsOnDisable(t *testin
 		mock := func(calls *atomic.Int32, body string) *http.Client {
 			return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				calls.Add(1)
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+				return &http.Response{Header: probeResponseHeaders(r), StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
 		}
 		prober.httpV4 = mock(&calls4, "198.35.26.97")
@@ -507,7 +557,8 @@ func TestManagedPublicIPProbeSeedsOnlyVerifiedFamilyAndClearsOnDisable(t *testin
 }
 
 func TestManagedPublicIPProbeRunAppliesConfigImmediately(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(authn.HeaderNonce, r.Header.Get(authn.HeaderNonce))
 		_, _ = w.Write([]byte("198.35.26.96"))
 	}))
 	defer server.Close()
@@ -535,10 +586,10 @@ func TestPublicIPProberCoalescesConcurrentRefresh(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		var requests atomic.Int32
-		client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			requests.Add(1)
 			<-release
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("198.35.26.96"))}, nil
+			return &http.Response{Header: probeResponseHeaders(r), StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("198.35.26.96"))}, nil
 		})}
 		prober := &PublicIPProber{
 			httpV4: client, httpV6: client, interval: time.Minute,

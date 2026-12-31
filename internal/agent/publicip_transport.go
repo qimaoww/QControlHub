@@ -95,6 +95,7 @@ func (panel panelIPProbe) request(ctx context.Context, client *http.Client, want
 	}
 	request.Header.Set("User-Agent", publicIPProbeUserAgent)
 	request.Header.Set("Accept", "text/plain")
+	request.Header.Set("Cache-Control", "no-cache, no-store")
 	if err := authn.SignRequest(request, nil, panel.agentID, panel.privateKey, time.Now().UTC()); err != nil {
 		return "", publicIPProbeSafeError(err)
 	}
@@ -103,11 +104,15 @@ func (panel panelIPProbe) request(ctx context.Context, client *http.Client, want
 		return "", publicIPProbeSafeError(err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusNoContent {
+		return "", fmt.Errorf("probe endpoint returned HTTP status %d", response.StatusCode)
+	}
+	nonces := response.Header.Values(authn.HeaderNonce)
+	if len(nonces) != 1 || nonces[0] != request.Header.Get(authn.HeaderNonce) {
+		return "", errors.New("probe response does not match this request")
+	}
 	if response.StatusCode == http.StatusNoContent {
 		return "", nil
-	}
-	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("probe endpoint returned HTTP status %d", response.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, publicIPProbeMaxBodyBytes+1))
 	if err != nil {

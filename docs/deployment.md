@@ -16,6 +16,8 @@
 
 面板默认绑定 `127.0.0.1:8080`，数据库默认绑定回环地址。配置 HTTPS 反向代理后再开放管理入口，可参考 [Nginx 配置](../deploy/nginx/qcontrolhub.conf)，替换域名和证书路径。代理需转发 WebSocket、Host 和 HTTPS 来源信息。仅将实际代理地址列入 `QCH_TRUSTED_PROXY_CIDRS`；`QCH_BEHIND_TLS_PROXY=true` 应与实际部署一致。
 
+面板经 CDN 对外时，允许 `/agent/v1/connect` 升级 WebSocket，给 `/agent/v1/public-ip` 关闭缓存并透传签名请求头和响应头 `X-QControlHub-Nonce`。每层反代应将实际对端追加到 `X-Forwarded-For`。Agent 探测仅在能核对 Cloudflare 边缘来源时采用 `CF-Connecting-IP`，开启伪 IPv4 覆盖时还需保留 `CF-Connecting-IPv6`。其他 CDN 需按实际回源网段配置可信代理并保留原始来源链。此识别不改变面板访问白名单。要探测双栈，Agent 到 CDN 入口需能分别使用 IPv4 和 IPv6，回源不必双栈。
+
 ## 配置与密钥
 
 源码部署的配置项见 [.env.example](../.env.example) 和 [docker-compose.yml](../docker-compose.yml)。源码环境可用 `make init-env` 生成 `.env`、`.secrets/` 和 `docker-compose.secrets.yml`，修改配置后运行 `make compose-config`、`make up`。
