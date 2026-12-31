@@ -16,17 +16,7 @@ func sameProbeEndpointSetting(a, b core.DiagnosticEndpoint) bool {
 }
 
 func sameProbeAddressSetting(a, b core.DiagnosticEndpoint) bool {
-	if a.UseNodeIP != b.UseNodeIP {
-		return false
-	}
-	if !a.UseNodeIP {
-		return a.Address == b.Address
-	}
-	// Following endpoints store an IP as a family selector. Refreshing the
-	// literal in an edit does not change which node or family is monitored.
-	left, leftErr := core.DiagnosticAddress(a.Address)
-	right, rightErr := core.DiagnosticAddress(b.Address)
-	return leftErr == nil && rightErr == nil && left.Is4() == right.Is4()
+	return a.UseNodeIP == b.UseNodeIP && a.Address == b.Address
 }
 
 func probeNodeAddressData(labelsRaw, metricsRaw []byte, observed string) (map[string]string, core.HostMetrics, error) {
@@ -45,15 +35,56 @@ func currentProbeAddress(ep core.DiagnosticEndpoint, nodeIPs []core.NodeIP) stri
 	if !ep.UseNodeIP {
 		return ep.Address
 	}
-	saved, err := core.DiagnosticAddress(ep.Address)
-	if err == nil {
-		for _, candidate := range nodeIPs {
+	return matchingProbeAddress(ep.Address, nodeIPs, "")
+}
+
+func matchingProbeAddress(preferred string, nodeIPs []core.NodeIP, exclude string) string {
+	saved, err := core.DiagnosticAddress(preferred)
+	if err != nil {
+		return ""
+	}
+	var first string
+	for _, candidate := range nodeIPs {
+		if candidate.Address == exclude {
+			continue
+		}
+		if candidate.Address == preferred {
+			return preferred
+		}
+		if first == "" {
 			if ip, err := core.DiagnosticAddress(candidate.Address); err == nil && ip.Is4() == saved.Is4() {
-				return candidate.Address
+				first = candidate.Address
 			}
 		}
 	}
-	return ""
+	return first
+}
+
+// Keep explicit choices. When a saved address rotates onto the other
+// endpoint's NAT, try a distinct verified exit only on the stale side.
+func resolveProbeSegment(left, right core.DiagnosticEndpoint, sources, targets []core.NodeIP) (string, string) {
+	a, b := currentProbeAddress(left, sources), currentProbeAddress(right, targets)
+	if (a == "" || b == "") && left.UseNodeIP && right.UseNodeIP {
+		for _, candidate := range sources {
+			if other := matchingProbeAddress(candidate.Address, targets, candidate.Address); other != "" {
+				return candidate.Address, other
+			}
+		}
+	}
+	if a == "" || a != b {
+		return a, b
+	}
+	if a != left.Address {
+		if other := matchingProbeAddress(a, sources, b); other != "" {
+			return other, b
+		}
+	}
+	if b != right.Address {
+		if other := matchingProbeAddress(b, targets, a); other != "" {
+			return a, other
+		}
+	}
+	return a, b
 }
 
 // A public NAT address is a destination, not an address the local kernel
@@ -63,6 +94,20 @@ func probeBindAddress(ep core.DiagnosticEndpoint, locals []string, metrics core.
 	ip, err := core.DiagnosticAddress(ep.Address)
 	if err != nil {
 		return ""
+	}
+	// A source-bound observation can distinguish multiple NAT exits on the
+	// same interface. Never substitute an unrelated local address for it.
+	if ep.UseNodeIP {
+		for _, binding := range metrics.PublicIPBindings {
+			if binding.Address != ep.Address {
+				continue
+			}
+			if core.HasInterfaceAddress(metrics.NetworkInterfaces, binding.LocalAddress) ||
+				metrics.NetworkInterfaces == nil && slices.Contains(locals, binding.LocalAddress) {
+				return binding.LocalAddress
+			}
+			return ""
+		}
 	}
 	// Interface metrics can refresh before diagnostic capabilities. A
 	// following endpoint must not bind an old address during that gap.
@@ -146,18 +191,7 @@ func resolveProbePath(path []core.DiagnosticEndpoint, metas []probeEndpointMeta,
 	var firstErr error
 	for i := 0; i+1 < len(path); i++ {
 		left, right := path[i].SegmentEndpoint(true), path[i+1].SegmentEndpoint(false)
-		left.Address = currentProbeAddress(left, metas[i].nodeIPs)
-		right.Address = currentProbeAddress(right, metas[i+1].nodeIPs)
-		if left.UseNodeIP && right.UseNodeIP && (left.Address == "" || right.Address == "") {
-			for _, candidate := range metas[i].nodeIPs {
-				other := right
-				other.Address = candidate.Address
-				if address := currentProbeAddress(other, metas[i+1].nodeIPs); address != "" {
-					left.Address, right.Address = candidate.Address, address
-					break
-				}
-			}
-		}
+		left.Address, right.Address = resolveProbeSegment(left, right, metas[i].nodeIPs, metas[i+1].nodeIPs)
 		if i == 0 {
 			resolved[i].Address = left.Address
 		} else if left.Address != resolved[i].Address || path[i].NextAddress != "" {

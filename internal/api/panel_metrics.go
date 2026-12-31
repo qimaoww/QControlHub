@@ -39,6 +39,7 @@ func (s *Server) monitorPanelMetrics(ctx context.Context, collect func(context.C
 		// configuration. Keep these out of the shared in-memory snapshot.
 		metrics.BBR = nil
 		metrics.NetworkInterfaces = nil
+		metrics.PublicIPBindings = nil
 		metrics.ObservedPublicIP = ""
 		metrics.PublicIPv4, metrics.PublicIPv6 = "", ""
 		metrics.PublicIPv4Source, metrics.PublicIPv6Source = "", ""

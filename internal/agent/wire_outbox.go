@@ -151,6 +151,7 @@ type compactTelemetryState struct {
 	mu            sync.Mutex
 	resyncPending bool
 	interfaces    []core.HostNetworkInterface
+	bindings      []core.PublicIPBinding
 	bbr           *core.SystemBBRStatus
 	clockSync     *core.ClockSyncStatus
 	traffic       []core.PortTrafficUsage
@@ -196,6 +197,7 @@ func (s *compactTelemetryState) Invalidate() {
 	defer s.mu.Unlock()
 	s.resyncPending = true
 	s.interfaces = nil
+	s.bindings = nil
 	s.bbr = nil
 	s.clockSync = nil
 	s.traffic = nil
@@ -206,6 +208,15 @@ func (s *compactTelemetryState) Invalidate() {
 // BBR and clock collectors publish immutable snapshots. Network interfaces
 // come from the host sampler, so keep an independent copy when they change.
 func (s *compactTelemetryState) compactSlowFields(m *core.HostMetrics) {
+	if slices.Equal(s.bindings, m.PublicIPBindings) {
+		m.PublicIPBindings = nil
+	} else {
+		s.bindings = slices.Clone(m.PublicIPBindings)
+		if len(s.bindings) == 0 {
+			// An explicit empty list withdraws an earlier multi-IP snapshot.
+			m.PublicIPBindings = []core.PublicIPBinding{}
+		}
+	}
 	// A non-nil empty list explicitly clears a previously reported address.
 	if s.interfaces != nil && equalNetworkInterfaces(m.NetworkInterfaces, s.interfaces) {
 		m.NetworkInterfaces = nil

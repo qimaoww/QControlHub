@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,14 @@ func applyPublicIPProbeTrust(metrics *core.HostMetrics, trust PublicIPProbeTrust
 		metrics.PublicIPv6 = ""
 		metrics.PublicIPv6Source = ""
 		metrics.PublicIPv6ObservedAt, metrics.PublicIPv6ChangedAt = time.Time{}, time.Time{}
+	}
+	if len(metrics.PublicIPBindings) > 0 && (!trust.ControlPlaneIPv4 || !trust.ControlPlaneIPv6) {
+		metrics.PublicIPBindings = slices.DeleteFunc(slices.Clone(metrics.PublicIPBindings), func(b core.PublicIPBinding) bool {
+			if strings.Contains(b.Address, ":") {
+				return !trust.ControlPlaneIPv6
+			}
+			return !trust.ControlPlaneIPv4
+		})
 	}
 }
 
@@ -149,7 +158,36 @@ func encodeHeartbeatMetrics(input *core.HostMetrics, receivedAt time.Time) ([]by
 	if err := validateProbedPublicAddress(&metrics.PublicIPv6, &metrics.PublicIPv6Source, false); err != nil {
 		return nil, err
 	}
+	if err := validateProbeBindings(metrics); err != nil {
+		return nil, err
+	}
 	return json.Marshal(metrics)
+}
+
+func validateProbeBindings(m core.HostMetrics) error {
+	if len(m.PublicIPBindings) > 2*core.MaxPublicIPBindingsPerFamily {
+		return errors.New("agent reported too many public IP bindings")
+	}
+	var counts [2]int
+	for _, binding := range m.PublicIPBindings {
+		ip, err := core.DiagnosticAddress(binding.Address)
+		if err != nil || !netpolicy.IsPublicAddress(ip) || netpolicy.IsCloudflareAddress(ip) || ip.String() != binding.Address {
+			return errors.New("agent reported an invalid bound public IP")
+		}
+		local, err := core.DiagnosticAddress(binding.LocalAddress)
+		if err != nil || local.Is4() != ip.Is4() || local.String() != binding.LocalAddress {
+			return errors.New("agent reported an invalid public IP bind address")
+		}
+		family := 0
+		if ip.Is6() {
+			family = 1
+		}
+		counts[family]++
+		if counts[family] > core.MaxPublicIPBindingsPerFamily {
+			return errors.New("agent reported too many public IP bindings")
+		}
+	}
+	return nil
 }
 
 // validateProbedPublicAddress normalizes an Agent-probed egress address and

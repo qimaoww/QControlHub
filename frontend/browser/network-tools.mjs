@@ -239,6 +239,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
   for (const item of nodes) {
     item.node_ips = item.capabilities.addresses.map(address => ({address, source:'probe'}));
   }
+  nodes[0].node_ips.push({ address: '192.0.2.11', source: 'probe' });
   nodes[0].capabilities.addresses[0] = '100.64.19.34';
   const records = [0,1].map(index => ({id:`record-${index}`,created_at:`2026-11-12T12:0${1-index}:00Z`,state:'succeeded',results:{},request:{parameters:{tool:'ping',protocol:'icmp',count:3,interval_ms:1000,timeout_ms:1000,size:56},bidirectional:index===0,node1:{agent_id:'host-a',instance_id:'share-0',name:'历史来源节点',address:'2001:db8::1'},node2:index===0?{agent_id:'host-b',instance_id:'share-1',name:'历史目标节点',address:'2001:db8::2'}:{name:'192.0.2.99',address:'192.0.2.99'}}}));
   for (const record of records) for (const id of [record.id,...(record.request.bidirectional?[record.id+'-reverse']:[])]) record.results[id]={id,state:'succeeded',output:{sent:3,received:3,loss_percent:0,avg_ms:20.3,min_ms:18.1,max_ms:22.3,stdev_ms:0.1,reached:true}};
@@ -821,6 +822,10 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('address1').value,nodes[0].node_ips[1].address);
     choose('target_mode','');
     choose('address1',address);
+    choose('address1', '192.0.2.11');
+    await refresh();
+    assert.equal(control('address1').value, '192.0.2.11', '刷新重置了同族出口');
+    choose('address1', address);
     const publicV6 = nodes[1].node_ips[1];
     publicV6.source = 'interface';
     await refresh();

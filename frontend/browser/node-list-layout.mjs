@@ -201,6 +201,7 @@ function checkListColumns(rows) {
 }
 
 export async function testNodeListLayout({ testAPI }) {
+  const multi = location.hash === '#multi';
   const [online, ipv4Only, offline] = testAPI.agents;
   const ipv4 = '198.123.234.123', ipv6 = '2001:4860:1234:5678:9abc:def0:1111:2222';
   Object.assign(online, { metrics: { ...online.metrics, public_ipv4: ipv4, public_ipv6: ipv6, cpu_available: true, cpu_percent: 42, cpu_cores: 8 } });
@@ -233,6 +234,9 @@ export async function testNodeListLayout({ testAPI }) {
   const states = [[online.id, { v4: ipv4, v6: ipv6 }], [ipv4Only.id, { v4: ipv4Only.metrics.public_ipv4 }], [offline.id, {}],
     ...singleStack.map(agent => [agent.id, { v6: agent.metrics.public_ipv6 }]),
     [secondary.id, { v4: secondary.metrics.public_ipv4, v6: longIPv6 }]];
+  if (multi) {
+    online.node_ips = ['192.0.2.10', '192.0.2.11', '2001:db8::10', '2001:db8::11'].map(address => ({ address, source: 'probe' }));
+  }
   location.hash = '#node-settings';
   const session = await (await fetch('/api/v1/auth/session')).json();
   (await import('../analytics/app.js')).startAnalytics({ app: document.querySelector('#app'), session });
@@ -260,6 +264,17 @@ export async function testNodeListLayout({ testAPI }) {
   const pages = document.querySelector('.a-nodes-page > .a-pagination');
   assert.equal(cards.children.length, 24, '卡片未直接展示全部 24 个节点');
   assert.ok(pages.hidden && !pages.checkVisibility(), '卡片视图仍显示分页');
+  if (multi) {
+    const buttons = [...cardEndpoint(online.id).querySelectorAll('.nm-endpoint-value')];
+    assert.equal(buttons.length, online.node_ips.length);
+    assert.equal(new Set(buttons.map(button => button.dataset.refreshKey)).size, buttons.length);
+    buttons.forEach((button, i) => assert.ok(button.textContent.includes(online.node_ips[i].address)));
+    const first = cardFor(online.id), second = cardFor(ipv4Only.id);
+    if (box(first).top === box(second).top) {
+      assert.ok(Math.abs(box(first.querySelector('.nm-stage')).top - box(second.querySelector('.nm-stage')).top) <= 1, '多出口卡片速率区未对齐');
+    }
+    return;
+  }
   for (const [id, expected] of states) checkEndpoint(cardEndpoint(id), expected);
   checkCardAlignment(states.map(([id]) => cardFor(id)));
   if (new URLSearchParams(location.search).has('preview')) return;

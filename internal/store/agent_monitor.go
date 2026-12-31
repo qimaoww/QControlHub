@@ -23,6 +23,7 @@ const monitorLabelsSQL = `jsonb_strip_nulls(jsonb_build_object(
 // projection never includes an interface inventory or raw probe results.
 const dashboardMetricsSQL = `jsonb_build_object(
 	'public_ipv4',metrics->'public_ipv4','public_ipv6',metrics->'public_ipv6',
+	'public_ip_bindings',metrics->'public_ip_bindings',
 	'public_ipv4_source',metrics->'public_ipv4_source','public_ipv6_source',metrics->'public_ipv6_source',
 	'network_interfaces',metrics->'network_interfaces','collected_at',metrics->'collected_at',
 	'network_available',metrics->'network_available','network_rate_available',metrics->'network_rate_available',

@@ -892,6 +892,12 @@ body.analytics .ns-panel [data-agent-timezone] select > button { min-height:0; }
 .a-layout:has(.a-nodes-page) .a-top-inner { max-width:2416px; }
 .a-node-results { min-width:0; }
 .nm-endpoint { display:flex; flex-direction:column; justify-content:center; gap:4px; min-width:0; min-height:42px; }
+/* Keep the charts in one row aligned when a peer has multiple exits. */
+.nm-grid:has(.nm-endpoint > :nth-child(3)) .a-node-card > .nm-endpoint { flex-grow:1; }
+.nm-endpoint:has(> :nth-child(5)) { max-height:88px; overflow-y:auto; justify-content:flex-start; scrollbar-width:thin; }
+@media(max-width:640px),(pointer:coarse) {
+  .nm-endpoint:has(> :nth-child(5)) { max-height:188px; }
+}
 .nm-endpoint > .a-muted { color:#94a3b8; font-size:12px; }
 .nm-endpoint-value {
   display:flex; align-items:center; gap:8px; width:100%; min-width:0; min-height:19px;

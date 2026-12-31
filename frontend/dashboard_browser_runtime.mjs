@@ -88,7 +88,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   ].map((task, index) => ({ ...task, created_at: new Date(Date.now() - (index + 1) * 60000).toISOString() }));
 
   const diagNodes = [
-    { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region_code: "JP", online: true, node_ips: [{ address: "192.0.2.30", source: "probe" }, { address: "2001:db8::30", source: "interface" }], capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["172.26.76.13", "2001:db8::30"] } },
+    { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region_code: "JP", online: true, node_ips: [{ address: "192.0.2.30", source: "probe" }, { address: "192.0.2.31", source: "probe" }, { address: "2001:db8::30", source: "interface" }], capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["172.26.76.13", "2001:db8::30"] } },
     { agent_id: "hongkong", instance_id: "main", name: "香港 · HK-01", region_code: "HK", online: true,
       node_ips: [{ address: "203.0.113.10", source: "probe" }, { address: "2001:db8::10", source: "probe" }],
       capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["203.0.113.10", "2001:db8::10"] } },
@@ -1769,7 +1769,8 @@ export async function testDashboardRuntime(mode, preview = false) {
     "relay addresses must have distinct accessible names");
   assert(all("[data-hop-row]", dialog()).every(row => !/前段|后段|起点|终点/.test(row.innerText)), "redundant address labels in probe rows");
   assert(hopAddr(1).value === "203.0.113.10" && hopAddr(0).value === "192.0.2.30", "NAT side must default to the node page IPv4");
-  assert(hopAddr(0).options.length === 1, "interface, local or observed addresses leaked into topology options");
+  assert([...hopAddr(0).options].map(o => o.value).join(",") === "192.0.2.30,192.0.2.31", "incorrect verified topology candidates");
+  change(hopAddr(0), "192.0.2.31");
   change(hopAddr(1, "next"), "2001:db8::10");
   assert(hopAddr(1).value === "203.0.113.10" && hopAddr(2).value === "2001:db8::20", "selecting relay IPv6 modified the IPv4-only segment");
   const modeButton = value => find(`.a-probe-form-mode [data-choice="${value}"]`, dialog());
@@ -1794,6 +1795,10 @@ export async function testDashboardRuntime(mode, preview = false) {
     cspClean();
     return;
   }
+  change(find('[name="ip_src_key"]', dialog()), "tokyo/main");
+  change(find('[name="ip_src_addr"]', dialog()), "192.0.2.31");
+  fill(find('[name="node2_ip"]', dialog()), "192.0.2.99");
+  assert(find('[name="ip_src_addr"]', dialog()).value === "192.0.2.31", "custom target reset the selected IPv4");
   change(find('[name="ip_src_key"]', dialog()), "singapore/main");
   assert(all('[name="ip_src_addr"] option', dialog()).some(option => option.value === "2001:db8::20"), "IP mode lost the authorized IPv6 source");
   fill(find('[name="node2_ip"]', dialog()), "2001:db8::99");
@@ -1821,7 +1826,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   assert(missingRoute.hops[0].ready && !missingRoute.hops[1].ready && !missingRoute.hops[1].from.address,
     "an unavailable IPv6 segment must not reuse the incoming IPv4 address or disable the other leg");
   const tokyo = created.nodes.find(endpoint => endpoint.agent_id === "tokyo");
-  assert(tokyo?.address === "192.0.2.30" && tokyo.use_node_ip === true, "managed topology defaulted to a NAT interface instead of the node IP");
+  assert(tokyo?.address === "192.0.2.31" && tokyo.use_node_ip === true, "managed topology defaulted to a NAT interface instead of the node IP");
   await waitFor(() => find(`[data-refresh-key="edit-${created.id}"]`, topology()), "new group could not be edited");
   fixture.nodeGate = new Promise(resolve => { release = resolve; });
   find(`[data-refresh-key="edit-${created.id}"]`, topology()).click();
@@ -1830,6 +1835,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   fixture.nodeGate = null;
   release();
   await waitFor(() => find('[name="hop_addr_2"]', dialog())?.value && !find('button[type="submit"]', dialog()).disabled, "edit did not restore the chain");
+  assert(hopAddr(0).value === "192.0.2.31", "editing reset the selected IPv4");
   assert(hopAddr(1, "next").value === "2001:db8::10" && hopAddr(1).value === "203.0.113.10", "editing collapsed the relay addresses");
   fill(find('[name="name"]', dialog()), "验收备注");
   const editForm = find("form", dialog());

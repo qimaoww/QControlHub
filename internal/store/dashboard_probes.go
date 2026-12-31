@@ -52,18 +52,6 @@ func pairEndpoints(pair core.DashboardProbePair) []core.DiagnosticEndpoint {
 	return []core.DiagnosticEndpoint{pair.Node1, pair.Node2}
 }
 
-func endpointsEqual(a, b []core.DiagnosticEndpoint) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if !sameProbeEndpointSetting(a[i], b[i]) {
-			return false
-		}
-	}
-	return true
-}
-
 type probeEndpointMeta struct {
 	exists         bool
 	name           string
@@ -226,7 +214,7 @@ func evaluateDashboardProbeAvailability(pair *core.DashboardProbePair, metas []p
 	pair.Availability = avail
 }
 
-func validateDashboardProbePathTx(ctx context.Context, tx pgx.Tx, req core.DashboardProbePairRequest, checkAddresses bool) error {
+func validateDashboardProbePathTx(ctx context.Context, tx pgx.Tx, req core.DashboardProbePairRequest, checkAddresses bool, previous []core.DiagnosticEndpoint) (bool, error) {
 	nodes := req.Nodes
 	if req.TargetMode == "ip" {
 		nodes = nodes[:1]
@@ -234,10 +222,10 @@ func validateDashboardProbePathTx(ctx context.Context, tx pgx.Tx, req core.Dashb
 	if !checkAddresses {
 		for _, ep := range nodes {
 			if err := diagnosticEndpointAccess(ctx, tx, ep); err != nil {
-				return err
+				return false, err
 			}
 		}
-		return nil
+		return false, nil
 	}
 	selection := make(map[diagnosticEndpointKey]struct{}, len(nodes))
 	for _, ep := range nodes {
@@ -245,25 +233,41 @@ func validateDashboardProbePathTx(ctx context.Context, tx pgx.Tx, req core.Dashb
 	}
 	byEndpoint, err := selectedDiagnosticEndpoints(ctx, tx, selection)
 	if err != nil {
-		return err
+		return false, err
 	}
 	metas := make([]probeEndpointMeta, len(req.Nodes))
 	for i, ep := range nodes {
 		data := byEndpoint[diagnosticEndpointKey{ep.AgentID, ep.InstanceID}]
 		if err := data.checkAccess(); err != nil {
-			return err
+			return false, err
 		}
 		m := data.probeMeta()
 		if !m.hasDiagFeat {
-			return fmt.Errorf("%w: 所选节点 Agent 需升级后支持网络诊断", ErrConflict)
+			return false, fmt.Errorf("%w: 所选节点 Agent 需升级后支持网络诊断", ErrConflict)
 		}
 		if req.TargetMode == "ip" && !ep.UseNodeIP && !slices.Contains(m.addresses, ep.Address) {
-			return fmt.Errorf("%w: 所选源地址未分配给该节点", ErrInvalid)
+			return false, fmt.Errorf("%w: 所选源地址未分配给该节点", ErrInvalid)
 		}
 		metas[i] = m
 	}
-	_, err = resolveProbePath(req.Nodes, metas, req.Bidirectional, req.TargetMode == "ip")
-	return err
+	custom := req.TargetMode == "ip"
+	current, err := resolveProbePath(req.Nodes, metas, req.Bidirectional, custom)
+	if err != nil || len(previous) != len(req.Nodes) {
+		return true, err
+	}
+	if slices.EqualFunc(previous, req.Nodes, sameProbeEndpointSetting) {
+		return false, nil
+	}
+	// Updating a stale literal to the address already in use is not a new
+	// topology. Switching between two live addresses of one family is.
+	for i, old := range previous {
+		next := req.Nodes[i]
+		if old.AgentID != next.AgentID || old.InstanceID != next.InstanceID {
+			return true, nil
+		}
+	}
+	old, _ := resolveProbePath(previous, metas, req.Bidirectional, custom)
+	return !slices.EqualFunc(old.nodes, current.nodes, sameProbeEndpointSetting), nil
 }
 
 func loadAgentNamesTx(ctx context.Context, tx pgx.Tx, agentIDs []string) (map[string]string, error) {
@@ -615,7 +619,7 @@ func (s *Store) CreateDashboardProbePair(ctx context.Context, req core.Dashboard
 	if count >= core.DashboardProbeMaxPairsPerOwner {
 		return core.DashboardProbePair{}, fmt.Errorf("%w: 每个账号最多配置 %d 个监测分组", ErrConflict, core.DashboardProbeMaxPairsPerOwner)
 	}
-	if err := validateDashboardProbePathTx(ctx, tx, req, true); err != nil {
+	if _, err := validateDashboardProbePathTx(ctx, tx, req, true, nil); err != nil {
 		return core.DashboardProbePair{}, err
 	}
 	if groupNameAuto {
@@ -716,12 +720,15 @@ func (s *Store) UpdateDashboardProbePair(ctx context.Context, id string, req cor
 	if curParams.Protocol == "" {
 		curParams.Protocol = core.DashboardProbeDefaultProtocol
 	}
-	topologyChanged := req.TargetMode != curTargetMode || !endpointsEqual(curNodes, req.Nodes) ||
+	topologyChanged := req.TargetMode != curTargetMode ||
 		req.Bidirectional != curBidirectional || req.Parameters.Protocol != curParams.Protocol ||
 		req.Parameters.Protocol == "tcp" && req.Parameters.Port != curParams.Port
-	if err := validateDashboardProbePathTx(ctx, tx, req, req.AutoEnabled || topologyChanged); err != nil {
+	pathEdited := !slices.EqualFunc(curNodes, req.Nodes, sameProbeEndpointSetting)
+	pathChanged, err := validateDashboardProbePathTx(ctx, tx, req, req.AutoEnabled || topologyChanged || pathEdited, curNodes)
+	if err != nil {
 		return core.DashboardProbePair{}, err
 	}
+	topologyChanged = topologyChanged || pathChanged
 	groupNameAuto := req.WantsAutoGroupName()
 	if groupNameAuto {
 		resolved, err := resolveAutoProbeGroupNameTx(ctx, tx, ownerID, id, req)

@@ -29,6 +29,10 @@ type panelIPProbe struct {
 	privateKey ed25519.PrivateKey
 }
 
+// The transport opens a fresh socket for each request. Keep the optional
+// local bind on that request, never on a dialer shared across workers.
+type probeSourceKey struct{}
+
 func (c *Client) directPanelConnection(handshake *http.Request) bool {
 	transport, ok := c.http.Transport.(*http.Transport)
 	if !ok || handshake == nil {
@@ -42,7 +46,6 @@ func (c *Client) directPanelConnection(handshake *http.Request) bool {
 }
 
 func publicIPProbeClient(network string, tlsConfig *tls.Config) *http.Client {
-	dialer := &net.Dialer{Timeout: publicIPProbeTimeout, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		// Never honor an operator HTTP(S)_PROXY here: the probe must report the
 		// node's own egress address, not a proxy's, so it cannot be mistaken
@@ -52,10 +55,15 @@ func publicIPProbeClient(network string, tlsConfig *tls.Config) *http.Client {
 		// even after the kernel has selected a new one for fresh routes.
 		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+			dialer := net.Dialer{Timeout: publicIPProbeTimeout, KeepAlive: 30 * time.Second}
+			if source, ok := ctx.Value(probeSourceKey{}).(netip.Addr); ok {
+				dialer.LocalAddr = &net.TCPAddr{IP: source.AsSlice()}
+			}
 			return dialer.DialContext(ctx, network, address)
 		},
-		TLSClientConfig:       tlsConfig.Clone(),
-		ForceAttemptHTTP2:     true,
+		TLSClientConfig: tlsConfig.Clone(),
+		// Concurrent source-bound probes must never multiplex one TLS socket.
+		ForceAttemptHTTP2:     false,
 		TLSHandshakeTimeout:   publicIPProbeTimeout,
 		ResponseHeaderTimeout: publicIPProbeTimeout,
 		IdleConnTimeout:       90 * time.Second,
@@ -88,7 +96,7 @@ func verifiedProbeAddress(value string) (netip.Addr, bool) {
 
 func (panel panelIPProbe) request(ctx context.Context, client *http.Client, wantIPv4 bool) (string, error) {
 	// Reserve the rest of the five-second family budget for the two echoes.
-	requestContext, cancel := context.WithTimeout(ctx, 3*time.Second)
+	requestContext, cancel := context.WithTimeout(ctx, publicIPPanelTimeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestContext, http.MethodGet, panel.endpoint, nil)
 	if err != nil {

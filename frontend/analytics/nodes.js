@@ -197,7 +197,7 @@ export async function nodesPage(context) {
     const rows = addressRows(agent).filter(row => row.ok);
     const note = manualConnectionAddressNote(agent.labels);
     const bar = node('div', {className:'nm-endpoint', role:'group', 'aria-label':'公网 IP',
-      'data-ip-stack':rows.length === 2 ? 'dual' : rows[0]?.cls || 'none',
+      'data-ip-stack':rows.some(row => row.cls !== rows[0].cls) ? 'dual' : rows[0]?.cls || 'none',
       title: note ? (hideAddresses ? '手动连接地址已隐藏' : note) : undefined,
       onclick:event => event.stopPropagation(), onpointerdown:event => event.stopPropagation()});
     if (!rows.length) bar.append(muted('暂无公网 IP'));
@@ -217,7 +217,7 @@ export async function nodesPage(context) {
           if (ctx.current()) ctx.announce('复制失败，请重试。','error');
         } finally { pendingCopies.delete(key); }
       };
-      bar.append(node('button',{type:'button',className:'nm-endpoint-value','data-ip-family':row.cls,'data-refresh-key':row.cls,
+      bar.append(node('button',{type:'button',className:'nm-endpoint-value','data-ip-family':row.cls,'data-refresh-key':row.cls + '-' + bar.childElementCount,
         title:`${visible} · 点击复制`, 'aria-label':`${row.label} ${visible}，点击复制`, onclick:copy},
         node('span',{className:'nm-ip-label'},row.label),
         node('span',{className:'nm-ip-value',dir:'ltr'},visible)));

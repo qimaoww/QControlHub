@@ -2,6 +2,7 @@ package netpolicy
 
 import (
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
@@ -67,6 +68,19 @@ func ResolveNodeIPs(metrics core.HostMetrics, labels map[string]string) []core.N
 		}
 		if selected.Address != "" {
 			result = append(result, selected)
+		}
+		if selected.Source == "probe" {
+			for _, binding := range metrics.PublicIPBindings {
+				candidate := core.NodeIP{Address: public(binding.Address), Source: "probe"}
+				if candidate.Address == "" || slices.Contains(result, candidate) {
+					continue
+				}
+				// An old observation is not usable once its bound source is gone.
+				if metrics.NetworkInterfaces != nil && !core.HasInterfaceAddress(metrics.NetworkInterfaces, binding.LocalAddress) {
+					continue
+				}
+				result = append(result, candidate)
+			}
 		}
 	}
 	return result

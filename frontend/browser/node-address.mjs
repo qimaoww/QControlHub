@@ -2,11 +2,16 @@ import { testProxyReports, testReopenedProxyTasks } from './node-proxies.mjs';
 import { assert, delay, waitFor } from './assertions.mjs';
 
 export async function testNodeAddressRuntime({ testAPI, mode }) {
+  const multi = location.hash === '#multi';
   let agent = testAPI.agents.find(agent => agent.id === 'alpha');
   agent.labels = { client_address: 'old.example', public_host: 'legacy.example', public_ip: '9.9.9.9', client_name: '保留名称', client_address_mode: 'ipv6' };
   agent.metrics = { public_ipv4: '93.184.216.34', public_ipv6: '2606:4700:4700::1111', network_interfaces: [{ name: 'eth0', addresses: ['198.35.26.96'] }] };
   const preview = new URLSearchParams(location.search).has('preview');
-  if (preview) {
+  if (multi) {
+    agent.labels = { node_ip_mode: 'probe' };
+    agent.node_ips = ['192.0.2.10', '192.0.2.11', '2001:db8::10', '2001:db8::11'].map(address => ({ address, source: 'probe' }));
+    agent.metrics = { public_ipv4_source: 'control-plane-config', public_ipv6_source: 'control-plane-config' };
+  } else if (preview) {
     agent.labels = { node_ip_mode: 'interface', node_ip_interface: 'eth0' };
     agent.node_ips = [{ address: '198.35.26.96', source: 'interface', interface: 'eth0' }];
   }
@@ -17,6 +22,12 @@ export async function testNodeAddressRuntime({ testAPI, mode }) {
   const dialog = form.closest('dialog'), input = form.elements.node_address, picker = form.elements.node_address_mode;
   if (preview) {
     dialog.querySelector('[data-ns-tab=node]').click();
+    if (multi) {
+      const status = form.querySelector('[role=status]');
+      for (const { address } of agent.node_ips) assert.ok(status.textContent.includes(address), '节点设置遗漏同族出口');
+      status.scrollIntoView({ block: 'center' });
+      return;
+    }
     await waitFor(() => form.elements.node_ip_interface.value === 'eth0', '网卡设置预览未加载');
     form.elements.node_ip_interface.scrollIntoView({ block: 'center' });
     return;

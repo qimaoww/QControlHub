@@ -16,6 +16,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 func probeCallRaw(client configScopeAPIClient, method, path string, body any) int {
@@ -688,6 +689,78 @@ func TestDashboardProbeFollowsIPv6BeforeCapabilitiesRefresh(t *testing.T) {
 	got := list.Pairs[0]
 	if got.Nodes[0].Address != oldIP || got.Chain[0].Address != newIP || got.Latest == nil || !got.Latest.Forward.Reached || !got.Latest.Reverse.Reached {
 		t.Fatalf("saved family and live path diverged: %+v", got)
+	}
+}
+
+func TestDashboardProbeMultiIPSelectionAndRotation(t *testing.T) {
+	db, ctx, _, owner, _ := newConfigScopeAPIFixture(t)
+	source, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "multi-source")
+	target, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "multi-target")
+	agents := []core.Agent{source, target}
+	primary := []string{"198.35.26.96", "93.184.216.34"}
+	secondary := []string{"8.8.8.8", "9.9.9.9"}
+	report := func(i int, multi bool) {
+		t.Helper()
+		locals := []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"}
+		m := core.HostMetrics{PublicIPv4: primary[i], PublicIPv4Source: core.PublicIPProbeSourceControlPlane,
+			NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: locals}},
+			PublicIPBindings:  []core.PublicIPBinding{{Address: primary[i], LocalAddress: locals[0]}},
+		}
+		if multi {
+			m.PublicIPBindings = append(m.PublicIPBindings, core.PublicIPBinding{Address: secondary[i], LocalAddress: locals[1]})
+		}
+		if err := db.HeartbeatWithPublicIPProbeTrust(ctx, agents[i].ID, core.HeartbeatRequest{Features: []string{core.AgentFeatureNetworkDiagnostics, core.AgentFeatureManagedPublicIPProbe}, Metrics: &m}, store.PublicIPProbeTrust{ControlPlaneIPv4: true}); err != nil {
+			t.Fatal(err)
+		}
+		caps := core.DiagnosticCapabilities{Tools: map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}}, Addresses: locals}
+		if err := db.UpdateDiagnosticCapabilities(ctx, agents[i].ID, &caps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report(0, true)
+	report(1, true)
+	var nodes []core.DiagnosticNode
+	owner.call("GET", "/network-diagnostics/nodes", nil, 200, &nodes)
+	if len(nodes) != 2 {
+		t.Fatalf("unexpected nodes: %+v", nodes)
+	}
+	for _, n := range nodes {
+		i := slices.IndexFunc(agents, func(a core.Agent) bool { return a.ID == n.AgentID })
+		if i < 0 || !slices.Equal(n.NodeIPs, []core.NodeIP{{Address: primary[i], Source: "probe"}, {Address: secondary[i], Source: "probe"}}) {
+			t.Fatalf("incorrect egress candidates: %+v", n)
+		}
+	}
+	req := core.DashboardProbePairRequest{GroupName: "Multi-IP", Bidirectional: true, Nodes: []core.DiagnosticEndpoint{
+		{AgentID: source.ID, Address: secondary[0], UseNodeIP: true}, {AgentID: target.ID, Address: secondary[1], UseNodeIP: true},
+	}}
+	var pair core.DashboardProbePair
+	owner.call("POST", "/dashboard/probes", req, 201, &pair)
+	path := "/dashboard/probes/" + pair.ID
+	owner.call("POST", path+"/run", nil, 201, &pair)
+	for i, a := range agents {
+		commands, err := db.AgentDiagnosticCommands(ctx, a.ID)
+		if err != nil || len(commands) != 1 || commands[0].Source.Address != "10.0.0.2" || commands[0].Target.Address != secondary[1-i] {
+			t.Fatalf("wrong bound command %d: %+v %v", i, commands, err)
+		}
+	}
+	req.Revision = pair.Revision
+	req.Nodes[0].Address = primary[0]
+	var edited core.DashboardProbePair
+	owner.call("PUT", path, req, 200, &edited)
+	if edited.LastSessionID != "" || edited.Chain[0].Address != primary[0] || edited.Chain[1].Address != secondary[1] {
+		t.Fatalf("switching a live IP reused the old path: %+v", edited)
+	}
+	for _, multi := range []bool{false, true} {
+		report(1, multi)
+		var list core.DashboardProbeListResponse
+		owner.call("GET", "/dashboard/probes", nil, 200, &list)
+		want := primary[1]
+		if multi {
+			want = secondary[1]
+		}
+		if len(list.Pairs) != 1 || list.Pairs[0].Chain[1].Address != want {
+			t.Fatalf("withdrawal or recovery failed: %+v", list.Pairs)
+		}
 	}
 }
 

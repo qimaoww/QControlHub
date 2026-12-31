@@ -312,25 +312,27 @@ export function publicAddressRows(metrics = {}, labels = {}, features = [], reso
       fallback: observedIPv6,
     },
   ];
-  return families.map((family) => {
+  return families.flatMap((family) => {
     if (Array.isArray(resolved)) {
-      const selected = resolved.find(({ address }) => address.includes(':') === (family.cls === 'v6'));
+      const candidates = resolved.filter(({ address }) => address.includes(':') === (family.cls === 'v6'));
       const mode = labels?.node_ip_mode;
-      if (!selected) {
+      if (!candidates.length) {
         const source = mode === 'interface' ? '所选网卡暂无公网地址'
           : mode === 'probe' ? '公网探测暂无结果' : publicAddressUnavailableSource(metrics, features);
         return { ...family, value: '', source, ok: false };
       }
       const provenance = family.probeSource === 'control-plane-config' ? '控制面配置的 Agent 直连探测'
         : family.probeSource === 'agent-config' ? 'Agent 本地直连探测' : 'Agent 探测（来源未知）';
-      const source = selected.source === 'interface' ? `网卡 ${selected.interface}`
-        : selected.source === 'probe' ? provenance
-        : selected.source === 'observed' ? '已验证连接来源'
-        : manualAddressLabels.find(({ key }) => key === selected.source)?.source || '手动设置';
-      return {
-        ...family, value: selected.address, source, ok: true,
-        ...(selected.source === 'probe' ? { observedAt: metrics[`public_ip${family.cls}_observed_at`], changedAt: metrics[`public_ip${family.cls}_changed_at`] } : {}),
-      };
+      return candidates.map(selected => {
+        const source = selected.source === 'interface' ? `网卡 ${selected.interface}`
+          : selected.source === 'probe' ? provenance
+          : selected.source === 'observed' ? '已验证连接来源'
+          : manualAddressLabels.find(({ key }) => key === selected.source)?.source || '手动设置';
+        return {
+          ...family, value: selected.address, source, ok: true,
+          ...(selected.source === 'probe' ? { observedAt: metrics[`public_ip${family.cls}_observed_at`], changedAt: metrics[`public_ip${family.cls}_changed_at`] } : {}),
+        };
+      });
     }
     if (family.manualSource) {
       return {
@@ -403,6 +405,7 @@ export function matchDiagnosticAddresses(left, right, preferred = '') {
     const target = b.find(item => sameFamily(source.address, item.address) && item.address !== source.address);
     return target ? [[source, target]] : [];
   });
-  const preferredPair = preferred && matches.find(([source]) => sameFamily(source.address, preferred));
+  const preferredPair = preferred && (matches.find(([source, target]) => source.address === preferred || target.address === preferred)
+    || matches.find(([source]) => sameFamily(source.address, preferred)));
   return preferredPair || matches[0] || [a[0], b[0]];
 }
