@@ -64,7 +64,9 @@ func probeBindAddress(ep core.DiagnosticEndpoint, locals []string, metrics core.
 	if err != nil {
 		return ""
 	}
-	if slices.Contains(locals, ep.Address) {
+	// Interface metrics can refresh before diagnostic capabilities. A
+	// following endpoint must not bind an old address during that gap.
+	if slices.Contains(locals, ep.Address) || ep.UseNodeIP && core.HasInterfaceAddress(metrics.NetworkInterfaces, ep.Address) {
 		return ep.Address
 	}
 	var compatible []string
@@ -73,12 +75,21 @@ func probeBindAddress(ep core.DiagnosticEndpoint, locals []string, metrics core.
 			compatible = append(compatible, local)
 		}
 	}
+	var routed string
 	for _, iface := range metrics.NetworkInterfaces {
 		for _, address := range iface.Addresses {
 			if slices.Contains(compatible, address) {
 				return address
 			}
+			if ep.UseNodeIP && routed == "" {
+				if local, err := core.DiagnosticAddress(address); err == nil && local.Is4() == ip.Is4() {
+					routed = address
+				}
+			}
 		}
+	}
+	if routed != "" {
+		return routed
 	}
 	if len(compatible) == 1 {
 		return compatible[0]

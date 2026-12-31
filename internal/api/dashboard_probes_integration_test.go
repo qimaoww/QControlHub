@@ -626,6 +626,58 @@ func TestDashboardProbeChainABCDExtension(t *testing.T) {
 	}
 }
 
+func TestDashboardProbeFollowsIPv6BeforeCapabilitiesRefresh(t *testing.T) {
+	db, ctx, _, owner, _ := newConfigScopeAPIFixture(t)
+	left, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "changing-prefix")
+	right, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "peer")
+	const oldIP, newIP, peerIP = "2001:4860:1::1", "2001:4860:2::1", "2001:4860:3::1"
+	metrics := func(ip string) core.HostMetrics {
+		return core.HostMetrics{NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{ip}}}}
+	}
+	nodes := []core.DiagnosticEndpoint{
+		{AgentID: left.ID, Address: oldIP, UseNodeIP: true},
+		{AgentID: right.ID, Address: peerIP, UseNodeIP: true},
+	}
+	for _, node := range nodes {
+		m := metrics(node.Address)
+		if err := db.Heartbeat(ctx, node.AgentID, core.HeartbeatRequest{Features: []string{core.AgentFeatureNetworkDiagnostics}, Metrics: &m}); err != nil {
+			t.Fatal(err)
+		}
+		caps := core.DiagnosticCapabilities{Addresses: []string{node.Address}, Tools: map[string]core.DiagnosticTool{"ping": {Version: "ICMP"}}}
+		if err := db.UpdateDiagnosticCapabilities(ctx, node.AgentID, &caps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pair core.DashboardProbePair
+	owner.call("POST", "/dashboard/probes", core.DashboardProbePairRequest{
+		GroupName: "dynamic-v6", Nodes: nodes, Bidirectional: true, AutoEnabled: true,
+	}, 201, &pair)
+	// The metrics frame can arrive well before the next capability heartbeat.
+	if err := db.UpdateAgentMetrics(ctx, left.ID, metrics(newIP)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RunDueDashboardProbes(ctx, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ agent, source, target string }{{left.ID, newIP, peerIP}, {right.ID, peerIP, newIP}} {
+		commands, err := db.AgentDiagnosticCommands(ctx, want.agent)
+		if err != nil || len(commands) != 1 || commands[0].Source.Address != want.source || commands[0].Target.Address != want.target {
+			t.Fatalf("wanted %s -> %s, got %+v, %v", want.source, want.target, commands, err)
+		}
+		if err := db.CompleteDiagnosticCommand(ctx, want.agent, core.DiagnosticResult{
+			ID: commands[0].ID, State: "succeeded", Cleaned: true, At: time.Now().UTC(), Output: json.RawMessage(`{"sent":5,"received":5,"avg_ms":2}`),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var list core.DashboardProbeListResponse
+	owner.call("GET", "/dashboard/probes", nil, 200, &list)
+	got := list.Pairs[0]
+	if got.Nodes[0].Address != oldIP || got.Chain[0].Address != newIP || got.Latest == nil || !got.Latest.Forward.Reached || !got.Latest.Reverse.Reached {
+		t.Fatalf("saved family and live path diverged: %+v", got)
+	}
+}
+
 func TestDashboardProbeFollowsConfiguredNodeIPBehindNAT(t *testing.T) {
 	db, ctx, admin, owner, other := newConfigScopeAPIFixture(t)
 	source, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "private-source")
@@ -690,6 +742,13 @@ func TestDashboardProbeFollowsConfiguredNodeIPBehindNAT(t *testing.T) {
 	owner.call("POST", pairPath+"/run", nil, 400, nil)
 	revisedIP := "1.1.1.1"
 	report(1, revisedIP)
+	// The private address can change independently of the public NAT IP.
+	locals[1] = "172.26.76.14"
+	if err := db.UpdateAgentMetrics(ctx, target.ID, core.HostMetrics{
+		PublicIPv4: revisedIP, NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{locals[1]}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	owner.call("POST", pairPath+"/run", nil, 201, &pair)
 	if !pair.Availability.Ready || pair.Chain[1].Address != revisedIP {
 		t.Fatalf("saved route did not follow the new node address: %+v", pair)

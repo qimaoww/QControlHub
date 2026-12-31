@@ -33,6 +33,7 @@ type PublicIPProber struct {
 	addresses             [2]string
 	sources               [2]string
 	observedAt, changedAt [2]time.Time
+	interfaces            []core.HostNetworkInterface
 	config                publicIPProbeRuntimeConfig
 	local                 bool
 	generation            uint64
@@ -267,11 +268,15 @@ func (prober *PublicIPProber) ApplyManagedConfig(config core.PublicIPProbeConfig
 	prober.sources = [2]string{}
 	prober.observedAt, prober.changedAt = [2]time.Time{}, [2]time.Time{}
 	prober.mu.Unlock()
+	prober.requestRefresh()
+	return nil
+}
+
+func (prober *PublicIPProber) requestRefresh() {
 	select {
 	case prober.wake <- struct{}{}:
 	default:
 	}
-	return nil
 }
 
 // Snapshot returns the most recent probed public addresses.
@@ -299,10 +304,37 @@ func (prober *PublicIPProber) applySnapshot(m *core.HostMetrics) {
 	}
 	prober.mu.Lock()
 	defer prober.mu.Unlock()
+	prober.observeInterfacesLocked(m.NetworkInterfaces)
 	m.PublicIPv4, m.PublicIPv6 = prober.addresses[0], prober.addresses[1]
 	m.PublicIPv4Source, m.PublicIPv6Source = prober.sources[0], prober.sources[1]
 	m.PublicIPv4ObservedAt, m.PublicIPv6ObservedAt = prober.observedAt[0], prober.observedAt[1]
 	m.PublicIPv4ChangedAt, m.PublicIPv6ChangedAt = prober.changedAt[0], prober.changedAt[1]
+}
+
+// A nil list is a partial collection, not a removal. Keep NAT addresses
+// until rechecked: they were never assigned to the local interface.
+func (prober *PublicIPProber) observeInterfacesLocked(current []core.HostNetworkInterface) {
+	if current == nil || (len(prober.config.endpoints[0]) == 0 && len(prober.config.endpoints[1]) == 0) {
+		return
+	}
+	previous := prober.interfaces
+	if previous != nil && equalNetworkInterfaces(previous, current) {
+		return
+	}
+	prober.interfaces = cloneNetworkInterfaces(current)
+	if previous == nil {
+		return
+	}
+	for family, address := range prober.addresses {
+		if address != "" && core.HasInterfaceAddress(previous, address) && !core.HasInterfaceAddress(current, address) {
+			prober.addresses[family], prober.sources[family] = "", ""
+			prober.observedAt[family] = time.Time{}
+			prober.changedAt[family] = time.Now().UTC()
+		}
+	}
+	// An in-flight response might still describe the previous network.
+	prober.generation++
+	prober.requestRefresh()
 }
 
 func (prober *PublicIPProber) Enabled() bool {

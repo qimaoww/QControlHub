@@ -3,6 +3,8 @@
 package hostmetrics
 
 import (
+	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
@@ -14,11 +16,41 @@ import (
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/netpolicy"
+	"golang.org/x/sys/unix"
 )
 
 const ipv6DefaultDestination = "00000000000000000000000000000000"
 
+type interfaceAddress struct {
+	name string
+	ip   netip.Addr
+}
+
+// Interface.Addrs includes old prefixes that are still valid for existing
+// connections, but no longer preferred for new ones. The flags are per NIC.
+func unavailableIPv6Addresses(data []byte) map[interfaceAddress]bool {
+	unavailable := make(map[interfaceAddress]bool)
+	for line := range bytes.Lines(data) {
+		fields := bytes.Fields(line)
+		if len(fields) != 6 || len(fields[0]) != 32 {
+			continue
+		}
+		flags, err := parseHexUintASCII(fields[4])
+		if err != nil || flags&(unix.IFA_F_DEPRECATED|unix.IFA_F_TENTATIVE|unix.IFA_F_DADFAILED) == 0 {
+			continue
+		}
+		var raw [16]byte
+		if _, err := hex.Decode(raw[:], fields[0]); err == nil {
+			unavailable[interfaceAddress{string(fields[5]), netip.AddrFrom16(raw)}] = true
+		}
+	}
+	return unavailable
+}
+
 func networkInterfaceDetails(names []string) ([]core.HostNetworkInterface, error) {
+	// Keep the normal address discovery fallback when procfs is restricted.
+	flags, _ := readMetricFile("/proc/net/if_inet6", 1<<20)
+	unavailable := unavailableIPv6Addresses(flags)
 	details := make([]core.HostNetworkInterface, 0, len(names))
 	for _, name := range names {
 		if !safeNetworkInterfaceName(name) {
@@ -46,7 +78,7 @@ func networkInterfaceDetails(names []string) ([]core.HostNetworkInterface, error
 				}
 				addr = parsed.Unmap()
 			}
-			if !usableNetworkAddr(addr) {
+			if !usableNetworkAddr(addr) || unavailable[interfaceAddress{name, addr}] {
 				continue
 			}
 			if _, duplicate := seen[addr]; duplicate {

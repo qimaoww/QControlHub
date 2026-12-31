@@ -142,6 +142,80 @@ func TestPublicIPProbeClientIgnoresEnvironmentProxy(t *testing.T) {
 	}
 }
 
+func TestPublicIPProbeUsesFreshConnection(t *testing.T) {
+	var connections atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("198.35.26.96"))
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			connections.Add(1)
+		}
+	}
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	client := publicIPProbeClient("tcp4")
+	client.Transport.(*http.Transport).TLSClientConfig.RootCAs = server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	for range 2 {
+		if _, err := probePublicIPEndpoint(t.Context(), client, server.URL, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if connections.Load() != 2 {
+		t.Fatal("a persistent connection pinned the previous egress address")
+	}
+}
+
+func TestPublicIPProberRechecksRotatedInterface(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const oldIP, newIP = "2001:4860:4860::8844", "2001:4860:4860::8888"
+		prober, err := NewPublicIPProber(time.Hour, nil, []string{"https://probe.example.test/v6"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls atomic.Int32
+		release := make(chan struct{})
+		prober.httpV6 = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			address := oldIP
+			switch calls.Add(1) {
+			case 2:
+				<-release
+			case 3:
+				address = newIP
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(address))}, nil
+		})}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go prober.Run(ctx)
+		synctest.Wait()
+		sample := func(ip string) core.HostMetrics {
+			m := core.HostMetrics{NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{ip}}}}
+			prober.applySnapshot(&m)
+			return m
+		}
+		sample(oldIP)
+		prober.applySnapshot(&core.HostMetrics{}) // A partial collection is not an address removal.
+		sample(oldIP)
+		synctest.Wait()
+		if calls.Load() != 1 {
+			t.Fatal("unchanged interfaces triggered a probe")
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		changed := sample(newIP)
+		close(release)
+		synctest.Wait()
+		if changed.PublicIPv6 != "" || changed.PublicIPv6Source != "" || !changed.PublicIPv6ObservedAt.IsZero() {
+			t.Fatalf("advertised removed IP during refresh: %s", changed.PublicIPv6)
+		}
+		if got := sample(newIP); got.PublicIPv6 != newIP || got.PublicIPv6Source != core.PublicIPProbeSourceAgent || got.PublicIPv6ChangedAt.IsZero() || calls.Load() != 3 {
+			t.Fatalf("late response won or refresh was delayed: %s, %d calls", got.PublicIPv6, calls.Load())
+		}
+	})
+}
+
 func TestPublicIPProbeFamilyRedactsEndpointFromDebugLog(t *testing.T) {
 	var logBytes bytes.Buffer
 	previous := slog.Default()

@@ -28,6 +28,9 @@ func publicIPProbeClient(network string) *http.Client {
 		// node's own egress address, not a proxy's, so it cannot be mistaken
 		// for a node address candidate.
 		Proxy: nil,
+		// A persistent connection can keep using a deprecated source IP
+		// even after the kernel has selected a new one for fresh routes.
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
 			return dialer.DialContext(ctx, network, address)
 		},
