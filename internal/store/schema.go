@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 125
+const currentSchemaVersion = 126
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -1609,10 +1609,22 @@ CREATE TABLE IF NOT EXISTS dashboard_probe_sample_counts (
  retained bigint NOT NULL CHECK (retained >= 0)
 ) WITH (fillfactor = 70);
 
+-- One pending marker per changed five-minute span, including late reports.
+-- A NULL tally is always read through from the source, never treated as zero.
+CREATE TABLE IF NOT EXISTS dashboard_probe_rollups (
+ pair_id text NOT NULL REFERENCES dashboard_probe_pairs(id) ON DELETE CASCADE,
+ bucket timestamptz NOT NULL,
+ bidirectional boolean,
+ tallies jsonb,
+ PRIMARY KEY (pair_id, bucket)
+);
+CREATE INDEX IF NOT EXISTS dashboard_probe_rollups_pending_idx ON dashboard_probe_rollups(bucket, pair_id) WHERE tallies IS NULL;
+
 CREATE OR REPLACE FUNCTION track_dashboard_probe_samples() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
  IF TG_OP = 'TRUNCATE' THEN
    DELETE FROM dashboard_probe_sample_counts;
+   DELETE FROM dashboard_probe_rollups;
    RETURN NULL;
  END IF;
  IF TG_OP <> 'INSERT' THEN
@@ -1622,11 +1634,23 @@ BEGIN
      ORDER BY c.pair_id FOR NO KEY UPDATE OF c
    )
    UPDATE dashboard_probe_sample_counts c SET retained=c.retained-l.n FROM locked l WHERE c.pair_id=l.pair_id;
+   -- Also lock pending markers: a concurrent builder may be publishing an
+   -- older snapshot. Avoid rewriting a marker that is already dirty.
+   WITH changed AS (SELECT DISTINCT pair_id,date_bin('5 minutes',sampled_at,'epoch') bucket FROM old_samples),
+   locked AS MATERIALIZED (
+     SELECT r.pair_id,r.bucket,r.tallies IS NOT NULL ready FROM dashboard_probe_rollups r JOIN changed USING(pair_id,bucket)
+     ORDER BY r.pair_id,r.bucket FOR NO KEY UPDATE OF r
+   )
+   UPDATE dashboard_probe_rollups r SET tallies=NULL FROM locked l
+   WHERE l.ready AND r.pair_id=l.pair_id AND r.bucket=l.bucket;
  END IF;
  IF TG_OP <> 'DELETE' THEN
    INSERT INTO dashboard_probe_sample_counts(pair_id,retained)
    SELECT pair_id,count(*) FROM new_samples GROUP BY pair_id ORDER BY pair_id
    ON CONFLICT (pair_id) DO UPDATE SET retained=dashboard_probe_sample_counts.retained+excluded.retained;
+   INSERT INTO dashboard_probe_rollups AS r(pair_id,bucket)
+   SELECT DISTINCT pair_id,date_bin('5 minutes',sampled_at,'epoch') FROM new_samples ORDER BY 1,2
+   ON CONFLICT (pair_id,bucket) DO UPDATE SET tallies=NULL WHERE r.tallies IS NOT NULL;
  END IF;
  RETURN NULL;
 END $$;
