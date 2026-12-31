@@ -27,7 +27,7 @@ export function createTelemetryStore(ctx, { getMonth = utcMonth, onSuccess, onSe
     const requestedMonth = getMonth();
     try {
       const signal = AbortSignal.any([ctx.signal, controller.signal]);
-      if (key === "traffic" && force && readings.get(key)?.month !== requestedMonth && !await settleHistorySelection(signal)) return;
+      if (key === "traffic" && force && readings.has(key) && readings.get(key)?.month !== requestedMonth && !await settleHistorySelection(signal)) return;
       const value = await ctx.api(path, { signal });
       if (!ctx.current() || requests.get(key) !== controller) return;
       if (key === "traffic" && value.month !== requestedMonth) throw new Error("流量月份不匹配");

@@ -10,10 +10,12 @@ import (
 // Translate at the HTTP boundary: internal errors remain stable for errors.Is,
 // agent diagnostics and logs. Never expose an unknown internal error verbatim.
 var errorMessages = map[string]string{
-	"invalid scope_only":                                                                                      "请选择有效的连接访问范围查询模式。",
-	"target instance changed; select the node again":                                                          "目标实例已变化，请重新选择节点后提交。",
-	"task has no configuration revision; submit a new task":                                                   "旧任务缺少配置版本，无法确认重试内容，请核对配置后重新提交任务。",
-	"account authorization changed; sign in again":                                                            "账号权限或登录凭据已变更，本次操作未提交，请重新登录。",
+	"invalid scope_only":                                    "请选择有效的连接访问范围查询模式。",
+	"invalid client connection view":                        "请选择有效的客户端连接视图参数。",
+	"invalid IP quality view":                               "请选择有效的 IP 质量视图参数。",
+	"target instance changed; select the node again":        "目标实例已变化，请重新选择节点后提交。",
+	"task has no configuration revision; submit a new task": "旧任务缺少配置版本，无法确认重试内容，请核对配置后重新提交任务。",
+	"account authorization changed; sign in again":          "账号权限或登录凭据已变更，本次操作未提交，请重新登录。",
 	"shared users may only prepare a missing stable core; version changes require the node owner":             "共享用户可安装缺少的稳定版内核；已有版本直接复用，切换版本请联系所有者。",
 	"only the Agent owner may manage its host":                                                                "宿主服务、卸载和版本切换仅限节点所有者管理；共享用户请通过本人实例操作入口管理自己的服务。",
 	"ask the node owner to upgrade the Agent before preparing a private core instance":                        "请联系节点所有者在节点设置升级 Agent，再准备独立实例内核。",
