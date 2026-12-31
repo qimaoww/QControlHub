@@ -519,6 +519,7 @@ export async function testDashboardRuntime(mode, preview = false) {
       const [size, count] = { "1h": [120, 30], "6h": [600, 36], "24h": [1800, 48], "7d": [10800, 56] }[range];
       const now = Date.UTC(2026, 0, 1, 17, 16), start = now - size * count * 1000;
       const stats = (ms, loss) => ({ avg_ms: ms, min_ms: ms - 2, max_ms: ms + 4, sample_count: 1, reached_count: 1, loss_percent: loss });
+      if (fixture.historyOverride) return json(fixture.historyOverride({ pair, range, hop, size, count, start, stats }));
       const points = Array.from({ length: count }, (_, i) => ({
         bucket_start: new Date(start + i * size * 1000).toISOString(),
         bucket_end: new Date(start + (i + 1) * size * 1000).toISOString(),
@@ -1405,6 +1406,11 @@ export async function testDashboardRuntime(mode, preview = false) {
   checkHistoryTabs();
   assertLossRightAligned();
   assert(inspector.textContent.includes("丢包率") && find(".a-probe-history-loss", inspector) && !find(".a-dash-probe-loss-dot", inspector), "loss was not moved to its own track");
+  const historyFactsText = () => all(".a-dash-inspector-facts strong", history()).map(el => el.textContent);
+  assert(historyFactsText().join("|") === "44.0/47.0ms|51.0 ms|去15%/回11%",
+    `bidirectional history summary did not include both directions: ${historyFactsText().join("|")}`);
+  assert(find(".a-probe-history-loss:not(.is-secondary)", history()) && find(".a-probe-history-loss.is-secondary", history()),
+    "bidirectional loss track did not separate forward and reverse loss bars");
   for (const [range, count] of [["6h", 36], ["24h", 48], ["7d", 56]]) {
     historyTab(range).click();
     await waitFor(() => historyHits().length === count && fixture.uiPrefs.values.dashboard?.topo_history_range === range, `dashboard did not load or persist ${range}`);
@@ -1424,6 +1430,60 @@ export async function testDashboardRuntime(mode, preview = false) {
   press(hit, "ArrowRight");
   assert(document.activeElement === historyHits()[5], "history keyboard cursor did not move");
   assert(historyHits()[3].getAttribute("aria-label").includes("无采样"), "history implied a value for an empty bucket");
+  // Verify asymmetric bidirectional histories: forward-only reachable and reverse-only reachable.
+  const unreachStats = () => ({ sample_count: 1, reached_count: 0, loss_percent: 100 });
+  fixture.historyOverride = ({ pair, range, size, count, start }) => ({
+    pair_id: pair.id, range, bidirectional: true, bucket_seconds: size,
+    points: Array.from({ length: count }, (_, i) => ({
+      bucket_start: new Date(start + i * size * 1000).toISOString(),
+      bucket_end: new Date(start + (i + 1) * size * 1000).toISOString(),
+      sample_count: 1,
+      forward: { avg_ms: 158, min_ms: 141, max_ms: 230, sample_count: 1, reached_count: 1, loss_percent: 0 },
+      reverse: unreachStats(),
+    })),
+    summary: {
+      sample_count: count,
+      forward: { avg_ms: 158, min_ms: 141, max_ms: 230, sample_count: count, reached_count: count, loss_percent: 0 },
+      reverse: { sample_count: count, reached_count: 0, loss_percent: 100 },
+    },
+  });
+  historyTab("6h").click();
+  await waitFor(() => historyFactsText().join("|") === "去 158 ms|去 230 ms|去0%/回100%",
+    "forward-only bidirectional history did not label asymmetric summary");
+  assertLossRightAligned();
+  assert(!find(".a-probe-history-loss:not(.is-secondary)", history()) && all(".a-probe-history-loss.is-secondary.is-bad", history()).length === 36,
+    "forward-only bidirectional history rendered primary loss bars for 0% forward loss");
+  assert(historyHits()[0].getAttribute("aria-label").includes("去158ms/回— · 去0%/回100%"),
+    "forward-only bidirectional hover aria-label lost directional split");
+  fixture.historyOverride = ({ pair, range, size, count, start }) => ({
+    pair_id: pair.id, range, bidirectional: true, bucket_seconds: size,
+    points: Array.from({ length: count }, (_, i) => ({
+      bucket_start: new Date(start + i * size * 1000).toISOString(),
+      bucket_end: new Date(start + (i + 1) * size * 1000).toISOString(),
+      sample_count: 1,
+      forward: unreachStats(),
+      reverse: { avg_ms: 151, min_ms: 140, max_ms: 220, sample_count: 1, reached_count: 1, loss_percent: 0 },
+    })),
+    summary: {
+      sample_count: count,
+      forward: { sample_count: count, reached_count: 0, loss_percent: 100 },
+      reverse: { avg_ms: 151, min_ms: 140, max_ms: 220, sample_count: count, reached_count: count, loss_percent: 0 },
+    },
+  });
+  historyTab("24h").click();
+  await waitFor(() => historyFactsText().join("|") === "回 151 ms|回 220 ms|去100%/回0%",
+    "reverse-only bidirectional history did not fall back to reverse summary");
+  assertLossRightAligned();
+  assert(find(".a-host-throughput-dot.is-secondary:not(.a-probe-history-cursor)", history()),
+    "reverse-only bidirectional history omitted secondary end-dot");
+  assert(all(".a-probe-history-loss:not(.is-secondary).is-bad", history()).length === 48 && !find(".a-probe-history-loss.is-secondary", history()),
+    "reverse-only bidirectional history rendered secondary loss bars for 0% reverse loss");
+  assert(historyHits()[0].getAttribute("aria-label").includes("去—/回151ms · 去100%/回0%"),
+    "reverse-only bidirectional hover aria-label lost directional split");
+  fixture.historyOverride = null;
+  historyTab("7d").click();
+  await waitFor(() => historyHits().length === 56 && historyFactsText().join("|") === "44.0/47.0ms|51.0 ms|去15%/回11%",
+    "history did not restore after asymmetric override");
   assert(find(".a-dash-inspector-actions [data-refresh-key^=run-]", inspector)?.textContent === "立即探测", "inspector lost its probe action");
   assert(all(".a-con-link-item-metric, .a-con-link-picker option", topology()).some(item => item.textContent.includes("43.8ms · 20%")), "bidirectional group list hid return-path loss");
   const focus = find("[data-lm-key^='hop:']", globe()) || find("[data-lm-key^='node:']", globe());

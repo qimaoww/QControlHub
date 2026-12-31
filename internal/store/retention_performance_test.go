@@ -430,3 +430,117 @@ func TestDropLegacyCoreLogsDetachesOwnedSequenceAndRestoresReceivedIndex(t *test
 		t.Fatalf("inserted core_logs = %d, want 1: %v", inserted, err)
 	}
 }
+
+func TestIPQualityRetentionUsesPartialExpressionIndexAcrossOwners(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	now := time.Date(2026, 12, 30, 19, 45, 0, 0, time.UTC)
+
+	// Verify upgrading from schema v128 creates ip_quality_history_retention_idx.
+	if _, err := db.pool.Exec(ctx, `DROP INDEX ip_quality_history_retention_idx;
+		DELETE FROM qcontrolhub_schema_migrations WHERE version>=129;
+		INSERT INTO qcontrolhub_schema_migrations(version) VALUES(128) ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var idxExists bool
+	if err := db.pool.QueryRow(ctx, `SELECT to_regclass('ip_quality_history_retention_idx') IS NOT NULL`).Scan(&idxExists); err != nil || !idxExists {
+		t.Fatalf("migration v128->v129 did not create ip_quality_history_retention_idx: exists=%t err=%v", idxExists, err)
+	}
+
+	// Owner "" keeps 30 days (4,000 rows aged 10..20d -> all non-expired, even
+	// though all 4,000 are older than the global max cutoff of 7 days).
+	// Owner "short_owner" keeps 7 days (500 rows aged 1..5d -> non-expired).
+	if _, err := db.pool.Exec(ctx, `INSERT INTO ip_quality_history(id, owner_id, agent_id, status, created_at, finished_at)
+		SELECT 'ipq-long-'||i, '', $1, CASE WHEN i%5=0 THEN 'failed' ELSE 'succeeded' END,
+		       $2::timestamptz - ((10 + (i%10))*interval '1 day'),
+		       CASE WHEN i%7=0 THEN NULL ELSE $2::timestamptz - ((10 + (i%10))*interval '1 day') END
+		FROM generate_series(1, 4000) i`, agent.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO ip_quality_history(id, owner_id, agent_id, status, created_at, finished_at)
+		SELECT 'ipq-short-'||i, 'short_owner', $1, 'succeeded',
+		       $2::timestamptz - ((1 + (i%5))*interval '1 day'),
+		       $2::timestamptz - ((1 + (i%5))*interval '1 day')
+		FROM generate_series(1, 500) i`, agent.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `VACUUM (ANALYZE) ip_quality_history`); err != nil {
+		t.Fatal(err)
+	}
+
+	longSettings := core.DefaultPanelSettings()
+	longSettings.IPQualityRetentionDays = 30
+	shortSettings := core.DefaultPanelSettings()
+	shortSettings.IPQualityRetentionDays = 7
+	longPolicy := retentionFor("", longSettings, now)
+	shortPolicy := retentionFor("short_owner", shortSettings, now)
+	policiesJSON, err := json.Marshal([]retentionPolicy{longPolicy, shortPolicy})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Global $3 = max cutoff across owners = now - 7d (shortPolicy.Quality).
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		tx, err := db.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "SET LOCAL jit = off; SET LOCAL plan_cache_mode = "+mode); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+pruneQualitySQL, policiesJSON, retentionBatchSize, *shortPolicy.Quality).Scan(&raw); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: %v", mode, err)
+		}
+		_ = tx.Rollback(ctx)
+		var out []retentionPlanSnapshot
+		if err := json.Unmarshal(raw, &out); err != nil || len(out) != 1 {
+			t.Fatalf("%s: decode explain: %v", mode, err)
+		}
+		blocks := retentionPlanBlocks(out[0])
+		t.Logf("%s: 0-expired multi-owner ip_quality_history blocks=%d", mode, blocks)
+		if blocks > 50 {
+			t.Fatalf("%s: 0-expired ip_quality_history read %d blocks (want <= 50): %s", mode, blocks, raw)
+		}
+		if walkRetentionPlan(out[0].Plan, func(n retentionPlanNode) bool {
+			return n.RelationName == "ip_quality_history" && strings.EqualFold(n.NodeType, "Seq Scan") && n.ActualLoops > 0
+		}) {
+			t.Fatalf("%s: ip_quality_history retention performed a sequential scan: %s", mode, raw)
+		}
+		if !walkRetentionPlan(out[0].Plan, func(n retentionPlanNode) bool {
+			return n.IndexName == "ip_quality_history_retention_idx"
+		}) {
+			t.Fatalf("%s: ip_quality_history retention did not use ip_quality_history_retention_idx: %s", mode, raw)
+		}
+	}
+
+	// Insert expired terminal rows (including NULL finished_at fallback) plus an
+	// old running row that must be preserved, then verify exact pruning.
+	if _, err := db.pool.Exec(ctx, `INSERT INTO ip_quality_history(id, owner_id, agent_id, status, created_at, finished_at) VALUES
+		('ipq-exp-fin', '', $1, 'succeeded', $2::timestamptz - interval '40 days', $2::timestamptz - interval '35 days'),
+		('ipq-exp-null', '', $1, 'failed', $2::timestamptz - interval '35 days', NULL),
+		('ipq-exp-short', 'short_owner', $1, 'canceled', $2::timestamptz - interval '9 days', $2::timestamptz - interval '8 days'),
+		('ipq-keep-running', '', $1, 'running', $2::timestamptz - interval '40 days', NULL)`, agent.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := db.pool.Exec(ctx, pruneQualitySQL, policiesJSON, retentionBatchSize, *shortPolicy.Quality)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag.RowsAffected() != 3 {
+		t.Fatalf("pruned %d rows, want 3", tag.RowsAffected())
+	}
+	var remaining int
+	if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM ip_quality_history`).Scan(&remaining); err != nil || remaining != 4501 {
+		t.Fatalf("remaining rows = %d, want 4501 (4500 fresh + 1 running): %v", remaining, err)
+	}
+	var runningKept bool
+	if err := db.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM ip_quality_history WHERE id='ipq-keep-running')`).Scan(&runningKept); err != nil || !runningKept {
+		t.Fatalf("running row was unexpectedly pruned: kept=%t err=%v", runningKept, err)
+	}
+}

@@ -76,18 +76,41 @@ func trafficSummaryStatement(ctx context.Context, agentID, policyID string, mont
 	full := scope.Admin || strings.HasPrefix(scope.OwnerID, "token_")
 	args := []any{start, start.AddDate(0, 1, 0), agentID, policyID, current, full, scope.OwnerID}
 	nodes := agentAccessClause(ctx, "a.id", &args)
+	access := dailyTrafficAccessClause(ctx, &args)
 	// Shared recipients must apply live policy, engine and generation filters
 	// before grouping. Whole-node rollups are never used for those reads.
-	raw := trafficDayAggregate(`d.totals IS NULL AND usage.agent_id=n.id AND usage.usage_date=days.day
-		AND ($4='' OR usage.policy_id=$4)` + dailyTrafficAccessClause(ctx, &args))
-	return `WITH nodes AS (
+	raw := trafficDayAggregate(`usage.agent_id=m.id AND usage.usage_date=m.day
+		AND ($4='' OR usage.policy_id=$4)` + access)
+	return `WITH nodes AS MATERIALIZED (
 		SELECT a.id,a.owner_id FROM agents a WHERE a.revoked_at IS NULL AND ($3='' OR a.id=$3)` + nodes + `
-	), days AS (SELECT $1::date+i AS day FROM generate_series(0,($2::date-$1::date)-1) i),
-	buckets AS (
-		SELECT n.id,days.day,coalesce(d.totals,r.totals) totals,coalesce(d.contributions,r.contributions) contributions
-		FROM nodes n CROSS JOIN days LEFT JOIN port_traffic_rollup_days d
-		ON d.agent_id=n.id AND d.usage_date=days.day AND $4='' AND ($6::boolean OR n.owner_id=$7)
-		LEFT JOIN LATERAL (` + raw + `) r ON true
+	), saved AS MATERIALIZED (
+		SELECT n.id,d.usage_date AS day,d.totals,d.contributions
+		FROM port_traffic_rollup_days d JOIN nodes n ON n.id=d.agent_id
+		WHERE d.usage_date>=$1::date AND d.usage_date<$2::date AND d.totals IS NOT NULL
+			AND $4='' AND ($6::boolean OR n.owner_id=$7)
+	), saved_counts AS (
+		SELECT id,count(*) AS cnt FROM saved GROUP BY id
+	), incomplete_nodes AS MATERIALIZED (
+		SELECT n.id FROM nodes n LEFT JOIN saved_counts sc ON sc.id=n.id
+		WHERE coalesce(sc.cnt,0)<($2::date-$1::date)
+	), active_nodes AS MATERIALIZED (
+		SELECT n.id FROM incomplete_nodes n
+		CROSS JOIN LATERAL (
+			SELECT 1 FROM port_traffic_daily_usage usage
+			WHERE usage.agent_id=n.id AND usage.usage_date>=$1::date AND usage.usage_date<$2::date
+				AND ($4='' OR usage.policy_id=$4)
+			ORDER BY usage.usage_date LIMIT 1
+		) hit
+	), days AS (
+		SELECT $1::date+i AS day FROM generate_series(0,($2::date-$1::date)-1) i
+	), missing AS (
+		SELECT n.id,days.day FROM active_nodes n CROSS JOIN days
+		WHERE NOT EXISTS (SELECT 1 FROM saved s WHERE s.id=n.id AND s.day=days.day)
+	), buckets AS (
+		SELECT id,day,totals,contributions FROM saved
+		UNION ALL
+		SELECT m.id,m.day,r.totals,r.contributions FROM missing m
+		CROSS JOIN LATERAL (` + raw + `) r
 	)
 	SELECT totals || jsonb_build_object('agent_id',id,'day',to_char(day,'YYYY-MM-DD')) ||
 		CASE WHEN $5::text[] IS NULL THEN '{}'::jsonb

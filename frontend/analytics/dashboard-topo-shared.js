@@ -421,6 +421,7 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
   if (values.length) svg.append(label(1, 11, formatMsCompact(high)), label(1, base - 3, formatMsCompact(low)));
   svg.append(label(1, base + 10, "丢包"));
 
+  let primaryLast = null, secondaryLast = null;
   for (const dir of [secondary, primary].filter(Boolean)) {
     let segment = [], last = null;
     const flush = () => {
@@ -443,15 +444,49 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
       else segment.push([xFor(i), yFor(v)]);
     });
     flush();
-    if (last && dir === primary) svg.append(createSVGEl("circle", { cx: last[0], cy: last[1], r: 2.5, class: "a-host-throughput-dot" }));
+    if (dir === primary) primaryLast = last;
+    else secondaryLast = last;
   }
+  if (primaryLast) {
+    svg.append(createSVGEl("circle", { cx: primaryLast[0], cy: primaryLast[1], r: 2.5, class: "a-host-throughput-dot" }));
+  } else if (secondaryLast) {
+    svg.append(createSVGEl("circle", { cx: secondaryLast[0], cy: secondaryLast[1], r: 2.5, class: "a-host-throughput-dot is-secondary" }));
+  }
+  const finiteNumber = v => typeof v === "number" && Number.isFinite(v);
+  const formatPairLoss = (a, b) => {
+    const hasA = finiteNumber(a), hasB = finiteNumber(b);
+    if (!secondary) return { text: hasA ? formatLoss(a) : "—", worst: hasA ? a : null, title: "" };
+    if (hasA && hasB) {
+      const fa = formatLoss(a), fb = formatLoss(b);
+      const worst = Math.max(a, b);
+      return { text: fa === fb ? fa : `去${fa}/回${fb}`, worst, title: `去程 ${fa} · 回程 ${fb}` };
+    }
+    if (hasA) return { text: `去 ${formatLoss(a)}`, worst: a, title: `去程 ${formatLoss(a)}` };
+    if (hasB) return { text: `回 ${formatLoss(b)}`, worst: b, title: `回程 ${formatLoss(b)}` };
+    return { text: "—", worst: null, title: "" };
+  };
   const step = (right - left) / Math.max(1, points.length);
-  points.forEach((p, i) => {
-    const loss = lossFor(p);
-    if (!loss) return;
+  const appendLossBar = (x, widthPx, loss, index, dirClass = "", direction = "") => {
+    if (!finiteNumber(loss) || loss <= 0) return;
     const h = Math.min(13, 2 + loss / 8);
-    const barWidth = Math.min(4, step * .58);
-    svg.append(createSVGEl("rect", { x: xFor(i) - barWidth / 2, y: lossBase - h, width: barWidth, height: h, rx: 1, class: `a-probe-history-loss ${loss >= 20 ? "is-bad" : ""}`, "data-loss-index": i }));
+    const attrs = {
+      x, y: lossBase - h, width: widthPx, height: h, rx: 1,
+      class: `a-probe-history-loss${dirClass}${loss >= 20 ? " is-bad" : ""}`,
+      "data-loss-index": index,
+    };
+    if (direction) attrs["data-loss-direction"] = direction;
+    svg.append(createSVGEl("rect", attrs));
+  };
+  const pairGap = step >= 6 ? 1 : 0.5;
+  const pairHalfWidth = Math.max(1.2, Math.min(2.5, (Math.min(6, step * 0.72) - pairGap) / 2));
+  const singleBarWidth = Math.min(4, step * 0.58);
+  points.forEach((p, i) => {
+    if (secondary) {
+      appendLossBar(xFor(i) - pairHalfWidth - pairGap / 2, pairHalfWidth, p[primary]?.loss_percent, i, "", primary);
+      appendLossBar(xFor(i) + pairGap / 2, pairHalfWidth, p[secondary]?.loss_percent, i, " is-secondary", secondary);
+      return;
+    }
+    appendLossBar(xFor(i) - singleBarWidth / 2, singleBarWidth, lossFor(p), i);
   });
   svg.append(
     createSVGEl("line", { class: "a-probe-history-guide", y1: 2, y2: lossBase, hidden: true }),
@@ -462,8 +497,9 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
   const details = (p, includeDate = range === "7d") => {
     const time = compactDate(p.bucket_start, { includeDate });
     const metric = dir => valueFor(p[dir]) == null ? "—" : formatMsCompact(p[dir].avg_ms);
-    const pair = secondary ? `↓${metric(primary)} ↑${metric(secondary)}` : metric(primary);
-    return p.sample_count ? `${time} · ${pair} · ${formatLoss(lossFor(p))}` : `${time} · 无采样`;
+    const pair = secondary ? `去${metric(primary)}/回${metric(secondary)}` : metric(primary);
+    const lossText = formatPairLoss(p[primary]?.loss_percent, secondary ? p[secondary]?.loss_percent : null).text;
+    return p.sample_count ? `${time} · ${pair} · ${lossText}` : `${time} · 无采样`;
   };
   for (let i = 0; i < points.length; i++) {
     svg.append(createSVGEl("rect", { class: "a-probe-history-hit", x: left + i * step, width: step, y: 0, height: lossBase,
@@ -479,7 +515,7 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
       guide.setAttribute("x1", x);
       guide.setAttribute("x2", x);
     }
-    for (const dot of chart.querySelectorAll("[data-direction]")) {
+    for (const dot of chart.querySelectorAll(".a-probe-history-cursor[data-direction]")) {
       const v = valueFor(p?.[dot.dataset.direction]);
       dot.toggleAttribute("hidden", v == null);
       if (v == null) continue;
@@ -552,18 +588,37 @@ export function renderProbeHistory(state, { width, height = 88, range, onRange, 
   });
   select(svg, state?.pin ?? state?.hover ?? state?.focus);
 
-  const dir = data?.summary[primary];
-  const reverse = secondary ? data?.summary[secondary] : null;
-  const loss = dir || reverse ? Math.max(dir?.loss_percent ?? 0, reverse?.loss_percent ?? 0) : null;
-  const fact = (desc, value, tone = "") => node("div", {}, node("span", { className: "a-con-label" }, desc), node("strong", { className: tone }, value));
+  const dir = data?.summary?.[primary];
+  const reverse = secondary ? data?.summary?.[secondary] : null;
+  const formatPairMs = (a, b, combine) => {
+    const hasA = finiteNumber(a), hasB = finiteNumber(b);
+    if (!secondary) return { text: hasA ? formatMs(a) : "—", title: "" };
+    if (hasA && hasB) {
+      const title = `去程 ${formatMs(a)} · 回程 ${formatMs(b)}`;
+      if (combine === "max") return { text: formatMs(Math.max(a, b)), title };
+      const fa = formatMs(a), fb = formatMs(b);
+      if (fa === fb) return { text: fa, title };
+      const num = ms => ms.toFixed(ms >= 100 ? 0 : 1);
+      return { text: `${num(a)}/${num(b)}ms`, title };
+    }
+    if (hasA) return { text: `去 ${formatMs(a)}`, title: `去程 ${formatMs(a)} · 回程无有效延迟` };
+    if (hasB) return { text: `回 ${formatMs(b)}`, title: `去程无有效延迟 · 回程 ${formatMs(b)}` };
+    return { text: "—", title: "" };
+  };
+  const avgFact = formatPairMs(dir?.avg_ms, reverse?.avg_ms, "pair");
+  const peakFact = formatPairMs(dir?.max_ms, reverse?.max_ms, "max");
+  const lossFact = formatPairLoss(dir?.loss_percent, reverse?.loss_percent);
+  const fact = (desc, value, tone = "", title = "") => node("div", {},
+    node("span", { className: "a-con-label" }, desc),
+    node("strong", { className: tone, ...(title ? { title } : {}) }, value));
   const tabs = Object.entries(PROBE_HISTORY_RANGES).map(([value, [text]]) => button(text, () => onRange(value), {
     "aria-pressed": String(value === range), "data-refresh-key": value,
   }));
   return node("div", { className: "a-probe-history", "data-refresh-key": "probe-history" },
     showSummary ? node("div", { className: "a-dash-inspector-facts" },
-      fact(`${range} 均延迟`, dir?.avg_ms == null ? "—" : formatMs(dir.avg_ms)),
-      fact("峰值", dir?.max_ms == null ? "—" : formatMs(dir.max_ms)),
-      fact("丢包率", loss == null ? "—" : formatLoss(loss), loss >= 20 ? "a-dash-inspector-loss is-bad" : loss > 0 ? "a-dash-inspector-loss is-warn" : "")) : null,
+      fact(`${range} 均延迟`, avgFact.text, "", avgFact.title),
+      fact("峰值", peakFact.text, "", peakFact.title),
+      fact("丢包率", lossFact.text, lossFact.worst >= 20 ? "a-dash-inspector-loss is-bad" : lossFact.worst > 0 ? "a-dash-inspector-loss is-warn" : "", lossFact.title)) : null,
     node("div", { className: "a-segments a-probe-history-tabs", role: "group", "aria-label": "历史时段" }, tabs),
     node("div", { className: "a-probe-history-plot" },
       node("div", { className: "a-probe-history-head" }, node("span", {}, "延迟 · 丢包趋势"), readout),
