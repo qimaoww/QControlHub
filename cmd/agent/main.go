@@ -253,13 +253,6 @@ func main() {
 		AllowHTTP:         envBool("QCH_ALLOW_HTTP", false),
 		AllowInsecureLive: envBool("QCH_ALLOW_INSECURE_LIVE", false),
 		TLSCAFile:         strings.TrimSpace(os.Getenv("QCH_TLS_CA_FILE")),
-		// Dual-stack egress probing is opt-in because it queries operator
-		// supplied echo endpoints and adds an outbound dependency. Keep it off
-		// unless a control-plane-owned echo service is configured.
-		PublicIPProbe:              envBool("QCH_PUBLIC_IP_PROBE", false),
-		PublicIPProbeEvery:         envDuration("QCH_PUBLIC_IP_PROBE_INTERVAL", 5*time.Minute),
-		PublicIPProbeIPv4Endpoints: envList("QCH_PUBLIC_IP_PROBE_IPV4_ENDPOINTS"),
-		PublicIPProbeIPv6Endpoints: envList("QCH_PUBLIC_IP_PROBE_IPV6_ENDPOINTS"),
 	}, executor)
 	if err != nil {
 		slog.Error("invalid agent configuration", "error", err)

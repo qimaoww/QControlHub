@@ -389,7 +389,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.ok(!start.disabled,'未加载地区阻塞可用诊断');
     const address = control('address1').value;
     assert.equal(address, nodes[0].node_ips[0].address, '工具页使用了共享网卡 IP 而非节点页公网 IP');
-    assert.ok([...control('address1').options].some(option => option.value === '100.64.19.34' && option.textContent.includes('网卡')), '未保留手动网卡地址');
+    assert.ok(![...control('address1').options].some(option => option.value === '100.64.19.34' || option.textContent.includes('网卡')), '误列出本地网卡地址');
     choose('address2', nodes[1].node_ips[1].address);
     assert.equal(control('address1').value, nodes[0].node_ips[1].address, '未自动匹配 IPv6 来源');
     choose('address1', address);
@@ -630,7 +630,7 @@ export async function testDiagnosticNodeFlags(preview = false) {
       }
       records[0].results=structuredClone(latestPing.results);
       records[0].created_at=latestPing.created_at;
-      for(const n of nodes) n.node_ips[1].address=n.capabilities.addresses[1]=n.agent_id==='host-a'?'fd42:7163:8181::2':'fd42:7163:8181::3';
+      for (const n of nodes) n.capabilities.addresses[1] = n.agent_id === 'host-a' ? 'fd42:7163:8181::2' : 'fd42:7163:8181::3';
       for (let i=0;i<2;i++) {
         const item=structuredClone(records[0]);
         item.id='preview-'+i;
@@ -821,13 +821,17 @@ export async function testDiagnosticNodeFlags(preview = false) {
     assert.equal(control('address1').value,nodes[0].node_ips[1].address);
     choose('target_mode','');
     choose('address1',address);
-    const publicV6 = nodes[1].node_ips.pop();
+    const publicV6 = nodes[1].node_ips[1];
+    publicV6.source = 'interface';
     await refresh();
     choose('address1',nodes[0].node_ips[1].address);
-    assert.notEqual(control('address2').value,publicV6.address,'自动选择了仅限手动设置的网卡地址');
-    choose('address2',publicV6.address);
-    assert.equal(control('address2').value,publicV6.address,'不能显式选择本地网卡地址');
-    nodes[1].node_ips.push(publicV6);
+    assert.ok(![...control('address2').options].some(option => option.value === publicV6.address), 'IPv6 探测丢失后回退到了网卡地址');
+    const probes = nodes[1].node_ips;
+    nodes[1].node_ips = [];
+    await refresh();
+    assert.ok(control('address2').disabled && !control('address2').value && start.disabled, '无探测结果时仍允许网卡测量');
+    publicV6.source = 'probe';
+    nodes[1].node_ips = probes;
     choose('address1',address);
     await refresh();
     const openArchive = () => host.querySelector('[data-section=records]').click();

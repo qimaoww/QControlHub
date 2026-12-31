@@ -454,20 +454,16 @@ export function networkToolsPage(ctx) {
     const select = controls.get(`address${i}`);
     const previous = addressChoices.get(i);
     const old = previous?.key === value(`node${i}`) && previous.choices.find(item => item.address === select.value);
-    const choices = diagnosticAddresses(n, regionAgents.find(agent => agent.id === n?.agent_id));
+    const choices = diagnosticAddresses(n);
     addressChoices.set(i, { key: value(`node${i}`), choices });
-    const current = choices.find(item => old?.useNodeIP
-      ? item.useNodeIP && item.address.includes(":") === old.address.includes(":")
-      : item.address === old?.address);
+    const current = old && choices.find(item => addressFamily(item.address) === addressFamily(old.address));
     options(select, [
-      ["", n && !choices.length ? "暂无地址" : "自动"],
-      ...choices.map(({ address, manualOnly }) => [address, node("span", { className: "a-tools-ip" },
-        badge(address.includes(":") ? "IPv6" : "IPv4"),
-        addressText(address),
-        manualOnly && muted("网卡"))]),
+      ["", n && !choices.length ? "暂无探测地址" : "自动"],
+      ...choices.map(({ address }) => [address, node("span", { className: "a-tools-ip" },
+        badge(addressFamily(address)), addressText(address))]),
     ]);
     select.options[0].hidden = choices.length > 0;
-    select.value = current?.address || choices.find(item => !item.manualOnly)?.address || "";
+    select.value = current?.address || choices[0]?.address || "";
     select.disabled = !choices.length;
   }
   const addressFamily = address => address.includes(":") ? "IPv6" : "IPv4";
@@ -486,7 +482,7 @@ export function networkToolsPage(ctx) {
       for (const i of custom ? [1] : [1, 2]) {
         const sideInfo = side(i);
         if (sideInfo.address && addressFamily(sideInfo.address) === family) continue;
-        const candidate = sideInfo.choices.find(item => !item.manualOnly && addressFamily(item.address) === family);
+        const candidate = sideInfo.choices.find(item => addressFamily(item.address) === family);
         if (candidate) controls.get("address" + i).value = candidate.address;
       }
       return;
@@ -745,8 +741,7 @@ export function networkToolsPage(ctx) {
       instance_id: selected(i)?.instance_id || "",
       name: selected(i)?.name,
       address: value(`address${i}`),
-      ...(addressChoices.get(i)?.choices.some(item => item.useNodeIP && item.address === value(`address${i}`))
-        ? { use_node_ip: true } : {}),
+      use_node_ip: true,
     });
     const parameters = Object.fromEntries(
       [

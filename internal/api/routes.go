@@ -188,6 +188,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /agent/v1/binary", s.agent(http.HandlerFunc(s.serveAgentBinaryForAgent)))
 
 	mux.HandleFunc("POST /agent/v1/enroll", s.enrollAgent)
+	mux.Handle("GET /agent/v1/public-ip", s.agent(http.HandlerFunc(s.agentPublicIP)))
 	mux.Handle("GET /agent/v1/connect", s.agent(http.HandlerFunc(s.agentConnect)))
 
 	return s.middleware(mux)

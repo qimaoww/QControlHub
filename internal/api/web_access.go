@@ -12,7 +12,7 @@ import (
 // work when a node has no address yet or reconnects from a new address.
 func requiresWebAccess(path string) bool {
 	switch path {
-	case "/healthz", "/readyz", "/agent/v1/enroll", "/agent/v1/connect", "/agent/v1/binary",
+	case "/healthz", "/readyz", "/agent/v1/enroll", "/agent/v1/connect", "/agent/v1/public-ip", "/agent/v1/binary",
 		"/api/v1/agent-installer", "/api/v1/agent-binary":
 		return false
 	}

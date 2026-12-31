@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -17,6 +16,22 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/store"
 	"github.com/qimaoww/qcontrolhub/internal/trafficwire"
 )
+
+// Require a signed Agent request, not a browser/API key. Unlike an open
+// IP echo, this shares the WSS identity, nonce and rate-limit checks.
+func (s *Server) agentPublicIP(w http.ResponseWriter, request *http.Request) {
+	// Bind even an empty result to this signed request. An intermediary
+	// that ignores no-store must not replay a different node's address.
+	w.Header().Set("CDN-Cache-Control", "no-store")
+	w.Header().Set(authn.HeaderNonce, request.Header.Get(authn.HeaderNonce))
+	address := authn.VerifiedAgentProbeIP(request, s.trustedProxies)
+	if !s.publicIPProbe.Enabled || address == "" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte(address))
+}
 
 func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 	// A proxy chain that cannot be unambiguously resolved (for example a CDN
@@ -58,7 +73,8 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	agentPolicy, effectivePublicIPProbe := buildAgentSessionPolicy(s.publicIPProbe, panelSettings)
-	if err := s.store.UpdateAgentPeerIPs(ctx, id, observedPublicIP, authn.VerifiedWebIP(request, s.trustedProxies)); err != nil {
+	webIP := authn.VerifiedWebIP(request, s.trustedProxies)
+	if err := s.store.UpdateAgentPeerIPs(ctx, id, observedPublicIP, webIP); err != nil {
 		// Address discovery is best-effort and must never take an authenticated
 		// Agent offline. Do not log the observed address.
 		slog.Warn("update agent WSS address observation", "agent_id", id, "error", err)
@@ -160,8 +176,8 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 			return store.PublicIPProbeTrust{}
 		}
 		return store.PublicIPProbeTrust{
-			ControlPlaneIPv4: strings.TrimSpace(effectivePublicIPProbe.IPv4Endpoint) != "",
-			ControlPlaneIPv6: strings.TrimSpace(effectivePublicIPProbe.IPv6Endpoint) != "",
+			ControlPlaneIPv4: effectivePublicIPProbe.Enabled,
+			ControlPlaneIPv6: effectivePublicIPProbe.Enabled,
 		}
 	}
 	sendAgentTimeZone := func(force bool) error {
@@ -514,6 +530,9 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 					}
 					if managedPublicIPProbe {
 						probeConfig := effectivePublicIPProbe
+						if probeConfig.Enabled {
+							probeConfig.InitialIP = authn.VerifiedAgentProbeIP(request, s.trustedProxies)
+						}
 						if err := writeWire(ctx, connection, core.WireMessage{Type: core.WirePublicIPProbe, PublicIPProbe: &probeConfig}); err != nil {
 							return
 						}

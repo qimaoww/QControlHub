@@ -86,6 +86,7 @@ func TestWebAccessPolicy(t *testing.T) {
 	check("GET", "/healthz", "192.168.10.9", 200)
 	check("GET", "/readyz", "192.168.10.9", 200)
 	check("GET", "/agent/v1/connect", "192.168.10.9", 401)
+	check("GET", "/agent/v1/public-ip", "192.168.10.9", 401)
 	check("GET", "/agent/v1/binary", "192.168.10.9", 401)
 	check("POST", "/agent/v1/tasks/tsk_1/diagnostics", "192.168.10.9", 401)
 	check("POST", "/agent/v1/tasks//diagnostics", "192.168.10.9", 403)

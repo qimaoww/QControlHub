@@ -6,6 +6,7 @@ import (
 	"context"
 	"math"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -107,6 +108,25 @@ func TestDefaultRouteParsersAndInterfaceSafety(t *testing.T) {
 	for _, name := range []string{"", "lo", "../eth0", "eth 0", strings.Repeat("a", 65)} {
 		if safeNetworkInterfaceName(name) {
 			t.Errorf("safeNetworkInterfaceName(%q) = true", name)
+		}
+	}
+}
+
+func TestUnavailableIPv6AddressesDuringRenumbering(t *testing.T) {
+	data := []byte(`20014860000100000000000000000001 02 40 00 21 eth0
+20014860000100000000000000000001 03 40 00 80 eth1
+20014860000200000000000000000001 02 40 00 01 eth0
+20014860000200000000000000000002 02 40 00 40 eth0
+20014860000200000000000000000003 02 40 00 08 eth0
+malformed
+`)
+	got := unavailableIPv6Addresses(data)
+	if len(got) != 3 {
+		t.Fatalf("unexpected exclusions: %v", got)
+	}
+	for _, address := range []string{"2001:4860:1::1", "2001:4860:2::2", "2001:4860:2::3"} {
+		if !got[interfaceAddress{"eth0", netip.MustParseAddr(address)}] {
+			t.Errorf("did not exclude %s on eth0", address)
 		}
 	}
 }

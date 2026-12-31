@@ -1,6 +1,7 @@
 package core
 
 import (
+	"slices"
 	"time"
 )
 
@@ -57,6 +58,15 @@ type ClockSyncStatus struct {
 type HostNetworkInterface struct {
 	Name      string   `json:"name"`
 	Addresses []string `json:"addresses,omitempty"`
+}
+
+func HasInterfaceAddress(interfaces []HostNetworkInterface, address string) bool {
+	for _, iface := range interfaces {
+		if slices.Contains(iface.Addresses, address) {
+			return true
+		}
+	}
+	return false
 }
 
 // MetricSample is one historical resource sample recorded for an agent.

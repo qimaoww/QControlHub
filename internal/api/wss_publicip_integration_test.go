@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +19,33 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 	"github.com/qimaoww/qcontrolhub/internal/store"
 )
+
+func TestAgentPublicIPRequiresUnambiguousPublicPeer(t *testing.T) {
+	for _, tc := range []struct {
+		name, remote, forwarded, want string
+		disabled                      bool
+	}{
+		{"direct", "198.35.26.96:4023", "", "198.35.26.96", false},
+		{"untrusted proxy", "198.35.26.96:4023", "198.35.26.97", "", false},
+		{"relay", "104.16.0.1:4023", "", "", false},
+		{"private", "10.0.0.1:4023", "", "", false},
+		{"disabled", "198.35.26.96:4023", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := &Server{publicIPProbe: core.PublicIPProbeConfig{Enabled: !tc.disabled}}
+			req := httptest.NewRequest(http.MethodGet, "/agent/v1/public-ip", nil)
+			req.RemoteAddr = tc.remote
+			if tc.forwarded != "" {
+				req.Header.Set("X-Forwarded-For", tc.forwarded)
+			}
+			w := httptest.NewRecorder()
+			server.agentPublicIP(w, req)
+			if w.Body.String() != tc.want || (tc.want == "") != (w.Code == http.StatusNoContent) {
+				t.Fatalf("unexpected panel result: %d %q", w.Code, w.Body.String())
+			}
+		})
+	}
+}
 
 func TestWSSManagedPublicIPProbeUsesCurrentSessionCapabilityWithPostgreSQL(t *testing.T) {
 	databaseURL := os.Getenv("QCH_TEST_DATABASE_URL")
@@ -36,20 +64,71 @@ func TestWSSManagedPublicIPProbeUsesCurrentSessionCapabilityWithPostgreSQL(t *te
 	if err != nil {
 		t.Fatalf("parse trusted proxy fixture: %v", err)
 	}
-	httpServer := httptest.NewServer(New(dataStore, Config{
+	handler := New(dataStore, Config{
 		AdminToken: strings.Repeat("p", 48), TrustedProxies: trustedProxies,
 		AgentBinary: []byte("test-agent-binary"), AgentVersion: "test-version",
 		PublicIPProbe: core.PublicIPProbeConfig{
-			IPv4Endpoint:         core.DefaultPublicIPProbeIPv4Endpoint,
-			IPv4FallbackEndpoint: core.DefaultPublicIPProbeIPv4Fallback,
-			IPv6Endpoint:         core.DefaultPublicIPProbeIPv6Endpoint,
-			IPv6FallbackEndpoint: core.DefaultPublicIPProbeIPv6Fallback,
-			IntervalSeconds:      300,
+			Enabled:         true,
+			IntervalSeconds: 300,
 		},
-	}).Handler())
+	}).Handler()
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/agent/v1/connect" {
+			r.Header.Set("X-Forwarded-For", "198.35.26.96, 172.69.135.152")
+			r.Header.Set("CF-Connecting-IP", "198.35.26.96")
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	defer httpServer.Close()
 
 	agentID, privateKey := enrollWSSTestSourceAgent(t, ctx, httpServer.URL, databaseURL, dataStore, "wss-public-ip-capability")
+	// A probe is a separate signed request. It must not replace the WSS
+	// connection or trust arbitrary forwarded chains.
+	check := func(request *http.Request, status int, address string) {
+		t.Helper()
+		response, err := httpServer.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		contents, err := io.ReadAll(response.Body)
+		if err != nil || response.StatusCode != status || response.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("probe status = %d, want %d, err = %v", response.StatusCode, status, err)
+		}
+		if status < 300 && (response.Header.Get(authn.HeaderNonce) != request.Header.Get(authn.HeaderNonce) || response.Header.Get("CDN-Cache-Control") != "no-store") {
+			t.Error("signed address response lacks cache protection")
+		}
+		if status < 300 && string(contents) != address {
+			t.Errorf("wrong panel observation: %q", contents)
+		}
+	}
+	request, _ := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+"/agent/v1/public-ip", nil)
+	check(request, http.StatusUnauthorized, "")
+	for _, tc := range []struct {
+		chain  string
+		status int
+		want   string
+	}{
+		{"198.35.26.96", 200, "198.35.26.96"},
+		{"2001:4860:4860::8888", 200, "2001:4860:4860::8888"},
+		{"10.0.0.1", 204, ""},
+		{"198.35.26.96, 198.35.26.99", 204, ""},
+		{"", 204, ""},
+	} {
+		request.Header.Set("X-Forwarded-For", tc.chain)
+		if err := authn.SignRequest(request, nil, agentID, privateKey, time.Now().UTC()); err != nil {
+			t.Fatal(err)
+		}
+		check(request, tc.status, tc.want)
+	}
+	request.Header.Set("X-Forwarded-For", "242.1.2.3, 2606:4700::1")
+	request.Header.Set("CF-Connecting-IP", "242.1.2.3")
+	request.Header.Set("CF-Connecting-IPv6", "2001:4860:4860::8844")
+	if err := authn.SignRequest(request, nil, agentID, privateKey, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	check(request, http.StatusOK, "2001:4860:4860::8844")
+	check(request, http.StatusUnauthorized, "") // replay
 	connection := dialPublicIPProbeWSS(t, ctx, httpServer.URL, agentID, privateKey)
 	defer connection.Close(websocket.StatusNormalClosure, "test complete")
 
@@ -68,7 +147,7 @@ func TestWSSManagedPublicIPProbeUsesCurrentSessionCapabilityWithPostgreSQL(t *te
 	// precedes configuration delivery, so managed values in that same envelope
 	// are still untrusted.
 	if err := wsjson.Write(ctx, connection, core.WireMessage{Type: core.WireHeartbeat, Heartbeat: &core.HeartbeatRequest{
-		Version: "capable-v1", Features: []string{core.AgentFeatureManagedPublicIPProbe}, Metrics: &managedMetrics,
+		Version: "capable-v2", Features: []string{core.AgentFeatureManagedPublicIPProbe}, Metrics: &managedMetrics,
 	}}); err != nil {
 		t.Fatalf("write capable heartbeat: %v", err)
 	}
@@ -76,7 +155,7 @@ func TestWSSManagedPublicIPProbeUsesCurrentSessionCapabilityWithPostgreSQL(t *te
 	if err := wsjson.Read(ctx, connection, &probeConfig); err != nil {
 		t.Fatalf("read managed probe config: %v", err)
 	}
-	if probeConfig.Type != core.WirePublicIPProbe || probeConfig.PublicIPProbe == nil || probeConfig.PublicIPProbe.IPv4Endpoint != core.DefaultPublicIPProbeIPv4Endpoint || probeConfig.PublicIPProbe.IPv4FallbackEndpoint != core.DefaultPublicIPProbeIPv4Fallback || probeConfig.PublicIPProbe.IPv6Endpoint != core.DefaultPublicIPProbeIPv6Endpoint || probeConfig.PublicIPProbe.IPv6FallbackEndpoint != core.DefaultPublicIPProbeIPv6Fallback {
+	if probeConfig.Type != core.WirePublicIPProbe || probeConfig.PublicIPProbe == nil || !probeConfig.PublicIPProbe.Enabled || probeConfig.PublicIPProbe.InitialIP != "198.35.26.96" {
 		t.Fatalf("managed probe message = %+v", probeConfig)
 	}
 	waitRawPublicIPProbeRowAPI(t, ctx, databaseURL, agentID, "", "", "", "", []string{core.AgentFeatureManagedPublicIPProbe})
@@ -88,7 +167,7 @@ func TestWSSManagedPublicIPProbeUsesCurrentSessionCapabilityWithPostgreSQL(t *te
 	}
 	waitRawPublicIPProbeRowAPI(t, ctx, databaseURL, agentID, "198.35.26.96", core.PublicIPProbeSourceControlPlane, "2001:4860:4860::8888", core.PublicIPProbeSourceControlPlane, nil)
 	if err := wsjson.Write(ctx, connection, core.WireMessage{Type: core.WireHeartbeat, Heartbeat: &core.HeartbeatRequest{
-		Version: "capable-v1", Features: []string{core.AgentFeatureManagedPublicIPProbe}, Metrics: &managedMetrics,
+		Version: "capable-v2", Features: []string{core.AgentFeatureManagedPublicIPProbe}, Metrics: &managedMetrics,
 	}}); err != nil {
 		t.Fatalf("write stable capable heartbeat: %v", err)
 	}
@@ -126,7 +205,7 @@ func TestWSSManagedPublicIPProbeUsesCurrentSessionCapabilityWithPostgreSQL(t *te
 		PublicIPv6: "2001:4860:4860::8888", PublicIPv6Source: core.PublicIPProbeSourceControlPlane,
 	}
 	if err := wsjson.Write(ctx, legacy, core.WireMessage{Type: core.WireHeartbeat, Heartbeat: &core.HeartbeatRequest{
-		Version: "legacy", Metrics: &legacyMetrics,
+		Version: "legacy", Features: []string{"managed-public-ip-probe-v1"}, Metrics: &legacyMetrics,
 	}}); err != nil {
 		t.Fatalf("write legacy heartbeat: %v", err)
 	}
@@ -137,7 +216,7 @@ func TestWSSManagedPublicIPProbeUsesCurrentSessionCapabilityWithPostgreSQL(t *te
 	if dispatched.Type != core.WireTask || dispatched.Task == nil || dispatched.Task.ID != task.ID {
 		t.Fatalf("legacy next message = %+v; want task %s and no managed config", dispatched, task.ID)
 	}
-	waitRawPublicIPProbeRowAPI(t, ctx, databaseURL, agentID, "198.35.26.96", "", "", "", []string{})
+	waitRawPublicIPProbeRowAPI(t, ctx, databaseURL, agentID, "198.35.26.96", "", "", "", []string{"managed-public-ip-probe-v1"})
 }
 
 func TestWSSManagedAgentPolicyDeliversValidPolicyWithPostgreSQL(t *testing.T) {
