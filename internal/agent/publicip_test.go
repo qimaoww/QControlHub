@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -276,6 +277,39 @@ func TestPublicIPProberRefreshesFamiliesIndependently(t *testing.T) {
 			t.Fatal("expected exactly one early retry after losing a verified address")
 		}
 	})
+}
+
+// Measure only the telemetry path, without network I/O. The rotating case
+// changes the last IPv6 on each snapshot to exercise the full comparison.
+func BenchmarkPublicIPSnapshot(b *testing.B) {
+	for _, count := range []int{2, 16} {
+		var samples [2]core.HostMetrics
+		for i := range count {
+			samples[0].NetworkInterfaces = append(samples[0].NetworkInterfaces, core.HostNetworkInterface{
+				Name:      fmt.Sprintf("eth%d", i),
+				Addresses: []string{fmt.Sprintf("10.0.0.%d", i+1), fmt.Sprintf("2001:db8::%x", i+1)},
+			})
+		}
+		samples[1].NetworkInterfaces = cloneNetworkInterfaces(samples[0].NetworkInterfaces)
+		samples[1].NetworkInterfaces[count-1].Addresses[1] = fmt.Sprintf("2001:db8::%x", count+1)
+		for _, rotate := range []bool{false, true} {
+			b.Run(fmt.Sprintf("nic%d/rotate%t", count, rotate), func(b *testing.B) {
+				prober, err := NewPublicIPProber(time.Hour, []string{"https://echo.example.test/4"}, []string{"https://echo.example.test/6"})
+				if err != nil {
+					b.Fatal(err)
+				}
+				prober.applySnapshot(&samples[0])
+				b.ReportAllocs()
+				index := 0
+				for b.Loop() {
+					if rotate {
+						index = 1 - index
+					}
+					prober.applySnapshot(&samples[index])
+				}
+			})
+		}
+	}
 }
 
 func TestPublicIPProbeFamilyRedactsEndpointFromDebugLog(t *testing.T) {

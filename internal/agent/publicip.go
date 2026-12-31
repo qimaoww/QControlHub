@@ -326,12 +326,12 @@ func (prober *PublicIPProber) observeInterfacesLocked(current []core.HostNetwork
 }
 
 // Only built on a changed interface snapshot, not on every metrics sample.
-func interfaceBindings(interfaces []core.HostNetworkInterface, family int) []string {
-	var bindings []string
+func interfaceBindings(interfaces []core.HostNetworkInterface, family int) [][2]string {
+	bindings := make([][2]string, 0, len(interfaces))
 	for _, iface := range interfaces {
 		for _, address := range iface.Addresses {
 			if strings.Contains(address, ":") == (family == 1) {
-				bindings = append(bindings, iface.Name+"/"+address)
+				bindings = append(bindings, [2]string{iface.Name, address})
 			}
 		}
 	}
