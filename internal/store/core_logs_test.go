@@ -118,10 +118,9 @@ func TestCoreLogsStoreQueryAndDeduplicateWithPostgreSQL(t *testing.T) {
 	if err := dataStore.ensureCoreLogPartitionsFrom(ctx, backdated); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := dataStore.pool.Exec(ctx, `UPDATE core_log_batches SET received_at=$2 WHERE id=$1`, batch.ID, backdated); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := dataStore.pool.Exec(ctx, `UPDATE core_logs SET received_at=$2 WHERE batch_id=$1`, batch.ID, backdated); err != nil {
+	if _, err := dataStore.pool.Exec(ctx, `WITH moved AS (
+		UPDATE core_log_batches SET received_at=$2 WHERE id=$1 RETURNING id,received_at
+	) UPDATE core_logs l SET received_at=m.received_at FROM moved m WHERE l.batch_id=m.id`, batch.ID, backdated); err != nil {
 		t.Fatal(err)
 	}
 	retained, err := dataStore.ListCoreLogs(ctx, CoreLogQuery{AgentID: agent.ID, Limit: 20})

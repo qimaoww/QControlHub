@@ -364,7 +364,14 @@ func (s *Store) refreshConnectionSnapshot(ctx context.Context, q ClientConnectio
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	// A nested read uses a savepoint. Releasing it would leak the local
+	// planner setting into the caller's transaction.
+	if HasRequestTransaction(ctx) {
+		err = tx.Rollback(ctx)
+	} else {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
 		return nil, nil, err
 	}
 
@@ -479,18 +486,9 @@ func (s *Store) readConnectionGroups(ctx context.Context, tx pgx.Tx, q ClientCon
 	var sql string
 	var args []any
 	if useConnectionRollups(q) {
-		// The range planner can overestimate uncovered node/days by orders
-		// of magnitude and spend longer compiling JIT code than reading them.
-		if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
-			return nil, err
-		}
 		sql, args = connectionMonthlyGroups(ctx, q, wanted, limit+1)
 	} else {
-		var where string
-		where, args = connectionGroupWhere(ctx, q)
-		where, args = connectionWantedGroups(where, args, wanted)
-		sql = connectionGroupsSQL(where, len(args)+1)
-		args = append(args, limit+1)
+		sql, args = connectionRawGroups(ctx, q, wanted, limit+1)
 	}
 	rows, err := tx.Query(ctx, sql, args...)
 	if err != nil {
@@ -702,7 +700,9 @@ func connectionSyncPosition(ctx context.Context, tx pgx.Tx, q ClientConnectionQu
 		    WHERE EXISTS(SELECT 1 FROM client_connection_journal WHERE xid=active.xid OFFSET 0))
 		)`
 	}
-	err := tx.QueryRow(ctx, `SELECT pg_current_snapshot()::text,`+sourceResponse+`,`+journalQuiet, args...).Scan(&position, &sources, &unchanged)
+	// Avoid compiling large per-node estimates on either snapshot path.
+	// Set it before planning those queries, without a separate round trip.
+	err := tx.QueryRow(ctx, `SELECT pg_current_snapshot()::text,`+sourceResponse+`,`+journalQuiet+`,set_config('jit','off',true)`, args...).Scan(&position, &sources, &unchanged, nil)
 	if err == nil && sources == nil {
 		err = errClientConnectionPageBudget
 	}
@@ -732,23 +732,13 @@ func connectionSourceResponse(ctx context.Context, q ClientConnectionQuery, args
 	  END FROM present)`, len(args)-2, len(args), len(args)-1), args
 }
 
-func connectionGroupsSQL(where string, limitArg int) string {
-	// The port can vary within a flow, so retain the observed port variants
-	// while counting each scalar flow tuple only once.
-	return fmt.Sprintf(`WITH variant AS MATERIALIZED (
-	 SELECT c.agent_id,c.engine,c.client_ip,c.protocol,c.inbound,c.transport,c.client_port,c.local_ip,c.local_port,
-	   min(c.id) id,min(c.first_seen) first_seen,max(c.last_seen) last_seen,COALESCE(c.inbound_port,c.local_port) port
-	 FROM client_connections c`+where+`
-	 GROUP BY c.agent_id,c.engine,c.client_ip,c.protocol,c.inbound,c.transport,c.client_port,c.local_ip,c.local_port,COALESCE(c.inbound_port,c.local_port)
-	), flows AS (
-	 SELECT *,row_number() OVER (PARTITION BY agent_id,engine,client_ip,protocol,inbound,transport,client_port,local_ip,local_port) variant_number
-	 FROM variant
-	), totals AS (
-	 SELECT min(id) id,agent_id,engine,client_ip,min(first_seen) first_seen,max(last_seen) last_seen,
-	   count(*) FILTER (WHERE variant_number=1) flows,array_agg(DISTINCT port) ports
-	 FROM flows GROUP BY agent_id,engine,client_ip LIMIT $%d
-	)
-	SELECT t.id,t.agent_id,a.name,t.engine,host(t.client_ip),t.first_seen,t.last_seen,t.flows,t.ports,
-	  COALESCE(l.country_code,''),COALESCE(l.country,''),COALESCE(l.province,'')
-	FROM totals t JOIN agents a ON a.id=t.agent_id LEFT JOIN client_connection_locations l ON l.client_ip=t.client_ip`, limitArg)
+func connectionRawGroups(ctx context.Context, q ClientConnectionQuery, wanted []connectionLookupKey, limit int) (string, []any) {
+	agentID := q.AgentID
+	q.AgentID = "" // Restrict the outer authorized node set, not every observation.
+	where, args := connectionHistoryFilters(q)
+	nodes := connectionGroupNodes(ctx, agentID, &args)
+	where, args = connectionWantedGroups(where, args, wanted)
+	chunks := connectionPortChunks("client_connections c" + where + " AND c.agent_id=n.id")
+	args = append(args, limit)
+	return connectionMaskGroupsSQL(nodes, "", chunks, len(args)), args
 }

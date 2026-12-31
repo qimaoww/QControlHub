@@ -179,9 +179,11 @@ func TestCoreLogAuthorizedWindowUsesInstanceIndex(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.pool.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,instance_id,node_owner_id,owner_id)
- SELECT (SELECT id FROM core_log_batches LIMIT 1),0,$1,'xray','info','foreign pressure',now(),now()+i*interval '1 microsecond','shr_'||lpad(to_hex(i%100),16,'0'),$2,'foreign'
- FROM generate_series(1,50000) i`, agent, user.ID); err != nil {
+	if _, err := db.pool.Exec(ctx, `WITH batches AS (
+ INSERT INTO core_log_batches SELECT 'pressure-'||n,$1,now()+n*interval '1 microsecond' FROM generate_series(1,500)n RETURNING *
+ ) INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,instance_id,node_owner_id,owner_id)
+ SELECT id,i,agent_id,'xray','info','foreign pressure',now(),received_at,'shr_'||lpad(to_hex(i%100),16,'0'),$2,'foreign'
+ FROM batches CROSS JOIN generate_series(1,100) i`, agent, user.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.pool.Exec(ctx, `VACUUM (ANALYZE) core_logs`); err != nil {
@@ -227,7 +229,7 @@ func TestCoreLogUnverifiedHistoryNeverInheritsNodeOwner(t *testing.T) {
 	// Reproduce the columns of a pre-upgrade row. The migration's reserved
 	// snapshot cannot equal either the unassigned owner or a later real user.
 	if _, err := db.pool.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at)
-	 VALUES($1,99,$2,'mihomo','info','unverified history',now(),now())`, id, node); err != nil {
+	 VALUES($1,99,$2,'mihomo','info','unverified history',now(),(SELECT received_at FROM core_log_batches WHERE id=$1))`, id, node); err != nil {
 		t.Fatal(err)
 	}
 	logs, err := db.ListCoreLogs(WithConfigScope(ctx, "", true), CoreLogQuery{AgentID: node})

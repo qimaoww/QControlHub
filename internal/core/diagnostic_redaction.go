@@ -120,7 +120,7 @@ func redactDiagnosticValue(ctx context.Context, value any, depth int) any {
 		}
 		// Only parse mappings/sequences; plain log messages stay plain text.
 		var document yaml.Node
-		if (strings.Contains(v, ":") || strings.HasPrefix(trimmed, "- ")) && yaml.Unmarshal([]byte(v), &document) == nil && len(document.Content) == 1 && (document.Content[0].Kind == yaml.MappingNode || document.Content[0].Kind == yaml.SequenceNode) {
+		if mayBeDiagnosticYAML(trimmed) && yaml.Unmarshal([]byte(v), &document) == nil && len(document.Content) == 1 && (document.Content[0].Kind == yaml.MappingNode || document.Content[0].Kind == yaml.SequenceNode) {
 			redactDiagnosticYAML(document.Content[0], depth+1)
 			var output bytes.Buffer
 			e := yaml.NewEncoder(&output)
@@ -134,6 +134,19 @@ func redactDiagnosticValue(ctx context.Context, value any, depth int) any {
 	default:
 		return value
 	}
+}
+
+// A single plain scalar such as an IP:port log line or timestamp cannot be
+// a YAML collection without a mapping separator. Keep the parser for all
+// ambiguous input; plain text still goes through the credential redactor.
+func mayBeDiagnosticYAML(value string) bool {
+	if !strings.Contains(value, ":") {
+		return strings.HasPrefix(value, "- ")
+	}
+	first := value[0]
+	plain := first >= '0' && first <= '9' || first >= 'a' && first <= 'z' || first >= 'A' && first <= 'Z'
+	return !plain || strings.Contains(value, ": ") || strings.Contains(value, ":\t") || strings.HasSuffix(value, ":") ||
+		strings.ContainsAny(value, "\r\n") || strings.Contains(value, "\u0085") || strings.Contains(value, "\u2028") || strings.Contains(value, "\u2029")
 }
 
 // Mihomo Hy2/AnyTLS/Mieru use username:password dictionaries; TUIC uses

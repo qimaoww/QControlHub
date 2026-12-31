@@ -85,3 +85,49 @@ func TestCoreLogIdentityMigrationFromPreviousSchemas(t *testing.T) {
 		})
 	}
 }
+
+func TestCoreLogBatchKeyUpgrade(t *testing.T) {
+	for _, imported := range []bool{false, true} {
+		t.Run(fmt.Sprintf("different_receive_times=%t", imported), func(t *testing.T) {
+			db := openPerformanceStore(t)
+			ctx := context.Background()
+			agent, _ := seedPerformanceAgent(t, db, 0)
+			batch := core.CoreLogBatch{ID: "log_0123456789abcdef", Entries: []core.CoreLogEntry{{Engine: core.EngineMihomo, Level: "info", Message: "historical"}}}
+			if err := db.StoreCoreLogs(ctx, agent, batch); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.pool.Exec(ctx, `ALTER TABLE core_logs DROP CONSTRAINT core_logs_batch_received_fk,
+				ADD CONSTRAINT custom_batch_key FOREIGN KEY(batch_id) REFERENCES core_log_batches(id);
+				DROP INDEX core_log_batches_received_id_idx;
+				CREATE INDEX core_log_batches_received_idx ON core_log_batches(received_at);
+				DELETE FROM qcontrolhub_schema_migrations WHERE version>=125;
+				INSERT INTO qcontrolhub_schema_migrations(version) VALUES(124) ON CONFLICT DO NOTHING`); err != nil {
+				t.Fatal(err)
+			}
+			if imported {
+				if _, err := db.pool.Exec(ctx, `UPDATE core_log_batches SET received_at=received_at+interval '1 second'`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := db.migrate(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var keys []int32
+			if err := db.pool.QueryRow(ctx, `SELECT array_agg(cardinality(conkey)) FROM pg_constraint
+				WHERE conrelid='core_logs'::regclass AND confrelid='core_log_batches'::regclass AND convalidated`).Scan(&keys); err != nil ||
+				len(keys) != 1 || (keys[0] == 1) != imported {
+				t.Fatalf("expected exactly one validated batch FK, got %v: %v", keys, err)
+			}
+			if err := db.StoreCoreLogs(ctx, agent, batch); err != nil {
+				t.Fatal(err)
+			}
+			var unchanged bool
+			if err := db.pool.QueryRow(ctx, `SELECT count(*)=1 AND bool_and((b.received_at<>l.received_at)=$1)
+				FROM core_logs l JOIN core_log_batches b ON b.id=l.batch_id WHERE l.message='historical'`, imported).Scan(&unchanged); err != nil || !unchanged {
+				t.Fatalf("upgrade or retry rewrote history: %v", err)
+			}
+		})
+	}
+}

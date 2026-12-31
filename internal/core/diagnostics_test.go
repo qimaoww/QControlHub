@@ -130,3 +130,17 @@ func TestDiagnosticCredentialContainersPreserveSurroundingCauses(t *testing.T) {
 		t.Fatalf("container redaction changed twice: %s", next)
 	}
 }
+
+func TestDiagnosticPlainAddressLinesSkipOnlyYAML(t *testing.T) {
+	line := "a3b4 [TCP] 192.0.2.1:443 --> example.invalid:8443 password=fixture-sensitive"
+	if mayBeDiagnosticYAML(line) || mayBeDiagnosticYAML("2026-12-31T23:59:00Z") {
+		t.Fatal("plain address or timestamp sent to YAML parser")
+	}
+	for _, input := range []string{line, "password: fixture-sensitive", "password:\tfixture-sensitive",
+		"users:\n  alice: fixture-sensitive", "{password: fixture-sensitive}", "- password: fixture-sensitive"} {
+		safe := RedactDiagnosticValue(input).(string)
+		if strings.Contains(safe, "fixture-sensitive") || !strings.Contains(safe, "[redacted]") {
+			t.Fatal("plain or structured diagnostic escaped redaction")
+		}
+	}
+}

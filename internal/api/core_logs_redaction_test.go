@@ -43,7 +43,7 @@ func TestCoreLogLongWindowAuthentication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = conn.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,instance_id,owner_id,node_owner_id) SELECT 'log_0000000000000001',n-1,'agt_0000000000000001',(ARRAY['mihomo','xray','sing-box','ss-rust'])[(n-1)/2000+1],'info',left(md5(n::text)||repeat(' [TCP] 192.0.2.1:443 --> probe.invalid:8443 using DIRECT',100),4096),now(),now(),'main','','' FROM generate_series(1,8000) n`)
+	_, err = conn.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,instance_id,owner_id,node_owner_id) SELECT 'log_0000000000000001',n-1,'agt_0000000000000001',(ARRAY['mihomo','xray','sing-box','ss-rust'])[(n-1)/2000+1],'info',left(md5(n::text)||repeat(' [TCP] 192.0.2.1:443 --> probe.invalid:8443 using DIRECT',100),4096),now(),(SELECT received_at FROM core_log_batches WHERE id='log_0000000000000001'),'main','','' FROM generate_series(1,8000) n`)
 	if err != nil {
 		t.Fatal(err)
 	}

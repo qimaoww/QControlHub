@@ -366,6 +366,33 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("initialize observed web access addresses: %w", err)
 		}
 	}
+	if appliedVersion < 125 {
+		if _, err := tx.Exec(ctx, `INSERT INTO dashboard_probe_sample_counts(pair_id,retained)
+			SELECT pair_id,count(*) FROM dashboard_probe_samples GROUP BY pair_id
+			ON CONFLICT(pair_id) DO UPDATE SET retained=excluded.retained`); err != nil {
+			return fmt.Errorf("initialize retained probe counts: %w", err)
+		}
+	}
+	// Older databases may have a generated FK name. Validate before dropping
+	// the original key. Noncanonical imports can span multiple receive times;
+	// leave their original integrity check intact and retry on a later upgrade
+	// after those logs expire, rather than rewriting timestamps or losing logs.
+	if _, err := tx.Exec(ctx, `DO $$
+	DECLARE old_fk name;
+	BEGIN
+		SELECT conname INTO old_fk FROM pg_constraint WHERE conrelid='core_logs'::regclass
+			AND confrelid='core_log_batches'::regclass AND contype='f'
+			AND conkey=ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid='core_logs'::regclass AND attname='batch_id')];
+		IF old_fk IS NOT NULL THEN
+			ALTER TABLE core_logs ADD CONSTRAINT core_logs_batch_received_fk FOREIGN KEY (batch_id,received_at)
+				REFERENCES core_log_batches(id,received_at);
+			EXECUTE format('ALTER TABLE core_logs DROP CONSTRAINT %I',old_fk);
+		END IF;
+	EXCEPTION WHEN foreign_key_violation THEN
+		RAISE WARNING 'Keeping original batch FK for historical logs with differing receive times';
+	END $$`); err != nil {
+		return fmt.Errorf("scope core log batch checks to the receive partition: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO qcontrolhub_schema_migrations (version) VALUES ($1)`, currentSchemaVersion); err != nil {
 		return fmt.Errorf("record schema migration version: %w", err)
 	}

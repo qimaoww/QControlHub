@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 124
+const currentSchemaVersion = 125
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -140,6 +140,11 @@ CREATE TABLE IF NOT EXISTS core_log_batches (
     received_at timestamptz NOT NULL
 );
 
+-- Keep global batch id deduplication. This second key also supplies retention
+-- order and lets the FK check on marker deletion prune unrelated log days.
+CREATE UNIQUE INDEX IF NOT EXISTS core_log_batches_received_id_idx ON core_log_batches(received_at,id);
+DROP INDEX IF EXISTS core_log_batches_received_idx;
+
 -- Kernel logs are partitioned by receive day. The retention window is
 -- time-bounded, so dropping a partition replaces a bulk DELETE that has to
 -- walk every index, and each partition's indexes stay small enough to remain
@@ -149,7 +154,7 @@ CREATE SEQUENCE IF NOT EXISTS core_logs_id_seq;
 
 CREATE TABLE IF NOT EXISTS core_logs (
     id bigint NOT NULL DEFAULT nextval('core_logs_id_seq'),
-    batch_id text NOT NULL REFERENCES core_log_batches(id),
+    batch_id text NOT NULL,
     entry_index smallint NOT NULL CHECK (entry_index >= 0),
     agent_id text NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
     engine varchar(20) NOT NULL CHECK (engine IN ('mihomo','xray','sing-box','ss-rust')),
@@ -159,6 +164,8 @@ CREATE TABLE IF NOT EXISTS core_logs (
     received_at timestamptz NOT NULL,
     -- A partitioned table's unique constraints must include the partition key.
     PRIMARY KEY (id,received_at),
+    CONSTRAINT core_logs_batch_received_fk FOREIGN KEY (batch_id,received_at)
+        REFERENCES core_log_batches(id,received_at),
     UNIQUE (batch_id,entry_index,received_at)
 ) PARTITION BY RANGE (received_at);
 
@@ -191,7 +198,6 @@ CREATE INDEX IF NOT EXISTS core_logs_agent_engine_covering_idx ON core_logs(agen
 CREATE INDEX IF NOT EXISTS core_logs_engine_covering_idx ON core_logs(engine,id DESC)
     INCLUDE (agent_id,level,message,logged_at,received_at,instance_id,service,owner_id,node_owner_id);
 CREATE INDEX IF NOT EXISTS core_logs_received_idx ON core_logs(received_at);
-CREATE INDEX IF NOT EXISTS core_log_batches_received_idx ON core_log_batches(received_at);
 
 CREATE TABLE IF NOT EXISTS configs (
     id text PRIMARY KEY,
@@ -1594,6 +1600,44 @@ CREATE TABLE IF NOT EXISTS dashboard_probe_samples (
 );
 ALTER TABLE dashboard_probe_samples ADD COLUMN IF NOT EXISTS hops jsonb NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS dashboard_probe_samples_pair_idx ON dashboard_probe_samples(pair_id, sampled_at DESC, id DESC);
+
+-- A separate, HOT-updatable row avoids locking the scheduler's pair on every
+-- result. Transition tables count only actual changes (including ON CONFLICT
+-- and cascades), once per affected pair rather than once per expired sample.
+CREATE TABLE IF NOT EXISTS dashboard_probe_sample_counts (
+ pair_id text PRIMARY KEY REFERENCES dashboard_probe_pairs(id) ON DELETE CASCADE,
+ retained bigint NOT NULL CHECK (retained >= 0)
+) WITH (fillfactor = 70);
+
+CREATE OR REPLACE FUNCTION track_dashboard_probe_samples() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF TG_OP = 'TRUNCATE' THEN
+   DELETE FROM dashboard_probe_sample_counts;
+   RETURN NULL;
+ END IF;
+ IF TG_OP <> 'INSERT' THEN
+   WITH deltas AS (SELECT pair_id,count(*) n FROM old_samples GROUP BY pair_id),
+   locked AS MATERIALIZED (
+     SELECT c.pair_id,d.n FROM dashboard_probe_sample_counts c JOIN deltas d USING(pair_id)
+     ORDER BY c.pair_id FOR NO KEY UPDATE OF c
+   )
+   UPDATE dashboard_probe_sample_counts c SET retained=c.retained-l.n FROM locked l WHERE c.pair_id=l.pair_id;
+ END IF;
+ IF TG_OP <> 'DELETE' THEN
+   INSERT INTO dashboard_probe_sample_counts(pair_id,retained)
+   SELECT pair_id,count(*) FROM new_samples GROUP BY pair_id ORDER BY pair_id
+   ON CONFLICT (pair_id) DO UPDATE SET retained=dashboard_probe_sample_counts.retained+excluded.retained;
+ END IF;
+ RETURN NULL;
+END $$;
+CREATE OR REPLACE TRIGGER dashboard_probe_count_insert AFTER INSERT ON dashboard_probe_samples
+ REFERENCING NEW TABLE AS new_samples FOR EACH STATEMENT EXECUTE FUNCTION track_dashboard_probe_samples();
+CREATE OR REPLACE TRIGGER dashboard_probe_count_delete AFTER DELETE ON dashboard_probe_samples
+ REFERENCING OLD TABLE AS old_samples FOR EACH STATEMENT EXECUTE FUNCTION track_dashboard_probe_samples();
+CREATE OR REPLACE TRIGGER dashboard_probe_count_update AFTER UPDATE ON dashboard_probe_samples
+ REFERENCING OLD TABLE AS old_samples NEW TABLE AS new_samples FOR EACH STATEMENT EXECUTE FUNCTION track_dashboard_probe_samples();
+CREATE OR REPLACE TRIGGER dashboard_probe_count_truncate AFTER TRUNCATE ON dashboard_probe_samples
+ FOR EACH STATEMENT EXECUTE FUNCTION track_dashboard_probe_samples();
 
 CREATE TABLE IF NOT EXISTS dashboard_probe_route_snapshots (
  id text PRIMARY KEY,

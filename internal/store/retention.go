@@ -133,63 +133,24 @@ func (s *Store) pruneDashboardProbeSamples(ctx context.Context, now time.Time) e
 }
 
 const dashboardProbeExcessPairsSQL = `
-	SELECT pair.id
-	FROM dashboard_probe_pairs pair
-	WHERE EXISTS (
-		SELECT 1 FROM dashboard_probe_samples
-		WHERE pair_id=pair.id
-		OFFSET $1 LIMIT 1
-	)`
+	SELECT pair_id,retained-$1 AS excess FROM dashboard_probe_sample_counts WHERE retained>$1`
 
-// Avoid sorting every pair's sample history with OFFSET when no pair exceeds
-// the retained sample cap. For an over-limit pair, locate the exact boundary
-// once and drain strictly older rows by keyset without re-walking OFFSET.
+// Use the same snapshot for each pair's excess and oldest samples. Recompute
+// after each committed batch: no deep OFFSET, even when just one row is over.
+const dashboardProbeExcessPruneSQL = `WITH expired AS (
+	SELECT candidate.id FROM (` + dashboardProbeExcessPairsSQL + `) pair CROSS JOIN LATERAL (
+		SELECT id FROM dashboard_probe_samples WHERE pair_id=pair.pair_id
+		ORDER BY sampled_at,id LIMIT LEAST(pair.excess,$2)
+	) candidate LIMIT $2
+) DELETE FROM dashboard_probe_samples WHERE id = ANY(ARRAY(SELECT id FROM expired))`
+
 func (s *Store) pruneExcessDashboardProbeSamples(ctx context.Context) error {
-	var overLimit []string
-	if err := s.withReadOnlyNoJIT(ctx, "", func(reader requestExecutor) error {
-		rows, err := reader.Query(ctx, dashboardProbeExcessPairsSQL, dashboardProbeMaxRetainedSamples)
-		if err != nil {
-			return err
-		}
-		overLimit, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	}); err != nil {
+	var overLimit bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (`+dashboardProbeExcessPairsSQL+`)`, dashboardProbeMaxRetainedSamples).Scan(&overLimit); err != nil || !overLimit {
 		return err
 	}
-	for _, pairID := range overLimit {
-		var cutoffAt time.Time
-		var cutoffID string
-		var found bool
-		if err := s.withReadOnlyNoJIT(ctx, "", func(reader requestExecutor) error {
-			err := reader.QueryRow(ctx, `
-				SELECT sampled_at, id FROM dashboard_probe_samples
-				WHERE pair_id=$1
-				ORDER BY sampled_at DESC, id DESC
-				OFFSET $2 LIMIT 1`, pairID, dashboardProbeMaxRetainedSamples-1).Scan(&cutoffAt, &cutoffID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			found = true
-			return nil
-		}); err != nil {
-			return err
-		}
-		if !found {
-			continue
-		}
-		if _, err := s.drainRetention(ctx, `WITH expired AS (
-			SELECT id FROM dashboard_probe_samples
-			WHERE pair_id=$1 AND (sampled_at, id) < ($2, $3)
-			ORDER BY sampled_at ASC, id ASC LIMIT $4
-		) DELETE FROM dashboard_probe_samples WHERE id = ANY(ARRAY(SELECT id FROM expired))`,
-			pairID, cutoffAt, cutoffID, retentionBatchSize); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := s.drainRetention(ctx, dashboardProbeExcessPruneSQL, dashboardProbeMaxRetainedSamples, retentionBatchSize)
+	return err
 }
 
 // MaintainAccountData recovers expired leases. Only owners with a running

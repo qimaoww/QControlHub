@@ -85,15 +85,19 @@ func TestAccountRuntimePoliciesAndRetentionAreIndependent(t *testing.T) {
 	if err := db.EnsureCoreLogPartitions(ctx, now.Add(-4*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.pool.Exec(ctx, `UPDATE core_logs SET received_at=$1,logged_at=$1`, now.Add(-4*24*time.Hour)); err != nil {
+	if _, err := db.pool.Exec(ctx, `WITH moved AS (
+		UPDATE core_log_batches SET received_at=$1 RETURNING id,received_at
+	) UPDATE core_logs l SET received_at=m.received_at,logged_at=m.received_at FROM moved m WHERE l.batch_id=m.id`, now.Add(-4*24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	fullyExpired := now.Add(-9 * 24 * time.Hour)
 	if err := db.ensureCoreLogPartitionsFrom(ctx, fullyExpired.Truncate(24*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.pool.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at)
-		SELECT batch_id,entry_index,agent_id,engine,level,message,$1,$1 FROM core_logs LIMIT 1`, fullyExpired); err != nil {
+	if _, err := db.pool.Exec(ctx, `WITH expired AS (
+		INSERT INTO core_log_batches(id,agent_id,received_at) SELECT 'expired',agent_id,$1 FROM core_logs LIMIT 1 RETURNING *
+	) INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at)
+		SELECT id,0,agent_id,'mihomo','info','expired',received_at,received_at FROM expired`, fullyExpired); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.pool.Exec(ctx, `

@@ -59,12 +59,12 @@ func TestCoreLogAuthorizedSparseFleetWindow(t *testing.T) {
     SELECT $2,'mihomo',id,$3,'fixture',1,now() FROM sh`, share, id, recipient.ID)
 		}
 		batch := fmt.Sprintf("log_%016x", 9000+i)
-		exec(`INSERT INTO core_log_batches(id,agent_id,received_at) VALUES($1,$2,$3)`, batch, id, now)
+		exec(`INSERT INTO core_log_batches(id,agent_id,received_at) SELECT $1||'-'||d,$2,$3::timestamptz-d*interval '1 day' FROM generate_series(0,13) d`, batch, id, now)
 		exec(`INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,instance_id,node_owner_id,owner_id)
-   SELECT $1,i%32000,$2,CASE WHEN i%40=0 THEN 'xray' ELSE 'mihomo' END,'info',repeat('history ',8),$3::timestamptz,$3::timestamptz-(i%14)*interval '1 day','main',$4,$4 FROM generate_series(1,$5::int) i`, batch, id, now, owner.ID, rowsPerNode)
+   SELECT $1||'-'||(i%14),i%32000,$2,CASE WHEN i%40=0 THEN 'xray' ELSE 'mihomo' END,'info',repeat('history ',8),$3::timestamptz,$3::timestamptz-(i%14)*interval '1 day','main',$4,$4 FROM generate_series(1,$5::int) i`, batch, id, now, owner.ID, rowsPerNode)
 		if i == 0 {
 			exec(`INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,instance_id,node_owner_id,owner_id)
-    SELECT $1,32000+i,$2,'mihomo','info','shared historical line',$3::timestamptz,$3::timestamptz-interval '13 days','shr_0000000000000001',$4,$5 FROM generate_series(1,13) i`, batch, id, now, owner.ID, recipient.ID)
+    SELECT $1||'-13',32000+i,$2,'mihomo','info','shared historical line',$3::timestamptz,$3::timestamptz-interval '13 days','shr_0000000000000001',$4,$5 FROM generate_series(1,13) i`, batch, id, now, owner.ID, recipient.ID)
 		}
 	}
 	// Collection status cannot discard authorized history.
