@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 128
+const currentSchemaVersion = 129
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -1753,6 +1753,7 @@ CREATE INDEX IF NOT EXISTS ip_quality_history_owner_idx ON ip_quality_history(ow
 CREATE INDEX IF NOT EXISTS ip_quality_history_latest_idx ON ip_quality_history(agent_id,created_at DESC,id DESC) INCLUDE(status);
 CREATE INDEX IF NOT EXISTS ip_quality_history_owned_latest_idx ON ip_quality_history(agent_id,owner_id,created_at DESC,id DESC) INCLUDE(status);
 CREATE INDEX IF NOT EXISTS ip_quality_history_success_idx ON ip_quality_history(agent_id,created_at DESC,id DESC) WHERE status='succeeded';
+CREATE INDEX IF NOT EXISTS ip_quality_history_retention_idx ON ip_quality_history(owner_id,(COALESCE(finished_at,created_at)),id) WHERE status IN ('succeeded','failed','canceled');
 DO $quality_backfill$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='ip_quality_reports'::regclass AND confrelid='tasks'::regclass) THEN

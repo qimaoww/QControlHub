@@ -264,3 +264,87 @@ func TestTrafficSummaryRequestTransaction(t *testing.T) {
 	}
 	checkOuter()
 }
+
+func TestTrafficRollupIdleAgentsScanBudget(t *testing.T) {
+	db := openPerformanceStore(t)
+	ctx := WithConfigScope(context.Background(), "", true)
+	busy, _ := seedPerformanceAgent(t, db, 0)
+	for i := 1; i <= 12; i++ {
+		seedPerformanceAgent(t, db, i)
+	}
+	month := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := db.pool.Exec(ctx, `INSERT INTO port_traffic_daily_usage
+		(policy_id,reset_generation,usage_date,agent_id,name,engine,port,protocol,received_bytes,sent_bytes,used_bytes,first_reported_at,last_reported_at)
+		SELECT 'trf_'||lpad(to_hex(port),16,'0'),1,$1::date+day_offset,$2,'history','mihomo',port,'tcp',1000,2000,3000,now(),now()
+		FROM generate_series(1,120) port CROSS JOIN generate_series(0,30) day_offset`, month, busy); err != nil {
+		t.Fatal(err)
+	}
+	for range 31 {
+		if idle, err := db.BuildTrafficRollup(ctx); err != nil || idle {
+			t.Fatalf("build rollup: idle=%t err=%v", idle, err)
+		}
+	}
+	if _, err := db.pool.Exec(ctx, `VACUUM (ANALYZE) agents, port_traffic_daily_usage, port_traffic_rollup_days`); err != nil {
+		t.Fatal(err)
+	}
+	checkPlans := func(wantRawMax, wantBlocksMax float64) {
+		t.Helper()
+		for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+			for _, dashboard := range []bool{false, true} {
+				var plan []struct {
+					Plan map[string]any
+					JIT  json.RawMessage
+					Time float64 `json:"Execution Time"`
+				}
+				if err := db.withTrafficSummary(ctx, "", "", month, dashboard, func(reader requestExecutor, query string, args []any) error {
+					if _, err := reader.Exec(ctx, "SET LOCAL plan_cache_mode = "+mode); err != nil {
+						return err
+					}
+					return reader.QueryRow(ctx, "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) "+query, args...).Scan(&plan)
+				}); err != nil {
+					t.Fatalf("%s dashboard=%t: %v", mode, dashboard, err)
+				}
+				if len(plan[0].JIT) != 0 {
+					t.Fatalf("%s dashboard=%t: unexpected JIT: %s", mode, dashboard, plan[0].JIT)
+				}
+				var scanned float64
+				var visit func(map[string]any)
+				visit = func(node map[string]any) {
+					if node["Relation Name"] == "port_traffic_daily_usage" {
+						scanned += node["Actual Rows"].(float64) * node["Actual Loops"].(float64)
+					}
+					children, _ := node["Plans"].([]any)
+					for _, child := range children {
+						visit(child.(map[string]any))
+					}
+				}
+				visit(plan[0].Plan)
+				hit, _ := plan[0].Plan["Shared Hit Blocks"].(float64)
+				read, _ := plan[0].Plan["Shared Read Blocks"].(float64)
+				blocks := hit + read
+				t.Logf("%s dashboard=%t (1 busy + 12 idle): raw_rows=%.0f blocks=%.0f time=%.2fms", mode, dashboard, scanned, blocks, plan[0].Time)
+				if scanned > wantRawMax {
+					t.Fatalf("%s dashboard=%t: scanned %.0f raw rows (want <= %.0f)", mode, dashboard, scanned, wantRawMax)
+				}
+				if blocks > wantBlocksMax {
+					rawPlan, _ := json.Marshal(plan[0].Plan)
+					t.Fatalf("%s dashboard=%t: touched %.0f shared blocks (want <= %.0f): %s", mode, dashboard, blocks, wantBlocksMax, rawPlan)
+				}
+			}
+		}
+		rows, err := db.TrafficSummary(ctx, "", "", month, true)
+		if err != nil || len(rows) != 31 {
+			t.Fatalf("TrafficSummary rows=%d err=%v", len(rows), err)
+		}
+	}
+	// All 31 busy days rolled up + 12 idle agents: zero raw rows scanned and
+	// at most 1 index probe per idle node (far below the old 1,120+ blocks).
+	checkPlans(0, 150)
+
+	// Deleting a rollup row must still read through to port_traffic_daily_usage
+	// while keeping idle-node probes bounded.
+	if _, err := db.pool.Exec(ctx, `DELETE FROM port_traffic_rollup_days WHERE agent_id=$1 AND usage_date=$2`, busy, month.AddDate(0, 0, 14)); err != nil {
+		t.Fatal(err)
+	}
+	checkPlans(125, 250)
+}

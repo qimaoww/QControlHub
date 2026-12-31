@@ -6486,9 +6486,10 @@ body.analytics[data-page="dashboard"] .a-dash-console :is(.a-card-head .a-button
 .a-probe-history-scale { fill: var(--dash-muted, var(--soft-ink)); font-size: 9px; }
 .a-probe-history-loss { fill: var(--dash-quota, #d97706); }
 .a-probe-history-loss.is-bad { fill: var(--dash-blocked, #dc2626); }
+.a-probe-history-loss.is-secondary { fill-opacity: .42; }
 .a-probe-history-loss.is-active { stroke: var(--dash-ink, var(--ink)); stroke-width: 1; }
 .a-probe-history-guide { stroke: var(--dash-border, #cbd5e1); stroke-width: 1; vector-effect: non-scaling-stroke; }
-.a-probe-history-cursor.is-secondary { stroke: #94a3b8; }
+.a-probe-history-cursor.is-secondary, .a-probe-history .a-host-throughput-dot.is-secondary { stroke: var(--dash-secondary, #94a3b8); }
 .a-probe-history-hit { fill: transparent; cursor: crosshair; outline: none; }
 .a-probe-history-hit:focus-visible { stroke: #94a3b8; }
 .a-probe-history-notice { min-height: 20px; color: var(--dash-muted, var(--soft-ink)); font-size: .6875rem; }
@@ -6496,6 +6497,13 @@ body.analytics[data-page="dashboard"] .a-dash-console :is(.a-card-head .a-button
 .a-probe-history-notice .a-topo-mini-btn { margin-inline-start: 6px; }
 @media (max-width: 40rem), (pointer: coarse) {
   .a-probe-history-tabs > .a-button { min-height: 44px; padding-inline: 6px; }
+}
+@container probe-history (max-width: 17.5rem) {
+  .a-probe-history .a-dash-inspector-facts {
+    grid-template-columns: repeat(3, minmax(0, auto));
+    justify-content: space-between;
+    gap: 5px 6px;
+  }
 }
 @container probe-history (max-width: 13.25rem) {
   .a-probe-history-tabs > .a-button { padding-inline: 3px; }

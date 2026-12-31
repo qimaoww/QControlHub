@@ -232,11 +232,16 @@ const retentionPolicySQL = `WITH policy AS (
     audit timestamptz,quality timestamptz,tools timestamptz,tasks timestamptz,logs timestamptz,keep integer)
 ), `
 
-const pruneQualitySQL = retentionPolicySQL + `expired AS (
- SELECT h.id FROM ip_quality_history h JOIN policy p USING(owner_id)
- WHERE p.quality IS NOT NULL AND h.status IN ('succeeded','failed','canceled')
-   AND COALESCE(h.finished_at,h.created_at)<$3 AND COALESCE(h.finished_at,h.created_at)<p.quality
- ORDER BY h.created_at,h.id LIMIT $2 FOR UPDATE OF h
+const pruneQualitySQL = retentionPolicySQL + `expired AS MATERIALIZED (
+ SELECT candidate.id FROM policy p
+ CROSS JOIN LATERAL (
+  SELECT h.id, COALESCE(h.finished_at,h.created_at) AS expired_at FROM ip_quality_history h
+  WHERE h.owner_id=p.owner_id AND h.status IN ('succeeded','failed','canceled')
+    AND COALESCE(h.finished_at,h.created_at)<$3 AND COALESCE(h.finished_at,h.created_at)<p.quality
+  ORDER BY COALESCE(h.finished_at,h.created_at),h.id LIMIT $2 FOR UPDATE OF h SKIP LOCKED
+ ) candidate
+ WHERE p.quality IS NOT NULL
+ ORDER BY candidate.expired_at,candidate.id LIMIT $2
 ) DELETE FROM ip_quality_history WHERE id = ANY(ARRAY(SELECT id FROM expired))`
 
 // Retain only the authorization receipt while its task still exists.
