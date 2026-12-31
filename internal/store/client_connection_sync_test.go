@@ -243,11 +243,9 @@ func TestClientConnectionSyncMeasurements(t *testing.T) {
 	}
 	measureConnectionPlans(t, db, owner, q, agent.ID)
 	measureConnectionCacheReads(t, db, owner, q)
-	where, args := connectionGroupWhere(owner, q)
-	data, _ := json.Marshal([]core.ClientConnectionRecord{{AgentID: agent.ID, Engine: core.EngineMihomo, ClientIP: "8.9.0.2"}})
-	args = append(args, data)
-	where += fmt.Sprintf(` AND (c.agent_id,c.engine,c.client_ip) IN (SELECT agent_id,engine,client_ip::inet FROM jsonb_to_recordset($%d::jsonb) AS wanted(agent_id text,engine text,client_ip text))`, len(args))
-	rows, err := db.pool.Query(ctx, `EXPLAIN (ANALYZE,BUFFERS) `+connectionGroupsSQL(where, len(args)+1), append(args, connectionSyncGroups+1)...)
+	wanted := []connectionLookupKey{{AgentID: agent.ID, Engine: core.EngineMihomo, ClientIP: "8.9.0.2"}}
+	query, args := connectionRawGroups(owner, q, wanted, connectionSyncGroups+1)
+	rows, err := db.pool.Query(ctx, `EXPLAIN (ANALYZE,BUFFERS) `+query, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,8 +268,8 @@ func measureConnectionPlans(t *testing.T, db *Store, ctx context.Context, q Clie
 			if filtered {
 				sample.AgentID, sample.Engine, sample.Port = agent, core.EngineMihomo, 443
 			}
-			where, args := connectionGroupWhere(ctx, sample)
-			rows, err := db.pool.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+connectionGroupsSQL(where, len(args)+1), append(args, connectionSyncGroups+1)...)
+			query, args := connectionRawGroups(ctx, sample, nil, connectionSyncGroups+1)
+			rows, err := db.pool.Query(ctx, "EXPLAIN (ANALYZE, BUFFERS) "+query, args...)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -60,7 +60,7 @@ func BenchmarkCoreLogRefresh(b *testing.B) {
 				if _, err := connection.Exec(ctx, `INSERT INTO core_logs
 					(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,instance_id,owner_id,node_owner_id)
 					SELECT $1,n-1,$2,(ARRAY['mihomo','xray','sing-box','ss-rust'])[(n-1)/2000+1],
-					'warning',left(md5(n::text)||repeat(' long diagnostic line',200),$3),now(),now(),'main','',''
+					'warning',left(md5(n::text)||repeat(' long diagnostic line',200),$3),now(),(SELECT received_at FROM core_log_batches WHERE id=$1),'main','',''
 					FROM generate_series(1,8000) n`, batchID, agentID, messageBytes); err != nil {
 					b.Fatal(err)
 				}

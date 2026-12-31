@@ -192,13 +192,13 @@ func TestLogValidatorReusedKeysAndLimitTies(t *testing.T) {
 	ctx := WithConfigScope(context.Background(), "", true)
 	id, _ := seedPerformanceAgent(t, s, 0)
 	day := time.Now().UTC().Truncate(24 * time.Hour)
-	if _, err := s.pool.Exec(ctx, `INSERT INTO core_log_batches(id,agent_id,received_at) VALUES ('log_123456789abcdef0',$1,$2)`, id, day); err != nil {
+	if _, err := s.pool.Exec(ctx, `INSERT INTO core_log_batches(id,agent_id,received_at) VALUES ('log_123456789abcdef0',$1,$2),('log_123456789abcdef1',$1,$2::timestamptz+interval '24 hours')`, id, day); err != nil {
 		t.Fatal(err)
 	}
 	insert := func(received time.Time, message string) {
 		t.Helper()
 		if _, err := s.pool.Exec(ctx, `INSERT INTO core_logs(id,batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,instance_id,owner_id,node_owner_id)
-			VALUES (42,'log_123456789abcdef0',1,$1,'mihomo','warning',$2,$3,$3,'main','','')`, id, message, received); err != nil {
+			VALUES (42,(SELECT id FROM core_log_batches WHERE received_at=$3),1,$1,'mihomo','warning',$2,$3,$3,'main','','')`, id, message, received); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -352,7 +352,7 @@ func BenchmarkCoreLogWindowPostgres2000(b *testing.B) {
 		b.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,instance_id,owner_id,node_owner_id)
-		SELECT 'log_123456789abcdef0',i,$1,'mihomo','warning',repeat('diagnostic line ',10),now(),now(),'main','','' FROM generate_series(1,2000) i`, id); err != nil {
+		SELECT 'log_123456789abcdef0',i,$1,'mihomo','warning',repeat('diagnostic line ',10),now(),(SELECT received_at FROM core_log_batches WHERE id='log_123456789abcdef0'),'main','','' FROM generate_series(1,2000) i`, id); err != nil {
 		b.Fatal(err)
 	}
 	entries, proof, err := s.ListCoreLogsWithWindow(ctx, CoreLogQuery{Engine: core.EngineMihomo, Limit: 2000})

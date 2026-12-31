@@ -118,13 +118,13 @@ func TestClientConnectionLogBackfillPagesAndLiveUploads(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.pool.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at)
- SELECT 'log_0000000000000001',n,$1,'mihomo','info','[TCP] 8.8.8.8:' || (10000+n)::text || ' --> example.invalid:443 using DIRECT',now(),now()
+ SELECT 'log_0000000000000001',n,$1,'mihomo','info','[TCP] 8.8.8.8:' || (10000+n)::text || ' --> example.invalid:443 using DIRECT',now(),(SELECT received_at FROM core_log_batches WHERE id='log_0000000000000001')
  FROM generate_series(1,1001) n;
  `, agent.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.pool.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at)
- VALUES('log_0000000000000002',0,$1,'mihomo','info','[TCP] 9.9.9.9:123 --> example.invalid:443 using DIRECT',now(),now())`, removed.ID); err != nil {
+ VALUES('log_0000000000000002',0,$1,'mihomo','info','[TCP] 9.9.9.9:123 --> example.invalid:443 using DIRECT',now(),(SELECT received_at FROM core_log_batches WHERE id='log_0000000000000002'))`, removed.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.pool.Exec(ctx, `UPDATE agents SET revoked_at=now() WHERE id=$1`, removed.ID); err != nil {

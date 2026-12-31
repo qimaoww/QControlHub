@@ -945,8 +945,7 @@ func (s *Store) RunDashboardProbePair(ctx context.Context, id string) (core.Dash
 	if err := tx.Commit(ctx); err != nil {
 		return core.DashboardProbePair{}, err
 	}
-	s.signalDiagnosticRequestParticipantsAfterCommit(ctx, session.Request)
-	s.captureProbeAnomalyAfterCommit(ctx, session)
+	s.dashboardProbeStartedAfterCommit(ctx, session)
 	return s.GetDashboardProbePair(ctx, id)
 }
 
@@ -1785,9 +1784,17 @@ func (s *Store) runScheduledDashboardProbe(ctx context.Context, pairID, ownerID 
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.signalDiagnosticRequestParticipantsAfterCommit(ctx, session.Request)
-	s.captureProbeAnomalyAfterCommit(ctx, session)
+	s.dashboardProbeStartedAfterCommit(ctx, session)
 	return nil
+}
+
+// Reused hops already have cleaned results. Only wake agents that have a
+// command to pick up, including when a scheduled run is entirely reused.
+func (s *Store) dashboardProbeStartedAfterCommit(ctx context.Context, session core.DiagnosticSession) {
+	for agentID := range effectiveDiagnosticAgentCommands(session) {
+		s.signalDiagnosticReadyAfterCommit(ctx, agentID)
+	}
+	s.captureProbeAnomalyAfterCommit(ctx, session)
 }
 
 // A run made entirely from fresh hop results is already terminal. Attach it

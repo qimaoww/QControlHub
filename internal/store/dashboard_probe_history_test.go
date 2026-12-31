@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -26,7 +27,7 @@ func TestDashboardProbeSampleRetention(t *testing.T) {
 		FROM generate_series(1, $2::integer) AS series(i)
 		UNION ALL VALUES ('expired', 'small', 'expired', 'failed', $3::timestamptz),
 		                 ('at-cutoff', 'small', 'at-cutoff', 'failed', $4::timestamptz)`,
-		now, dashboardProbeMaxRetainedSamples+2, cutoff.Add(-time.Second), cutoff); err != nil {
+		now, dashboardProbeMaxRetainedSamples+2*retentionBatchSize+2, cutoff.Add(-time.Second), cutoff); err != nil {
 		t.Fatal(err)
 	}
 
@@ -39,6 +40,15 @@ func TestDashboardProbeSampleRetention(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Rebuild counts from a pre-upgrade database before pruning multiple batches.
+	if _, err := db.pool.Exec(ctx, `DELETE FROM dashboard_probe_sample_counts;
+		DELETE FROM qcontrolhub_schema_migrations WHERE version>=125;
+		INSERT INTO qcontrolhub_schema_migrations(version) VALUES(124) ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err := db.pruneDashboardProbeSamples(ctx, now); err != nil {
 			t.Fatal(err)
@@ -54,7 +64,7 @@ func TestDashboardProbeSampleRetention(t *testing.T) {
 			Scan(&count, &oldest); err != nil {
 			t.Fatal(err)
 		}
-		if count != dashboardProbeMaxRetainedSamples || oldest != "full-000003" {
+		if count != dashboardProbeMaxRetainedSamples || oldest != fmt.Sprintf("full-%06d", 2*retentionBatchSize+3) {
 			t.Fatalf("count retention with tied timestamps: got %d samples, oldest ID %q", count, oldest)
 		}
 		var ids []string
@@ -65,6 +75,34 @@ func TestDashboardProbeSampleRetention(t *testing.T) {
 		if len(ids) != 1 || ids[0] != "at-cutoff" {
 			t.Fatalf("age retention in another group: got %v", ids)
 		}
+	}
+	if _, err := db.pool.Exec(ctx, `INSERT INTO dashboard_probe_samples SELECT * FROM dashboard_probe_samples WHERE id='at-cutoff'
+		ON CONFLICT (pair_id,session_id) DO NOTHING;
+		UPDATE dashboard_probe_samples SET pair_id='small' WHERE id='full-004500'`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `DELETE FROM dashboard_probe_samples WHERE pair_id='small'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var counts []int64
+	if err := db.pool.QueryRow(ctx, `SELECT array_agg(retained ORDER BY pair_id) FROM dashboard_probe_sample_counts`).Scan(&counts); err != nil ||
+		len(counts) != 2 || counts[0] != dashboardProbeMaxRetainedSamples-1 || counts[1] != 2 {
+		t.Fatalf("counts after conflict, move and rollback: %v, %v", counts, err)
+	}
+	if _, err := db.pool.Exec(ctx, `DELETE FROM dashboard_probe_pairs WHERE id='small'`); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM dashboard_probe_sample_counts`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("orphan counters after cascade: %d, %v", count, err)
 	}
 }
 

@@ -314,13 +314,15 @@ type planSnapshot struct {
 }
 
 type planNode struct {
-	NodeType         string     `json:"Node Type"`
-	RelationName     string     `json:"Relation Name"`
-	IndexName        string     `json:"Index Name"`
-	HeapFetches      *float64   `json:"Heap Fetches"`
-	SharedHitBlocks  float64    `json:"Shared Hit Blocks"`
-	SharedReadBlocks float64    `json:"Shared Read Blocks"`
-	Plans            []planNode `json:"Plans"`
+	ActualRows        float64    `json:"Actual Rows"`
+	TempWrittenBlocks float64    `json:"Temp Written Blocks"`
+	NodeType          string     `json:"Node Type"`
+	RelationName      string     `json:"Relation Name"`
+	IndexName         string     `json:"Index Name"`
+	HeapFetches       *float64   `json:"Heap Fetches"`
+	SharedHitBlocks   float64    `json:"Shared Hit Blocks"`
+	SharedReadBlocks  float64    `json:"Shared Read Blocks"`
+	Plans             []planNode `json:"Plans"`
 }
 
 // explainJSONOnDedicatedConnection plans a statement on a connection of its own

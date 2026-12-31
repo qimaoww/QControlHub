@@ -33,11 +33,11 @@ func TestCoreLogWindowMeasurements(t *testing.T) {
 			t.Fatal(err)
 		}
 		batch := fmt.Sprintf("log_%016x", node+8000)
-		if _, err := s.pool.Exec(ctx, `INSERT INTO core_log_batches(id,agent_id,received_at) VALUES($1,$2,$3)`, batch, id, now); err != nil {
+		if _, err := s.pool.Exec(ctx, `INSERT INTO core_log_batches(id,agent_id,received_at) SELECT $1||'-'||d,$2,$3::timestamptz-d*interval '1 day' FROM generate_series(0,6) d`, batch, id, now); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := s.pool.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,owner_id,node_owner_id)
-   SELECT $1,i%32000,$2,CASE WHEN $6::boolean THEN CASE WHEN i%40=0 THEN 'xray' ELSE 'mihomo' END ELSE ($4::text[])[(i%4)+1] END,'info',$5,$3::timestamptz,$3::timestamptz-(i%7)*interval '1 day',$7,$7 FROM generate_series(1,40000) AS i`, batch, id, now, engines, strings.Repeat("window measurement ", 50), os.Getenv("QCH_CORE_LOG_SKEW") == "1", user.ID); err != nil {
+   SELECT $1||'-'||(i%7),i%32000,$2,CASE WHEN $6::boolean THEN CASE WHEN i%40=0 THEN 'xray' ELSE 'mihomo' END ELSE ($4::text[])[(i%4)+1] END,'info',$5,$3::timestamptz,$3::timestamptz-(i%7)*interval '1 day',$7,$7 FROM generate_series(1,40000) AS i`, batch, id, now, engines, strings.Repeat("window measurement ", 50), os.Getenv("QCH_CORE_LOG_SKEW") == "1", user.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
