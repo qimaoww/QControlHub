@@ -204,6 +204,32 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 	if len(history.Records[0].Archives) != 1 {
 		t.Fatal("report was not archived")
 	}
+	var summary core.IPQualityHistory
+	if err := json.Unmarshal(call("GET", "/ip-quality?view=dashboard", "quality-admin", nil, 200).Body.Bytes(), &summary); err != nil ||
+		len(summary.Records) != 1 || summary.Records[0].TaskID != task.ID || summary.Records[0].Status != core.TaskSucceeded ||
+		summary.Records[0].Result != nil || len(summary.Records[0].Archives)+len(summary.Dates)+len(summary.Schedules) != 0 {
+		t.Fatalf("unexpected dashboard response: %+v %v", summary, err)
+	}
+	call("GET", "/ip-quality?view=dashboard&date="+day, "quality-admin", nil, 400)
+	validator := call("GET", "/ip-quality", "quality-admin", nil, 200).Header().Get("ETag")
+	conditional := func(path, token string, want int) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/ip-quality"+path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("If-None-Match", validator)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if validator == "" || rec.Code != want || (want == 304 && (rec.Body.Len() != 0 || rec.Header().Get("ETag") != validator)) {
+			t.Fatalf("conditional history status=%d size=%d", rec.Code, rec.Body.Len())
+		}
+	}
+	conditional("", "quality-admin", 304)
+	conditional("?date="+day, "quality-admin", 200)
+	conditional("", "quality-reader", 200)
+	if _, err := connectionDB.Exec(ctx, `UPDATE ip_quality_archives SET rendered_at=rendered_at+interval '1 second' WHERE task_id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	conditional("", "quality-admin", 200)
 	if err := json.Unmarshal(call("GET", "/ip-quality", "quality-admin", nil, 200).Body.Bytes(), &history); err != nil ||
 		history.Date != "" || len(history.Records) != 1 || history.Records[0].TaskID != task.ID {
 		t.Fatalf("latest API did not return the stored report: %+v %v", history, err)

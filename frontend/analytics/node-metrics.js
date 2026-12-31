@@ -1,3 +1,4 @@
+import { settleHistorySelection } from "../modules/read-coordinator.js";
 import {beginRead,dialogContext,skeletonBlock} from './loading.js';
 import {node,button,actions,stack,table,muted,list,pathID} from './ui.js';
 import { formatDate as date } from "./appearance.js";
@@ -144,9 +145,10 @@ function historyView(agent) {
   const net = historyPanel(agent, 'net', '网络收发');
   const summary = node('summary');
   const records = node('details', {className:'a-node-fold'}, summary);
-  let samples, rows;
+  let samples, makeRows;
   records.addEventListener('toggle', () => {
     if (!records.open || samples) return;
+    const rows = makeRows();
     samples = table(['采样时间','CPU','内存','接收','发送'], rows, {label:'节点历史指标', paginate:24});
     records.append(samples);
   });
@@ -158,8 +160,8 @@ function historyView(agent) {
     net.update(points, graphPoints, hours, scale);
     summary.textContent = '采样明细 · ' + points.length + ' 条';
     const rateCell = value => Number.isFinite(value) ? [node('span', {}, scale.format(value)), ' ', scale.unit] : '—';
-    rows = [...points].reverse().map(p => () => [date(new Date(p.time).toISOString()), percent(p.cpu), percent(p.mem), rateCell(p.rx), rateCell(p.tx)]);
-    samples?.updateRows(rows);
+    makeRows = () => [...points].reverse().map(p => () => [date(new Date(p.time).toISOString()), percent(p.cpu), percent(p.mem), rateCell(p.rx), rateCell(p.tx)]);
+    samples?.updateRows(makeRows());
   }
   return {elements:[load.panel, net.panel, records], update};
 }
@@ -173,10 +175,13 @@ export function nodeMetrics(ctx,agent) {
   footer.classList.add('a-dialog-footer');
   const box = ctx.dialog(agent.name+' · 指标历史', stack(tabs,content), {size:'lg', surface:'a-node-sheet a-history-sheet', footer});
   const local=dialogContext(ctx,box);
-  let hours=24,loadedHours,controller,view;
+  let hours=24,loadedHours,controller,view,readingHours;
   box.addEventListener('close',()=>controller?.abort(),{once:true});
   for(const [n,label] of ranges)tabs.append(button(label,()=>{hours=n;void read();},{'data-hours':n}));
   async function read(){
+    if (readingHours === hours) return;
+    const switchingRange = (readingHours ?? loadedHours ?? hours) !== hours;
+    readingHours = hours;
     controller?.abort();controller=new AbortController();
     const signal=AbortSignal.any([ctx.signal,controller.signal]);
     for(const tab of tabs.children)tab.setAttribute('aria-pressed',String(+tab.dataset.hours===hours));
@@ -187,6 +192,7 @@ export function nodeMetrics(ctx,agent) {
     const finish = beginRead(local, '指标历史', content, {signal});
     refresh.disabled=true;
     try {
+      if (switchingRange && (!switching || !await settleHistorySelection(signal))) return;
       const end=Date.now(),points=[];
       let since=end-hours*3600000;
       while(since<=end){
@@ -224,6 +230,7 @@ export function nodeMetrics(ctx,agent) {
     } finally{
       finish();
       if(!signal.aborted && local.current()){
+        readingHours = undefined;
         content.inert = false;
         content.removeAttribute('data-switching');
         refresh.disabled=false;

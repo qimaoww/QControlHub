@@ -107,3 +107,21 @@ export function sameReadValue(left, right) {
   for (const key in right) if (!Object.hasOwn(left, key)) return false;
   return true;
 }
+
+// Coalesce rapid history selections before dispatch. Aborting an HTTP request
+// already on the wire cannot recover the database work it consumed.
+export function settleHistorySelection(signal) {
+  if (signal.aborted) return Promise.resolve(false);
+  // Own the cancellation handler without replacing a caller's onabort.
+  const pending = AbortSignal.any([signal]);
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      pending.onabort = null;
+      resolve(true);
+    }, 150);
+    pending.onabort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+  });
+}

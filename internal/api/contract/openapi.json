@@ -21435,6 +21435,19 @@
         "operationId": "listClientConnections_api_v1_client-connections",
         "parameters": [
           {
+            "description": "dashboard 单独使用，只返回最近 24 小时公网连接总数、独立 IP 数和 UTC 小时趋势，记录、来源和地区列表为空。省略时按普通查询参数返回。",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "enum": [
+                "",
+                "dashboard"
+              ],
+              "type": "string"
+            }
+          },
+          {
             "description": "可选筛选；时间使用带时区 RFC3339，+ 须 URL 编码。",
             "in": "query",
             "name": "scope_only",
@@ -25789,6 +25802,28 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "dashboard 单独使用，只返回每个有检测记录的可管理节点的最新任务标识、节点标识、状态和提交时间；日期列表和计划为空。省略时返回完整历史视图。",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "enum": [
+                "",
+                "dashboard"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "同一账号、日期和时区上次读取完整记录返回的 ETag。仪表盘和委托 API Key 不使用条件验证。",
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -25831,7 +25866,26 @@
                 }
               }
             },
-            "description": "业务结果；异步受理须继续查询任务或资源状态。"
+            "description": "业务结果；异步受理须继续查询任务或资源状态。",
+            "headers": {
+              "ETag": {
+                "description": "当前授权记录、日期和检测计划的弱验证值。",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "已重新核对可见节点和数据版本，记录未变化，无响应体。",
+            "headers": {
+              "ETag": {
+                "description": "当前授权记录、日期和检测计划的弱验证值。",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/error400"

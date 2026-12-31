@@ -92,7 +92,13 @@ func (s *Server) listClientConnections(w http.ResponseWriter, request *http.Requ
 		writeError(w, http.StatusUnauthorized, "session expired")
 		return
 	}
-	if value := request.URL.Query().Get("scope_only"); value != "" {
+	values := request.URL.Query()
+	view := values.Get("view")
+	if view != "" && (view != "dashboard" || len(values) != 1 || len(values["view"]) != 1) {
+		writeError(w, http.StatusBadRequest, "invalid client connection view")
+		return
+	}
+	if value := values.Get("scope_only"); value != "" {
 		if value != "true" {
 			writeError(w, http.StatusBadRequest, "invalid scope_only")
 			return
@@ -108,21 +114,22 @@ func (s *Server) listClientConnections(w http.ResponseWriter, request *http.Requ
 		writeJSON(w, http.StatusOK, map[string]string{"scope": scope})
 		return
 	}
-	if value := request.URL.Query().Get("sync"); value != "" && value != "true" || len(request.URL.Query().Get("sync_token")) > 128 {
+	if value := values.Get("sync"); value != "" && value != "true" || len(values.Get("sync_token")) > 128 {
 		writeError(w, http.StatusBadRequest, "请选择有效的连接同步参数。")
 		return
 	}
-	locationMode := request.URL.Query().Get("locations")
+	locationMode := values.Get("locations")
 	if locationMode != "" && locationMode != "cached" && locationMode != "only" {
 		writeError(w, http.StatusBadRequest, "请选择有效的 IP 属地查询模式。")
 		return
 	}
-	query, err := parseClientConnectionQuery(request.URL.Query(), time.Now().UTC())
+	query, err := parseClientConnectionQuery(values, time.Now().UTC())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	query.RecordsOnly = locationMode == "only"
+	query.Dashboard = view == "dashboard"
 	// Bind a snapshot to the authority that produced it. A concurrent node
 	// revocation must not stamp old rows with the new, narrower authority.
 	scope, authorityRevision, err := s.clientConnectionScope(request, initialSession, hadSession)
@@ -132,8 +139,8 @@ func (s *Server) listClientConnections(w http.ResponseWriter, request *http.Requ
 	}
 	var history core.ClientConnectionHistory
 	var synced bool
-	if scope != "" && request.URL.Query().Get("sync") == "true" {
-		token := request.URL.Query().Get("sync_token")
+	if scope != "" && values.Get("sync") == "true" {
+		token := values.Get("sync_token")
 		if query.RecordsOnly {
 			token = ""
 		}
@@ -149,7 +156,7 @@ func (s *Server) listClientConnections(w http.ResponseWriter, request *http.Requ
 	if query.RecordsOnly && synced {
 		history = core.ClientConnectionHistory{Records: history.Records, NextCursor: history.NextCursor, PageCursor: history.PageCursor, Sources: []core.ClientConnectionSource{}, Timeline: []core.ClientConnectionBucket{}, CountryCodes: []string{}}
 	}
-	if !synced || query.RecordsOnly {
+	if !query.Dashboard && (!synced || query.RecordsOnly) {
 		s.resolveClientConnectionLocations(request.Context(), history.Records, locationMode == "cached")
 	}
 	if synced && !query.RecordsOnly {
@@ -173,7 +180,7 @@ func (s *Server) listClientConnections(w http.ResponseWriter, request *http.Requ
 		tag := connectionScopeDigest([]any{scope, history.SyncToken, history.Sources})
 		etag := `W/"` + tag + `"`
 		w.Header().Set("ETag", etag)
-		if history.Delta && history.SyncToken == request.URL.Query().Get("sync_token") && len(history.Records) == 0 && coreLogETagMatches(request.Header.Get("If-None-Match"), etag) {
+		if history.Delta && history.SyncToken == values.Get("sync_token") && len(history.Records) == 0 && coreLogETagMatches(request.Header.Get("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}

@@ -736,9 +736,9 @@ func connectionRawGroups(ctx context.Context, q ClientConnectionQuery, wanted []
 	agentID := q.AgentID
 	q.AgentID = "" // Restrict the outer authorized node set, not every observation.
 	where, args := connectionHistoryFilters(q)
-	nodes := connectionGroupNodes(ctx, agentID, &args)
+	nodes := administrableAgentIDs(ctx, agentID, &args)
 	where, args = connectionWantedGroups(where, args, wanted)
-	chunks := connectionPortChunks("client_connections c" + where + " AND c.agent_id=n.id")
+	chunks := connectionPortChunks("client_connections c"+where+" AND c.agent_id=n.id", false)
 	args = append(args, limit)
 	return connectionMaskGroupsSQL(nodes, "", chunks, len(args)), args
 }

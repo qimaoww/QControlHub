@@ -27,6 +27,16 @@ func TestClientConnectionSyncCookieIsolation(t *testing.T) {
 	bc, _ := managementLogin(t, handler, "bob", "config scope password fixture", http.StatusOK)
 	manager, _ := managementLogin(t, handler, "admin", admin.token, http.StatusOK)
 	q := url.Values{"sync": {"true"}, "group_by": {"ip"}, "timeline": {"false"}, "locations": {"cached"}, "since": {time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}
+	var pulse core.ClientConnectionHistory
+	ac.call("GET", "/client-connections?view=dashboard", nil, http.StatusOK, &pulse)
+	if pulse.IPs != 1 || pulse.Flows != 1 || len(pulse.Timeline) != 1 || len(pulse.Sources)+len(pulse.Records)+len(pulse.CountryCodes) != 0 {
+		t.Fatalf("unexpected owner dashboard: %+v", pulse)
+	}
+	manager.call("GET", "/client-connections?view=dashboard", nil, http.StatusOK, &pulse)
+	if pulse.Flows != 2 || pulse.IPs != 1 {
+		t.Fatalf("flow/IP deduplication: %+v", pulse)
+	}
+	ac.call("GET", "/client-connections?view=dashboard&sync=true", nil, http.StatusBadRequest, nil)
 	var first, update, foreign, private core.ClientConnectionHistory
 	ac.call("GET", "/client-connections?"+q.Encode(), nil, http.StatusOK, &first)
 	if len(first.Records) != 1 || first.Records[0].AgentID != a.ID || first.SyncToken == "" {
@@ -48,6 +58,10 @@ func TestClientConnectionSyncCookieIsolation(t *testing.T) {
 	}
 	if err := db.SetAgentAdminHidden(store.WithConfigScope(ctx, alice.userID, false), a.ID, true); err != nil {
 		t.Fatal(err)
+	}
+	manager.call("GET", "/client-connections?view=dashboard", nil, http.StatusOK, &pulse)
+	if pulse.Flows != 1 {
+		t.Fatalf("dashboard included a hidden node: %+v", pulse)
 	}
 	manager.call("GET", "/client-connections?"+q.Encode(), nil, http.StatusOK, &private)
 	if len(private.Records) != 0 {

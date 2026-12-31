@@ -609,6 +609,13 @@ async function testNativeRuntimeRefresh({ testAPI, onlineAgent, mode }) {
   assert.equal(history.querySelectorAll('tbody tr').length, 12, 'failed metric history read changed historical page');
   testAPI.metricFailure = false;
   scroller.scrollTop = 0;
+  const baselineReads = targetReads();
+  for (const hours of [1, 6, 168, 24]) history.querySelector(`[data-hours="${hours}"]`).click();
+  await waitFor(() => !refreshHistory.disabled, '快速切回已加载范围后未恢复');
+  assert.equal(targetReads(), baselineReads, '切回原范围仍派发过期读取');
+  for (const hours of [1, 6, 168, 168]) history.querySelector(`[data-hours="${hours}"]`).click();
+  await waitFor(() => !refreshHistory.disabled, '快速切换历史未完成');
+  assert.equal(targetReads(), baselineReads + 1, '快速切换指标应只读取最终范围');
   await checkHistoryRanges(history, refreshHistory, testAPI, samples, touch);
   if (touch) await resizeViewport(390, 844);
   testAPI.metricSamples.delete('runtime-parity');

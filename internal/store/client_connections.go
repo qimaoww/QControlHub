@@ -73,6 +73,8 @@ func (s *Store) ClientConnectionAuthorityRevision(ctx context.Context) (int64, e
 type ClientConnectionQuery struct {
 	// GroupByIP deduplicates within each agent and engine, never across them.
 	GroupByIP bool
+	// Dashboard returns just rolling public totals and the hourly series.
+	Dashboard bool
 	// RecordsOnly is used by deferred location enrichment; authorization and
 	// detail filters remain identical, without repeating expensive aggregates.
 	RecordsOnly      bool
@@ -96,6 +98,9 @@ type ClientConnectionQuery struct {
 }
 
 func (q ClientConnectionQuery) Validate() error {
+	if q.Dashboard && (q.Bucket != "hour" || q.Until.Sub(q.Since) != 24*time.Hour || q.GroupByIP || q.RecordsOnly || q.SkipTimeline || q.CountryCode != "") {
+		return fmt.Errorf("%w: invalid dashboard window", ErrInvalid)
+	}
 	if q.CountryCode != "" && !geoip.ValidRegionCode(q.CountryCode) {
 		return fmt.Errorf("%w: unsupported country/region code", ErrInvalid)
 	}
@@ -191,13 +196,43 @@ func (s *Store) ClientConnectionHistory(ctx context.Context, q ClientConnectionQ
 		return result, err
 	}
 	defer tx.Rollback(ctx)
-	where, args := connectionHistoryWhere(ctx, q)
-	from := ` FROM client_connections c JOIN agents a ON a.id=c.agent_id`
-	if useConnectionRollups(q) {
+	finish := tx.Commit
+	if q.Dashboard || useConnectionRollups(q) {
+		// Roll back the nested read-only savepoint to restore the caller's JIT setting.
+		if HasRequestTransaction(ctx) {
+			finish = tx.Rollback
+		}
 		if _, err := tx.Exec(ctx, "SET LOCAL jit = off"); err != nil {
 			return result, err
 		}
 	}
+	if q.Dashboard {
+		query, params := connectionDashboardQuery(ctx, q)
+		rows, err := tx.Query(ctx, query, params...)
+		if err != nil {
+			return result, err
+		}
+		for rows.Next() {
+			var slot *time.Time
+			var bucket core.ClientConnectionBucket
+			if err := rows.Scan(&slot, &bucket.Flows, &bucket.IPs); err != nil {
+				rows.Close()
+				return result, err
+			}
+			if slot == nil {
+				result.Flows, result.IPs = bucket.Flows, bucket.IPs
+			} else {
+				bucket.Time = *slot
+				result.Timeline = append(result.Timeline, bucket)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return result, err
+		}
+		return result, finish(ctx)
+	}
+	where, args := connectionHistoryWhere(ctx, q)
+	from := ` FROM client_connections c JOIN agents a ON a.id=c.agent_id`
 	if !q.RecordsOnly {
 		if useConnectionRollups(q) {
 			if err := connectionRollupTotals(ctx, tx, q, &result); err != nil {
@@ -283,7 +318,7 @@ func (s *Store) ClientConnectionHistory(ctx context.Context, q ClientConnectionQ
 		result.Records[i].Location.CountryCode = q.CountryCode
 	}
 	if q.RecordsOnly {
-		return result, tx.Commit(ctx)
+		return result, finish(ctx)
 	}
 	sources, sourceArgs := connectionSourceResponse(ctx, q, nil)
 	if err := tx.QueryRow(ctx, `SELECT `+sources, sourceArgs...).Scan(&result.Sources); err != nil {
@@ -293,7 +328,7 @@ func (s *Store) ClientConnectionHistory(ctx context.Context, q ClientConnectionQ
 		return result, errClientConnectionPageBudget
 	}
 
-	return result, tx.Commit(ctx)
+	return result, finish(ctx)
 }
 
 func (s *Store) PruneClientConnections(ctx context.Context, before time.Time) error {

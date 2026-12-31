@@ -440,6 +440,13 @@ func (g *generator) addRoute(paths object, pattern string, expr ast.Expr, polici
 		response["200"] = object{"headers": headers, "description": "单个经验证的 IPv4 或 IPv6 地址，不可缓存。", "content": object{"text/plain": object{"schema": object{"type": "string", "maxLength": 45}, "example": "2001:db8::1"}}}
 		response["204"] = object{"headers": headers, "description": "探测已关闭或无法确认公网来源，无响应体。"}
 	}
+	if handler == "ipQualityHistory" {
+		params = append(params, object{"name": "If-None-Match", "in": "header", "required": false, "schema": object{"type": "string"},
+			"description": "同一账号、日期和时区上次读取完整记录返回的 ETag。仪表盘和委托 API Key 不使用条件验证。"})
+		headers := object{"ETag": object{"description": "当前授权记录、日期和检测计划的弱验证值。", "schema": object{"type": "string"}}}
+		response["200"].(object)["headers"] = headers
+		response["304"] = object{"description": "已重新核对可见节点和数据版本，记录未变化，无响应体。", "headers": headers}
+	}
 	if handler == "listCoreLogs" {
 		params = append(params, object{"name": "If-None-Match", "in": "header", "required": false, "schema": object{"type": "string"},
 			"description": "同一认证会话、同一原始查询上次返回的 ETag。委托 API Key 的脱敏响应不使用条件验证。"})
@@ -591,6 +598,8 @@ func querySchema(path, key string) object {
 		return object{"type": "string", "maxLength": 12899}
 	case "view":
 		switch path {
+		case "/api/v1/ip-quality", "/api/v1/client-connections":
+			s["enum"] = []string{"", "dashboard"}
 		case "/api/v1/port-forward-instances":
 			s["enum"] = []string{"", "editor"}
 		case "/api/v1/traffic-usage":
@@ -742,6 +751,12 @@ func queryDescription(path, key string) string {
 	}
 	if key == "mask_ip" {
 		return "传 true 时，报告中的 IPv4 仅保留前两段，IPv6 仅保留前三段（/48）。预览和下载均生效。省略或 false 返回完整地址。无法生成脱敏图时返回 409。"
+	}
+	if key == "view" && path == "/api/v1/ip-quality" {
+		return "dashboard 单独使用，只返回每个有检测记录的可管理节点的最新任务标识、节点标识、状态和提交时间；日期列表和计划为空。省略时返回完整历史视图。"
+	}
+	if key == "view" && path == "/api/v1/client-connections" {
+		return "dashboard 单独使用，只返回最近 24 小时公网连接总数、独立 IP 数和 UTC 小时趋势，记录、来源和地区列表为空。省略时按普通查询参数返回。"
 	}
 	if key == "view" && strings.HasSuffix(path, "/workspace") {
 		return "deployment 只返回授权节点、当前配置标识和版本以及部署回执。省略时返回完整工作区。"

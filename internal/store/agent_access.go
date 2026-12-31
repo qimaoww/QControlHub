@@ -149,3 +149,12 @@ func requireAgentDeletion(ctx context.Context, executor storeExecutor, id string
 func (s *Store) CheckAgentDeletion(ctx context.Context, id string) error {
 	return requireAgentDeletion(ctx, s.pool, id)
 }
+
+func administrableAgentIDs(ctx context.Context, agentID string, args *[]any) string {
+	nodes := `SELECT a.id FROM agents a WHERE a.revoked_at IS NULL` + agentAdministrationClause(ctx, "a.id", args)
+	if agentID != "" {
+		*args = append(*args, agentID)
+		nodes += fmt.Sprintf(" AND a.id=$%d", len(*args))
+	}
+	return nodes
+}
