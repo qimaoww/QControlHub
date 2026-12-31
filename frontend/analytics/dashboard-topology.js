@@ -276,6 +276,7 @@ export function createDashboardTopologySection(ctx, {
   let historyTouched = false;
   let historyState = null;
   let historyRequest = null;
+  let historyTimer;
   let historyChartWidth = 248;
 
   const historyHop = group => {
@@ -291,16 +292,18 @@ export function createDashboardTopologySection(ctx, {
     const key = group ? JSON.stringify([group.id, historyRange, hop ?? null]) : "";
     const stamp = group ? `${group.raw.revision ?? ""}|${group.overall.sampledAt ?? ""}` : undefined;
     if (!force && (historyState?.key || "") === key && historyState?.stamp === stamp) return;
+    clearTimeout(historyTimer);
     historyRequest?.abort();
     historyRequest = null;
     if (!group) { historyState = null; return; }
     const controller = new AbortController();
     historyRequest = controller;
+    const switching = historyState && historyState.key !== key;
     const existing = historyState?.key === key ? historyState : {};
     const state = historyState = { ...existing, key, stamp, busy: true, error: false };
     const query = new URLSearchParams({ range: historyRange });
     if (hop != null) query.set("hop", hop);
-    void (async () => {
+    const load = async () => {
       try {
         const data = await ctx.api(`/dashboard/probes/${pathID(group.id)}/history?${query}`, {
           signal: AbortSignal.any([ctx.signal, controller.signal, AbortSignal.timeout(12000)]),
@@ -317,7 +320,12 @@ export function createDashboardTopologySection(ctx, {
           schedulePaint(true);
         }
       }
-    })();
+    };
+    // Coalesce rapid changes before dispatch: aborting a request already on
+    // the wire cannot recover the database work it has consumed. Initial
+    // reads, new samples on the same series and explicit retries stay immediate.
+    if (switching && !force) historyTimer = setTimeout(load, 150);
+    else void load();
   };
 
   const changeHistoryRange = next => {
@@ -653,6 +661,7 @@ export function createDashboardTopologySection(ctx, {
 
   ctx.signal.addEventListener("abort", () => {
     disposed = true;
+    clearTimeout(historyTimer);
     historyRequest?.abort();
     routeRequest?.abort();
     clearRoutePoller();

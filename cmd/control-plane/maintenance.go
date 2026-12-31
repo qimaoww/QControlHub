@@ -148,23 +148,27 @@ func backfillClientConnectionLogs(ctx context.Context, dataStore *store.Store) {
 }
 
 func maintainTrafficRollups(ctx context.Context, dataStore *store.Store) {
-	maintainDailyRollups(ctx, "traffic", dataStore.BuildTrafficRollup)
+	maintainHistoryRollups(ctx, "traffic", dataStore.BuildTrafficRollup)
 }
 
 func maintainClientConnectionRollups(ctx context.Context, dataStore *store.Store) {
-	maintainDailyRollups(ctx, "client connection", dataStore.BuildClientConnectionRollup)
+	maintainHistoryRollups(ctx, "client connection", dataStore.BuildClientConnectionRollup)
 }
 
-// Prepare closed UTC days independently of dashboard requests. Dirty or
-// partially covered days remain readable directly from the observation table.
-func maintainDailyRollups(ctx context.Context, name string, build func(context.Context) (bool, error)) {
+func maintainProbeRollups(ctx context.Context, dataStore *store.Store) {
+	maintainHistoryRollups(ctx, "dashboard probe", dataStore.BuildDashboardProbeRollup)
+}
+
+// Prepare closed UTC intervals independently of dashboard requests. Dirty or
+// partially covered intervals remain readable directly from the observation table.
+func maintainHistoryRollups(ctx context.Context, name string, build func(context.Context) (bool, error)) {
 	for ctx.Err() == nil {
 		start := time.Now()
 		idle, err := build(ctx)
 		if err != nil && ctx.Err() == nil {
-			slog.Warn("prepare daily history", "category", name, "error", err)
+			slog.Warn("prepare history", "category", name, "error", err)
 		}
-		// Yield between retained node/days according to the work just done.
+		// Yield between batches according to the work just done.
 		// This also allows ingestion and foreground reads to drain on upgrades.
 		delay := time.Minute
 		if !idle && err == nil {

@@ -373,6 +373,15 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("initialize retained probe counts: %w", err)
 		}
 	}
+	if appliedVersion < 126 {
+		// Seed only the work list. Decode retained JSON outside the migration,
+		// in short batches independent of ingestion and dashboard requests.
+		if _, err := tx.Exec(ctx, `INSERT INTO dashboard_probe_rollups(pair_id,bucket)
+			SELECT DISTINCT pair_id,date_bin('5 minutes',sampled_at,'epoch') FROM dashboard_probe_samples
+			ORDER BY 1,2 ON CONFLICT DO NOTHING`); err != nil {
+			return fmt.Errorf("initialize probe history rollups: %w", err)
+		}
+	}
 	// Older databases may have a generated FK name. Validate before dropping
 	// the original key. Noncanonical imports can span multiple receive times;
 	// leave their original integrity check intact and retry on a later upgrade
