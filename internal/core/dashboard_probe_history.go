@@ -52,9 +52,9 @@ func DashboardProbeHistoryWindow(period string) (window, bucket time.Duration) {
 }
 
 type dashboardProbeDirectionTally struct {
-	stats               DashboardProbeHistoryDirectionStats
-	latencyCount        int
-	latencySum, lossSum float64
+	Stats               DashboardProbeHistoryDirectionStats
+	LatencyCount        int
+	LatencySum, LossSum float64
 }
 
 func (t *dashboardProbeDirectionTally) add(d *DashboardProbeDirectionMetrics) {
@@ -62,18 +62,18 @@ func (t *dashboardProbeDirectionTally) add(d *DashboardProbeDirectionMetrics) {
 	if outcome == DashboardProbeInconclusive {
 		return
 	}
-	t.stats.SampleCount++
+	t.Stats.SampleCount++
 	if outcome == DashboardProbeUnreachable {
-		t.lossSum += 100
+		t.LossSum += 100
 		return
 	}
-	t.stats.ReachedCount++
-	t.lossSum += d.LossPercent
+	t.Stats.ReachedCount++
+	t.LossSum += d.LossPercent
 	if d.AvgMS == nil {
 		return
 	}
-	t.latencyCount++
-	t.latencySum += *d.AvgMS
+	t.LatencyCount++
+	t.LatencySum += *d.AvgMS
 	low, high := d.AvgMS, d.AvgMS
 	if d.MinMS != nil {
 		low = d.MinMS
@@ -81,39 +81,78 @@ func (t *dashboardProbeDirectionTally) add(d *DashboardProbeDirectionMetrics) {
 	if d.MaxMS != nil {
 		high = d.MaxMS
 	}
-	if t.stats.MinMS == nil || *low < *t.stats.MinMS {
-		t.stats.MinMS = low
+	t.addBounds(low, high)
+}
+
+func (t *dashboardProbeDirectionTally) merge(other dashboardProbeDirectionTally) {
+	t.Stats.SampleCount += other.Stats.SampleCount
+	t.Stats.ReachedCount += other.Stats.ReachedCount
+	t.LatencyCount += other.LatencyCount
+	t.LatencySum += other.LatencySum
+	t.LossSum += other.LossSum
+	if other.LatencyCount > 0 {
+		t.addBounds(other.Stats.MinMS, other.Stats.MaxMS)
 	}
-	if t.stats.MaxMS == nil || *high > *t.stats.MaxMS {
-		t.stats.MaxMS = high
+}
+
+func (t *dashboardProbeDirectionTally) addBounds(low, high *float64) {
+	if t.Stats.MinMS == nil || *low < *t.Stats.MinMS {
+		t.Stats.MinMS = low
+	}
+	if t.Stats.MaxMS == nil || *high > *t.Stats.MaxMS {
+		t.Stats.MaxMS = high
 	}
 }
 
 func (t dashboardProbeDirectionTally) result() *DashboardProbeHistoryDirectionStats {
-	if t.stats.SampleCount == 0 {
+	if t.Stats.SampleCount == 0 {
 		return nil
 	}
-	t.stats.LossPercent = t.lossSum / float64(t.stats.SampleCount)
-	if t.latencyCount > 0 {
-		avg := t.latencySum / float64(t.latencyCount)
-		t.stats.AvgMS = &avg
+	t.Stats.LossPercent = t.LossSum / float64(t.Stats.SampleCount)
+	if t.LatencyCount > 0 {
+		avg := t.LatencySum / float64(t.LatencyCount)
+		t.Stats.AvgMS = &avg
 	}
-	return &t.stats
+	return &t.Stats
 }
 
-type dashboardProbeBucket struct {
-	count            int
-	forward, reverse dashboardProbeDirectionTally
+// DashboardProbeHistoryTally stores additive measurements, not averages of
+// averages. Probes with missing latency still contribute to loss and reachability.
+type DashboardProbeHistoryTally struct {
+	Count            int
+	Forward, Reverse dashboardProbeDirectionTally
 }
 
-func (b *dashboardProbeBucket) add(fwd, rev *DashboardProbeDirectionMetrics) {
-	b.count++
-	b.forward.add(fwd)
-	b.reverse.add(rev)
+func (b *DashboardProbeHistoryTally) merge(other DashboardProbeHistoryTally) {
+	b.Count += other.Count
+	b.Forward.merge(other.Forward)
+	b.Reverse.merge(other.Reverse)
 }
 
-func (b dashboardProbeBucket) result() DashboardProbeHistorySummary {
-	return DashboardProbeHistorySummary{SampleCount: b.count, Forward: b.forward.result(), Reverse: b.reverse.result()}
+func (b *DashboardProbeHistoryTally) Add(sample DashboardProbeSample, hop *int, singleHop, bidirectional bool) {
+	fwd, rev := sample.Forward, sample.Reverse
+	if hop != nil && (!singleHop || len(sample.Hops) != 0) {
+		fwd, rev = nil, nil
+		for _, segment := range sample.Hops {
+			if segment.HopIndex == *hop {
+				fwd, rev = segment.Forward, segment.Reverse
+				break
+			}
+		}
+	}
+	if !bidirectional {
+		rev = nil
+	}
+	if hop != nil && fwd == nil && rev == nil {
+		return
+	}
+	b.Count++
+	b.Forward.add(fwd)
+	b.Reverse.add(rev)
+}
+
+func (b DashboardProbeHistoryTally) result() DashboardProbeHistorySummary {
+	return DashboardProbeHistorySummary{SampleCount: b.Count, Forward: b.Forward.result(), Reverse: b.Reverse.result()}
 }
 
 // AggregateDashboardProbeHistory retains empty buckets and averages per-run loss
@@ -132,8 +171,8 @@ type DashboardProbeHistory struct {
 	response  DashboardProbeHistoryResponse
 	bucket    time.Duration
 	singleHop bool
-	buckets   []dashboardProbeBucket
-	summary   dashboardProbeBucket
+	buckets   []DashboardProbeHistoryTally
+	summary   DashboardProbeHistoryTally
 }
 
 func NewDashboardProbeHistory(pair DashboardProbePair, period string, hop *int, now time.Time) *DashboardProbeHistory {
@@ -147,7 +186,7 @@ func NewDashboardProbeHistory(pair DashboardProbePair, period string, hop *int, 
 		bucket: bucket, singleHop: len(pair.Nodes) <= 2,
 	}
 	if bucket > 0 {
-		history.buckets = make([]dashboardProbeBucket, int(window/bucket))
+		history.buckets = make([]DashboardProbeHistoryTally, int(window/bucket))
 	}
 	return history
 }
@@ -156,25 +195,16 @@ func (h *DashboardProbeHistory) Add(sample DashboardProbeSample) {
 	if h.bucket == 0 || sample.SampledAt.Before(h.response.From) || sample.SampledAt.After(h.response.To) {
 		return
 	}
-	forward, reverse := sample.Forward, sample.Reverse
-	if hop := h.response.HopIndex; hop != nil && (!h.singleHop || len(sample.Hops) != 0) {
-		forward, reverse = nil, nil
-		for _, segment := range sample.Hops {
-			if segment.HopIndex == *hop {
-				forward, reverse = segment.Forward, segment.Reverse
-				break
-			}
-		}
-	}
-	if !h.response.Bidirectional {
-		reverse = nil
-	}
-	if h.response.HopIndex != nil && forward == nil && reverse == nil {
-		return
-	}
-	index := min(len(h.buckets)-1, int(sample.SampledAt.Sub(h.response.From)/h.bucket))
-	h.buckets[index].add(forward, reverse)
-	h.summary.add(forward, reverse)
+	var tally DashboardProbeHistoryTally
+	tally.Add(sample, h.response.HopIndex, h.singleHop, h.response.Bidirectional)
+	h.AddTally(sample.SampledAt, tally)
+}
+
+// AddTally accepts a span known to fit wholly within one output bucket.
+func (h *DashboardProbeHistory) AddTally(at time.Time, tally DashboardProbeHistoryTally) {
+	index := min(len(h.buckets)-1, int(at.Sub(h.response.From)/h.bucket))
+	h.buckets[index].merge(tally)
+	h.summary.merge(tally)
 }
 
 func (h *DashboardProbeHistory) Result() DashboardProbeHistoryResponse {

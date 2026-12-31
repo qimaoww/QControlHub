@@ -1679,9 +1679,12 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => historyHits().length === 30, "standalone history did not load its own default");
   await waitFor(historyUsesPixelCoordinates, "standalone history SVG does not match its pixel dimensions");
   checkHistoryTabs();
-  historyTab("24h").click();
+  const beforeSwitch = fixture.calls.length;
+  for (const range of ["7d", "6h", "7d", "24h"]) historyTab(range).click();
   await waitFor(() => historyHits().length === 48 && fixture.uiPrefs.values.topology?.history_range === "24h", "standalone range did not persist independently");
   assertLossRightAligned();
+  const switchedHistoryReads = fixture.calls.slice(beforeSwitch).filter(call => call.path.endsWith("/history"));
+  assert(switchedHistoryReads.length === 1 && switchedHistoryReads[0].query.includes("range=24h"), "superseded history requests reached the server");
   assert(fixture.uiPrefs.values.dashboard?.topo_history_range === "7d" && !find(".a-dash-probe-loss-dot", history()), "standalone history leaked preferences or renders red dots");
   if (workspaceWidth() < 768) {
     const tables = all(".a-topo-deck-pane .a-table-scroll", topology());
