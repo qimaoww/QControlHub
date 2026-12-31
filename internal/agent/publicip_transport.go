@@ -78,16 +78,17 @@ func (panel panelIPProbe) probeFamily(ctx context.Context, client *http.Client, 
 	return address
 }
 
-// Both the initial WSS observation and subsequent direct requests must
-// identify a single public client address, never a relay or scoped address.
-func verifiedPanelAddress(value string) (netip.Addr, bool) {
+// All observations must identify a single public client address, never a
+// relay or scoped address.
+func verifiedProbeAddress(value string) (netip.Addr, bool) {
 	address, err := netip.ParseAddr(value)
 	address = address.Unmap()
 	return address, err == nil && address.Zone() == "" && netpolicy.IsPublicAddress(address) && !netpolicy.IsCloudflareAddress(address)
 }
 
 func (panel panelIPProbe) request(ctx context.Context, client *http.Client, wantIPv4 bool) (string, error) {
-	requestContext, cancel := context.WithTimeout(ctx, publicIPProbeTimeout)
+	// Reserve the rest of the five-second family budget for the two echoes.
+	requestContext, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestContext, http.MethodGet, panel.endpoint, nil)
 	if err != nil {
@@ -114,7 +115,50 @@ func (panel panelIPProbe) request(ctx context.Context, client *http.Client, want
 	if response.StatusCode == http.StatusNoContent {
 		return "", nil
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, publicIPProbeMaxBodyBytes+1))
+	return readProbeAddress(response.Body, wantIPv4)
+}
+
+func probePublicIPFallback(ctx context.Context, client *http.Client, wantIPv4 bool, deadline time.Time) string {
+	endpoints := [...]string{"https://api6.ipify.org", "https://6.ident.me"}
+	if wantIPv4 {
+		endpoints = [...]string{"https://api.ipify.org/", "https://4.ident.me"}
+	}
+	for index, endpoint := range endpoints {
+		remaining := time.Until(deadline)
+		if ctx.Err() != nil || remaining <= 0 {
+			break
+		}
+		attempt, cancel := context.WithTimeout(ctx, remaining/time.Duration(len(endpoints)-index))
+		address, err := requestPublicIPEcho(attempt, client, endpoint, wantIPv4)
+		cancel()
+		if err == nil {
+			return address
+		}
+		slog.Debug("public IP fallback failed", "family_ipv4", wantIPv4, "attempt", index+1, "error", publicIPProbeErrorCategory(err))
+	}
+	return ""
+}
+
+func requestPublicIPEcho(ctx context.Context, client *http.Client, endpoint string, wantIPv4 bool) (string, error) {
+	// Never copy the signed panel request or any of its identifying headers.
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", publicIPProbeSafeError(err)
+	}
+	request.Header.Set("Cache-Control", "no-cache, no-store")
+	response, err := client.Do(request)
+	if err != nil {
+		return "", publicIPProbeSafeError(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("probe endpoint returned HTTP status %d", response.StatusCode)
+	}
+	return readProbeAddress(response.Body, wantIPv4)
+}
+
+func readProbeAddress(reader io.Reader, wantIPv4 bool) (string, error) {
+	body, err := io.ReadAll(io.LimitReader(reader, publicIPProbeMaxBodyBytes+1))
 	if err != nil {
 		return "", publicIPProbeSafeError(err)
 	}
@@ -125,7 +169,7 @@ func (panel panelIPProbe) request(ctx context.Context, client *http.Client, want
 	if match == nil {
 		return "", errors.New("probe response is not a bare IP address")
 	}
-	address, ok := verifiedPanelAddress(string(match[1]))
+	address, ok := verifiedProbeAddress(string(match[1]))
 	if !ok {
 		return "", errors.New("probe response is not a trusted globally routable address")
 	}

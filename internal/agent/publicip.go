@@ -21,7 +21,7 @@ const (
 	publicIPProbeUserAgent    = "QControlHub-Agent"
 )
 
-// PublicIPProber verifies both families against the Agent's own panel.
+// PublicIPProber verifies each family with the panel before trying external echoes.
 type PublicIPProber struct {
 	mu                    sync.Mutex
 	addresses             [2]string
@@ -31,19 +31,23 @@ type PublicIPProber struct {
 	interfaces            []core.HostNetworkInterface
 	enabled               bool
 	seeded                [2]bool
-	generation            [2]uint64
+	cancel                [2]context.CancelFunc
 	wake                  [2]chan struct{}
 	inflight              [2]chan struct{}
 
 	httpV4   *http.Client
 	httpV6   *http.Client
+	fallback [2]*http.Client
 	interval time.Duration
 }
 
 func newPublicIPProber(tlsConfig *tls.Config) *PublicIPProber {
+	// External echoes must never inherit the panel's private CA or client certificate.
+	publicTLS := &tls.Config{MinVersion: tls.VersionTLS12}
 	return &PublicIPProber{
 		httpV4:   publicIPProbeClient("tcp4", tlsConfig),
 		httpV6:   publicIPProbeClient("tcp6", tlsConfig),
+		fallback: [2]*http.Client{publicIPProbeClient("tcp4", publicTLS), publicIPProbeClient("tcp6", publicTLS)},
 		interval: defaultPublicIPProbeEvery,
 		wake:     [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)},
 	}
@@ -95,20 +99,27 @@ func (prober *PublicIPProber) probeFamily(ctx context.Context, panel panelIPProb
 		prober.mu.Unlock()
 		return interval
 	}
-	generation := prober.generation[family]
 	client := prober.httpV4
 	if family == 1 {
 		client = prober.httpV6
 	}
 	done := make(chan struct{})
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	prober.cancel[family] = cancel
 	prober.inflight[family] = done
 	prober.mu.Unlock()
 
-	address := panel.probeFamily(ctx, client, family == 0)
+	deadline := time.Now().Add(publicIPProbeTimeout)
+	address := panel.probeFamily(probeCtx, client, family == 0)
+	if address == "" {
+		address = probePublicIPFallback(probeCtx, prober.fallback[family], family == 0, deadline)
+	}
 	prober.mu.Lock()
 	close(done)
 	prober.inflight[family] = nil
-	if generation != prober.generation[family] || ctx.Err() != nil {
+	prober.cancel[family] = nil
+	if probeCtx.Err() != nil {
 		prober.mu.Unlock()
 		return interval
 	}
@@ -164,7 +175,7 @@ func (prober *PublicIPProber) ApplyManagedConfig(config core.PublicIPProbeConfig
 	initial := !prober.enabled && config.Enabled
 	prober.enabled = config.Enabled
 	prober.interval = interval
-	for family := range prober.generation {
+	for family := range prober.wake {
 		prober.requestRefreshLocked(family)
 	}
 	if !config.Enabled {
@@ -177,7 +188,7 @@ func (prober *PublicIPProber) ApplyManagedConfig(config core.PublicIPProbeConfig
 	if !initial {
 		return nil
 	}
-	if address, ok := verifiedPanelAddress(config.InitialIP); ok {
+	if address, ok := verifiedProbeAddress(config.InitialIP); ok {
 		family := 0
 		if address.Is6() {
 			family = 1
@@ -191,8 +202,10 @@ func (prober *PublicIPProber) ApplyManagedConfig(config core.PublicIPProbeConfig
 }
 
 func (prober *PublicIPProber) requestRefreshLocked(family int) {
-	// Discard responses that were started on the previous network or config.
-	prober.generation[family]++
+	// Stop the old network/config's chain before it can start another request.
+	if cancel := prober.cancel[family]; cancel != nil {
+		cancel()
+	}
 	prober.seeded[family] = false
 	select {
 	case prober.wake[family] <- struct{}{}:

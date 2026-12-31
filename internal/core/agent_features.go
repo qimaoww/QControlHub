@@ -30,7 +30,7 @@ const AgentFeatureMihomoDevelopmentSource = "mihomo-development-source-v1"
 // IPv4 and IPv6 egress addresses and report both families in metrics.
 const AgentFeaturePublicIPProbe = "public-ip-probe-v1"
 
-// AgentFeatureManagedPublicIPProbe negotiates panel-only discovery. Do not
+// AgentFeatureManagedPublicIPProbe negotiates panel-first discovery. Do not
 // advertise v1: older panels would send third-party endpoints to that feature.
 const AgentFeatureManagedPublicIPProbe = "managed-public-ip-probe-v2"
 

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,6 +32,11 @@ func testPanelProbe(endpoint string) panelIPProbe {
 func testManagedProber(t testing.TB, initialIP string) *PublicIPProber {
 	t.Helper()
 	prober := newPublicIPProber(&tls.Config{MinVersion: tls.VersionTLS12})
+	for _, client := range prober.fallback {
+		client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("offline")
+		})
+	}
 	if err := prober.ApplyManagedConfig(core.PublicIPProbeConfig{Enabled: true, IntervalSeconds: 3600, InitialIP: initialIP}); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +142,7 @@ func TestProbePublicIPEndpointRejectsOversizedBody(t *testing.T) {
 	}
 }
 
-func TestPublicIPProbeNeverFollowsRedirectsOrFallsBack(t *testing.T) {
+func TestPublicIPProbeNeverFollowsRedirects(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -148,8 +154,123 @@ func TestPublicIPProbeNeverFollowsRedirectsOrFallsBack(t *testing.T) {
 	}))
 	defer server.Close()
 	panel := testPanelProbe(server.URL)
-	if got := panel.probeFamily(t.Context(), publicIPProbeClient("tcp4", &tls.Config{MinVersion: tls.VersionTLS12}), true); got != "" || calls.Load() != 1 {
+	client := publicIPProbeClient("tcp4", &tls.Config{MinVersion: tls.VersionTLS12})
+	if got := panel.probeFamily(t.Context(), client, true); got != "" || calls.Load() != 1 {
 		t.Fatalf("redirect result %q, attempts %d", got, calls.Load())
+	}
+	if got, err := requestPublicIPEcho(t.Context(), client, server.URL, true); err == nil || got != "" || calls.Load() != 2 {
+		t.Fatalf("external redirect result %q, attempts %d", got, calls.Load())
+	}
+}
+
+func TestPublicIPProbeFallbackOrderAndPanelRecovery(t *testing.T) {
+	const endpoint = "https://panel.example.test/agent/v1/public-ip"
+	panel := testPanelProbe(endpoint)
+	prober := testManagedProber(t, "198.35.26.96")
+	var calls []string
+	recovered := false
+	panelTransport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.String())
+		if r.Header.Get(authn.HeaderSignature) == "" {
+			t.Fatal("missing panel signature")
+		}
+		if !recovered {
+			return &http.Response{Header: probeResponseHeaders(r), StatusCode: 204, Body: http.NoBody}, nil
+		}
+		return &http.Response{Header: probeResponseHeaders(r), StatusCode: 200, Body: io.NopCloser(strings.NewReader("2001:4860:4860::8888"))}, nil
+	})
+	prober.httpV4.Transport, prober.httpV6.Transport = panelTransport, panelTransport
+	for _, client := range prober.fallback {
+		client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls = append(calls, r.URL.String())
+			if r.Method != http.MethodGet || r.Body != nil || len(r.Header) != 1 || r.Header.Get("Cache-Control") != "no-cache, no-store" {
+				t.Fatal("unexpected headers or payload on external request")
+			}
+			body := "198.35.26.97" // Wrong family on api6; do not accept it as IPv6.
+			if r.URL.Host == "6.ident.me" {
+				body = "2001:4860:4860::8844"
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+	}
+	prober.probeFamily(t.Context(), panel, 0)
+	prober.probeFamily(t.Context(), panel, 1)
+	if !slices.Equal(calls, []string{endpoint, "https://api6.ipify.org", "https://6.ident.me"}) {
+		t.Fatalf("seeded IPv4 and unavailable IPv6: %v", calls)
+	}
+	if a, b := prober.Snapshot(); a != "198.35.26.96" || b != "2001:4860:4860::8844" {
+		t.Fatalf("unexpected addresses: %q, %q", a, b)
+	}
+	calls = nil
+	prober.probeFamily(t.Context(), panel, 0)
+	recovered = true
+	prober.probeFamily(t.Context(), panel, 1)
+	if !slices.Equal(calls, []string{endpoint, "https://api.ipify.org/", endpoint}) {
+		t.Fatalf("IPv4 first fallback and recovered IPv6: %v", calls)
+	}
+	if a, b, sa, sb := prober.SnapshotWithSources(); a != "198.35.26.97" || b != "2001:4860:4860::8888" || sa != core.PublicIPProbeSourceControlPlane || sb != sa {
+		t.Fatalf("managed probe did not return to the panel: %q, %q", a, b)
+	}
+}
+
+func TestPublicIPProbeFallbackTimeBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		prober := testManagedProber(t, "")
+		var calls []string
+		stall := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			calls = append(calls, r.URL.Host)
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		prober.httpV4.Transport, prober.fallback[0].Transport = stall, stall
+		start := time.Now()
+		delay := prober.probeFamily(t.Context(), testPanelProbe("https://panel.example.test"), 0)
+		if time.Since(start) != publicIPProbeTimeout || delay != time.Hour || !slices.Equal(calls, []string{"panel.example.test", "api.ipify.org", "4.ident.me"}) {
+			t.Fatalf("unexpected probe budget: elapsed=%v, delay=%v, attempts=%v", time.Since(start), delay, calls)
+		}
+	})
+}
+
+func TestPublicIPProbeFallbackDoesNotTrustPanelTLS(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("external client accepted the panel's private CA")
+	}))
+	defer server.Close()
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	prober := newPublicIPProber(server.Client().Transport.(*http.Transport).TLSClientConfig)
+	if _, err := requestPublicIPEcho(t.Context(), prober.fallback[0], server.URL, true); publicIPProbeErrorCategory(err) != "tls" {
+		t.Fatalf("expected an untrusted echo certificate, got %v", err)
+	}
+}
+
+func TestPublicIPProbeDisableCancelsFallbackChain(t *testing.T) {
+	for _, stopAt := range []string{"panel.example.test", "api.ipify.org"} {
+		t.Run(stopAt, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				prober := testManagedProber(t, "")
+				var canceled bool
+				stall := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if canceled {
+						t.Error("attempt after cancellation")
+					}
+					if r.URL.Host == stopAt {
+						<-r.Context().Done()
+						canceled = errors.Is(r.Context().Err(), context.Canceled)
+					}
+					return nil, errors.New("offline")
+				})
+				prober.httpV4.Transport, prober.fallback[0].Transport = stall, stall
+				go prober.probeFamily(t.Context(), testPanelProbe("https://panel.example.test"), 0)
+				synctest.Wait()
+				if err := prober.ApplyManagedConfig(core.PublicIPProbeConfig{}); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				if !canceled {
+					t.Fatal("disable did not interrupt the active request")
+				}
+			})
+		})
 	}
 }
 
@@ -489,10 +610,8 @@ func TestPublicIPProberClearsFailedFamilyWithoutPollutingOtherFamily(t *testing.
 		_, _ = w.Write([]byte("198.35.26.10\n"))
 	}))
 	defer server.Close()
-	prober := &PublicIPProber{
-		httpV4: server.Client(), httpV6: server.Client(), interval: time.Minute,
-		enabled: true,
-	}
+	prober := testManagedProber(t, "")
+	prober.httpV4 = server.Client()
 	prober.probeFamily(context.Background(), testPanelProbe(server.URL), 0)
 	ipv4, ipv6 := prober.Snapshot()
 	if ipv4 != "198.35.26.10" {
@@ -565,6 +684,9 @@ func TestManagedPublicIPProbeRunAppliesConfigImmediately(t *testing.T) {
 	prober := newPublicIPProber(server.Client().Transport.(*http.Transport).TLSClientConfig)
 	prober.httpV4 = server.Client()
 	prober.httpV6 = server.Client()
+	prober.fallback[1].Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, errors.New("offline")
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go prober.Run(ctx, testPanelProbe(server.URL))
