@@ -183,10 +183,13 @@ func TestClientConnectionSyncKeepsCallerPlannerSettings(t *testing.T) {
 	}
 	nested := context.WithValue(ctx, requestTransactionKey{}, outer)
 	now := time.Now().UTC()
-	for _, window := range []time.Duration{time.Hour, 7 * 24 * time.Hour} {
+	for _, window := range []time.Duration{time.Hour, 24 * time.Hour, 7 * 24 * time.Hour} {
 		q := ClientConnectionQuery{Since: now.Add(-window), Until: now, GroupByIP: true, SkipTimeline: true, Limit: 10, Bucket: "hour"}
 		if _, used, err := db.SyncClientConnections(nested, q, "probe", ""); err != nil || !used {
 			t.Fatalf("sync %v: used=%t, %v", window, used, err)
+		}
+		if _, err := db.ClientConnectionHistory(nested, q); err != nil {
+			t.Fatal(err)
 		}
 		var jit string
 		if err := outer.QueryRow(ctx, "SHOW jit").Scan(&jit); err != nil || jit != "on" {

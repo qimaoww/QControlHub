@@ -1,3 +1,4 @@
+import { settleHistorySelection } from "../modules/read-coordinator.js";
 import { beginRead } from './loading.js';
 import { dashboardMonthBytes, utcMonth } from '../modules/dashboard-model.js';
 import { bytes } from "./traffic-format.js";
@@ -15,7 +16,7 @@ export function trafficMonth(ctx) {
   const stats = summaryStrip([['total','本月合计'], ['received','接收'], ['sent','发送']]);
   const retry = button('重新读取', load, {hidden:true});
   const page = stack(filterbar(stats.element, actions(monthField, retry)));
-  let read, loaded, selected = '';
+  let read, requestedMonth, loaded, selected = '';
   const cooldowns = new Map();
   function paint() {
     if (!loaded) return;
@@ -37,12 +38,15 @@ export function trafficMonth(ctx) {
     input.setCustomValidity(validMonth ? '' : '请输入有效且不晚于当前月份的 UTC 月份。');
     if (!input.checkValidity()) return;
     const current = new AbortController(), month = input.value;
+    const switching = requestedMonth !== undefined && requestedMonth !== month;
+    requestedMonth = month;
     read = current;
     if (loaded?.month !== month) clear();
     retry.hidden = true;
     const signal = AbortSignal.any([ctx.signal,current.signal]);
     const finish = beginRead(ctx, '月度流量', stats.element, {signal});
     try {
+      if (switching && !await settleHistorySelection(signal)) return;
       const blocked = cooldowns.get(month);
       if (blocked?.retryAt > Date.now()) throw blocked;
       cooldowns.delete(month);

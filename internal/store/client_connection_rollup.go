@@ -20,12 +20,21 @@ const connectionPortBlock = 4096
 
 const connectionChunkColumns = "agent_id,engine,client_ip,protocol,inbound,transport,local_ip,local_port,port,block,mask,id,first_seen,last_seen"
 
-func connectionPortChunks(from string) string {
+// Shorter windows generally have sparse source ports. Keep the existing
+// on-disk day format and use 32-byte blocks for both sides of hourly unions.
+func connectionBlockWidth(hourly bool) int {
+	if hourly {
+		return 256
+	}
+	return connectionPortBlock
+}
+
+func connectionPortChunks(from string, hourly bool) string {
 	return fmt.Sprintf(`SELECT c.agent_id,c.engine,c.client_ip,c.protocol,c.inbound,c.transport,c.local_ip,c.local_port,
 	 COALESCE(c.inbound_port,c.local_port) port,c.client_port/%[1]d block,
 	 bit_or(set_bit(B'0'::bit(%[1]d),c.client_port %% %[1]d,1)) mask,
 	 min(c.id) id,min(c.first_seen) first_seen,max(c.last_seen) last_seen
-	 FROM %s GROUP BY 1,2,3,4,5,6,7,8,9,10`, connectionPortBlock, from)
+	 FROM %s GROUP BY 1,2,3,4,5,6,7,8,9,10`, connectionBlockWidth(hourly), from)
 }
 
 // Build one completed node/day in its own transaction. A concurrent late
@@ -55,37 +64,80 @@ func (s *Store) BuildClientConnectionRollup(ctx context.Context) (bool, error) {
 	if _, err := tx.Exec(ctx, `DELETE FROM client_connection_rollup_times WHERE agent_id=$1 AND day=$2`, agent, day); err != nil {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM client_connection_rollup_masks WHERE agent_id=$1 AND day=$2`, agent, day); err != nil {
+	return finishConnectionRollup(ctx, tx, agent, day, false)
+}
+
+// Keep this worker independent of daily discovery. In particular, do not lock
+// today's day marker (also used for ingestion) while aggregating a closed hour.
+func (s *Store) BuildClientConnectionHour(ctx context.Context) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var agent string
+	var hour time.Time
+	err = tx.QueryRow(ctx, `SELECT agent_id,hour_start FROM client_connection_rollup_hours
+	 WHERE state='pending' AND hour_start<date_trunc('hour',now(),'UTC')
+	 AND hour_start>=date_trunc('hour',now(),'UTC')-interval '24 hours'
+	 ORDER BY hour_start DESC,agent_id DESC LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&agent, &hour)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Expire one node/hour with its masks after a 1-hour grace window past
+		// the 24-hour read horizon. An idle tick never scans raw history.
+		tag, err := tx.Exec(ctx, `DELETE FROM client_connection_rollup_hours WHERE (agent_id,hour_start)=(
+		 SELECT agent_id,hour_start FROM client_connection_rollup_hours
+		 WHERE hour_start<date_trunc('hour',now(),'UTC')-interval '25 hours'
+		 ORDER BY hour_start,agent_id LIMIT 1 FOR UPDATE SKIP LOCKED)`)
+		if err != nil {
+			return false, err
+		}
+		return tag.RowsAffected() == 0, tx.Commit(ctx)
+	}
+	if err != nil {
+		return false, err
+	}
+	return finishConnectionRollup(ctx, tx, agent, hour, true)
+}
+
+func finishConnectionRollup(ctx context.Context, tx pgx.Tx, agent string, start time.Time, hourly bool) (bool, error) {
+	markers, masks, column := "client_connection_rollup_days", "client_connection_rollup_masks", "day"
+	end := start.Add(24 * time.Hour)
+	if hourly {
+		markers, masks, column = "client_connection_rollup_hours", "client_connection_hour_masks", "hour_start"
+		end = start.Add(time.Hour)
+	}
+	match := " WHERE agent_id=$1 AND " + column + "=$2"
+	if _, err := tx.Exec(ctx, "DELETE FROM "+masks+match, agent, start); err != nil {
 		return false, err
 	}
 	const observations = `client_connections c WHERE c.agent_id=$1 AND c.bucket>=$2 AND c.bucket<$3 AND c.source='core_logs'`
-	end := day.Add(24 * time.Hour)
 	// Older/imported rows can have observation times outside the bucket. Preserve
-	// the original overlap predicate for those days instead of rounding them.
+	// the original overlap predicate instead of rounding them.
 	var irregular bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM `+observations+` AND (c.last_seen<$2 OR c.first_seen>=$3))`, agent, day, end).Scan(&irregular); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM `+observations+` AND (c.last_seen<$2 OR c.first_seen>=$3))`, agent, start, end).Scan(&irregular); err != nil {
 		return false, err
 	}
 	state := "raw"
 	if !irregular {
-		tag, err := tx.Exec(ctx, `INSERT INTO client_connection_rollup_masks(day,`+connectionChunkColumns+`)
-		 SELECT $2,chunks.* FROM (`+connectionPortChunks(observations)+`) chunks`, agent, day, end)
+		tag, err := tx.Exec(ctx, `INSERT INTO `+masks+`(`+column+`,`+connectionChunkColumns+`)
+		 SELECT $2,chunks.* FROM (`+connectionPortChunks(observations, hourly)+`) chunks`, agent, start, end)
 		if err != nil {
 			return false, err
 		}
 		if tag.RowsAffected() == 0 {
-			_, err = tx.Exec(ctx, `DELETE FROM client_connection_rollup_days WHERE agent_id=$1 AND day=$2`, agent, day)
-			if err != nil {
+			if _, err := tx.Exec(ctx, "DELETE FROM "+markers+match, agent, start); err != nil {
 				return false, err
 			}
 			return false, tx.Commit(ctx)
 		}
-		if err := saveConnectionTimeline(ctx, tx, agent, day, end); err != nil {
-			return false, err
+		if !hourly {
+			if err := saveConnectionTimeline(ctx, tx, agent, start, end); err != nil {
+				return false, err
+			}
 		}
 		state = "ready"
 	}
-	if _, err := tx.Exec(ctx, `UPDATE client_connection_rollup_days SET state=$3 WHERE agent_id=$1 AND day=$2`, agent, day, state); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE "+markers+" SET state=$3"+match, agent, start, state); err != nil {
 		return false, err
 	}
 	return false, tx.Commit(ctx)
@@ -110,6 +162,13 @@ func discoverConnectionRollupDay(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if _, err := tx.Exec(ctx, `INSERT INTO client_connection_rollup_days(agent_id,day)
 	 SELECT DISTINCT agent_id,$1::timestamptz FROM client_connections WHERE bucket>=$1 AND bucket<$2 AND source='core_logs'
 	 ORDER BY 1 ON CONFLICT DO NOTHING`, *day, end); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO client_connection_rollup_hours(agent_id,hour_start)
+	 SELECT DISTINCT agent_id,date_trunc('hour',bucket,'UTC') FROM client_connections
+	 WHERE bucket>=greatest($1::timestamptz,date_trunc('hour',now(),'UTC')-interval '25 hours')
+	  AND bucket<$2 AND source='core_logs'
+	 ORDER BY 1,2 ON CONFLICT DO NOTHING`, *day, end); err != nil {
 		return false, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE client_connection_rollup_scan SET next_day=$1 WHERE id=1`, end)
@@ -143,9 +202,14 @@ func connectionMaskGroupsSQL(nodes, prefix, chunks string, limitArg int) string 
 	FROM totals t JOIN agents a ON a.id=t.agent_id LEFT JOIN client_connection_locations l ON l.client_ip=t.client_ip`, nodes, prefix, chunks, limitArg)
 }
 
-// Only a complete, closed UTC day can have a usable daily summary. Recent
-// and partial-day reads can go straight to the indexed observation window.
+// Prefer daily membership for long windows. Recent rolling reads can reuse
+// whole hours even when neither UTC day is fully contained.
 func useConnectionRollups(q ClientConnectionQuery) bool {
+	span := q.Until.Sub(q.Since)
+	return useConnectionDays(q) || (span >= 2*time.Hour && span <= 25*time.Hour && q.Since.After(time.Now().Add(-25*time.Hour)))
+}
+
+func useConnectionDays(q ClientConnectionQuery) bool {
 	start := q.Since.UTC().Truncate(24 * time.Hour)
 	if start.Before(q.Since) {
 		start = start.Add(24 * time.Hour)
@@ -156,16 +220,50 @@ func useConnectionRollups(q ClientConnectionQuery) bool {
 
 type connectionReadRanges struct {
 	nodes, raw, saved, timeFilters string
+	hourly                         bool
 	args                           []any
 }
 
-func connectionGroupNodes(ctx context.Context, agentID string, args *[]any) string {
-	nodes := `SELECT a.id FROM agents a WHERE a.revoked_at IS NULL` + agentAdministrationClause(ctx, "a.id", args)
-	if agentID != "" {
-		*args = append(*args, agentID)
-		nodes += fmt.Sprintf(" AND a.id=$%d", len(*args))
+func (r connectionReadRanges) ranges(nodes string) string {
+	if !r.hourly {
+		return connectionDayRanges(nodes)
 	}
-	return nodes
+	// Trust absent markers only inside the trigger/migration horizon and after
+	// discovery covers the window. Idle nodes and quiet hours never enter ranges
+	// in steady state, avoiding bucket-index scans across busy nodes.
+	return `nodes AS MATERIALIZED (` + nodes + `), days AS MATERIALIZED (
+	 SELECT d.agent_id,d.hour_start AS day,(d.state='ready'
+	  AND d.hour_start>=date_trunc('hour',statement_timestamp(),'UTC')-interval '24 hours'
+	  AND d.hour_start>=$1 AND d.hour_start+interval '1 hour'<=$2) covered
+	 FROM nodes JOIN client_connection_rollup_hours d ON d.agent_id=nodes.id
+	 WHERE d.hour_start>=date_trunc('hour',$1::timestamptz,'UTC') AND d.hour_start<$2
+	), gaps AS (
+	 SELECT agent_id,day FROM days WHERE NOT covered
+	 UNION ALL
+	 SELECT nodes.id,h.start_at FROM nodes CROSS JOIN generate_series(
+	  date_trunc('hour',$1::timestamptz,'UTC'),
+	  least($2::timestamptz-interval '1 microsecond',
+	   date_trunc('hour',statement_timestamp(),'UTC')-interval '24 hours'-interval '1 microsecond'),
+	  interval '1 hour') h(start_at)
+	 WHERE NOT EXISTS(SELECT 1 FROM days d WHERE d.agent_id=nodes.id AND d.day=h.start_at)
+	 UNION ALL
+	 SELECT nodes.id,h.start_at FROM nodes CROSS JOIN generate_series(
+	  greatest(date_trunc('hour',$1::timestamptz,'UTC'),
+	   date_trunc('hour',statement_timestamp(),'UTC')+interval '1 hour'),
+	  $2::timestamptz-interval '1 microsecond',
+	  interval '1 hour') h(start_at)
+	 WHERE NOT EXISTS(SELECT 1 FROM days d WHERE d.agent_id=nodes.id AND d.day=h.start_at)
+	 UNION ALL
+	 SELECT nodes.id,h.start_at FROM client_connection_rollup_scan scan CROSS JOIN nodes
+	 CROSS JOIN LATERAL generate_series(
+	  greatest(date_trunc('hour',scan.next_day,'UTC'),date_trunc('hour',$1::timestamptz,'UTC')),
+	  least($2::timestamptz-interval '1 microsecond',
+	   date_trunc('hour',statement_timestamp(),'UTC')),
+	  interval '1 hour') h(start_at)
+	 WHERE scan.next_day<$2
+	  AND h.start_at>=date_trunc('hour',statement_timestamp(),'UTC')-interval '24 hours'
+	  AND NOT EXISTS(SELECT 1 FROM days d WHERE d.agent_id=nodes.id AND d.day=h.start_at)
+	), ranges AS (SELECT day,array_agg(agent_id) agents FROM gaps GROUP BY day),`
 }
 
 func connectionDayRanges(nodes string) string {
@@ -188,7 +286,7 @@ func connectionDayRanges(nodes string) string {
 
 func connectionRollupRanges(ctx context.Context, q ClientConnectionQuery, wanted []connectionLookupKey) connectionReadRanges {
 	args := []any{q.Since, q.Until}
-	nodes := connectionGroupNodes(ctx, q.AgentID, &args)
+	nodes := administrableAgentIDs(ctx, q.AgentID, &args)
 	filters, args := connectionWantedGroups("", args, wanted)
 	add := func(field string, value any) {
 		args = append(args, value)
@@ -224,24 +322,33 @@ func connectionRollupRanges(ctx context.Context, q ClientConnectionQuery, wanted
 		rawFilters += fmt.Sprintf(" AND COALESCE(c.inbound_port,c.local_port)=$%d", len(args))
 		savedFilters += fmt.Sprintf(" AND c.port=$%d", len(args))
 	}
+	hourly := q.Dashboard || !useConnectionDays(q)
+	agentFilter := "c.agent_id=r.agent_id"
+	width, masks, column := "24 hours", "client_connection_rollup_masks", "day"
+	if hourly {
+		// Group agents sharing a gap so a planner choosing the bucket index
+		// does not rescan all other nodes for each authorized agent.
+		agentFilter = "c.agent_id=ANY(r.agents)"
+		width, masks, column = "1 hour", "client_connection_hour_masks", "hour_start"
+	}
 	// Keep the index range on (agent_id,bucket) even when planner statistics
 	// predate a large retention pass. Closed covered days never visit raw rows.
 	raw := `ranges r CROSS JOIN LATERAL (SELECT c.* FROM client_connections c
-	 WHERE c.agent_id=r.agent_id AND c.bucket>=greatest(r.day,date_trunc('minute',$1::timestamptz))
-	  AND c.bucket<least(r.day+interval '24 hours',$2::timestamptz) AND c.source='core_logs'
+	 WHERE ` + agentFilter + ` AND c.bucket>=greatest(r.day,date_trunc('minute',$1::timestamptz))
+	  AND c.bucket<least(r.day+interval '` + width + `',$2::timestamptz) AND c.source='core_logs'
 	  AND c.last_seen>=$1 AND c.first_seen<$2` + rawFilters + ` OFFSET 0) c`
-	saved := `days d JOIN client_connection_rollup_masks c ON c.agent_id=d.agent_id AND c.day=d.day WHERE d.covered` + savedFilters
-	return connectionReadRanges{nodes: nodes, raw: raw, saved: saved, timeFilters: filters, args: args}
+	saved := `days d JOIN ` + masks + ` c ON c.agent_id=d.agent_id AND c.` + column + `=d.day WHERE d.covered` + savedFilters
+	return connectionReadRanges{hourly: hourly, nodes: nodes, raw: raw, saved: saved, timeFilters: filters, args: args}
 }
 
 func (r connectionReadRanges) chunks() string {
-	return connectionPortChunks(r.raw) + ` UNION ALL SELECT c.` + strings.ReplaceAll(connectionChunkColumns, ",", ",c.") + " FROM " + r.saved
+	return connectionPortChunks(r.raw, r.hourly) + ` UNION ALL SELECT c.` + strings.ReplaceAll(connectionChunkColumns, ",", ",c.") + " FROM " + r.saved
 }
 
 func connectionMonthlyGroups(ctx context.Context, q ClientConnectionQuery, wanted []connectionLookupKey, limit int) (string, []any) {
 	r := connectionRollupRanges(ctx, q, wanted)
 	args := append(r.args, limit)
-	return connectionMaskGroupsSQL(r.nodes, connectionDayRanges("SELECT n.id"), r.chunks(), len(args)), args
+	return connectionMaskGroupsSQL(r.nodes, r.ranges("SELECT n.id"), r.chunks(), len(args)), args
 }
 
 func connectionWantedGroups(filters string, args []any, wanted []connectionLookupKey) (string, []any) {
@@ -258,7 +365,7 @@ func connectionWantedGroups(filters string, args []any, wanted []connectionLooku
 // serving ports. They can skip decoding flow membership entirely.
 func (r connectionReadRanges) records() string {
 	const keys = "c.agent_id,c.engine,c.client_ip,c.id,c.first_seen,c.last_seen"
-	return "WITH " + connectionDayRanges(r.nodes) + " observations AS (SELECT " + keys + ",COALESCE(c.inbound_port,c.local_port) port FROM " + r.raw +
+	return "WITH " + r.ranges(r.nodes) + " observations AS (SELECT " + keys + ",COALESCE(c.inbound_port,c.local_port) port FROM " + r.raw +
 		" UNION ALL SELECT " + keys + ",c.port FROM " + r.saved + ") "
 }
 
@@ -270,7 +377,7 @@ func connectionRollupTotals(ctx context.Context, tx pgx.Tx, q ClientConnectionQu
 	args := append(r.args, q.CountryCode, netpolicy.NonPublicPrefixes())
 	country := fmt.Sprintf("($%d='' OR l.country_code=$%d)", len(args)-1, len(args)-1)
 	public := fmt.Sprintf("NOT (ip.client_ip <<= ANY($%d::inet[]))", len(args))
-	return tx.QueryRow(ctx, "WITH "+connectionDayRanges(r.nodes)+" chunks AS ("+r.chunks()+`),
+	return tx.QueryRow(ctx, "WITH "+r.ranges(r.nodes)+" chunks AS ("+r.chunks()+`),
 	  flows AS (SELECT client_ip,bit_count(bit_or(mask)) n FROM chunks
 	    GROUP BY agent_id,engine,protocol,inbound,transport,client_ip,local_ip,local_port,block),
 	  ip AS (SELECT client_ip,sum(n) n FROM flows GROUP BY client_ip)
@@ -279,25 +386,40 @@ func connectionRollupTotals(ctx context.Context, tx pgx.Tx, q ClientConnectionQu
 	  FROM ip LEFT JOIN client_connection_locations l USING(client_ip)`, args...).Scan(&result.Flows, &result.IPs, &result.CountryCodes)
 }
 
-// Only UTC day timelines can reuse daily membership. Minute/hour buckets
-// retain precise event times, with scalar deduplication before counting.
+func (r connectionReadRanges) timedChunks() string {
+	const raw = `SELECT r.day,c.agent_id,c.engine,c.protocol,c.inbound,c.transport,c.client_ip,c.local_ip,c.local_port,
+	 c.client_port/%[1]d block,bit_or(set_bit(B'0'::bit(%[1]d),c.client_port %% %[1]d,1)) mask
+	 FROM %s GROUP BY 1,2,3,4,5,6,7,8,9,10`
+	return fmt.Sprintf(raw, connectionBlockWidth(r.hourly), r.raw) + ` UNION ALL
+	 SELECT d.day,c.agent_id,c.engine,c.protocol,c.inbound,c.transport,c.client_ip,c.local_ip,c.local_port,c.block,c.mask FROM ` + r.saved
+}
+
+// One pass over the same disjoint intervals for both the timeline and its
+// total. A flow recurring in several hours counts just once in the latter.
+func connectionDashboardQuery(ctx context.Context, q ClientConnectionQuery) (string, []any) {
+	r := connectionRollupRanges(ctx, q, nil)
+	return "WITH " + r.ranges(r.nodes) + " chunks AS (" + r.timedChunks() + `),
+	 flows AS (SELECT day,client_ip,bit_count(bit_or(mask)) n FROM chunks
+	 GROUP BY agent_id,engine,protocol,inbound,transport,client_ip,local_ip,local_port,block,ROLLUP(day))
+	 SELECT day,sum(n)::bigint,count(DISTINCT client_ip) FROM flows GROUP BY day ORDER BY day`, r.args
+}
+
+// A timeline matching the mask width can reuse membership directly. Finer
+// buckets need the daily time offsets or precise raw event times.
 func connectionTimeline(ctx context.Context, tx pgx.Tx, q ClientConnectionQuery) (pgx.Rows, error) {
-	if q.Bucket == "day" && useConnectionRollups(q) {
+	daily := useConnectionDays(q)
+	if (q.Bucket == "day" && daily) || (q.Bucket == "hour" && !daily && useConnectionRollups(q)) {
 		r := connectionRollupRanges(ctx, q, nil)
-		raw := `SELECT r.day, c.agent_id,c.engine,c.protocol,c.inbound,c.transport,c.client_ip,c.local_ip,c.local_port,
-		 c.client_port/%[1]d block,bit_or(set_bit(B'0'::bit(%[1]d),c.client_port %% %[1]d,1)) mask
-		 FROM %s GROUP BY 1,2,3,4,5,6,7,8,9,10`
-		return tx.Query(ctx, "WITH "+connectionDayRanges(r.nodes)+" chunks AS ("+fmt.Sprintf(raw, connectionPortBlock, r.raw)+`
-		 UNION ALL SELECT c.day,c.agent_id,c.engine,c.protocol,c.inbound,c.transport,c.client_ip,c.local_ip,c.local_port,c.block,c.mask FROM `+r.saved+`
+		return tx.Query(ctx, "WITH "+r.ranges(r.nodes)+" chunks AS ("+r.timedChunks()+`
 		 ), flows AS (SELECT day,client_ip,bit_count(bit_or(mask)) n FROM chunks
 		 GROUP BY day,agent_id,engine,protocol,inbound,transport,client_ip,local_ip,local_port,block)
 		 SELECT day,sum(n)::bigint,count(DISTINCT client_ip) FROM flows GROUP BY day ORDER BY day`, r.args...)
 	}
-	if useConnectionRollups(q) && q.Protocol == "" && q.Inbound == "" && q.Transport == "" && q.Port == 0 {
+	if daily && q.Protocol == "" && q.Inbound == "" && q.Transport == "" && q.Port == 0 {
 		r := connectionRollupRanges(ctx, q, nil)
 		args := append(r.args, q.Bucket)
 		grain := fmt.Sprintf("$%d::text", len(args))
-		return tx.Query(ctx, "WITH "+connectionDayRanges(r.nodes)+" recent AS ("+connectionTimedFlows(r.raw, grain)+`
+		return tx.Query(ctx, "WITH "+r.ranges(r.nodes)+" recent AS ("+connectionTimedFlows(r.raw, grain)+`
 		 ),counts AS (SELECT bucket,client_ip,count(*) n FROM recent GROUP BY bucket,client_ip
 		 UNION ALL SELECT c.day+m.slot*interval '1 minute',c.client_ip,m.n FROM days d
 		 JOIN client_connection_rollup_times c ON c.agent_id=d.agent_id AND c.day=d.day

@@ -84,6 +84,75 @@ func saveIPQualityResultTx(ctx context.Context, tx pgx.Tx, taskID string, result
 	return savepoint.Commit(ctx)
 }
 
+// Authorize the node before probing its index. Apply the report-owner filter
+// inside LIMIT, including for admin API keys scoped to a single owner.
+func ipQualityLatest(ctx context.Context, filter string, args *[]any) string {
+	return ` FROM agents a CROSS JOIN LATERAL (
+		SELECT t.id,t.agent_id,t.status,t.error,t.created_at,t.started_at,t.finished_at
+		FROM ip_quality_history t WHERE t.agent_id=a.id` + filter + `
+		ORDER BY t.created_at DESC,t.id DESC LIMIT 1
+	) latest WHERE a.revoked_at IS NULL` + agentAdministrationClause(ctx, "a.id", args)
+}
+
+func ipQualityDashboardQuery(ctx context.Context) (string, []any) {
+	var args []any
+	filter := ownerClause(ctx, "t.owner_id", &args)
+	return `SELECT latest.id,latest.agent_id,latest.status,latest.created_at` + ipQualityLatest(ctx, filter, &args) +
+		` ORDER BY latest.created_at DESC,latest.id DESC`, args
+}
+
+func (s *Store) IPQualityDashboard(ctx context.Context) ([]core.IPQualityRecord, error) {
+	query, args := ipQualityDashboardQuery(ctx)
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (core.IPQualityRecord, error) {
+		var record core.IPQualityRecord
+		err := row.Scan(&record.TaskID, &record.AgentID, &record.Status, &record.CreatedAt)
+		return record, err
+	})
+}
+
+// ReadIPQualityHistory binds the validator, reports, calendar and schedules
+// to one snapshot. A hit only looks at currently authorized nodes and small
+// generation rows, never at historical attempts, archives or report JSON.
+func (s *Store) ReadIPQualityHistory(ctx context.Context, date, timezone string, unchanged func(string) bool) (core.IPQualityHistory, error) {
+	history := core.IPQualityHistory{Date: date, Timezone: timezone}
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return history, err
+	}
+	defer tx.Rollback(ctx)
+	if unchanged != nil {
+		var args []any
+		nodes := administrableAgentIDs(ctx, "", &args)
+		owner := ownerClause(ctx, "v.owner_id", &args)
+		var revision string
+		err = tx.QueryRow(ctx, `SELECT COALESCE(json_agg(json_build_array(a.id,v.generation,q.enabled,q.next_run_at,q.options)
+			ORDER BY a.id,v.owner_id)::text,'[]') FROM (`+nodes+`) a
+			LEFT JOIN ip_quality_versions v ON v.agent_id=a.id`+owner+`
+			LEFT JOIN ip_quality_schedules q ON q.agent_id=a.id`, args...).Scan(&revision)
+		if err != nil {
+			return history, err
+		}
+		if unchanged(revision) {
+			return history, tx.Commit(ctx)
+		}
+	}
+	ctx = context.WithValue(ctx, requestTransactionKey{}, tx)
+	if history.Records, err = s.ListIPQualityRecords(ctx, date, timezone); err != nil {
+		return history, err
+	}
+	if history.Dates, err = s.ListIPQualityDates(ctx, timezone); err != nil {
+		return history, err
+	}
+	if history.Schedules, err = s.ListIPQualitySchedules(ctx); err != nil {
+		return history, err
+	}
+	return history, tx.Commit(ctx)
+}
+
 // ListIPQualityRecords returns the latest attempt per node on the requested
 // local submission date. An empty date returns each node's latest check across
 // all dates, with its last successful report if the newest check has no result.
@@ -104,7 +173,7 @@ func (s *Store) ListIPQualityRecords(ctx context.Context, date, timezone string)
 		dateFilter = " AND t.created_at>=$1 AND t.created_at<$2"
 	}
 	where := ownerClause(ctx, "t.owner_id", &args)
-	where += agentAdministrationClause(ctx, "t.agent_id", &args)
+	latest := ipQualityLatest(ctx, dateFilter+where, &args)
 	lastSuccessful := `CASE WHEN latest.status<>'succeeded' THEN (
 			SELECT jsonb_build_object('task_id',t.id,'agent_id',t.agent_id,'status',t.status,
 				'created_at',t.created_at,'started_at',t.started_at,'finished_at',t.finished_at,
@@ -121,12 +190,7 @@ func (s *Store) ListIPQualityRecords(ctx context.Context, date, timezone string)
 		latest.created_at,latest.started_at,latest.finished_at,r.result - 'reports_text',
         COALESCE((SELECT jsonb_agg(jsonb_build_object('family',a.family,'index',a.ordinal,
             'sha256',a.sha256,'size',octet_length(a.content),'rendered_at',a.rendered_at) ORDER BY a.family,a.ordinal)
-            FROM ip_quality_archives a WHERE a.task_id=latest.id),'[]'::jsonb),`+lastSuccessful+` FROM (
-			SELECT DISTINCT ON (t.agent_id) t.id,t.agent_id,t.status,t.error,t.created_at,t.started_at,t.finished_at
-			FROM ip_quality_history t JOIN agents a ON a.id=t.agent_id AND a.revoked_at IS NULL
-			WHERE true`+dateFilter+where+`
-			ORDER BY t.agent_id,t.created_at DESC,t.id DESC
-		) latest LEFT JOIN ip_quality_reports r ON r.task_id=latest.id
+            FROM ip_quality_archives a WHERE a.task_id=latest.id),'[]'::jsonb),`+lastSuccessful+` FROM (SELECT latest.*`+latest+`) latest LEFT JOIN ip_quality_reports r ON r.task_id=latest.id
 		ORDER BY latest.created_at DESC,latest.id DESC`, args...)
 	if err != nil {
 		return nil, err
@@ -169,10 +233,11 @@ func (s *Store) ListIPQualityDates(ctx context.Context, timezone string) ([]stri
 	}
 	args := []any{timezone}
 	where := ownerClause(ctx, "t.owner_id", &args)
-	where += agentAdministrationClause(ctx, "t.agent_id", &args)
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT to_char(t.created_at AT TIME ZONE $1,'YYYY-MM-DD') AS date
-		FROM ip_quality_history t JOIN agents a ON a.id=t.agent_id AND a.revoked_at IS NULL
-		WHERE true`+where+` ORDER BY date DESC`, args...)
+	nodes := administrableAgentIDs(ctx, "", &args)
+	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD') FROM (
+		SELECT DISTINCT (t.created_at AT TIME ZONE $1)::date AS day
+		FROM ip_quality_history t JOIN (`+nodes+`) a ON a.id=t.agent_id
+		WHERE true`+where+`) days ORDER BY day DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

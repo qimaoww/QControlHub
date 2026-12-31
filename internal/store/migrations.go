@@ -202,6 +202,17 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, schemaSQL); err != nil {
 		return fmt.Errorf("apply PostgreSQL schema v%d -> v%d after %s: %w", appliedVersion, currentSchemaVersion, time.Since(started).Round(time.Millisecond), err)
 	}
+	if appliedVersion < 128 {
+		// Seed only metadata. Missing hours (including legacy installs still
+		// discovering retained days) are always read from observations.
+		if _, err := tx.Exec(ctx, `INSERT INTO client_connection_rollup_hours(agent_id,hour_start)
+			SELECT d.agent_id,h FROM generate_series(date_trunc('hour',now(),'UTC')-interval '24 hours',
+			date_trunc('hour',now(),'UTC'),interval '1 hour') h
+			JOIN client_connection_rollup_days d ON d.day=date_trunc('day',h,'UTC')
+			ON CONFLICT DO NOTHING`); err != nil {
+			return fmt.Errorf("initialize connection hour rollups: %w", err)
+		}
+	}
 	if appliedVersion < 116 {
 		if _, err := tx.Exec(ctx, retireDiagnosticOwnerSQL+`starts_with(ds.owner_id,'usr_')
 			AND NOT EXISTS (SELECT 1 FROM panel_users u WHERE u.id=ds.owner_id)`); err != nil {

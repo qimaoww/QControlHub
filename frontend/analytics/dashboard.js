@@ -1,4 +1,4 @@
-import { sameReadValue } from "../modules/read-coordinator.js";
+import { sameReadValue, settleHistorySelection } from "../modules/read-coordinator.js";
 import { isProbeRunning, utcMonth } from "../modules/dashboard-model.js";
 
 export { utcMonth };
@@ -26,7 +26,9 @@ export function createTelemetryStore(ctx, { getMonth = utcMonth, onSuccess, onSe
     if (!readings.has(key)) states.set(key, "loading");
     const requestedMonth = getMonth();
     try {
-      const value = await ctx.api(path, { signal: AbortSignal.any([ctx.signal, controller.signal]) });
+      const signal = AbortSignal.any([ctx.signal, controller.signal]);
+      if (key === "traffic" && force && readings.has(key) && readings.get(key)?.month !== requestedMonth && !await settleHistorySelection(signal)) return;
+      const value = await ctx.api(path, { signal });
       if (!ctx.current() || requests.get(key) !== controller) return;
       if (key === "traffic" && value.month !== requestedMonth) throw new Error("流量月份不匹配");
       if (key.startsWith("usage:") && value.month !== key.slice(6)) throw new Error("流量月份不匹配");

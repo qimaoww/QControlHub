@@ -1,3 +1,4 @@
+import { settleHistorySelection } from "./read-coordinator.js";
 import { ipQualityToday, ipQualityLatest, validIPQualityDate, ipQualityAvailableDates, ipQualityBlockReason, ipQualityFeature, ipQualityReportRecord, validateIPQualityHistory } from "./ip-quality-model.js";
 import { createPoller } from "./poller.js";
 
@@ -58,14 +59,16 @@ export function createIPQualityController(ctx, view) {
     const allowed = new Set(agents.filter(agent => agent.can_manage !== false).map(agent => agent.id));
     const restrict = cached => {
       cached.agents = cached.agents.filter(agent => allowed.has(agent.id));
-      cached.history.records = cached.history.records.filter(record => allowed.has(record.agent_id));
+      const records = cached.history.records.filter(record => allowed.has(record.agent_id));
+      if (records.length !== cached.history.records.length) cached.etag = "";
+      cached.history.records = records;
     };
     const removed = snapshot?.agents.some(agent => !allowed.has(agent.id));
     if (snapshot) restrict(snapshot);
     for (const cached of daySnapshots.values()) restrict(cached);
     return removed;
   }
-  async function load(requestedDate, { background = false } = {}) {
+  async function load(requestedDate, { background = false, selection = false } = {}) {
     const data = state.data, epoch = state.navigationEpoch;
     if (!current(data, epoch)) return false;
     if (accountData !== data) {
@@ -110,7 +113,15 @@ export function createIPQualityController(ctx, view) {
     }
     if (!background && current(data, epoch)) render(date);
     try {
-      const agentsPromise = api("/agents", options)
+      if (selection && !await settleHistorySelection(controller.signal)) return false;
+      let etag = "";
+      const prior = snapshot?.date === date && snapshot.etag ? snapshot : null;
+      const historyOptions = {
+        ...options,
+        conditional: prior ? { etag: prior.etag, value: prior.history } : undefined,
+        onResponse: response => { etag = response.headers?.get("ETag") || ""; },
+      };
+      const agentsPromise = api("/agents?view=picker", options)
         .then((agents) => {
           if (!Array.isArray(agents)) throw new Error("IPQuality 接口返回了无效数据");
           if (current(data, epoch) && request === serial && !controller.signal.aborted && restrictNodes(agents)) render(date);
@@ -121,12 +132,13 @@ export function createIPQualityController(ctx, view) {
           return agents;
         });
       const [history, agents] = await Promise.all([
-        api(`/ip-quality?${date === ipQualityLatest ? "" : `date=${encodeURIComponent(date)}&`}timezone=${encodeURIComponent(timezone)}`, options),
+        api(`/ip-quality?${date === ipQualityLatest ? "" : `date=${encodeURIComponent(date)}&`}timezone=${encodeURIComponent(timezone)}`, historyOptions),
         agentsPromise,
       ]);
       if (!current(data, epoch) || request !== serial) return false;
       if (!Array.isArray(agents)) throw new Error("检测节点返回了无效数据");
-      validateIPQualityHistory(history, date, timezone);
+      const reused = prior && history === prior.history && prior.etag === etag;
+      if (!reused) validateIPQualityHistory(history, date, timezone);
       availableDates = ipQualityAvailableDates(history.dates, timezone);
       readFailed = false;
       readError = "";
@@ -137,7 +149,7 @@ export function createIPQualityController(ctx, view) {
         if (!recordedAgents.has(record.agent_id)) recordsRemoved.add(record.agent_id);
       }
       for (const agentID of recordedAgents) recordsRemoved.delete(agentID);
-      snapshot = { date, history, agents: agents.filter((agent) => agent.can_manage !== false), recordsRemoved };
+      snapshot = { date, history, etag, agents: agents.filter((agent) => agent.can_manage !== false), recordsRemoved };
       // Cached dates must not resurrect reports after a successful read removes
       // their records or their node's ownership/permissions.
       restrictNodes(agents);
@@ -146,8 +158,9 @@ export function createIPQualityController(ctx, view) {
       }
       // Keep a few account-scoped views ready for instant return navigation.
       // Do not duplicate unusually large report responses in memory.
+      const cacheable = reused ? daySnapshots.has(date) : JSON.stringify(history).length < 2 * 1024 * 1024;
       daySnapshots.delete(date);
-      if (JSON.stringify(history).length < 2 * 1024 * 1024) {
+      if (cacheable) {
         daySnapshots.set(date, snapshot);
         while (daySnapshots.size > 3) daySnapshots.delete(daySnapshots.keys().next().value);
       }
@@ -218,7 +231,7 @@ export function createIPQualityController(ctx, view) {
         const accepted = { task_id: task.id, agent_id: agentID, status: task.status,
           created_at: task.created_at, started_at: task.started_at,
           last_successful: ipQualityReportRecord(record, selectedDate, timezone) };
-        snapshot = { ...snapshot, history: { ...snapshot.history,
+        snapshot = { ...snapshot, etag: "", history: { ...snapshot.history,
           records: [...snapshot.history.records.filter(item => item.agent_id !== agentID), accepted] } };
         if (daySnapshots.has(selectedDate)) daySnapshots.set(selectedDate, snapshot);
       }

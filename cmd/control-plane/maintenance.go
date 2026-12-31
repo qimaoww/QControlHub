@@ -155,6 +155,10 @@ func maintainClientConnectionRollups(ctx context.Context, dataStore *store.Store
 	maintainHistoryRollups(ctx, "client connection", dataStore.BuildClientConnectionRollup)
 }
 
+func maintainClientConnectionHours(ctx context.Context, dataStore *store.Store) {
+	maintainHistoryRollups(ctx, "client connection hour", dataStore.BuildClientConnectionHour)
+}
+
 func maintainProbeRollups(ctx context.Context, dataStore *store.Store) {
 	maintainHistoryRollups(ctx, "dashboard probe", dataStore.BuildDashboardProbeRollup)
 }

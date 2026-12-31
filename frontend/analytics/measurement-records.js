@@ -1,3 +1,4 @@
+import { settleHistorySelection } from "../modules/read-coordinator.js";
 import { positionElement } from './motion.js';
 import { node, button, icon, field, muted, empty } from './ui.js';
 import { nodeName } from './node-region.js';
@@ -125,7 +126,7 @@ export function measurementArchive(ctx, options) {
   function changeFilters() {
     if (choices.matches(':popover-open')) choices.hidePopover();
     selected = undefined;
-    void refresh();
+    void refresh(true);
   }
   function chooseDay(index) {
     if (!days[index]) return;
@@ -134,7 +135,7 @@ export function measurementArchive(ctx, options) {
     remember('archive_date', pinnedDate);
     day = days[index].date;
     selected = undefined;
-    void refresh();
+    void refresh(true);
   }
   function layout() {
     if ((compact.matches && !landscape.matches) || !ctx.pageHeadingExtras) tabs.prepend(toggle);
@@ -241,7 +242,7 @@ export function measurementArchive(ctx, options) {
       selected = entry;
       picked = true;
       for (const row of rows.querySelectorAll('.mr-row')) row.setAttribute('aria-current',String(row.dataset.recordId === entry.id));
-      void loadDetail(entry);
+      void loadDetail(entry, true);
     });
   }
   function renderReport(session) {
@@ -291,13 +292,14 @@ export function measurementArchive(ctx, options) {
     const signal = AbortSignal.any([reading.signal,ctx.signal]);
     return {signal,current:() => !signal.aborted && section && ctx.current(),finish:beginRead(ctx,'测量记录',report,{signal})};
   }
-  async function loadDetail(entry) {
+  async function loadDetail(entry, selection = false) {
     const read = start();
     if (currentSession?.id !== entry.id) {
       clearReport();
       report.replaceChildren(skeletonBlock(5));
     }
     try {
+      if (selection && !await settleHistorySelection(read.signal)) return;
       const session = await ctx.api(`${recordsURL}/${encodeURIComponent(entry.id)}`,{signal:read.signal});
       if (!read.current() || session.id !== selected?.id) return;
       if (JSON.stringify(currentSession) !== JSON.stringify(session)) {
@@ -335,7 +337,7 @@ export function measurementArchive(ctx, options) {
   }
   // Keep the date catalogue independent of the filters. An empty match on a
   // pinned day is not evidence that the day has been removed by retention.
-  async function refresh() {
+  async function refresh(selection = false) {
     if (!section) return;
     fetchingMore?.abort();
     const read = start();
@@ -346,6 +348,7 @@ export function measurementArchive(ctx, options) {
       report.replaceChildren(skeletonBlock(5));
     }
     try {
+      if (selection === true && !await settleHistorySelection(read.signal)) return;
       // Reopen the authorized page containing the selected ID without replaying
       // every intervening page. Keep the calendar independent of the filters.
       const anchor = picked ? selected?.id : '';

@@ -8,34 +8,57 @@ import (
 
 func (s *Server) ipQualityHistory(w http.ResponseWriter, request *http.Request) {
 	// Omitting date returns the latest check and available report for each node.
-	date, timezone := request.URL.Query().Get("date"), request.URL.Query().Get("timezone")
+	values := request.URL.Query()
+	date, timezone := values.Get("date"), values.Get("timezone")
 	if timezone == "" {
 		timezone = "UTC"
 	}
-	records, err := s.store.ListIPQualityRecords(request.Context(), date, timezone)
-	if err != nil {
-		writeStoreError(w, err)
+	w.Header().Set("Cache-Control", "no-store")
+	if view := values.Get("view"); view != "" {
+		if view != "dashboard" || len(values) != 1 || len(values["view"]) != 1 {
+			writeError(w, http.StatusBadRequest, "invalid IP quality view")
+			return
+		}
+		records, err := s.store.IPQualityDashboard(request.Context())
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, core.IPQualityHistory{Timezone: timezone, Dates: []string{}, Records: records, Schedules: []core.IPQualitySchedule{}})
 		return
 	}
-	// The printed text is the panel's own render input, so the history response
-	// carries only the structured reports and the archive metadata. Agents still
-	// send the text on the WSS result path.
-	for index := range records {
-		if records[index].Result != nil {
-			records[index].Result.ReportsText = nil
+	w.Header().Set("Vary", "Cookie, Authorization")
+	var tag string
+	var notModified bool
+	var match func(string) bool
+	if _, key := requestAPIKey(request); !key {
+		session, _ := s.sessionForRequest(request)
+		match = func(revision string) bool {
+			tag = `W/"` + connectionScopeDigest([]any{"ip-quality-v1", date, timezone, connectionSessionAuthority(session), request.Header.Get("Authorization"), revision}) + `"`
+			// A wildcard is not evidence of a previously validated date.
+			notModified = request.Header.Get("If-None-Match") == tag
+			return notModified
 		}
 	}
-	dates, err := s.store.ListIPQualityDates(request.Context(), timezone)
+	history, err := s.store.ReadIPQualityHistory(request.Context(), date, timezone, match)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	schedules, err := s.store.ListIPQualitySchedules(request.Context())
-	if err != nil {
-		writeStoreError(w, err)
-		return
+	if tag != "" {
+		w.Header().Set("ETag", tag)
+		if notModified {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
-	writeJSON(w, http.StatusOK, core.IPQualityHistory{Date: date, Timezone: timezone, Dates: dates, Records: records, Schedules: schedules})
+	// Printed text is only used by the panel's archive renderer.
+	for _, record := range history.Records {
+		if record.Result != nil {
+			record.Result.ReportsText = nil
+		}
+	}
+	writeJSON(w, http.StatusOK, history)
 }
 
 func (s *Server) createIPQualityCheck(w http.ResponseWriter, request *http.Request) {

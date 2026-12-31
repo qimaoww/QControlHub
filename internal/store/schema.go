@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 127
+const currentSchemaVersion = 128
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -1165,6 +1165,22 @@ CREATE TABLE IF NOT EXISTS client_connection_rollup_times (
  PRIMARY KEY(agent_id,day,engine,client_ip,grain),
  FOREIGN KEY(agent_id,day) REFERENCES client_connection_rollup_days(agent_id,day) ON DELETE CASCADE
 );
+-- A rolling 24h view almost never contains a full UTC day. Keep exact
+-- membership for just the recent closed hours; day rollups remain independent.
+CREATE TABLE IF NOT EXISTS client_connection_rollup_hours (
+ agent_id text NOT NULL, hour_start timestamptz NOT NULL, state text NOT NULL DEFAULT 'pending'
+ CHECK(state IN ('pending','ready','raw')), PRIMARY KEY(agent_id,hour_start)
+);
+CREATE INDEX IF NOT EXISTS client_connection_hour_expiry ON client_connection_rollup_hours(hour_start,agent_id);
+CREATE INDEX IF NOT EXISTS client_connection_hour_pending ON client_connection_rollup_hours(hour_start,agent_id) WHERE state='pending';
+CREATE TABLE IF NOT EXISTS client_connection_hour_masks (
+ agent_id text NOT NULL, hour_start timestamptz NOT NULL, engine text NOT NULL, client_ip inet NOT NULL,
+ protocol text NOT NULL,inbound text NOT NULL,transport text NOT NULL,local_ip inet NOT NULL,local_port integer NOT NULL,
+ port integer NOT NULL,block integer NOT NULL,mask bit varying NOT NULL,
+ id bigint NOT NULL,first_seen timestamptz NOT NULL,last_seen timestamptz NOT NULL,
+ FOREIGN KEY(agent_id,hour_start) REFERENCES client_connection_rollup_hours(agent_id,hour_start) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS client_connection_hour_lookup ON client_connection_hour_masks(agent_id,hour_start,engine,client_ip);
 CREATE OR REPLACE FUNCTION track_client_connection_changes() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE keys_sql text;
 BEGIN
@@ -1191,10 +1207,19 @@ BEGIN
  END IF;
  -- The first change to a group in this transaction also invalidates its
  -- node/day. Publication and invalidation share the same row lock.
- EXECUTE 'WITH logged AS (
+ -- A single journal entry can cover multiple hours (even across statements
+ -- in the same transaction). Invalidate each changed hour from the keys.
+ EXECUTE 'WITH changes AS MATERIALIZED (
+   SELECT DISTINCT agent_id,engine,client_ip,date_trunc(''hour'',bucket,''UTC'') AS stamp FROM ('||keys_sql||') keys
+  ), hours AS (
+   INSERT INTO client_connection_rollup_hours AS h(agent_id,hour_start)
+   SELECT DISTINCT agent_id,stamp FROM changes
+   WHERE stamp>=date_trunc(''hour'',statement_timestamp(),''UTC'')-interval ''24 hours'' ORDER BY 1,2
+   ON CONFLICT(agent_id,hour_start) DO UPDATE SET state=''pending'' WHERE h.state<>''pending''
+  ), logged AS (
    INSERT INTO client_connection_journal(xid,agent_id,engine,client_ip,day)
    SELECT pg_current_xact_id(),agent_id,engine,client_ip,day FROM
-   (SELECT DISTINCT agent_id,engine,client_ip,(bucket AT TIME ZONE ''UTC'')::date AS day FROM ('||keys_sql||') keys) grouped
+   (SELECT DISTINCT agent_id,engine,client_ip,(stamp AT TIME ZONE ''UTC'')::date AS day FROM changes) grouped
    ON CONFLICT DO NOTHING RETURNING agent_id,day
   )
   INSERT INTO client_connection_rollup_days AS d(agent_id,day)
@@ -1725,6 +1750,9 @@ CREATE TABLE IF NOT EXISTS ip_quality_history (
     started_at timestamptz, finished_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS ip_quality_history_owner_idx ON ip_quality_history(owner_id,created_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS ip_quality_history_latest_idx ON ip_quality_history(agent_id,created_at DESC,id DESC) INCLUDE(status);
+CREATE INDEX IF NOT EXISTS ip_quality_history_owned_latest_idx ON ip_quality_history(agent_id,owner_id,created_at DESC,id DESC) INCLUDE(status);
+CREATE INDEX IF NOT EXISTS ip_quality_history_success_idx ON ip_quality_history(agent_id,created_at DESC,id DESC) WHERE status='succeeded';
 DO $quality_backfill$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='ip_quality_reports'::regclass AND confrelid='tasks'::regclass) THEN
@@ -1738,6 +1766,42 @@ ALTER TABLE ip_quality_reports DROP CONSTRAINT IF EXISTS ip_quality_reports_task
 ALTER TABLE ip_quality_reports ADD CONSTRAINT ip_quality_reports_task_id_fkey FOREIGN KEY(task_id) REFERENCES ip_quality_history(id) ON DELETE CASCADE;
 ALTER TABLE ip_quality_archives DROP CONSTRAINT IF EXISTS ip_quality_archives_task_id_fkey;
 ALTER TABLE ip_quality_archives ADD CONSTRAINT ip_quality_archives_task_id_fkey FOREIGN KEY(task_id) REFERENCES ip_quality_history(id) ON DELETE CASCADE;
+-- Only small per-workspace generation values participate in conditional
+-- reads. Report bytes and the date rail stay cold until a mutation commits.
+CREATE TABLE IF NOT EXISTS ip_quality_versions (
+    agent_id text NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+    owner_id text NOT NULL, generation uuid NOT NULL, PRIMARY KEY(agent_id,owner_id)
+);
+CREATE OR REPLACE FUNCTION track_ip_quality_version() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE workspaces text;
+BEGIN
+    IF TG_TABLE_NAME='ip_quality_history' THEN
+        workspaces := 'SELECT agent_id,owner_id FROM changed';
+    ELSE
+        workspaces := 'SELECT t.agent_id,t.owner_id FROM changed c JOIN ip_quality_history t ON t.id=c.task_id';
+    END IF;
+    IF TG_OP='UPDATE' THEN
+        workspaces := workspaces || ' UNION ALL ' || replace(workspaces,'FROM changed','FROM prior');
+    END IF;
+    EXECUTE 'INSERT INTO ip_quality_versions(agent_id,owner_id,generation)
+        SELECT w.agent_id,w.owner_id,gen_random_uuid() FROM ('||workspaces||') w
+        JOIN agents a ON a.id=w.agent_id GROUP BY 1,2 ORDER BY 1,2
+        ON CONFLICT(agent_id,owner_id) DO UPDATE SET generation=excluded.generation';
+    RETURN NULL;
+END $$;
+DO $quality_versions$
+DECLARE relation_name text;
+BEGIN
+    FOREACH relation_name IN ARRAY ARRAY['ip_quality_history','ip_quality_reports','ip_quality_archives'] LOOP
+        EXECUTE format('CREATE OR REPLACE TRIGGER quality_insert AFTER INSERT ON %I REFERENCING NEW TABLE AS changed
+            FOR EACH STATEMENT EXECUTE FUNCTION track_ip_quality_version()',relation_name);
+        EXECUTE format('CREATE OR REPLACE TRIGGER quality_update AFTER UPDATE ON %I REFERENCING NEW TABLE AS changed OLD TABLE AS prior
+            FOR EACH STATEMENT EXECUTE FUNCTION track_ip_quality_version()',relation_name);
+        EXECUTE format('CREATE OR REPLACE TRIGGER quality_delete AFTER DELETE ON %I REFERENCING OLD TABLE AS changed
+            FOR EACH STATEMENT EXECUTE FUNCTION track_ip_quality_version()',relation_name);
+    END LOOP;
+END
+$quality_versions$;
 CREATE OR REPLACE FUNCTION sync_ip_quality_history() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP='INSERT' THEN

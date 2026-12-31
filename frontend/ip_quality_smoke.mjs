@@ -89,10 +89,12 @@ try {
     api: async (path, options = {}) => {
       calls.push({ path, options });
       if (options.method) { mutations += 1; return { id: "queued" }; }
-      if (path === "/agents") return [agent, { ...agent, id: "shared", can_manage: false }];
+      if (path === "/agents?view=picker") return [agent, { ...agent, id: "shared", can_manage: false }];
       if (failReads) throw new Error("record service unavailable");
       const day = new URL(path, "http://fixture.test").searchParams.get("date");
       if (gates.has(day)) return gates.get(day).promise;
+      options.onResponse?.({ headers: new Headers({ ETag: `W/"${day}"` }) });
+      if (options.conditional?.etag === `W/"${day}"`) return options.conditional.value;
       return history(day);
     },
   };
@@ -117,6 +119,11 @@ try {
   await timers.get(scheduledTimer)();
   assert.equal(calls.length, count + 2, "polling should refresh history and current node permissions");
   assert.equal(timers.size, 1, "polling duplicated its timer");
+  assert.equal(calls.at(-1).options.conditional.value, views.at(-1).history, "poll did not reuse its exact representation");
+  const beforeSwitch = calls.length;
+  await Promise.all(["2025-09-11", "2025-09-12", "2025-09-14"].map(day => controller.load(day, { selection: true })));
+  assert.equal(calls.length, beforeSwitch + 2, "date burst requested more than the final history and grants");
+  assert.equal(calls.at(-1).options.conditional, undefined, "validator crossed date bounds");
 
   await controller.load("2025-09-12");
   const latestDone = gate(null);
@@ -273,8 +280,8 @@ try {
   const controller = createIPQualityController({state, can:()=>true, notify:()=>{}, confirmAction:async()=>true,
     setTimer:()=>0, clearTimer:()=>{}, api:async(path,options={})=> {
       if (options.method) { creates++; return new Promise((resolve,reject)=> {releaseCreate={resolve,reject};}); }
-      if (failAcceptedRead && path !== "/agents") throw new Error("history temporarily unavailable");
-      return path==="/agents" ? [agent] : history(null,[oldReport]);
+      if (failAcceptedRead && path !== "/agents?view=picker") throw new Error("history temporarily unavailable");
+      return path==="/agents?view=picker" ? [agent] : history(null,[oldReport]);
     }},value=>views.push(value));
   await controller.load();
   const pending = controller.runCheck("alpha");

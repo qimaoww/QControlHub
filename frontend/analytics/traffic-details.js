@@ -1,3 +1,4 @@
+import { settleHistorySelection } from "../modules/read-coordinator.js";
 import { nodeName } from './node-region.js';
 import { bindPreferenceFields } from './preferences.js';
 import { beginRead, dialogContext, loadingTable } from "./loading.js";
@@ -98,9 +99,9 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
     days.hidden = false;
     days.updateRows([], input.checkValidity());
     feedback.hidden = true;
-    void read();
+    void read(false, true);
   }
-  async function read(background = false) {
+  async function read(background = false, selection = false) {
     if (!local.current() || !input.checkValidity() || !input.value) return;
     const selected = input.value;
     if (background && deniedMonth === selected) return;
@@ -115,6 +116,7 @@ export function trafficDetails(ctx, policy, agent, options = {}) {
     const signal = AbortSignal.any([local.signal, active.signal]);
     const finish = beginRead(local, '每日流量', days, {signal, background});
     try {
+      if (selection && !await settleHistorySelection(signal)) return;
       if (blocked?.retryAt > Date.now()) throw blocked;
       cooldowns.delete(selected);
       const result = await local.api(query('/traffic-usage', { policy_id: policy.id, agent_id: policy.agent_id, month: input.value }), { signal });

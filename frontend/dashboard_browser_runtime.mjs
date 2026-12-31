@@ -653,10 +653,11 @@ export async function testDashboardRuntime(mode, preview = false) {
     }
     if (path === "/client-connections") {
       assert(canSession("core-logs.read"), "unauthorized /client-connections request");
+      assert(url.search === "?view=dashboard", "dashboard requested client connection details");
       return json({
         ips: 18,
         flows: 142,
-        sources: [{ agent_id: "tokyo", status: "ok" }, { agent_id: "hongkong", status: "ok" }],
+        sources: [],
         timeline: Array.from({ length: 12 }, (_, idx) => ({ time: new Date(Date.now() - (11 - idx) * 3600000).toISOString(), flows: idx * 5 + 3, ips: idx + 1 })),
       });
     }
@@ -674,6 +675,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     }
     if (path === "/ip-quality") {
       assert(canSession("agents.read"), "unauthorized /ip-quality request");
+      assert(url.search === "?view=dashboard", "dashboard requested full IP quality reports");
       return json({ records: [{ agent_id: "tokyo", status: "succeeded" }, { agent_id: "hongkong", status: "succeeded" }, { agent_id: "singapore", status: "failed" }] });
     }
     if (path.startsWith("/metrics/")) {

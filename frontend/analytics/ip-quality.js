@@ -94,7 +94,8 @@ export function ipQualityPage(ctx) {
   }, draw);
   function readReport(date) {
     const finish = beginRead(ctx, '检测记录', results);
-    return controller.load(date).finally(finish);
+    const selection = date !== undefined && state.data.ipQualityDate !== undefined && date !== state.data.ipQualityDate;
+    return controller.load(date, { selection }).finally(finish);
   }
   function draw(snapshot) {
     if (!ctx.current()) return;

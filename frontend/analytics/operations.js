@@ -308,9 +308,9 @@ export async function dashboardPage(ctx) {
     if (historyDue) historyLastFetch = now;
     if (manual || !edgeLastFetch || now - edgeLastFetch >= 30000) {
       edgeLastFetch = now;
-      if (can("core-logs.read") && shouldPoll("connections", manual)) sources.push(["connections", "/client-connections?limit=1&timeline=true"]);
+      if (can("core-logs.read") && shouldPoll("connections", manual)) sources.push(["connections", "/client-connections?view=dashboard"]);
       if (can("certificates.read") && shouldPoll("certificates", manual)) sources.push(["certificates", "/certificates"]);
-      if (can("agents.read") && shouldPoll("ipQuality", manual)) sources.push(["ipQuality", "/ip-quality"]);
+      if (can("agents.read") && shouldPoll("ipQuality", manual)) sources.push(["ipQuality", "/ip-quality?view=dashboard"]);
     }
     const finish = beginRead(ctx, '仪表盘', [liveCells.element, topologySection.element], {background:!manual});
     return Promise.all(sources.map(([key, path]) => read(key, path))).finally(finish);

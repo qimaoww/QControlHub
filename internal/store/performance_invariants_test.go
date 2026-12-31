@@ -314,6 +314,8 @@ type planSnapshot struct {
 }
 
 type planNode struct {
+	ActualLoops       float64    `json:"Actual Loops"`
+	RowsRemoved       float64    `json:"Rows Removed by Filter"`
 	ActualRows        float64    `json:"Actual Rows"`
 	TempWrittenBlocks float64    `json:"Temp Written Blocks"`
 	NodeType          string     `json:"Node Type"`
