@@ -120,21 +120,27 @@ func discoverConnectionRollupDay(ctx context.Context, tx pgx.Tx) (bool, error) {
 // independent set of serving ports. OR the source port masks across both days
 // and endpoint variants before counting bits. Adding daily counts would count
 // a connection twice when it appears on consecutive days.
-func connectionMaskGroupsSQL(prefix, chunks string, limitArg int) string {
-	return fmt.Sprintf(`WITH %s chunks AS (%s), parts AS (
-	  SELECT agent_id,engine,client_ip,port,grouping(port) AS flow,
-	   min(id) id,min(first_seen) first_seen,max(last_seen) last_seen,
-	   CASE WHEN grouping(port)=1 THEN bit_count(bit_or(mask)) END n
-	  FROM chunks GROUP BY agent_id,engine,client_ip,
-	   GROUPING SETS ((protocol,inbound,transport,local_ip,local_port,block),(port))
-	), totals AS (
+func connectionMaskGroupsSQL(nodes, prefix, chunks string, limitArg int) string {
+	// Neither a flow nor a serving port spans agents. Aggregate inside each
+	// authorized node's index range. Apply the snapshot budget globally,
+	// without sorting raw tuples or masks from every node/day together.
+	return fmt.Sprintf(`WITH totals AS (
+	 SELECT g.* FROM (%s) n CROSS JOIN LATERAL (
+	  WITH %s chunks AS (%s), parts AS (
+	   SELECT agent_id,engine,client_ip,port,grouping(port) AS flow,
+	    min(id) id,min(first_seen) first_seen,max(last_seen) last_seen,
+	    CASE WHEN grouping(port)=1 THEN bit_count(bit_or(mask)) END n
+	   FROM chunks GROUP BY agent_id,engine,client_ip,
+	    GROUPING SETS ((protocol,inbound,transport,local_ip,local_port,block),(port))
+	  )
 	  SELECT agent_id,engine,client_ip,min(id) id,min(first_seen) first_seen,max(last_seen) last_seen,
 	   sum(n)::bigint flows,array_agg(port) FILTER (WHERE flow=0) ports
-	  FROM parts GROUP BY agent_id,engine,client_ip LIMIT $%d
+	  FROM parts GROUP BY agent_id,engine,client_ip
+	 ) g LIMIT $%d
 	)
 	SELECT t.id,t.agent_id,a.name,t.engine,host(t.client_ip),t.first_seen,t.last_seen,t.flows,t.ports,
 	 COALESCE(l.country_code,''),COALESCE(l.country,''),COALESCE(l.province,'')
-	FROM totals t JOIN agents a ON a.id=t.agent_id LEFT JOIN client_connection_locations l ON l.client_ip=t.client_ip`, prefix, chunks, limitArg)
+	FROM totals t JOIN agents a ON a.id=t.agent_id LEFT JOIN client_connection_locations l ON l.client_ip=t.client_ip`, nodes, prefix, chunks, limitArg)
 }
 
 // Only a complete, closed UTC day can have a usable daily summary. Recent
@@ -149,17 +155,20 @@ func useConnectionRollups(q ClientConnectionQuery) bool {
 }
 
 type connectionReadRanges struct {
-	prefix, raw, saved, timeFilters string
-	args                            []any
+	nodes, raw, saved, timeFilters string
+	args                           []any
 }
 
-func connectionRollupRanges(ctx context.Context, q ClientConnectionQuery, wanted []connectionLookupKey) connectionReadRanges {
-	args := []any{q.Since, q.Until}
-	nodes := `SELECT a.id FROM agents a WHERE a.revoked_at IS NULL` + agentAdministrationClause(ctx, "a.id", &args)
-	if q.AgentID != "" {
-		args = append(args, q.AgentID)
-		nodes += fmt.Sprintf(" AND a.id=$%d", len(args))
+func connectionGroupNodes(ctx context.Context, agentID string, args *[]any) string {
+	nodes := `SELECT a.id FROM agents a WHERE a.revoked_at IS NULL` + agentAdministrationClause(ctx, "a.id", args)
+	if agentID != "" {
+		*args = append(*args, agentID)
+		nodes += fmt.Sprintf(" AND a.id=$%d", len(*args))
 	}
+	return nodes
+}
+
+func connectionDayRanges(nodes string) string {
 	prefix := `nodes AS MATERIALIZED (` + nodes + `), days AS MATERIALIZED (
 	 SELECT d.agent_id,d.day,(d.state='ready' AND d.day>=$1 AND d.day+interval '24 hours'<=$2) covered
 	 FROM nodes JOIN client_connection_rollup_days d ON d.agent_id=nodes.id
@@ -174,6 +183,12 @@ func connectionRollupRanges(ctx context.Context, q ClientConnectionQuery, wanted
 	 $2::timestamptz-interval '1 microsecond',interval '24 hours') AS h(day)
 	 WHERE scan.next_day<$2 AND NOT EXISTS(SELECT 1 FROM days d WHERE d.agent_id=nodes.id AND d.day=h.day)
 	),`
+	return prefix
+}
+
+func connectionRollupRanges(ctx context.Context, q ClientConnectionQuery, wanted []connectionLookupKey) connectionReadRanges {
+	args := []any{q.Since, q.Until}
+	nodes := connectionGroupNodes(ctx, q.AgentID, &args)
 	filters, args := connectionWantedGroups("", args, wanted)
 	add := func(field string, value any) {
 		args = append(args, value)
@@ -216,7 +231,7 @@ func connectionRollupRanges(ctx context.Context, q ClientConnectionQuery, wanted
 	  AND c.bucket<least(r.day+interval '24 hours',$2::timestamptz) AND c.source='core_logs'
 	  AND c.last_seen>=$1 AND c.first_seen<$2` + rawFilters + ` OFFSET 0) c`
 	saved := `days d JOIN client_connection_rollup_masks c ON c.agent_id=d.agent_id AND c.day=d.day WHERE d.covered` + savedFilters
-	return connectionReadRanges{prefix: prefix, raw: raw, saved: saved, timeFilters: filters, args: args}
+	return connectionReadRanges{nodes: nodes, raw: raw, saved: saved, timeFilters: filters, args: args}
 }
 
 func (r connectionReadRanges) chunks() string {
@@ -226,7 +241,7 @@ func (r connectionReadRanges) chunks() string {
 func connectionMonthlyGroups(ctx context.Context, q ClientConnectionQuery, wanted []connectionLookupKey, limit int) (string, []any) {
 	r := connectionRollupRanges(ctx, q, wanted)
 	args := append(r.args, limit)
-	return connectionMaskGroupsSQL(r.prefix, r.chunks(), len(args)), args
+	return connectionMaskGroupsSQL(r.nodes, connectionDayRanges("SELECT n.id"), r.chunks(), len(args)), args
 }
 
 func connectionWantedGroups(filters string, args []any, wanted []connectionLookupKey) (string, []any) {
@@ -243,7 +258,7 @@ func connectionWantedGroups(filters string, args []any, wanted []connectionLooku
 // serving ports. They can skip decoding flow membership entirely.
 func (r connectionReadRanges) records() string {
 	const keys = "c.agent_id,c.engine,c.client_ip,c.id,c.first_seen,c.last_seen"
-	return "WITH " + r.prefix + " observations AS (SELECT " + keys + ",COALESCE(c.inbound_port,c.local_port) port FROM " + r.raw +
+	return "WITH " + connectionDayRanges(r.nodes) + " observations AS (SELECT " + keys + ",COALESCE(c.inbound_port,c.local_port) port FROM " + r.raw +
 		" UNION ALL SELECT " + keys + ",c.port FROM " + r.saved + ") "
 }
 
@@ -255,7 +270,7 @@ func connectionRollupTotals(ctx context.Context, tx pgx.Tx, q ClientConnectionQu
 	args := append(r.args, q.CountryCode, netpolicy.NonPublicPrefixes())
 	country := fmt.Sprintf("($%d='' OR l.country_code=$%d)", len(args)-1, len(args)-1)
 	public := fmt.Sprintf("NOT (ip.client_ip <<= ANY($%d::inet[]))", len(args))
-	return tx.QueryRow(ctx, "WITH "+r.prefix+" chunks AS ("+r.chunks()+`),
+	return tx.QueryRow(ctx, "WITH "+connectionDayRanges(r.nodes)+" chunks AS ("+r.chunks()+`),
 	  flows AS (SELECT client_ip,bit_count(bit_or(mask)) n FROM chunks
 	    GROUP BY agent_id,engine,protocol,inbound,transport,client_ip,local_ip,local_port,block),
 	  ip AS (SELECT client_ip,sum(n) n FROM flows GROUP BY client_ip)
@@ -272,7 +287,7 @@ func connectionTimeline(ctx context.Context, tx pgx.Tx, q ClientConnectionQuery)
 		raw := `SELECT r.day, c.agent_id,c.engine,c.protocol,c.inbound,c.transport,c.client_ip,c.local_ip,c.local_port,
 		 c.client_port/%[1]d block,bit_or(set_bit(B'0'::bit(%[1]d),c.client_port %% %[1]d,1)) mask
 		 FROM %s GROUP BY 1,2,3,4,5,6,7,8,9,10`
-		return tx.Query(ctx, "WITH "+r.prefix+" chunks AS ("+fmt.Sprintf(raw, connectionPortBlock, r.raw)+`
+		return tx.Query(ctx, "WITH "+connectionDayRanges(r.nodes)+" chunks AS ("+fmt.Sprintf(raw, connectionPortBlock, r.raw)+`
 		 UNION ALL SELECT c.day,c.agent_id,c.engine,c.protocol,c.inbound,c.transport,c.client_ip,c.local_ip,c.local_port,c.block,c.mask FROM `+r.saved+`
 		 ), flows AS (SELECT day,client_ip,bit_count(bit_or(mask)) n FROM chunks
 		 GROUP BY day,agent_id,engine,protocol,inbound,transport,client_ip,local_ip,local_port,block)
@@ -282,7 +297,7 @@ func connectionTimeline(ctx context.Context, tx pgx.Tx, q ClientConnectionQuery)
 		r := connectionRollupRanges(ctx, q, nil)
 		args := append(r.args, q.Bucket)
 		grain := fmt.Sprintf("$%d::text", len(args))
-		return tx.Query(ctx, "WITH "+r.prefix+" recent AS ("+connectionTimedFlows(r.raw, grain)+`
+		return tx.Query(ctx, "WITH "+connectionDayRanges(r.nodes)+" recent AS ("+connectionTimedFlows(r.raw, grain)+`
 		 ),counts AS (SELECT bucket,client_ip,count(*) n FROM recent GROUP BY bucket,client_ip
 		 UNION ALL SELECT c.day+m.slot*interval '1 minute',c.client_ip,m.n FROM days d
 		 JOIN client_connection_rollup_times c ON c.agent_id=d.agent_id AND c.day=d.day

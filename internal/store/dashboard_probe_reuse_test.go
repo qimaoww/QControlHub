@@ -243,9 +243,17 @@ func TestTopologyReusesRecentABWhileOnlyBCExecutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, point := range points {
+		consumeProbeSignal(db, point)
+	}
 	abc, err = db.RunDashboardProbePair(ctx, abc.ID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for i, point := range points {
+		if got := consumeProbeSignal(db, point); got != (i > 0) {
+			t.Fatalf("partial reuse: wake for node %d = %t, want only B and C", i, got)
+		}
 	}
 	abcSession, err := db.GetDiagnostic(ctx, abc.LastSessionID)
 	if err != nil || !abcSession.IndependentTopologyPing || !slices.Equal(abcSession.ReservedAgents, []string{points[1].AgentID, points[2].AgentID}) {
@@ -307,6 +315,15 @@ func TestTopologyReusesRecentABWhileOnlyBCExecutes(t *testing.T) {
 	}
 }
 
+func consumeProbeSignal(db *Store, point core.DiagnosticEndpoint) bool {
+	select {
+	case <-db.DiagnosticReady(point.AgentID):
+		return true
+	default:
+		return false
+	}
+}
+
 func TestTopologyReuseNeedsNewEvidenceAfterFailure(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
 	points := topologyTestEndpoints(t, ctx, db)
@@ -334,12 +351,38 @@ func TestTopologyReuseNeedsNewEvidenceAfterFailure(t *testing.T) {
 		}
 	}
 	success := core.DiagnosticResult{State: "succeeded", Output: json.RawMessage(`{"sent":5,"received":5,"avg_ms":14}`)}
-	finish(start("source"), success)
+	source := start("source")
+	if !consumeProbeSignal(db, points[0]) || consumeProbeSignal(db, points[1]) {
+		t.Fatal("one-way probe must wake only its source")
+	}
+	finish(source, success)
+	for _, point := range points {
+		consumeProbeSignal(db, point)
+	}
 	second := start("consumer")
 	if second.Latest == nil || !second.Latest.Forward.Reached {
 		t.Fatalf("expected first run to reuse fresh evidence: %+v", second.Latest)
 	}
-	second, err := db.RunDashboardProbePair(ctx, second.ID)
+	if consumeProbeSignal(db, points[0]) || consumeProbeSignal(db, points[1]) {
+		t.Fatal("fully reused manual probe woke an agent")
+	}
+	scheduled, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{
+		GroupName: "scheduled", Nodes: points, AutoEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE dashboard_probe_pairs SET next_run_at=NULL WHERE id=$1`, scheduled.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RunDueDashboardProbes(ctx, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	scheduled, err = db.GetDashboardProbePair(ctx, scheduled.ID)
+	if err != nil || scheduled.Latest == nil || !scheduled.Latest.Forward.Reached || consumeProbeSignal(db, points[0]) || consumeProbeSignal(db, points[1]) {
+		t.Fatalf("scheduled reuse should record a sample without waking either agent: %+v, %v", scheduled.Latest, err)
+	}
+	second, err = db.RunDashboardProbePair(ctx, second.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

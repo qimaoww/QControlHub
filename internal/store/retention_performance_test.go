@@ -168,7 +168,8 @@ func TestRetentionBatchesBoundScansPrunePartitionsAndAvoidJIT(t *testing.T) {
 		args []any
 	}{
 		{`INSERT INTO core_log_batches(id, agent_id, received_at)
-			SELECT 'log_'||lpad(to_hex(i),16,'0'), $1, $2::timestamptz - ((i%8)*interval '1 day')
+			SELECT 'log_'||lpad(to_hex(i),16,'0'), $1, $2::timestamptz - (((i-1)%8)*interval '1 day')
+			       + CASE WHEN (i-1)%8=7 THEN -interval '2 hours' ELSE interval '0' END
 			FROM generate_series(1, 400) i`, []any{agent.ID, now}},
 		{`INSERT INTO core_logs(batch_id, entry_index, agent_id, engine, level, message, logged_at, received_at)
 			SELECT 'log_'||lpad(to_hex(((i-1)%400)+1),16,'0'), ((i-1)/400)::smallint, $1,
@@ -230,6 +231,10 @@ func TestRetentionBatchesBoundScansPrunePartitionsAndAvoidJIT(t *testing.T) {
 	}
 
 	// Verify active bounded plans under both custom and generic plan modes.
+	trace.queries.Store(0)
+	if err := measured.pruneExcessDashboardProbeSamples(ctx); err != nil || trace.queries.Load() != 1 {
+		t.Fatalf("idle cap check: %d statements, want a single read: %v", trace.queries.Load(), err)
+	}
 	activeSettings := core.DefaultPanelSettings()
 	activeSettings.CoreLogRetentionDays = 7
 	activeSettings.ClientConnectionRetentionDays = 30
@@ -301,12 +306,12 @@ func TestRetentionBatchesBoundScansPrunePartitionsAndAvoidJIT(t *testing.T) {
 			t.Fatalf("%s: 0-expired tools sequentially scanned network_diagnostic_sessions", mode)
 		}
 
-		// 5. probe sample excess check must avoid Sort / Bitmap Heap Scan.
+		// 5. Even a generic prepared plan must skip the sample history entirely.
 		probePlan := explainInTx("probe_excess", dashboardProbeExcessPairsSQL, dashboardProbeMaxRetainedSamples)
-		if walkRetentionPlan(probePlan.Plan, func(n retentionPlanNode) bool {
-			return strings.EqualFold(n.NodeType, "Sort") || strings.EqualFold(n.NodeType, "Bitmap Heap Scan")
+		if retentionPlanBlocks(probePlan) > 8 || walkRetentionPlan(probePlan.Plan, func(n retentionPlanNode) bool {
+			return n.RelationName == "dashboard_probe_samples" || strings.EqualFold(n.NodeType, "Sort") || strings.EqualFold(n.NodeType, "Bitmap Heap Scan")
 		}) {
-			t.Fatalf("%s: probe excess check sorted or bitmap-scanned samples: %+v", mode, probePlan.Plan)
+			t.Fatalf("%s: probe excess check visited history or exceeded its budget: %+v", mode, probePlan.Plan)
 		}
 	}
 

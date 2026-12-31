@@ -31,11 +31,10 @@ func TestClientConnectionMonthChurnMeasurement(t *testing.T) {
 	if _, err := db.pool.Exec(ctx, "ANALYZE client_connections"); err != nil {
 		t.Fatal(err)
 	}
-	where, args := connectionGroupWhere(ctx, q)
-	legacySQL := connectionGroupsSQL(where, len(args)+1)
+	legacySQL, args := connectionRawGroups(ctx, q, nil, connectionSyncGroups)
 	t.Log("legacy read starts")
 	started := time.Now()
-	rows, err := db.pool.Query(ctx, legacySQL, append(args, connectionSyncGroups)...)
+	rows, err := db.pool.Query(ctx, legacySQL, args...)
 	if err != nil {
 		t.Fatal(err)
 	}

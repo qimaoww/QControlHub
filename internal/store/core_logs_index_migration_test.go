@@ -41,7 +41,7 @@ func TestSharedCoreLogIndexUpgradePreservesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `INSERT INTO core_logs(batch_id,entry_index,agent_id,engine,level,message,logged_at,received_at,instance_id,node_owner_id,owner_id)
- VALUES($1,1,$2,'mihomo','info','retained shared history',now(),now(),'shr_0123456789abcdef','','historical-owner')`, batch, agent); err != nil {
+ VALUES($1,1,$2,'mihomo','info','retained shared history',now(),(SELECT received_at FROM core_log_batches WHERE id=$1),'shr_0123456789abcdef','','historical-owner')`, batch, agent); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `DROP INDEX core_logs_shared_recent_idx; DELETE FROM qcontrolhub_schema_migrations WHERE version>=95; INSERT INTO qcontrolhub_schema_migrations(version) VALUES(94) ON CONFLICT DO NOTHING`); err != nil {

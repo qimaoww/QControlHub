@@ -528,6 +528,41 @@ func TestCoreLogBatchPrunePrunesNewerPartitions(t *testing.T) {
 	if err != nil || dropped == 0 {
 		t.Fatalf("PruneCoreLogPartitions = %d, %v", dropped, err)
 	}
+	// EXPLAIN's root buffers omit referential integrity triggers. Count the
+	// transaction's actual table/index scans too, including those hidden checks.
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		t.Run(mode, func(t *testing.T) {
+			tx, err := s.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			if _, err := tx.Exec(ctx, `SET LOCAL jit=off; SET LOCAL plan_cache_mode=`+mode+`;
+				PREPARE retire_markers(timestamptz) AS `+coreLogBatchPruneSQL); err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Exec(ctx, `DEALLOCATE retire_markers`)
+			activity := func() (scans, deleted int64) {
+				if err := tx.QueryRow(ctx, `SELECT COALESCE(sum(seq_scan+COALESCE(idx_scan,0)),0),
+				(SELECT n_tup_del FROM pg_stat_xact_user_tables WHERE relid='core_log_batches'::regclass)
+				FROM pg_stat_xact_user_tables WHERE relid IN (SELECT inhrelid FROM pg_inherits WHERE inhparent='core_logs'::regclass)`).Scan(&scans, &deleted); err != nil {
+					t.Fatal(err)
+				}
+				return scans, deleted
+			}
+			beforeScans, beforeDeleted := activity()
+			var plan []retentionPlanSnapshot
+			if err := tx.QueryRow(ctx, `EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE retire_markers(`+quoteCoreLogTimestamp(cutoff)+`)`).Scan(&plan); err != nil {
+				t.Fatal(err)
+			}
+			scans, deleted := activity()
+			scans -= beforeScans
+			deleted -= beforeDeleted
+			if scans != 0 || deleted != 40 || len(plan) != 1 || retentionPlanBlocks(plan[0]) > 300 {
+				t.Fatalf("retired %d markers, visited retained partitions %d times: %+v", deleted, scans, plan)
+			}
+		})
+	}
 	retired, err := s.PruneCoreLogBatches(ctx, cutoff)
 	if err != nil || retired != 40 {
 		t.Fatalf("PruneCoreLogBatches = %d, %v (want 40)", retired, err)

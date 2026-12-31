@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -109,5 +111,86 @@ func TestClientConnectionMonthRollupMatchesRawHistory(t *testing.T) {
 	var count int
 	if err := db.pool.QueryRow(ctx, "SELECT count(*) FROM client_connection_rollup_masks WHERE agent_id=$1", agent.ID).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("retained deleted observations: %d %v", count, err)
+	}
+}
+
+func TestClientConnectionGroupPlansBoundTemporaryIO(t *testing.T) {
+	db := openPerformanceStore(t)
+	ctx := t.Context()
+	day := time.Now().UTC().Truncate(24 * time.Hour).Add(-48 * time.Hour)
+	var agents []string
+	for range 6 {
+		id, _ := seedPerformanceAgent(t, db, 0)
+		agents = append(agents, id)
+	}
+	// Each IP has 1024 distinct flows and two serving ports. The first
+	// (closed) day repeats every flow in the subsequent partial day.
+	if _, err := db.pool.Exec(ctx, `INSERT INTO client_connections
+		(agent_id,bucket,engine,protocol,inbound,transport,client_ip,client_port,local_ip,local_port,inbound_port,first_seen,last_seen,source)
+		SELECT ($1::text[])[1+i%6],b,'mihomo','vless','test','tcp','8.0.0.0'::inet+i,
+		 1+(m*499+i*317)%65535,'0.0.0.0',443,CASE WHEN m%7=0 THEN 8443 ELSE 443 END,b,b,'core_logs'
+		FROM generate_series(1,48)i CROSS JOIN generate_series(1,1024)m CROSS JOIN generate_series(0,1)d
+		CROSS JOIN LATERAL (SELECT $2::timestamptz+m*interval '1 minute'-d*interval '24 hours' b) times`, agents, day); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `VACUUM ANALYZE client_connections,client_connection_rollup_days,agents`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	q := ClientConnectionQuery{Since: day, Until: day.Add(20 * time.Hour), IncludeNonPublic: true}
+	raw, _ := connectionRawGroups(ctx, q, nil, connectionSyncGroups)
+	q.Since = day.Add(-24 * time.Hour)
+	monthly, _ := connectionMonthlyGroups(ctx, q, nil, connectionSyncGroups)
+	if _, err := tx.Exec(ctx, `SET LOCAL work_mem='4MB'; SET LOCAL jit=off;
+		PREPARE raw_groups AS `+raw+`; PREPARE monthly_groups AS `+monthly); err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Exec(ctx, `DEALLOCATE raw_groups; DEALLOCATE monthly_groups`)
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		if _, err := tx.Exec(ctx, "SET LOCAL plan_cache_mode="+mode); err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range []string{
+			fmt.Sprintf("raw_groups(%s,%s,%s,%d)", quoteCoreLogTimestamp(day), quoteCoreLogTimestamp(q.Until), quoteCoreLogTimestamp(day), connectionSyncGroups),
+			fmt.Sprintf("monthly_groups(%s,%s,%d)", quoteCoreLogTimestamp(q.Since), quoteCoreLogTimestamp(q.Until), connectionSyncGroups),
+		} {
+			var plan []planSnapshot
+			if err := tx.QueryRow(ctx, `EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE `+statement).Scan(&plan); err != nil || len(plan) != 1 {
+				t.Fatalf("%s %s: %v", mode, statement, err)
+			}
+			root := plan[0].Plan
+			if root.ActualRows != 48 || root.TempWrittenBlocks != 0 || root.SharedHitBlocks+root.SharedReadBlocks > 60000 {
+				t.Fatalf("%s %s: rows %.0f, temp blocks %.0f, shared blocks %.0f", mode, statement, root.ActualRows, root.TempWrittenBlocks, root.SharedHitBlocks+root.SharedReadBlocks)
+			}
+		}
+	}
+}
+
+func TestClientConnectionSyncKeepsCallerPlannerSettings(t *testing.T) {
+	db := openPerformanceStore(t)
+	ctx := t.Context()
+	outer, err := db.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outer.Rollback(ctx)
+	if _, err := outer.Exec(ctx, "SET LOCAL jit=on"); err != nil {
+		t.Fatal(err)
+	}
+	nested := context.WithValue(ctx, requestTransactionKey{}, outer)
+	now := time.Now().UTC()
+	for _, window := range []time.Duration{time.Hour, 7 * 24 * time.Hour} {
+		q := ClientConnectionQuery{Since: now.Add(-window), Until: now, GroupByIP: true, SkipTimeline: true, Limit: 10, Bucket: "hour"}
+		if _, used, err := db.SyncClientConnections(nested, q, "probe", ""); err != nil || !used {
+			t.Fatalf("sync %v: used=%t, %v", window, used, err)
+		}
+		var jit string
+		if err := outer.QueryRow(ctx, "SHOW jit").Scan(&jit); err != nil || jit != "on" {
+			t.Fatalf("caller jit=%s: %v", jit, err)
+		}
 	}
 }
