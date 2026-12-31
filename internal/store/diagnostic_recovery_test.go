@@ -44,7 +44,7 @@ func TestDiagnosticEndpointReadsRespectExactShareAndRevocation(t *testing.T) {
 		if err != nil || len(nodes) > 1 || (len(nodes) == 1) != granted {
 			t.Fatalf("grant=%t nodes=%d: %v", granted, len(nodes), err)
 		}
-		if granted && (nodes[0].InstanceID != share.ID || len(nodes[0].NodeIPs) != 1 || len(nodes[0].Capabilities.Addresses) != 1) {
+		if granted && (nodes[0].InstanceID != share.ID || len(nodes[0].NodeIPs) != 0 || len(nodes[0].Capabilities.Addresses) != 1) {
 			t.Fatalf("incorrect shared endpoint: %+v", nodes[0])
 		}
 		pairs, err := db.ListDashboardProbePairs(recipient)

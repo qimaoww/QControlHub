@@ -152,7 +152,9 @@ func loadDiagnosticEndpoints(ctx context.Context, ex requestExecutor, selection 
 		item.region = strings.ToUpper(strings.TrimSpace(labels["region_code"]))
 		node.Name = name
 		node.Online = lastSeen.After(now.Add(-time.Duration(threshold) * time.Second))
-		node.NodeIPs = netpolicy.ResolveNodeIPs(metrics, labels)
+		// Diagnostic peers must use the Agent's verified egress addresses.
+		// Client access labels and local interface IPs are not probe results.
+		node.NodeIPs = netpolicy.ResolveNodeIPs(metrics, map[string]string{core.NodeIPModeLabel: core.NodeIPModeProbe})
 		node.Context = "节点网络"
 		item.hasCapabilities = len(capsJSON) > 0
 		if item.hasCapabilities {

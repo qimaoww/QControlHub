@@ -632,7 +632,7 @@ func TestDashboardProbeFollowsIPv6BeforeCapabilitiesRefresh(t *testing.T) {
 	right, _ := ownedConfigScopeAPIAgent(t, ctx, db, owner, "peer")
 	const oldIP, newIP, peerIP = "2001:4860:1::1", "2001:4860:2::1", "2001:4860:3::1"
 	metrics := func(ip string) core.HostMetrics {
-		return core.HostMetrics{NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{ip}}}}
+		return core.HostMetrics{PublicIPv6: ip, NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{ip}}}}
 	}
 	nodes := []core.DiagnosticEndpoint{
 		{AgentID: left.ID, Address: oldIP, UseNodeIP: true},
@@ -652,6 +652,19 @@ func TestDashboardProbeFollowsIPv6BeforeCapabilitiesRefresh(t *testing.T) {
 	owner.call("POST", "/dashboard/probes", core.DashboardProbePairRequest{
 		GroupName: "dynamic-v6", Nodes: nodes, Bidirectional: true, AutoEnabled: true,
 	}, 201, &pair)
+	// Neither the current NIC nor the previously saved literal can replace a
+	// missing Agent probe, even if the new interface is publicly routable.
+	missing := metrics(newIP)
+	missing.PublicIPv6 = ""
+	if err := db.UpdateAgentMetrics(ctx, left.ID, missing); err != nil {
+		t.Fatal(err)
+	}
+	var unavailable core.DashboardProbeListResponse
+	owner.call("GET", "/dashboard/probes", nil, 200, &unavailable)
+	if got := unavailable.Pairs[0]; got.Availability.Ready || got.Chain[0].Address != "" {
+		t.Fatalf("missing probe fell back to a NIC: %+v", got.Chain)
+	}
+	owner.call("POST", "/dashboard/probes/"+pair.ID+"/run", nil, 400, nil)
 	// The metrics frame can arrive well before the next capability heartbeat.
 	if err := db.UpdateAgentMetrics(ctx, left.ID, metrics(newIP)); err != nil {
 		t.Fatal(err)
@@ -776,12 +789,11 @@ func TestDashboardProbeFollowsConfiguredNodeIPBehindNAT(t *testing.T) {
 		t.Fatalf("editing a following hop in the same address family interrupted its current run: %+v", pair)
 	}
 
-	// Explicit interface mode on a private-only NIC does not silently use
-	// the probe IP, and switching back to auto restores the current address.
+	// A client access preference must not redirect a diagnostic probe.
 	admin.call("PUT", sourcePath, map[string]string{"ip_source": "interface", "ip_interface": "eth0"}, 200, nil)
 	owner.call("GET", "/dashboard/probes", nil, 200, &list)
-	if len(list.Pairs) != 1 || list.Pairs[0].Availability.Ready || list.Pairs[0].Chain[0].Address != "" {
-		t.Fatalf("explicit interface mode unexpectedly fell back: %+v", list)
+	if len(list.Pairs) != 1 || !list.Pairs[0].Availability.Ready || list.Pairs[0].Chain[0].Address != public[0] {
+		t.Fatalf("client interface mode changed the probe endpoint: %+v", list)
 	}
 	owner.call("PUT", sourcePath, map[string]string{"ip_source": "auto"}, 200, nil)
 	owner.call("GET", "/dashboard/probes", nil, 200, &list)

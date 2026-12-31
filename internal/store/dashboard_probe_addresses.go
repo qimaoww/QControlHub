@@ -112,7 +112,7 @@ func diagnosticBindAddress(d core.DiagnosticSession, ep core.DiagnosticEndpoint)
 
 func bindProbeEndpoint(ep core.DiagnosticEndpoint, meta probeEndpointMeta, needsBind bool, bindings map[string]string) string {
 	if ep.Address == "" {
-		return "节点当前没有所选协议族的公网 IP，请检查节点地址设置"
+		return "Agent 尚未探测到所选地址族的公网 IP"
 	}
 	if !slices.Contains(meta.addresses, ep.Address) &&
 		!slices.ContainsFunc(meta.nodeIPs, func(nodeIP core.NodeIP) bool { return nodeIP.Address == ep.Address }) {

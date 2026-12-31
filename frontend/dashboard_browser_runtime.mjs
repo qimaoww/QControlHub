@@ -88,12 +88,12 @@ export async function testDashboardRuntime(mode, preview = false) {
   ].map((task, index) => ({ ...task, created_at: new Date(Date.now() - (index + 1) * 60000).toISOString() }));
 
   const diagNodes = [
-    { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region_code: "JP", online: true, node_ips: [{ address: "192.0.2.30", source: "probe" }], capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["172.26.76.13"] } },
+    { agent_id: "tokyo", instance_id: "main", name: "东京 · JP-03", region_code: "JP", online: true, node_ips: [{ address: "192.0.2.30", source: "probe" }, { address: "2001:db8::30", source: "interface" }], capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["172.26.76.13", "2001:db8::30"] } },
     { agent_id: "hongkong", instance_id: "main", name: "香港 · HK-01", region_code: "HK", online: true,
-      node_ips: [{ address: "203.0.113.10", source: "probe" }, { address: "2001:db8::10", source: "interface" }],
+      node_ips: [{ address: "203.0.113.10", source: "probe" }, { address: "2001:db8::10", source: "probe" }],
       capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["203.0.113.10", "2001:db8::10"] } },
     { agent_id: "singapore", instance_id: "main", name: "新加坡 · SG-02", region_code: "SG", online: true,
-      node_ips: [{ address: "198.51.100.20", source: "probe" }, { address: "2001:db8::20", source: "interface" }], capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["198.51.100.20", "2001:db8::20"] } },
+      node_ips: [{ address: "198.51.100.20", source: "probe" }, { address: "2001:db8::20", source: "probe" }], capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: ["198.51.100.20", "2001:db8::20"] } },
   ];
   if (hasPanel) {
     for (const [index, name, region, address] of [
@@ -103,7 +103,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     ]) {
       const agent = agents.find(({ id }) => id === `dense-${index}`);
       Object.assign(agent, { name, region_code: region, public_ipv4: address, metrics: { ...agent.metrics, public_ipv4: address } });
-      diagNodes.push({ agent_id: agent.id, instance_id: "main", name, region_code: region, online: true, capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: [address] } });
+      diagNodes.push({ agent_id: agent.id, instance_id: "main", name, region_code: region, online: true, node_ips: [{ address, source: "probe" }], capabilities: { tools: { ping: {}, tcp_probe: {}, nexttrace: {} }, addresses: [address] } });
     }
   }
   if (preview) diagNodes.push({
@@ -1696,15 +1696,18 @@ export async function testDashboardRuntime(mode, preview = false) {
   assertDetailLayout(false);
   assertInspectorSubtitle("Cloudflare IP");
   const customPair = fixture.probes.find(pair => pair.id === "prb_2");
+  const savedSource = customPair.node1.address;
+  customPair.node1.address = customPair.nodes[0].address = "10.0.0.8";
   find('[data-refresh-key="edit-prb_2"]', topology()).click();
   await waitFor(() => find('button[type="submit"]:enabled', dialog()), "custom IP edit did not load");
-  const savedSource = customPair.node1.address;
-  assert(find('[name="ip_src_addr"]', dialog()).value === savedSource, "edit lost the fixed source");
+  const customSource = find('[name="ip_src_addr"]', dialog());
+  assert(customSource.value === savedSource && ![...customSource.options].some(o => o.value === "10.0.0.8"),
+    "edit offered the old fixed NIC instead of the current probe");
   fill(find('[name="name"]', dialog()), "");
   find("form", dialog()).requestSubmit();
   await waitFor(() => !dialog() && !customPair.name, "custom IP edit did not save");
-  assert(customPair.node1.address === savedSource && !customPair.node1.use_node_ip,
-    "a remark-only edit converted a fixed interface to a following node IP");
+  assert(customPair.node1.address === savedSource && customPair.node1.use_node_ip && !customPair.node2.use_node_ip,
+    "editing a legacy group must follow the probe only on its managed source");
   await refresh("/dashboard/probes");
   await waitFor(() => !find(".a-topo-inspector-subject .a-topo-inspector-route", topology()), "inspector fallback route remained after removing the remark");
   assertInspectorSubtitle(null);
@@ -1766,6 +1769,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     "relay addresses must have distinct accessible names");
   assert(all("[data-hop-row]", dialog()).every(row => !/前段|后段|起点|终点/.test(row.innerText)), "redundant address labels in probe rows");
   assert(hopAddr(1).value === "203.0.113.10" && hopAddr(0).value === "192.0.2.30", "NAT side must default to the node page IPv4");
+  assert(hopAddr(0).options.length === 1, "interface, local or observed addresses leaked into topology options");
   change(hopAddr(1, "next"), "2001:db8::10");
   assert(hopAddr(1).value === "203.0.113.10" && hopAddr(2).value === "2001:db8::20", "selecting relay IPv6 modified the IPv4-only segment");
   const modeButton = value => find(`.a-probe-form-mode [data-choice="${value}"]`, dialog());

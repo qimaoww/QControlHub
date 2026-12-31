@@ -142,13 +142,15 @@ func (g *generator) annotateModel(name string, schema object) {
 		fields["independent_topology_ping"].(object)["description"] = "此轮拓扑 Ping 使用独立于工具测量和部署任务的执行队列；只有实际执行节点均支持时启用。"
 		fields["reserved_agents"].(object)["description"] = "拓扑测量实际需要执行未复用跳段的节点标识。"
 	case "core.DiagnosticEndpoint":
-		fields["use_node_ip"].(object)["description"] = "托管端点使用节点页公网 IP。工具测量须提供当前 node_ips 中的 address，变更后需刷新；拓扑按该地址族跟随节点 IP。省略或 false 固定地址。自定义 IP 目标不可启用。"
+		fields["use_node_ip"].(object)["description"] = "托管端点使用 Agent 探测到的公网 IP。工具测量须提供当前诊断节点 node_ips 中的 address，变更后需刷新；拓扑按该地址族跟随探测结果。省略或 false 固定地址。自定义 IP 目标不可启用。"
 		fields["next_address"].(object)["description"] = "仅拓扑 nodes 中间节点：连接下一节点使用的本端 IP。省略时沿用 address 和 use_node_ip。每段两端地址族须一致，前后两段可不同。"
-		fields["next_use_node_ip"].(object)["description"] = "仅指定 next_address 时有效：跟随节点页同族公网地址，否则固定使用 next_address。"
+		fields["next_use_node_ip"].(object)["description"] = "仅指定 next_address 时有效：跟随 Agent 探测的同族公网地址，否则固定使用 next_address。"
 	case "core.DashboardProbeNodeStatus":
 		fields["next_address_error"].(object)["description"] = "从当前节点到下一节点的选址错误；不影响其他段的地址解析。"
 		fields["next_address"].(object)["description"] = "中继连接下一节点的实际地址；两侧共用同一地址时可省略。"
-	case "core.Agent", "core.DiagnosticNode":
+	case "core.DiagnosticNode":
+		fields["node_ips"].(object)["description"] = "Agent 探测到的公网 IP，每个地址族最多一个；无结果时不回退到网卡、手动地址或连接来源。"
+	case "core.Agent":
 		fields["node_ips"].(object)["description"] = "节点设置解析出的当前公网 IP，每个地址族最多一个；未获得对应地址时不返回该地址族。"
 	case "core.DashboardProbeDirectionMetrics":
 		fields["loss_percent"].(object)["description"] = "有效测量的丢包百分比。outcome 为 inconclusive 时未测得丢包率，请勿使用该值。"
@@ -500,9 +502,9 @@ func (g *generator) annotate(op object, handler, method, path string) {
 	case "listTasks":
 		op["description"] = "按创建时间、ID 倒序排列。拓扑监测组的定时和手动探测均不属于任务；普通网络诊断仍属于任务。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。"
 	case "diagnosticNodes":
-		op["description"] = "node_ips 与节点页一致，用于拓扑和工具测量；capabilities.addresses 是 Agent 本地可绑定地址。"
+		op["description"] = "node_ips 仅含 Agent 探测的公网 IP，用于拓扑和工具测量；capabilities.addresses 是 Agent 本地可绑定地址，不是公网探测结果。"
 	case "createDiagnostic":
-		op["description"] = "托管端点可用 use_node_ip 选择节点页当前公网 IP，或指定本地网卡地址。NAT 出站自动绑定同族本地地址，不建立端口映射。两端地址族须一致。重复 request_id 仅可用于同一请求。"
+		op["description"] = "托管端点可用 use_node_ip 选择 Agent 当前探测的公网 IP；固定地址请求仍可指定本地网卡地址。NAT 出站自动绑定同族本地地址，不建立端口映射。两端地址族须一致。重复 request_id 仅可用于同一请求。"
 	case "dashboardProbeHistory":
 		op["summary"] = "查询链路延迟与丢包历史"
 		op["x-resource-scope"] = "仅可读取当前认证所有者的监测链路；其他所有者的链路返回 404。"

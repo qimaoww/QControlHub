@@ -216,6 +216,68 @@ func TestPublicIPProberRechecksRotatedInterface(t *testing.T) {
 	})
 }
 
+func TestPublicIPProberRefreshesFamiliesIndependently(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const v4, oldV6, newV6 = "198.35.26.96", "2001:4860:4860::8844", "2001:4860:4860::8888"
+		prober, err := NewPublicIPProber(time.Hour, []string{"https://probe.example.test/v4"}, []string{"https://probe.example.test/v6"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls4, calls6 atomic.Int32
+		release := make(chan struct{})
+		prober.httpV4 = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls4.Add(1)
+			<-release
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(v4))}, nil
+		})}
+		prober.httpV6 = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			address := oldV6
+			switch calls6.Add(1) {
+			case 2, 4, 5:
+				return nil, errors.New("temporary failure")
+			case 3:
+				address = newV6
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(address))}, nil
+		})}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go prober.Run(ctx)
+		synctest.Wait()
+		_, first := prober.Snapshot()
+		close(release)
+		if first != oldV6 {
+			t.Error("slow IPv4 delayed the verified IPv6 result")
+		}
+		synctest.Wait()
+		sample := func(v6 string) {
+			prober.applySnapshot(&core.HostMetrics{NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{"10.0.0.1", v6}}}})
+			synctest.Wait()
+		}
+		sample(oldV6)
+		time.Sleep(time.Minute)
+		sample(newV6)
+		if a, b := prober.Snapshot(); a != v4 || b != "" || calls4.Load() != 1 || calls6.Load() != 2 {
+			t.Errorf("unexpected refresh after IPv6 rotation: %q, %q, calls %d/%d", a, b, calls4.Load(), calls6.Load())
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if _, b := prober.Snapshot(); b != newV6 || calls6.Load() != 3 {
+			t.Fatalf("no early recovery after IPv6 rotation: %q", b)
+		}
+		time.Sleep(58 * time.Minute)
+		synctest.Wait()
+		if calls4.Load() != 2 || calls6.Load() != 3 {
+			t.Fatal("IPv6 refresh shifted the IPv4 schedule")
+		}
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if _, b := prober.Snapshot(); b != "" || calls6.Load() != 5 {
+			t.Fatal("expected exactly one early retry after losing a verified address")
+		}
+	})
+}
+
 func TestPublicIPProbeFamilyRedactsEndpointFromDebugLog(t *testing.T) {
 	var logBytes bytes.Buffer
 	previous := slog.Default()
@@ -365,9 +427,8 @@ func TestPublicIPProberClearsFailedFamilyWithoutPollutingOtherFamily(t *testing.
 	prober := &PublicIPProber{
 		httpV4: server.Client(), httpV6: server.Client(), interval: time.Minute,
 		config: publicIPProbeRuntimeConfig{endpoints: [2][]string{{server.URL}, {}}, source: core.PublicIPProbeSourceAgent},
-		wake:   make(chan struct{}, 1),
 	}
-	prober.probeAll(context.Background())
+	prober.probeFamily(context.Background(), 0)
 	ipv4, ipv6 := prober.Snapshot()
 	if ipv4 != "198.35.26.10" {
 		t.Fatalf("expected direct endpoint result, got ipv4=%q ipv6=%q", ipv4, ipv6)
@@ -375,7 +436,7 @@ func TestPublicIPProberClearsFailedFamilyWithoutPollutingOtherFamily(t *testing.
 	if ipv6 != "" {
 		t.Fatalf("expected no IPv6 probe result, got %q", ipv6)
 	}
-	prober.probeAll(context.Background())
+	prober.probeFamily(context.Background(), 0)
 	if got, _ := prober.Snapshot(); got != "" {
 		t.Fatalf("failed probe must clear the stale address, got %q", got)
 	}
@@ -515,15 +576,14 @@ func TestPublicIPProberCoalescesConcurrentRefresh(t *testing.T) {
 		prober := &PublicIPProber{
 			httpV4: client, httpV6: client, interval: time.Minute,
 			config: publicIPProbeRuntimeConfig{endpoints: [2][]string{{"https://probe.example.test/v4"}, {}}, source: core.PublicIPProbeSourceAgent},
-			wake:   make(chan struct{}, 1),
 		}
 		done := make(chan struct{}, 2)
-		go func() { prober.probeAll(context.Background()); done <- struct{}{} }()
+		go func() { prober.probeFamily(context.Background(), 0); done <- struct{}{} }()
 		// Keep the response blocked until both callers have reached their wait
 		// points. Merely starting the second goroutine can leave it unscheduled
 		// until after the first refresh has already completed.
 		synctest.Wait()
-		go func() { prober.probeAll(context.Background()); done <- struct{}{} }()
+		go func() { prober.probeFamily(context.Background(), 0); done <- struct{}{} }()
 		synctest.Wait()
 		if len(done) != 0 {
 			t.Error("refresh returned before the shared response was released")

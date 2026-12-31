@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,12 +34,13 @@ type PublicIPProber struct {
 	addresses             [2]string
 	sources               [2]string
 	observedAt, changedAt [2]time.Time
+	withdrawn             [2]bool
 	interfaces            []core.HostNetworkInterface
 	config                publicIPProbeRuntimeConfig
 	local                 bool
-	generation            uint64
-	wake                  chan struct{}
-	inflight              chan struct{}
+	generation            [2]uint64
+	wake                  [2]chan struct{}
+	inflight              [2]chan struct{}
 
 	httpV4   *http.Client
 	httpV6   *http.Client
@@ -87,11 +89,11 @@ func NewPublicIPProber(interval time.Duration, ipv4Endpoints, ipv6Endpoints []st
 		httpV4:   publicIPProbeClient("tcp4"),
 		httpV6:   publicIPProbeClient("tcp6"),
 		interval: normalizePublicIPProbeEvery(interval),
-		wake:     make(chan struct{}, 1),
+		wake:     [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)},
 	}
 	if ipv4 != "" || ipv6 != "" {
 		prober.local = true
-		prober.config = publicIPProbeRuntimeConfig{endpoints: [2][]string{{ipv4}, {ipv6}}, source: core.PublicIPProbeSourceAgent}
+		prober.config = publicIPProbeRuntimeConfig{endpoints: [2][]string{compactProbeEndpoints(ipv4, ""), compactProbeEndpoints(ipv6, "")}, source: core.PublicIPProbeSourceAgent}
 	}
 	return prober, nil
 }
@@ -114,119 +116,98 @@ func singleProbeEndpoint(configured []string) (string, error) {
 	return filtered[0], nil
 }
 
-// Run probes configured families immediately and then on every tick. A failed
-// family is cleared so a stale value cannot outlive its latest verification.
+// Run each family independently. A slow or changing IPv6 path must not
+// postpone IPv4 verification, or reset the IPv4 timer (and vice versa).
 func (prober *PublicIPProber) Run(ctx context.Context) {
 	if prober == nil {
 		return
 	}
-	prober.probeAll(ctx)
-	timer := time.NewTimer(prober.currentInterval())
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-prober.wake:
-			prober.probeAll(ctx)
-			if !timer.Stop() {
+	var workers sync.WaitGroup
+	for family := range prober.wake {
+		workers.Go(func() {
+			for ctx.Err() == nil {
+				delay := prober.probeFamily(ctx, family)
+				timer := time.NewTimer(delay)
 				select {
+				case <-ctx.Done():
+				case <-prober.wake[family]:
 				case <-timer.C:
-				default:
 				}
+				timer.Stop()
 			}
-			timer.Reset(prober.currentInterval())
-		case <-timer.C:
-			prober.probeAll(ctx)
-			timer.Reset(prober.currentInterval())
-		}
+		})
 	}
+	workers.Wait()
 }
 
-func (prober *PublicIPProber) probeAll(ctx context.Context) {
-	if ctx.Err() != nil {
-		return
-	}
+func (prober *PublicIPProber) probeFamily(ctx context.Context, family int) time.Duration {
 	prober.mu.Lock()
-	if prober.inflight != nil {
-		done := prober.inflight
+	interval := prober.interval
+	if done := prober.inflight[family]; done != nil {
 		prober.mu.Unlock()
 		select {
 		case <-done:
 		case <-ctx.Done():
 		}
-		return
+		return interval
+	}
+	// The snapshot below includes any refresh already queued before this lock.
+	select {
+	case <-prober.wake[family]:
+	default:
+	}
+	config := prober.config
+	endpoints := config.endpoints[family]
+	if len(endpoints) == 0 {
+		prober.mu.Unlock()
+		return interval
+	}
+	generation := prober.generation[family]
+	client := prober.httpV4
+	if family == 1 {
+		client = prober.httpV6
 	}
 	done := make(chan struct{})
-	prober.inflight = done
-	config := prober.config
-	generation := prober.generation
-	clients := [2]*http.Client{prober.httpV4, prober.httpV6}
+	prober.inflight[family] = done
 	prober.mu.Unlock()
-	defer func() {
-		prober.mu.Lock()
-		close(done)
-		prober.inflight = nil
-		prober.mu.Unlock()
-	}()
 
-	results := [2]string{}
-	var wait sync.WaitGroup
-	for family, endpoints := range config.endpoints {
-		if len(endpoints) == 0 || endpoints[0] == "" {
-			continue
-		}
-		wait.Add(1)
-		go func(family int, endpoints []string) {
-			defer wait.Done()
-			results[family] = probePublicIPFamily(ctx, clients[family], endpoints, family == 0)
-		}(family, endpoints)
-	}
-	wait.Wait()
-
+	address := probePublicIPFamily(ctx, client, endpoints, family == 0)
 	prober.mu.Lock()
-	if generation != prober.generation {
+	close(done)
+	prober.inflight[family] = nil
+	if generation != prober.generation[family] || ctx.Err() != nil {
 		prober.mu.Unlock()
-		return
+		return interval
 	}
-	previous := prober.addresses
-	for family := range results {
-		now := time.Now().UTC()
-		if previous[family] != "" && previous[family] != results[family] {
-			prober.changedAt[family] = now
-		}
+	previous := prober.addresses[family]
+	now := time.Now().UTC()
+	if previous != "" && previous != address {
+		prober.changedAt[family] = now
+	}
+	prober.addresses[family] = address
+	if address == "" {
+		prober.sources[family] = ""
 		prober.observedAt[family] = time.Time{}
-		if results[family] != "" {
-			prober.observedAt[family] = now
+		// Retry once after losing a verified IP, including withdrawal during
+		// rotation. Never poll a persistently unavailable family every minute.
+		if previous != "" || prober.withdrawn[family] {
+			interval = minPublicIPProbeEvery
 		}
-		prober.addresses[family] = results[family]
-		if results[family] == "" {
-			prober.sources[family] = ""
-		} else {
-			prober.sources[family] = config.source
-		}
+	} else {
+		prober.sources[family] = config.source
+		prober.observedAt[family] = now
 	}
+	prober.withdrawn[family] = false
 	prober.mu.Unlock()
-	for family, address := range results {
-		if previous[family] == address {
-			continue
-		}
-		label := "IPv6"
-		if family == 0 {
-			label = "IPv4"
-		}
+	if previous != address {
+		label := [2]string{"IPv4", "IPv6"}[family]
 		if address == "" {
 			slog.Info("cleared unverifiable public egress address", "family", label, "source", config.source)
 		} else {
 			slog.Info("verified public egress address", "family", label, "source", config.source)
 		}
 	}
-}
-
-func (prober *PublicIPProber) currentInterval() time.Duration {
-	prober.mu.Lock()
-	defer prober.mu.Unlock()
-	return prober.interval
+	return interval
 }
 
 // ApplyManagedConfig atomically replaces the control-plane supplied config.
@@ -263,18 +244,23 @@ func (prober *PublicIPProber) ApplyManagedConfig(config core.PublicIPProbeConfig
 	}
 	prober.config = next
 	prober.interval = interval
-	prober.generation++
+	for family := range prober.generation {
+		prober.requestRefreshLocked(family)
+	}
+	prober.withdrawn = [2]bool{}
+	prober.interfaces = nil
 	prober.addresses = [2]string{}
 	prober.sources = [2]string{}
 	prober.observedAt, prober.changedAt = [2]time.Time{}, [2]time.Time{}
 	prober.mu.Unlock()
-	prober.requestRefresh()
 	return nil
 }
 
-func (prober *PublicIPProber) requestRefresh() {
+func (prober *PublicIPProber) requestRefreshLocked(family int) {
+	// Discard responses that were started on the previous network or config.
+	prober.generation[family]++
 	select {
-	case prober.wake <- struct{}{}:
+	case prober.wake[family] <- struct{}{}:
 	default:
 	}
 }
@@ -326,15 +312,30 @@ func (prober *PublicIPProber) observeInterfacesLocked(current []core.HostNetwork
 		return
 	}
 	for family, address := range prober.addresses {
+		if len(prober.config.endpoints[family]) == 0 || slices.Equal(interfaceBindings(previous, family), interfaceBindings(current, family)) {
+			continue
+		}
+		prober.requestRefreshLocked(family)
 		if address != "" && core.HasInterfaceAddress(previous, address) && !core.HasInterfaceAddress(current, address) {
+			prober.withdrawn[family] = true
 			prober.addresses[family], prober.sources[family] = "", ""
 			prober.observedAt[family] = time.Time{}
 			prober.changedAt[family] = time.Now().UTC()
 		}
 	}
-	// An in-flight response might still describe the previous network.
-	prober.generation++
-	prober.requestRefresh()
+}
+
+// Only built on a changed interface snapshot, not on every metrics sample.
+func interfaceBindings(interfaces []core.HostNetworkInterface, family int) []string {
+	var bindings []string
+	for _, iface := range interfaces {
+		for _, address := range iface.Addresses {
+			if strings.Contains(address, ":") == (family == 1) {
+				bindings = append(bindings, iface.Name+"/"+address)
+			}
+		}
+	}
+	return bindings
 }
 
 func (prober *PublicIPProber) Enabled() bool {
@@ -343,7 +344,7 @@ func (prober *PublicIPProber) Enabled() bool {
 	}
 	prober.mu.Lock()
 	defer prober.mu.Unlock()
-	return len(prober.config.endpoints[0]) > 0 && prober.config.endpoints[0][0] != "" || len(prober.config.endpoints[1]) > 0 && prober.config.endpoints[1][0] != ""
+	return len(prober.config.endpoints[0]) > 0 || len(prober.config.endpoints[1]) > 0
 }
 
 func compactProbeEndpoints(primary, fallback string) []string {
