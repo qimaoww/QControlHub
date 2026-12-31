@@ -636,6 +636,10 @@ func querySchema(path, key string) object {
 		s = object{"type": "integer", "minimum": 1, "maximum": 65535}
 	case "node_order":
 		s = object{"type": "array", "items": object{"type": "string", "minLength": 1, "maxLength": 100}, "maxItems": 500}
+	case "index":
+		if strings.HasPrefix(path, "/api/v1/ip-quality/") {
+			s = object{"type": "integer", "minimum": 0, "maximum": core.MaxIPQualityFamilyReports - 1, "default": 0}
+		}
 	case "mask_ip":
 		s = object{"type": "boolean", "default": false}
 	case "scope_only", "sync", "include_non_public", "timeline":
@@ -732,6 +736,9 @@ func queryDescription(path, key string) string {
 			return "兼容旧客户端。无论是否传入，拓扑探测都不计入任务。"
 		}
 		return "为 true 时，在条数上限之前排除网络拓扑监测组探测；省略或 false 保留这些探测。"
+	}
+	if key == "index" && strings.HasPrefix(path, "/api/v1/ip-quality/") {
+		return "同一任务和地址族内的报告序号，从 0 开始，缺省读取第一份。仅传一次。"
 	}
 	if key == "mask_ip" {
 		return "传 true 时，报告中的 IPv4 仅保留前两段，IPv6 仅保留前三段（/48）。预览和下载均生效。省略或 false 返回完整地址。无法生成脱敏图时返回 409。"

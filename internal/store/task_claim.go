@@ -40,7 +40,7 @@ func (s *Store) RunningTask(ctx context.Context, agentID string) (*core.Task, er
 	row := tx.QueryRow(ctx, `
 		SELECT id,agent_id,action,engine,COALESCE(config_id,''),COALESCE(config_version,0),
 		       COALESCE(config_content,''),COALESCE(mainland_access_policies,'[]'::jsonb),COALESCE(core_version,''),COALESCE(core_source,''),status,attempt,COALESCE(lease_id,''),
-		       COALESCE(output,''),COALESCE(error,''),created_at,started_at,finished_at,tcp_settings,shared_traffic_id,cnip_source,install_if_missing,shared_instance
+		       COALESCE(output,''),COALESCE(error,''),created_at,started_at,finished_at,tcp_settings,ip_quality_options,shared_traffic_id,cnip_source,install_if_missing,shared_instance
 		FROM tasks WHERE agent_id=$1 AND status='running'
 		ORDER BY started_at DESC LIMIT 1`, agentID)
 	task, err := scanTask(row, true)
@@ -89,7 +89,7 @@ func (s *Store) RunningTask(ctx context.Context, agentID string) (*core.Task, er
 	if (isMihomoMirrorTask(task) && !containsFeature(features, core.AgentFeatureMihomoDevelopmentSource)) ||
 		(task.Action == core.ActionUninstall && !containsFeature(features, core.AgentFeatureCoreUninstall)) ||
 		(task.Action.SystemBBR() && !containsFeature(features, core.AgentFeatureSystemBBR)) ||
-		(task.Action == core.ActionIPQuality && !containsFeature(features, core.AgentFeatureIPQuality)) ||
+		(task.Action == core.ActionIPQuality && !supportsIPQualityOptions(features, task.IPQualityOptions)) ||
 		(task.InstallIfMissing && !containsFeature(features, core.AgentFeaturePresetAutoInstall)) ||
 		(task.SharedInstance && (!containsFeature(features, core.AgentFeatureSharedCoreInstances) ||
 			(task.Action.SharedInstanceOperation() && !containsFeature(features, core.AgentFeatureSharedCoreLifecycle)) ||
@@ -105,7 +105,7 @@ func (s *Store) RunningTask(ctx context.Context, agentID string) (*core.Task, er
 			message = "Agent no longer advertises preset-auto-install-v2; automatic installation cannot safely resume and previous execution before disconnect is unknown"
 		}
 		if task.Action == core.ActionIPQuality {
-			message = "Agent no longer advertises " + core.AgentFeatureIPQuality + "; the IP quality check cannot safely resume and previous execution before disconnect is unknown"
+			message = "Agent no longer supports the requested " + core.AgentFeatureIPQuality + " options; the IP quality check cannot safely resume and previous execution before disconnect is unknown"
 		}
 		if task.SharedInstance {
 			message = "Agent no longer supports private shared instances; previous execution before disconnect is unknown"
@@ -185,6 +185,7 @@ func (s *Store) ClaimTask(ctx context.Context, agentID string) (*core.Task, erro
               AND ($5::boolean OR t.cnip_source IS NULL)
 			  AND ($6::boolean OR NOT t.install_if_missing)
 			  AND ($7::boolean OR t.action<>'ip-quality')
+			  AND ($9::boolean OR t.ip_quality_options IS NULL)
 			  AND ($8::boolean OR t.action<>'uninstall')
 			ORDER BY t.created_at ASC FOR UPDATE OF t SKIP LOCKED LIMIT 1
 		)
@@ -192,7 +193,7 @@ func (s *Store) ClaimTask(ctx context.Context, agentID string) (*core.Task, erro
 		FROM next_task n WHERE t.id=n.id
 		RETURNING t.id,t.agent_id,t.action,t.engine,COALESCE(t.config_id,''),COALESCE(t.config_version,0),
 		          COALESCE(t.config_content,''),COALESCE(t.mainland_access_policies,'[]'::jsonb),COALESCE(t.core_version,''),COALESCE(t.core_source,''),t.status,t.attempt,COALESCE(t.lease_id,''),COALESCE(t.output,''),COALESCE(t.error,''),
-		          t.created_at,t.started_at,t.finished_at,t.tcp_settings,t.shared_traffic_id,t.cnip_source,t.install_if_missing,t.shared_instance`, agentID, leaseID, mirrorSupported, containsFeature(features, core.AgentFeatureSystemBBR), containsFeature(features, core.AgentFeatureCNIPSource), containsFeature(features, core.AgentFeaturePresetAutoInstall), containsFeature(features, core.AgentFeatureIPQuality), containsFeature(features, core.AgentFeatureCoreUninstall))
+		          t.created_at,t.started_at,t.finished_at,t.tcp_settings,t.ip_quality_options,t.shared_traffic_id,t.cnip_source,t.install_if_missing,t.shared_instance`, agentID, leaseID, mirrorSupported, containsFeature(features, core.AgentFeatureSystemBBR), containsFeature(features, core.AgentFeatureCNIPSource), containsFeature(features, core.AgentFeaturePresetAutoInstall), containsFeature(features, core.AgentFeatureIPQuality), containsFeature(features, core.AgentFeatureCoreUninstall), containsFeature(features, core.AgentFeatureIPQualityOptions))
 	task, err := scanTask(row, true)
 	if err == nil {
 		if configErr := s.openTaskExecutionTx(ctx, tx, &task, features, true); configErr != nil {

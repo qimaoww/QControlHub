@@ -40,13 +40,14 @@ func (s *Server) ipQualityHistory(w http.ResponseWriter, request *http.Request) 
 
 func (s *Server) createIPQualityCheck(w http.ResponseWriter, request *http.Request) {
 	var input struct {
-		AgentID string `json:"agent_id"`
+		AgentID string                `json:"agent_id"`
+		Options core.IPQualityOptions `json:"options,omitempty"`
 	}
 	if err := decodeJSON(w, request, &input, 4<<10); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	task, err := s.store.CreateTask(request.Context(), core.TaskRequest{AgentID: input.AgentID, Action: core.ActionIPQuality})
+	task, err := s.store.CreateTask(request.Context(), core.TaskRequest{AgentID: input.AgentID, Action: core.ActionIPQuality, IPQualityOptions: input.Options})
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -62,7 +63,8 @@ func (s *Server) createIPQualityCheck(w http.ResponseWriter, request *http.Reque
 
 func (s *Server) putIPQualitySchedule(w http.ResponseWriter, request *http.Request) {
 	var input struct {
-		Enabled *bool `json:"enabled"`
+		Enabled *bool                  `json:"enabled"`
+		Options *core.IPQualityOptions `json:"options,omitempty"`
 	}
 	if err := decodeJSON(w, request, &input, 4<<10); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -72,7 +74,7 @@ func (s *Server) putIPQualitySchedule(w http.ResponseWriter, request *http.Reque
 		writeError(w, http.StatusBadRequest, "enabled is required")
 		return
 	}
-	schedule, err := s.store.SetIPQualitySchedule(request.Context(), request.PathValue("id"), *input.Enabled)
+	schedule, err := s.store.SetIPQualityScheduleOptions(request.Context(), request.PathValue("id"), *input.Enabled, input.Options)
 	if err != nil {
 		writeStoreError(w, err)
 		return

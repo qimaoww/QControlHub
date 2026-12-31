@@ -85,7 +85,12 @@ func maskIPQualityLines(lines []ipQualityLine) error {
 }
 
 func ipQualityReportTitleAddress(text string) (string, bool) {
-	text, ok := strings.CutPrefix(strings.TrimSpace(text), "IP质量体检报告")
+	text = strings.TrimSpace(text)
+	if rest, english := strings.CutPrefix(text, "IP QUALITY CHECK REPORT"); english {
+		value, ok := strings.CutPrefix(strings.TrimPrefix(rest, "(LITE)"), ":")
+		return strings.TrimSpace(value), ok
+	}
+	text, ok := strings.CutPrefix(text, "IP质量体检报告")
 	if !ok {
 		return "", false
 	}

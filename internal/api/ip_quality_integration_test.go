@@ -91,7 +91,7 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 	call("POST", "/ip-quality", "quality-admin", input, 409)
 	call("PUT", "/ip-quality/schedules/"+agent.ID, "quality-admin", map[string]bool{}, 400)
 	call("PUT", "/ip-quality/schedules/"+agent.ID, "quality-operator", map[string]bool{"enabled": true}, 403)
-	beat := core.HeartbeatRequest{Features: []string{core.AgentFeatureIPQuality}}
+	beat := core.HeartbeatRequest{Features: []string{core.AgentFeatureIPQuality, core.AgentFeatureIPQualityOptions}}
 	if err := db.Heartbeat(ctx, agent.ID, beat); err != nil {
 		t.Fatal(err)
 	}
@@ -323,6 +323,53 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 		t.Fatal("original IPv6 archive changed")
 	}
 
+	t.Run("same-family options and archives", func(t *testing.T) {
+		for _, opts := range []any{map[string]int{"family": 5}, map[string]string{"language": "en -x proxy"}, map[string]int{"timeout_seconds": 601}, map[string]string{"address": "8.8.8.8"}} {
+			call("POST", "/ip-quality", "quality-admin", map[string]any{"agent_id": agent.ID, "options": opts}, 400)
+		}
+		options := core.IPQualityOptions{Family: 4, AllIPs: true, Language: "en", TimeoutSeconds: 120}
+		body := map[string]any{"agent_id": agent.ID, "options": options}
+		var custom core.Task
+		if err := json.Unmarshal(call("POST", "/ip-quality", "quality-admin", body, 201).Body.Bytes(), &custom); err != nil {
+			t.Fatal(err)
+		}
+		call("POST", "/ip-quality", "quality-admin", body, 200)
+		call("POST", "/ip-quality", "quality-admin", input, 409)
+		var delivery core.WireMessage
+		if err := wsjson.Read(ctx, connection, &delivery); err != nil || delivery.Task == nil || delivery.Task.ID != custom.ID || delivery.Task.IPQualityOptions == nil || *delivery.Task.IPQualityOptions != options {
+			t.Fatalf("custom task: %+v %v", delivery.Task, err)
+		}
+		batch := core.IPQualityResult{Options: &options, Reports: []json.RawMessage{report.Reports[0], bytes.ReplaceAll(report.Reports[0], []byte("203.0.113.1"), []byte("203.0.113.2"))},
+			ReportsText: []string{"IP QUALITY CHECK REPORT: 203.0.113.1", "IP QUALITY CHECK REPORT(LITE): 203.0.113.2"},
+			Failures:    []core.IPQualityFailure{{IP: "203.0.113.3", Reason: "timeout"}}}
+		if err := wsjson.Write(ctx, connection, core.WireMessage{Type: core.WireResult, Result: &core.TaskResultEnvelope{TaskID: custom.ID, Result: core.TaskResultRequest{LeaseID: delivery.Task.LeaseID, Success: true, IPQuality: &batch}}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := wsjson.Read(ctx, connection, &delivery); err != nil || delivery.Type != core.WireResultAck || delivery.TaskID != custom.ID {
+			t.Fatalf("batch ACK: %+v %v", delivery, err)
+		}
+		var recent core.IPQualityHistory
+		if err := json.Unmarshal(call("GET", "/ip-quality", "quality-admin", nil, 200).Body.Bytes(), &recent); err != nil {
+			t.Fatal(err)
+		}
+		r := recent.Records[0]
+		if r.TaskID != custom.ID || r.Status != core.TaskSucceeded || len(r.Archives) != 2 || r.Archives[1].Index != 1 || r.Result == nil || len(r.Result.Failures) != 1 || len(r.Result.ReportsText) != 0 {
+			t.Fatalf("batch history: %+v", r)
+		}
+		path := "/ip-quality/" + custom.ID + "/archives/4"
+		for _, check := range []struct{ query, want string }{{"", "IP QUALITY CHECK REPORT: 203.0.113.1"}, {"?index=1&layout=aligned", batch.ReportsText[1]}, {"?index=1&mask_ip=true&download=1", "IP QUALITY CHECK REPORT(LITE): 203.0.*.*"}} {
+			lines := ipQualityRenderedLines(call("GET", path+check.query, "quality-admin", nil, 200).Body.String())
+			if len(lines) != 1 || lines[0] != check.want {
+				t.Fatalf("wrong archive: %q", lines)
+			}
+		}
+		call("GET", path+"?index=1", "quality-reader", nil, 404)
+		call("GET", path+"?index=2", "quality-admin", nil, 404)
+		for _, suffix := range []string{"?index=-1", "?index=1&index=0", "?index="} {
+			call("GET", path+suffix, "quality-admin", nil, 400)
+		}
+	})
+
 	t.Run("masked archive uses the original resource scope", func(t *testing.T) {
 		admin := configScopeAPIClient{t: t, handler: handler, token: "quality-admin"}
 		var key struct{ Secret string }
@@ -350,6 +397,9 @@ func TestIPQualityAPIAndWebSocketLifecycle(t *testing.T) {
 
 	// Historical SVGs may outlive their printed source. A masked download
 	// must fail without sending any part of the original attachment.
+	if _, err := connectionDB.Exec(ctx, `UPDATE ip_quality_archives SET source_text=NULL WHERE task_id=$1`, task.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := connectionDB.Exec(ctx, `UPDATE ip_quality_reports SET result = result - 'reports_text' WHERE task_id=$1`, task.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -172,6 +172,7 @@ func (c *Client) advertisedFeatures() []string {
 		core.AgentFeatureCNIPSource,
 		core.AgentFeatureTLSMigration, core.AgentFeatureSystemBBR, core.AgentFeatureManagedProxies,
 		core.AgentFeatureIPQuality,
+		core.AgentFeatureIPQualityOptions,
 		core.AgentFeatureInstanceStatus,
 		core.AgentFeatureCompactTelemetry, core.AgentFeatureTrafficWatermarks,
 	}

@@ -193,8 +193,10 @@ export function createIPQualityController(ctx, view) {
     try {
       const label = scheduling ? (enabled ? "开启每日检测" : "关闭每日检测") : "开始 IP 检测";
       const message = scheduling && !enabled ? "" : "检测会访问第三方服务，耗时数分钟。缺少依赖时自动安装，不上传报告。";
-      if (!(await confirmAction(message, label, agent, enabled)) ||
-          !current(data, epoch) || selectedDate !== data.ipQualityDate || !canOperate() || readFailed) return false;
+      const confirmation = await confirmAction(message, label, agent, enabled);
+      if (!confirmation || !current(data, epoch) || selectedDate !== data.ipQualityDate || !canOperate() || readFailed ||
+          !snapshot?.agents.some(item => item.id === agentID && editable(item))) return false;
+      const options = confirmation === true ? undefined : confirmation;
       if (!scheduling) {
         failures.delete(agentID);
         activeCreates.add(agentID);
@@ -202,10 +204,11 @@ export function createIPQualityController(ctx, view) {
       }
       const task = await api(scheduling ? `/ip-quality/schedules/${encodeURIComponent(agentID)}` : "/ip-quality", {
         method: scheduling ? "PUT" : "POST",
-        body: JSON.stringify(scheduling ? { enabled } : { agent_id: agentID }),
+        body: JSON.stringify(scheduling ? { enabled, options } : { agent_id: agentID, options }),
       });
       if (!current(data, epoch)) return false;
       activeCreates.delete(agentID);
+      if (!scheduling && options) ctx.saveOptions?.(options);
       // The POST has confirmed creation. Keep that actual task visible even
       // when the following history read is slow or fails, with its own prior
       // successful report. Do not put another day's reused task into history.

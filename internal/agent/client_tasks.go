@@ -125,7 +125,7 @@ func (c *Client) resultForTask(ctx context.Context, task core.Task) core.TaskRes
 		var report core.IPQualityResult
 		var err error
 		if check == nil {
-			report, output, err = runIPQualityDetailed(ctx)
+			report, output, err = runIPQualityDetailed(ctx, c.publicIP, task.IPQualityOptions)
 		} else {
 			report, err = check(ctx)
 		}

@@ -13,23 +13,31 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
-func (s *Store) checkIPQualityTaskTx(ctx context.Context, tx pgx.Tx, agentID string, features []string) error {
-	if !containsFeature(features, core.AgentFeatureIPQuality) {
+func supportsIPQualityOptions(features []string, options *core.IPQualityOptions) bool {
+	return containsFeature(features, core.AgentFeatureIPQuality) && (options == nil || containsFeature(features, core.AgentFeatureIPQualityOptions))
+}
+
+func (s *Store) checkIPQualityTaskTx(ctx context.Context, tx pgx.Tx, agentID string, features []string, options core.IPQualityOptions) error {
+	if err := options.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if !supportsIPQualityOptions(features, options.NonDefault()) {
 		return fmt.Errorf("%w: 请先升级 Agent，以支持 IPQuality 检测", ErrConflict)
 	}
+	keyID, _ := apiKeyTaskIdentity(ctx)
 	var online, busy bool
 	if err := tx.QueryRow(ctx, `SELECT last_seen>now()-`+agentOfflineThresholdSQL+`*interval '1 second',
 		EXISTS(SELECT 1 FROM tasks WHERE agent_id=$1 AND action='ip-quality'
-			AND status IN ('pending','running') AND owner_id<>$2)
+			AND status IN ('pending','running') AND (owner_id<>$2 OR api_key_id<>$3 OR ip_quality_options IS DISTINCT FROM $4::jsonb))
 		FROM agents WHERE id=$1`, agentID,
-		scopeForConfig(ctx).OwnerID).Scan(&online, &busy); err != nil {
+		scopeForConfig(ctx).OwnerID, keyID, options.NonDefault()).Scan(&online, &busy); err != nil {
 		return err
 	}
 	if !online {
 		return fmt.Errorf("%w: 节点离线，请重连后再执行 IPQuality 检测", ErrConflict)
 	}
 	if busy {
-		return fmt.Errorf("%w: 此节点已有其他账号的 IPQuality 检测任务", ErrConflict)
+		return fmt.Errorf("%w: 此节点已有其他账号或不同参数的 IPQuality 检测任务", ErrConflict)
 	}
 	return nil
 }
@@ -38,6 +46,15 @@ func saveIPQualityResultTx(ctx context.Context, tx pgx.Tx, taskID string, result
 	if err := validateIPQualityArchives(result, archives); err != nil {
 		return err
 	}
+	// Store each printed text with its own image. Fetching N masked images
+	// must not repeatedly decode N reports. Old JSONB archives remain readable.
+	for i, text := range result.ReportsText {
+		if strings.ContainsRune(text, 0) {
+			return fmt.Errorf("%w: invalid IPQuality printed text", ErrInvalid)
+		}
+		archives[i].SourceText = text
+	}
+	result.ReportsText = nil
 	content, err := json.Marshal(result)
 	if err != nil {
 		return err
@@ -92,8 +109,8 @@ func (s *Store) ListIPQualityRecords(ctx context.Context, date, timezone string)
 			SELECT jsonb_build_object('task_id',t.id,'agent_id',t.agent_id,'status',t.status,
 				'created_at',t.created_at,'started_at',t.started_at,'finished_at',t.finished_at,
 				'result',previous.result - 'reports_text','archives',
-				COALESCE((SELECT jsonb_agg(jsonb_build_object('family',a.family,
-					'sha256',a.sha256,'size',octet_length(a.content),'rendered_at',a.rendered_at) ORDER BY a.family)
+				COALESCE((SELECT jsonb_agg(jsonb_build_object('family',a.family,'index',a.ordinal,
+					'sha256',a.sha256,'size',octet_length(a.content),'rendered_at',a.rendered_at) ORDER BY a.family,a.ordinal)
 					FROM ip_quality_archives a WHERE a.task_id=t.id),'[]'::jsonb))
 			FROM ip_quality_history t JOIN ip_quality_reports previous ON previous.task_id=t.id
 			WHERE t.agent_id=latest.agent_id AND t.status='succeeded'
@@ -102,8 +119,8 @@ func (s *Store) ListIPQualityRecords(ctx context.Context, date, timezone string)
 		) END`
 	rows, err := s.pool.Query(ctx, `SELECT latest.id,latest.agent_id,latest.status,COALESCE(latest.error,''),
 		latest.created_at,latest.started_at,latest.finished_at,r.result - 'reports_text',
-        COALESCE((SELECT jsonb_agg(jsonb_build_object('family',a.family,
-            'sha256',a.sha256,'size',octet_length(a.content),'rendered_at',a.rendered_at) ORDER BY a.family)
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('family',a.family,'index',a.ordinal,
+            'sha256',a.sha256,'size',octet_length(a.content),'rendered_at',a.rendered_at) ORDER BY a.family,a.ordinal)
             FROM ip_quality_archives a WHERE a.task_id=latest.id),'[]'::jsonb),`+lastSuccessful+` FROM (
 			SELECT DISTINCT ON (t.agent_id) t.id,t.agent_id,t.status,t.error,t.created_at,t.started_at,t.finished_at
 			FROM ip_quality_history t JOIN agents a ON a.id=t.agent_id AND a.revoked_at IS NULL

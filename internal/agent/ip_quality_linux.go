@@ -27,7 +27,7 @@ const ipQualityScriptURL = "https://IP.Check.Place"
 const ipQualityPrintedReportLimit = 32 << 10
 const ipQualityPrintedOutputLimit = 2*ipQualityPrintedReportLimit + 4<<10
 
-// ipQualityProgram runs the verified script with the fixed detection
+// ipQualityProgram runs the verified script with the mandatory detection
 // arguments: skip upstream's unchecked installation after Agent preparation, stay in privacy mode so
 // nothing is uploaded to the upstream report host, and write the machine-readable
 // JSON to the private report path. The default locale is kept so the JSON carries
@@ -36,14 +36,14 @@ const ipQualityPrintedOutputLimit = 2*ipQualityPrintedReportLimit + 4<<10
 // Do not impose RLIMIT_FSIZE on this process tree: dependency installers write
 // package indexes and binaries larger than the report budget. The report reader
 // enforces the JSON file's type and size before accepting it.
-const ipQualityProgram = `exec bash --noprofile --norc "$2" -n -y -p -f -o "$1"`
+const ipQualityProgram = `exec bash --noprofile --norc "$2" -n -y -p -f -o "$1" "${@:3}"`
 
 func runIPQuality(ctx context.Context) (core.IPQualityResult, error) {
-	result, _, err := runIPQualityDetailed(ctx)
+	result, _, err := runIPQualityDetailed(ctx, nil, nil)
 	return result, err
 }
 
-func runIPQualityDetailed(ctx context.Context) (core.IPQualityResult, string, error) {
+func runIPQualityDetailed(ctx context.Context, prober *PublicIPProber, options *core.IPQualityOptions) (core.IPQualityResult, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, core.IPQualityTimeout)
 	defer cancel()
 	var stages []string
@@ -52,7 +52,7 @@ func runIPQualityDetailed(ctx context.Context) (core.IPQualityResult, string, er
 		stages = append(stages, message)
 		slog.Info("IPQuality", "stage", message)
 	}
-	result, err := runPreparedIPQuality(ctx, progress)
+	result, err := runPreparedIPQuality(ctx, progress, prober, options)
 	if err != nil {
 		progress("失败：" + err.Error())
 	} else {
@@ -61,7 +61,21 @@ func runIPQualityDetailed(ctx context.Context) (core.IPQualityResult, string, er
 	return result, strings.Join(stages, "\n"), err
 }
 
-func runPreparedIPQuality(ctx context.Context, progress func(string)) (core.IPQualityResult, error) {
+func runPreparedIPQuality(ctx context.Context, progress func(string), prober *PublicIPProber, options *core.IPQualityOptions) (core.IPQualityResult, error) {
+	var settings core.IPQualityOptions
+	if options != nil {
+		settings = *options
+	}
+	if err := settings.Validate(); err != nil {
+		return core.IPQualityResult{}, err
+	}
+	targets := []core.PublicIPBinding{{}}
+	if settings.AllIPs {
+		targets = prober.ipQualityTargets(settings.Family)
+		if len(targets) == 0 {
+			return core.IPQualityResult{}, errors.New("尚无符合所选地址族的已验证公网出口，请检查 Agent 公网 IP 探测")
+		}
+	}
 	progress("检查依赖")
 	preparation, cancel := context.WithTimeout(ctx, ipQualityPreparationTimeout+10*time.Second)
 	err := prepareIPQualityDependencies(preparation, progress)
@@ -90,15 +104,16 @@ func runPreparedIPQuality(ctx context.Context, progress func(string)) (core.IPQu
 	if err != nil {
 		return core.IPQualityResult{}, err
 	}
-	progress("执行检测：检测服务连通性由上游按 IPv4/IPv6 分别检查")
-	return executeIPQualityInDirectory(ctx, bash, ipQualityResourceWrapper(executable)+ipQualityProgram, directory, progress)
+	progress(fmt.Sprintf("执行检测：%d 次", len(targets)))
+	program := ipQualityResourceWrapper(executable) + ipQualityProgram
+	return executeIPQualityTargets(ctx, bash, program, directory, settings, targets, progress)
 }
 
 // RunIPQualityCheck runs the same complete pipeline for local diagnostics.
 func RunIPQualityCheck(parent context.Context, progress func(string)) (core.IPQualityResult, error) {
 	ctx, cancel := context.WithTimeout(parent, core.IPQualityTimeout)
 	defer cancel()
-	return runPreparedIPQuality(ctx, progress)
+	return runPreparedIPQuality(ctx, progress, nil, nil)
 }
 
 func ipQualityExecutable(path string) (string, error) {
@@ -127,9 +142,10 @@ func executeIPQualityProgram(ctx context.Context, bash, program string) (core.IP
 	return executeIPQualityInDirectory(ctx, bash, program, directory, func(string) {})
 }
 
-func executeIPQualityInDirectory(ctx context.Context, bash, program, directory string, progress func(string)) (core.IPQualityResult, error) {
-	command := exec.CommandContext(ctx, bash, "--noprofile", "--norc", "-c", program,
-		"ip-quality", filepath.Join(directory, "report.json"), filepath.Join(directory, "detector.sh"))
+func executeIPQualityInDirectory(ctx context.Context, bash, program, directory string, progress func(string), flags ...string) (core.IPQualityResult, error) {
+	args := []string{"--noprofile", "--norc", "-c", program,
+		"ip-quality", filepath.Join(directory, "report.json"), filepath.Join(directory, "detector.sh")}
+	command := exec.CommandContext(ctx, bash, append(args, flags...)...)
 	command.Dir = directory
 	command.Env = append(commandEnvironment(""), "TERM=dumb", "CURL_HOME="+directory,
 		"XDG_CONFIG_HOME="+directory, "TMPDIR="+directory)
@@ -179,7 +195,7 @@ func parseIPQualityReportTexts(output string) []string {
 	lines := strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n")
 	starts := make([]int, 0, 2)
 	for index, line := range lines {
-		if !strings.Contains(line, "IP质量体检报告") {
+		if !strings.Contains(line, "IP质量体检报告") && !strings.Contains(line, "IP QUALITY CHECK REPORT") {
 			continue
 		}
 		if start := index - 1; start >= 0 && isIPQualityBanner(lines[start]) {

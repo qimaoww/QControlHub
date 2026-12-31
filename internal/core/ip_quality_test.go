@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -76,5 +77,34 @@ func TestIPQualityDateRange(t *testing.T) {
 		if _, _, err := IPQualityDateRange("2026-09-16", zone); err == nil {
 			t.Fatalf("accepted timezone %q", zone)
 		}
+	}
+}
+
+func TestIPQualityBatchBoundsAndIdentity(t *testing.T) {
+	options := &IPQualityOptions{AllIPs: true}
+	batch := IPQualityResult{Options: options}
+	for i := 1; i <= MaxIPQualityFamilyReports; i++ {
+		for _, prefix := range []string{"203.0.113.", "2001:db8::"} {
+			batch.Reports = append(batch.Reports, json.RawMessage(qualityReport(prefix+strconv.Itoa(i))))
+			batch.ReportsText = append(batch.ReportsText, strings.Repeat("a", 5000))
+		}
+	}
+	if _, err := NormalizeIPQualityResult(&batch); err != nil {
+		t.Fatal(err)
+	}
+	batch.Failures = []IPQualityFailure{{IP: "203.0.113.78", Reason: "timeout"}}
+	if _, err := NormalizeIPQualityResult(&batch); err == nil {
+		t.Fatal("accepted more targets than discovery can produce")
+	}
+	batch.Failures = nil
+	batch.Reports[0] = json.RawMessage(qualityReport("2001:0db8:0:0:0:0:0:1"))
+	if _, err := NormalizeIPQualityResult(&batch); err == nil {
+		t.Fatal("accepted two spellings of the same address")
+	}
+	batch.Reports = batch.Reports[:1]
+	batch.ReportsText = batch.ReportsText[:1]
+	options.Family = 4
+	if _, err := NormalizeIPQualityResult(&batch); err == nil {
+		t.Fatal("accepted an unrequested address family")
 	}
 }

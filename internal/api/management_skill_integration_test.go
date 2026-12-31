@@ -193,7 +193,7 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 	for _, node := range []struct{ name, addr string }{{"skill-node-a", "192.0.2.10"}, {"skill-node-b", "192.0.2.20"}} {
 		agent, _ := ownedConfigScopeAPIAgent(t, ctx, db, admin, node.name)
 		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{
-			Features: append(agent.Features, core.AgentFeatureNetworkDiagnostics),
+			Features: append(agent.Features, core.AgentFeatureNetworkDiagnostics, core.AgentFeatureIPQuality, core.AgentFeatureIPQualityOptions),
 			Runtime:  map[core.Engine]core.RuntimeState{core.EngineMihomo: {Installed: true}},
 		}); err != nil {
 			t.Fatal(err)
@@ -205,6 +205,36 @@ func TestManagementSkillInstalledHTTPFlow(t *testing.T) {
 		}
 		endpoints = append(endpoints, core.DiagnosticEndpoint{AgentID: agent.ID, Name: injection, Address: node.addr})
 	}
+	t.Run("IPQuality options and redacted archives", func(t *testing.T) {
+		agentID := endpoints[1].AgentID
+		_, manager := testCreateBusinessKey(t, admin, []core.Permission{core.PermissionAgentsRead, core.PermissionAgentsManage, core.PermissionTasksExecute})
+		options := core.IPQualityOptions{AllIPs: true, Family: 4, Language: "en", TimeoutSeconds: 60}
+		path := "/ip-quality/schedules/" + agentID
+		var schedule core.IPQualitySchedule
+		if err := json.Unmarshal(runWithKey(manager.Secret, base, "PUT", path, map[string]any{"enabled": false, "options": options}, true), &schedule); err != nil || schedule.AgentID != agentID || schedule.Options == nil || *schedule.Options != options {
+			t.Fatalf("option projection: %+v %v", schedule, err)
+		}
+		body := map[string]any{"agent_id": agentID, "options": options}
+		run(base, "POST", "/ip-quality", body, false)
+		raw := runWithKey(manager.Secret, base, "POST", "/ip-quality", body, true)
+		var receipt core.Task
+		if err := json.Unmarshal(raw, &receipt); err != nil || receipt.AgentID != agentID || receipt.ID == "" {
+			t.Fatalf("task projection: %+v %v", receipt, err)
+		}
+		lease, err := db.ClaimTask(ctx, agentID)
+		if err != nil || lease == nil || lease.ID != receipt.ID {
+			t.Fatalf("task not claimable: %+v %v", lease, err)
+		}
+		report := core.IPQualityResult{Options: &options, Reports: []json.RawMessage{json.RawMessage(`{"Head":{"IP":"203.0.113.1"},"Info":{},"Type":{},"Score":{},"Factor":{},"Media":{},"Mail":{}}`)}, ReportsText: []string{"IP QUALITY CHECK REPORT: 203.0.113.1"}, Failures: []core.IPQualityFailure{{IP: "203.0.113.2", Reason: "timeout"}}}
+		if err := panel.completeAgentTask(ctx, agentID, lease.ID, &core.TaskResultRequest{LeaseID: lease.LeaseID, Success: true, IPQuality: &report}); err != nil {
+			t.Fatal(err)
+		}
+		raw = run(base, "GET", "/ip-quality", nil, true)
+		rejectText(raw, "203.0.113.", "reports_text", "Head")
+		if !bytes.Contains(raw, []byte(receipt.ID)) || !bytes.Contains(raw, []byte("timeout")) || !bytes.Contains(raw, []byte("archives")) {
+			t.Fatalf("missing redacted IPQuality results: %s", raw)
+		}
+	})
 	if err := db.SetAgentClientAddress(ctx, endpoints[0].AgentID, "target.example.test"); err != nil {
 		t.Fatal(err)
 	}

@@ -4929,6 +4929,13 @@
           "family": {
             "type": "integer"
           },
+          "index": {
+            "default": 0,
+            "description": "同族序号，省略为第一份。",
+            "maximum": 16,
+            "minimum": 0,
+            "type": "integer"
+          },
           "rendered_at": {
             "format": "date-time",
             "type": "string"
@@ -4938,6 +4945,24 @@
           },
           "size": {
             "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "core_IPQualityFailure": {
+        "additionalProperties": false,
+        "properties": {
+          "ip": {
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "failed",
+              "timeout",
+              "mismatch",
+              "size"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -4968,6 +4993,56 @@
           },
           "timezone": {
             "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "core_IPQualityOptions": {
+        "additionalProperties": false,
+        "properties": {
+          "all_ips": {
+            "default": false,
+            "description": "仅 true 逐一检测执行时 Agent 已验证的所选族公网出口；无可用出口则失败。",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "family": {
+            "default": 0,
+            "description": "省略、null 或 0 为自动双栈，4 或 6 为单一地址族。",
+            "enum": [
+              0,
+              4,
+              6,
+              null
+            ]
+          },
+          "language": {
+            "default": "cn",
+            "description": "报告语言；空、null 或省略为中文。",
+            "enum": [
+              "",
+              "cn",
+              "en",
+              null
+            ]
+          },
+          "timeout_seconds": {
+            "anyOf": [
+              {
+                "enum": [
+                  0,
+                  null
+                ]
+              },
+              {
+                "maximum": 600,
+                "minimum": 30,
+                "type": "integer"
+              }
+            ],
+            "description": "单次执行上限（秒），省略、null 或 0 为 600；整批共享 600 秒总预算。"
           }
         },
         "type": "object"
@@ -5045,14 +5120,24 @@
       "core_IPQualityResult": {
         "additionalProperties": false,
         "properties": {
-          "reports": {
-            "items": {},
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/core_IPQualityFailure"
+            },
             "type": "array"
           },
-          "reports_text": {
-            "items": {
-              "type": "string"
-            },
+          "options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_IPQualityOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reports": {
+            "items": {},
             "type": "array"
           }
         },
@@ -5070,6 +5155,16 @@
           "next_run_at": {
             "format": "date-time",
             "type": "string"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_IPQualityOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -7155,6 +7250,16 @@
             "default": false,
             "description": "仅配置专用任务入口允许；须指定当前配置和目标实例，并满足安装权限。",
             "type": "boolean"
+          },
+          "ip_quality_options": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/core_IPQualityOptions"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "lease_id": {
             "type": "string"
@@ -10173,6 +10278,12 @@
                     "id": "resource_example",
                     "import_source_digest": "example",
                     "install_if_missing": false,
+                    "ip_quality_options": {
+                      "all_ips": null,
+                      "family": null,
+                      "language": null,
+                      "timeout_seconds": null
+                    },
                     "lease_id": "example",
                     "mainland_access_policies": [
                       {
@@ -12008,6 +12119,12 @@
                     "id": "resource_example",
                     "import_source_digest": "example",
                     "install_if_missing": false,
+                    "ip_quality_options": {
+                      "all_ips": null,
+                      "family": null,
+                      "language": null,
+                      "timeout_seconds": null
+                    },
                     "lease_id": "example",
                     "mainland_access_policies": [
                       {
@@ -12480,6 +12597,12 @@
                   "id": "resource_example",
                   "import_source_digest": "example",
                   "install_if_missing": false,
+                  "ip_quality_options": {
+                    "all_ips": null,
+                    "family": null,
+                    "language": null,
+                    "timeout_seconds": null
+                  },
                   "lease_id": "example",
                   "mainland_access_policies": [
                     {
@@ -12848,6 +12971,12 @@
                     "id": "resource_example",
                     "import_source_digest": "example",
                     "install_if_missing": false,
+                    "ip_quality_options": {
+                      "all_ips": null,
+                      "family": null,
+                      "language": null,
+                      "timeout_seconds": null
+                    },
                     "lease_id": "example",
                     "mainland_access_policies": [
                       {
@@ -13145,6 +13274,12 @@
                     "id": "resource_example",
                     "import_source_digest": "example",
                     "install_if_missing": false,
+                    "ip_quality_options": {
+                      "all_ips": null,
+                      "family": null,
+                      "language": null,
+                      "timeout_seconds": null
+                    },
                     "lease_id": "example",
                     "mainland_access_policies": [
                       {
@@ -13982,6 +14117,12 @@
                     "id": "resource_example",
                     "import_source_digest": "example",
                     "install_if_missing": false,
+                    "ip_quality_options": {
+                      "all_ips": null,
+                      "family": null,
+                      "language": null,
+                      "timeout_seconds": null
+                    },
                     "lease_id": "example",
                     "mainland_access_policies": [
                       {
@@ -14810,6 +14951,12 @@
                     "id": "resource_example",
                     "import_source_digest": "example",
                     "install_if_missing": false,
+                    "ip_quality_options": {
+                      "all_ips": null,
+                      "family": null,
+                      "language": null,
+                      "timeout_seconds": null
+                    },
                     "lease_id": "example",
                     "mainland_access_policies": [
                       {
@@ -16695,6 +16842,12 @@
                   "id": "resource_example",
                   "import_source_digest": "example",
                   "install_if_missing": false,
+                  "ip_quality_options": {
+                    "all_ips": null,
+                    "family": null,
+                    "language": null,
+                    "timeout_seconds": null
+                  },
                   "lease_id": "example",
                   "mainland_access_policies": [
                     {
@@ -16876,6 +17029,12 @@
                   "id": "resource_example",
                   "import_source_digest": "example",
                   "install_if_missing": false,
+                  "ip_quality_options": {
+                    "all_ips": null,
+                    "family": null,
+                    "language": null,
+                    "timeout_seconds": null
+                  },
                   "lease_id": "example",
                   "mainland_access_policies": [
                     {
@@ -25610,6 +25769,7 @@
     },
     "/api/v1/ip-quality": {
       "get": {
+        "description": "按账号和节点返回最近任务。succeeded 表示有有效报告；result.failures 非空表示部分出口失败。下载按 task_id、archives.family 和同族 index 定位。last_successful 仅为旧报告。",
         "operationId": "ipQualityHistory_api_v1_ip-quality",
         "parameters": [
           {
@@ -25660,7 +25820,8 @@
                     {
                       "agent_id": "example",
                       "enabled": false,
-                      "next_run_at": "2026-11-10T12:00:00Z"
+                      "next_run_at": "2026-11-10T12:00:00Z",
+                      "options": null
                     }
                   ],
                   "timezone": "example"
@@ -25725,20 +25886,40 @@
         "x-resource-scope": "工作区绑定创建者；配置、任务、证书按真实 owner_id 隔离。节点管理不授予他人配置或证书。共享实例须使用真实实例 ID，引用和批量目标逐项校验。"
       },
       "post": {
+        "description": "最多 4096 字节。options 省略、null 或 {} 使用默认出口。非默认参数要求 ip-quality-options-v1。相同身份和参数复用活动任务；参数或身份冲突返回 409。超时先按节点查询检测记录并核对 task_id。受理不代表完成。",
         "operationId": "createIPQualityCheck_api_v1_ip-quality",
         "requestBody": {
           "content": {
             "application/json": {
               "example": {
-                "agent_id": "example"
+                "agent_id": "agt_0000000000000001",
+                "options": {
+                  "all_ips": true,
+                  "family": 4,
+                  "language": "cn",
+                  "timeout_seconds": 120
+                }
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
                   "agent_id": {
                     "type": "string"
+                  },
+                  "options": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/core_IPQualityOptions"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
+                "required": [
+                  "agent_id"
+                ],
                 "type": "object"
               }
             }
@@ -25747,7 +25928,43 @@
         },
         "responses": {
           "200": {
-            "description": "成功；无内容响应为 204。"
+            "content": {
+              "application/json": {
+                "example": {
+                  "action": "ip-quality",
+                  "agent_id": "agt_0000000000000001",
+                  "attempt": 0,
+                  "created_at": "2026-11-10T12:00:00Z",
+                  "engine": "",
+                  "id": "tsk_0000000000000001",
+                  "reused": true,
+                  "status": "pending"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/core_Task"
+                }
+              }
+            },
+            "description": "复用已有任务；核对任务状态与实际结果"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "action": "ip-quality",
+                  "agent_id": "agt_0000000000000001",
+                  "attempt": 0,
+                  "created_at": "2026-11-10T12:00:00Z",
+                  "engine": "",
+                  "id": "tsk_0000000000000001",
+                  "status": "pending"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/core_Task"
+                }
+              }
+            },
+            "description": "已受理新任务；按 id 查询直到终态"
           },
           "400": {
             "$ref": "#/components/responses/error400"
@@ -25806,6 +26023,7 @@
     },
     "/api/v1/ip-quality/schedules/{id}": {
       "put": {
+        "description": "最多 4096 字节。按节点启停每日检测；options 省略或 null 保留原计划参数，{} 重置。执行时重新解析已验证的出口。非默认参数启用时需 ip-quality-options-v1。",
         "operationId": "putIPQualitySchedule_api_v1_ip-quality_schedules_{id}",
         "parameters": [
           {
@@ -25823,15 +26041,24 @@
           "content": {
             "application/json": {
               "example": {
-                "enabled": false
+                "enabled": true,
+                "options": {
+                  "all_ips": true,
+                  "family": 4,
+                  "language": "cn",
+                  "timeout_seconds": 120
+                }
               },
               "schema": {
                 "additionalProperties": false,
                 "properties": {
                   "enabled": {
+                    "type": "boolean"
+                  },
+                  "options": {
                     "anyOf": [
                       {
-                        "type": "boolean"
+                        "$ref": "#/components/schemas/core_IPQualityOptions"
                       },
                       {
                         "type": "null"
@@ -25839,6 +26066,9 @@
                     ]
                   }
                 },
+                "required": [
+                  "enabled"
+                ],
                 "type": "object"
               }
             }
@@ -25852,7 +26082,13 @@
                 "example": {
                   "agent_id": "example",
                   "enabled": false,
-                  "next_run_at": "2026-11-10T12:00:00Z"
+                  "next_run_at": "2026-11-10T12:00:00Z",
+                  "options": {
+                    "all_ips": null,
+                    "family": null,
+                    "language": null,
+                    "timeout_seconds": null
+                  }
                 },
                 "schema": {
                   "$ref": "#/components/schemas/core_IPQualitySchedule"
@@ -25938,6 +26174,18 @@
             "schema": {
               "minLength": 1,
               "type": "string"
+            }
+          },
+          {
+            "description": "同一任务和地址族内的报告序号，从 0 开始，缺省读取第一份。仅传一次。",
+            "in": "query",
+            "name": "index",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 16,
+              "minimum": 0,
+              "type": "integer"
             }
           },
           {
@@ -29440,9 +29688,13 @@
                   },
                   "ip-quality": {
                     "agent": "example",
+                    "all_ips": false,
+                    "check_family": "0",
                     "date": "example",
                     "family": "all",
-                    "mask_ip": false
+                    "language": "cn",
+                    "mask_ip": false,
+                    "timeout_seconds": "30"
                   },
                   "live-config": {
                     "agent": "example",
@@ -29855,12 +30107,23 @@
                       },
                       "ip-quality": {
                         "additionalProperties": false,
-                        "maxProperties": 4,
+                        "maxProperties": 8,
                         "minProperties": 1,
                         "properties": {
                           "agent": {
                             "maxLength": 100,
                             "pattern": "^(?:agt_[a-z0-9]+(?:_[a-z0-9]+)*|)$",
+                            "type": "string"
+                          },
+                          "all_ips": {
+                            "type": "boolean"
+                          },
+                          "check_family": {
+                            "enum": [
+                              "0",
+                              "4",
+                              "6"
+                            ],
                             "type": "string"
                           },
                           "date": {
@@ -29876,8 +30139,26 @@
                             ],
                             "type": "string"
                           },
+                          "language": {
+                            "enum": [
+                              "cn",
+                              "en"
+                            ],
+                            "type": "string"
+                          },
                           "mask_ip": {
                             "type": "boolean"
+                          },
+                          "timeout_seconds": {
+                            "enum": [
+                              "30",
+                              "60",
+                              "120",
+                              "180",
+                              "300",
+                              "600"
+                            ],
+                            "type": "string"
                           }
                         },
                         "type": "object"
@@ -34447,6 +34728,12 @@
                     "id": "resource_example",
                     "import_source_digest": "example",
                     "install_if_missing": false,
+                    "ip_quality_options": {
+                      "all_ips": null,
+                      "family": null,
+                      "language": null,
+                      "timeout_seconds": null
+                    },
                     "lease_id": "example",
                     "mainland_access_policies": [
                       {
@@ -35317,6 +35604,12 @@
                   "id": "resource_example",
                   "import_source_digest": "example",
                   "install_if_missing": false,
+                  "ip_quality_options": {
+                    "all_ips": null,
+                    "family": null,
+                    "language": null,
+                    "timeout_seconds": null
+                  },
                   "lease_id": "example",
                   "mainland_access_policies": [
                     {
@@ -35737,6 +36030,12 @@
                     "id": "resource_example",
                     "import_source_digest": "example",
                     "install_if_missing": false,
+                    "ip_quality_options": {
+                      "all_ips": null,
+                      "family": null,
+                      "language": null,
+                      "timeout_seconds": null
+                    },
                     "lease_id": "example",
                     "mainland_access_policies": [
                       {
@@ -35914,6 +36213,12 @@
                   "id": "resource_example",
                   "import_source_digest": "example",
                   "install_if_missing": false,
+                  "ip_quality_options": {
+                    "all_ips": null,
+                    "family": null,
+                    "language": null,
+                    "timeout_seconds": null
+                  },
                   "lease_id": "example",
                   "mainland_access_policies": [
                     {
@@ -36096,6 +36401,12 @@
                     "id": "resource_example",
                     "import_source_digest": "example",
                     "install_if_missing": false,
+                    "ip_quality_options": {
+                      "all_ips": null,
+                      "family": null,
+                      "language": null,
+                      "timeout_seconds": null
+                    },
                     "lease_id": "example",
                     "mainland_access_policies": [
                       {

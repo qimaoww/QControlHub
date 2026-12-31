@@ -77,6 +77,17 @@ func (g *generator) annotateModel(name string, schema object) {
 	}
 	states := []string{"succeeded", "failed", "rolled_back", "recovery_incomplete"}
 	switch name {
+	case "core.IPQualityOptions":
+		fields["family"] = object{"enum": []any{0, 4, 6, nil}, "default": 0, "description": "省略、null 或 0 为自动双栈，4 或 6 为单一地址族。"}
+		fields["all_ips"] = object{"type": []string{"boolean", "null"}, "default": false, "description": "仅 true 逐一检测执行时 Agent 已验证的所选族公网出口；无可用出口则失败。"}
+		fields["language"] = object{"enum": []any{"", "cn", "en", nil}, "default": "cn", "description": "报告语言；空、null 或省略为中文。"}
+		fields["timeout_seconds"] = object{"anyOf": []object{{"enum": []any{0, nil}}, {"type": "integer", "minimum": 30, "maximum": 600}}, "description": "单次执行上限（秒），省略、null 或 0 为 600；整批共享 600 秒总预算。"}
+	case "core.IPQualityArchiveInfo":
+		fields["index"] = object{"type": "integer", "minimum": 0, "maximum": core.MaxIPQualityFamilyReports - 1, "default": 0, "description": "同族序号，省略为第一份。"}
+	case "core.IPQualityFailure":
+		fields["reason"] = object{"type": "string", "enum": []string{"failed", "timeout", "mismatch", "size"}}
+	case "core.IPQualityResult":
+		delete(fields, "reports_text")
 	case "core.APIKey", "core.APIKeyInput":
 		fields["mode"].(object)["default"] = "read_only"
 		fields["mode"].(object)["description"] = "省略为 read_only；读写模式不自动增加业务权限。"
@@ -277,6 +288,17 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			copySchema["properties"].(object)["operation_id"] = object{"type": []string{"string", "null"}, "pattern": "^([0-9a-f]{32}|)$", "description": "预存随机操作 ID；空串、null、缺省保留原行为。创建和续期共用同账号、原 Key 的标识空间；同输入复用，冲突 409。"}
 		}
 		switch handler {
+		case "createIPQualityCheck", "putIPQualitySchedule":
+			required = []string{"agent_id"}
+			example := object{"agent_id": "agt_0000000000000001", "options": object{"all_ips": true, "family": 4, "language": "cn", "timeout_seconds": 120}}
+			if handler == "putIPQualitySchedule" {
+				required = []string{"enabled"}
+				delete(example, "agent_id")
+				example["enabled"] = true
+				copySchema["properties"].(object)["enabled"] = object{"type": "boolean"}
+			}
+			copySchema["properties"].(object)["options"] = object{"anyOf": []object{g.named("core.IPQualityOptions"), {"type": "null"}}}
+			media["example"] = example
 		case "putWebAccess":
 			required = []string{"node_ip_only", "revision"}
 			copySchema["additionalProperties"] = false
@@ -418,6 +440,12 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}
 	}
 	switch handler {
+	case "createIPQualityCheck":
+		op["description"] = "最多 4096 字节。options 省略、null 或 {} 使用默认出口。非默认参数要求 ip-quality-options-v1。相同身份和参数复用活动任务；参数或身份冲突返回 409。超时先按节点查询检测记录并核对 task_id。受理不代表完成。"
+	case "putIPQualitySchedule":
+		op["description"] = "最多 4096 字节。按节点启停每日检测；options 省略或 null 保留原计划参数，{} 重置。执行时重新解析已验证的出口。非默认参数启用时需 ip-quality-options-v1。"
+	case "ipQualityHistory":
+		op["description"] = "按账号和节点返回最近任务。succeeded 表示有有效报告；result.failures 非空表示部分出口失败。下载按 task_id、archives.family 和同族 index 定位。last_successful 仅为旧报告。"
 	case "getManagedProxies":
 		op["summary"] = "读取节点 Nginx/Caddy 状态"
 		op["description"] = "读取节点已上报的运行版本、磁盘版本、官方候选、检查时间和影响范围。supported=false 表示需升级 QAgent。读取缓存不会联系上游。"
@@ -728,9 +756,12 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			legacy := object{"type": "object", "properties": object{"status": object{"const": "queued"}}, "required": []string{"status"}, "additionalProperties": false}
 			response["202"] = object{"description": "续期已入队，不代表签发成功", "headers": location, "content": object{"application/json": object{"schema": object{"oneOf": []object{receipt, legacy}}, "example": example}}}
 		}
-	case "createTask", "createConfigExecutionTask":
+	case "createTask", "createConfigExecutionTask", "createIPQualityCheck":
 		for _, code := range []string{"200", "201"} {
 			example := object{"id": "tsk_0000000000000001", "agent_id": "agt_0000000000000001", "engine": "", "action": "upgrade-agent", "status": "pending", "attempt": 0, "created_at": "2026-11-10T12:00:00Z"}
+			if handler == "createIPQualityCheck" {
+				example["action"] = "ip-quality"
+			}
 			if handler == "createConfigExecutionTask" {
 				example["engine"], example["action"] = "mihomo", "validate"
 				example["config_id"], example["config_version"] = "cfg_0000000000000001", 1

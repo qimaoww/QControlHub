@@ -208,3 +208,54 @@ func TestIPQualityOwnerCanSeeAndDisableAdministratorSchedule(t *testing.T) {
 		t.Fatalf("disabled plan queued more work: %+v %v", tasks, err)
 	}
 }
+
+func TestIPQualityOptionsScheduleClaimAndRetry(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	qualityHeartbeat(t, db, ctx, agent.ID)
+	options := core.IPQualityOptions{AllIPs: true, Family: 6, TimeoutSeconds: 60}
+	request := core.TaskRequest{AgentID: agent.ID, Action: core.ActionIPQuality, IPQualityOptions: options}
+	if _, err := db.CreateTask(ctx, request); !errors.Is(err, ErrConflict) {
+		t.Fatalf("legacy check silently degraded: %v", err)
+	}
+	if _, err := db.SetIPQualityScheduleOptions(ctx, agent.ID, true, &options); !errors.Is(err, ErrConflict) {
+		t.Fatalf("legacy plan accepted: %v", err)
+	}
+	beat := func() {
+		if err := db.Heartbeat(ctx, agent.ID, core.HeartbeatRequest{Features: []string{core.AgentFeatureIPQuality, core.AgentFeatureIPQualityOptions}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat()
+	plan, err := db.SetIPQualityScheduleOptions(ctx, agent.ID, true, &options)
+	if err != nil || plan.Options == nil || *plan.Options != options {
+		t.Fatalf("plan: %+v %v", plan, err)
+	}
+	if err := db.QueueDueIPQualityChecks(ctx, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	task, err := db.CreateTask(ctx, request)
+	if err != nil || !task.Reused || task.IPQualityOptions == nil || *task.IPQualityOptions != options {
+		t.Fatalf("daily task not reused: %+v %v", task, err)
+	}
+	qualityHeartbeat(t, db, ctx, agent.ID)
+	if claim, err := db.ClaimTask(ctx, agent.ID); err != nil || claim != nil {
+		t.Fatalf("downgraded agent received options: %+v %v", claim, err)
+	}
+	beat()
+	claim, err := db.ClaimTask(ctx, agent.ID)
+	if err != nil || claim == nil || claim.IPQualityOptions == nil || *claim.IPQualityOptions != options {
+		t.Fatalf("options lost on claim: %+v %v", claim, err)
+	}
+	if err := db.CompleteTask(ctx, agent.ID, claim.ID, core.TaskResultRequest{LeaseID: claim.LeaseID, Success: true, IPQuality: storeQualityResult(t)}); err != nil {
+		t.Fatal(err)
+	}
+	retry, err := db.RetryTask(ctx, task.ID)
+	if err != nil || retry.IPQualityOptions == nil || *retry.IPQualityOptions != options {
+		t.Fatalf("retry silently dropped options: %+v %v", retry, err)
+	}
+	disabled, err := db.SetIPQualitySchedule(ctx, agent.ID, false)
+	if err != nil || disabled.Enabled || disabled.Options == nil || *disabled.Options != options {
+		t.Fatalf("disabled plan lost options: %+v %v", disabled, err)
+	}
+}

@@ -53,12 +53,40 @@ export function ipQualityPage(ctx) {
     dismissOperation?.();
     dismissOperation = ctx.announce(message, tone);
   }
-  function confirmAction(message, label, agent, enabled) {
-    if (enabled === undefined) return nodeDialogContext(ctx, agent).confirm(`检测出口 IP？${message}`, label);
-    const question = node("p", {}, enabled ? "开启 " : "关闭 ", nodeName(ctx, agent), ` 的每日 IP 检测？${message}`);
-    return ctx.confirm(question, label, { title: "每日 IP 检测", fixedFooter: true });
+  async function confirmAction(message, label, agent, enabled) {
+    const daily = enabled !== undefined;
+    const dialog = { title: daily ? "每日 IP 检测" : label, fixedFooter: true };
+    if (enabled === false) return ctx.confirm(node("p", {}, "关闭 ", nodeName(ctx, agent), " 的每日 IP 检测？"), label, dialog);
+    const target = node("p", {}, nodeName(ctx, agent));
+    if (!agent.features?.includes("ip-quality-options-v1")) {
+      return ctx.confirm(stack(target, muted("升级 Agent 后可自定义参数并检测所有 IP。"), muted(message)), label, dialog);
+    }
+    const schedule = lastSnapshot.history?.schedules?.find(item => item.agent_id === agent.id);
+    const saved = daily ? schedule?.options || {} : ctx.preferences?.get("ip-quality") || {};
+    const family = field("地址族", "family", daily ? saved.family || 0 : saved.check_family || 0, {
+      options: [["0", "自动（IPv4 / IPv6）"], ["4", "IPv4"], ["6", "IPv6"]],
+    });
+    const language = field("报告语言", "language", saved.language || "cn", { options: [["cn", "中文"], ["en", "英文"]] });
+    const seconds = Number(saved.timeout_seconds) || 600;
+    const durations = [...new Set([30, 60, 120, 180, 300, 600, seconds])].sort((a, b) => a - b);
+    const timeout = field("单次超时", "timeout_seconds", seconds, {
+      options: durations.map(value => [String(value), value % 60 ? `${value} 秒` : `${value / 60} 分钟`]),
+    });
+    const all = field("检测所有 IP", "all_ips", saved.all_ips, {type: "checkbox", role: "switch"});
+    const toggle = all.querySelector("input");
+    const hint = muted("");
+    const update = () => { hint.textContent = toggle.checked ? "逐个检测 Agent 已验证的公网出口，总计最多 10 分钟。" : "检测默认出口。"; };
+    toggle.addEventListener("change", update);
+    update();
+    const fields = stack(target, family, language, timeout, all,
+      node("div", {}, hint, node("br"), muted("检测访问第三方服务，缺少依赖时自动安装，不上传报告。")));
+    if (!await ctx.confirm(fields, label, dialog)) return false;
+    return { all_ips: toggle.checked, family: Number(family.querySelector("select").value),
+      language: language.querySelector("select").value, timeout_seconds: Number(timeout.querySelector("select").value) };
   }
   const controller = createIPQualityController({ state, timezone: panelTimeZone(), can: ctx.can, notify, confirmAction,
+    saveOptions: options => ctx.preferences?.patch("ip-quality", { check_family: String(options.family),
+      all_ips: options.all_ips, language: options.language, timeout_seconds: String(options.timeout_seconds) }),
     api: async (path, options = {}) => {
       const read = ctx.api(path, { ...options, body: typeof options.body === "string" ? JSON.parse(options.body) : options.body });
       return read;
@@ -123,12 +151,16 @@ export function ipQualityPage(ctx) {
       canOperate && editable(agent) && button(creating?.has(agent.id) ? "任务创建中…" : "立即检测", () => void controller.runCheck(agent.id), { disabled: Boolean(blocked || pending), title: blocked, "data-ip-quality-run": agent.id }),
       canOperate && editable(agent) && button(schedules.get(agent.id)?.enabled ? "关闭定时检测" : "启用定时检测", () => void controller.setSchedule(agent.id, !schedules.get(agent.id)?.enabled), { "data-ip-quality-schedule": agent.id, "aria-pressed": String(Boolean(schedules.get(agent.id)?.enabled)), disabled: Boolean(!history || readFailed || pending || !schedules.get(agent.id)?.enabled && !agent.features?.includes(ipQualityFeature)) }),
       record?.task_id && ctx.can("tasks.read") && button("任务详情", () => void taskDetail(ctx, record.task_id)));
-    const archives = list(report?.archives).map(archive => {
-      const key = `${report.task_id}:${archive.family}:${mask.checked}`;
+    const metadata = list(report?.archives);
+    const multiple = new Set(metadata.filter(item => item.index > 0).map(item => item.family));
+    const archives = metadata.map(archive => {
+      const index = archive.index || 0;
+      const title = `IPv${archive.family} 报告` + (multiple.has(archive.family) ? ` · ${index + 1}` : "");
+      const key = `${report.task_id}:${archive.family}:${index}:${mask.checked}`;
       if (!archiveStates.has(key)) archiveStates.set(key, { failed: false, reload: 0 });
       const state = archiveStates.get(key);
       const link = `/api/v1/ip-quality/${pathID(report.task_id)}/archives/${archive.family}`;
-      const maskQuery = mask.checked ? "&mask_ip=true" : "";
+      const maskQuery = (index ? `&index=${index}` : "") + (mask.checked ? "&mask_ip=true" : "");
       const preview = `${link}?layout=aligned${maskQuery}`;
       const update = (image, failed) => {
         if (!image.isConnected || !ctx.current()) return;
@@ -145,18 +177,19 @@ export function ipQualityPage(ctx) {
       };
       const image = node("img", { src: state.reload ? `${preview}&reload=${state.reload}` : preview,
         width: state.width, height: state.height,
-        alt: `${agent.name} IPv${archive.family} 检测报告`, loading: "lazy", className: "a-report-image",
+        alt: `${agent.name} ${title}`, loading: "lazy", className: "a-report-image",
         onerror: event => update(event.currentTarget, true), onload: event => update(event.currentTarget, false) });
       const retry = button("重新加载图片", event => {
         state.reload++;
         const image = event.currentTarget.closest("section").querySelector("img");
         update(image, false); image.src = `${preview}&reload=${state.reload}`;
       }, { "data-report-retry": "", hidden: !state.failed });
-      const view = section(`IPv${archive.family} 报告`, node("div", { className: "a-card-body" }, stack(
-        node("a", { href: preview, target: "_blank", rel: "noopener noreferrer", "aria-label": `查看 IPv${archive.family} 报告原图`, title: "查看原图" }, image),
+      const view = section(title, node("div", { className: "a-card-body" }, stack(
+        node("a", { href: preview, target: "_blank", rel: "noopener noreferrer", "aria-label": `查看 ${title}原图`, title: "查看原图" }, image),
         retry)),
         node("a", { className: "a-button", href: `${link}?download=1${maskQuery}`, download: "" }, "下载报告"));
       view.dataset.family = String(archive.family);
+      view.dataset.index = String(index);
       view.dataset.refreshKey = key;
       return view;
     });
@@ -187,10 +220,14 @@ export function ipQualityPage(ctx) {
       rawReport = {box, output, scope:reportScope, taskID:report.task_id};
       box.addEventListener('close', () => { if (rawReport?.box === box) rawReport = null; }, {once:true});
     }, {disabled:mask.checked, title:mask.checked ? '关闭报告 IP 脱敏后可查看原始 JSON' : ''}));
+    const failures = list(report?.result?.failures);
+    const partial = failures.length > 0 && report === record;
+    const reasons = { timeout: "超时", mismatch: "出口已变化", failed: "检测失败", size: "报告过大" };
     const summary = section(nodeName(ctx, subject),
       node("div", { className: "a-card-body" }, stack(
-        actions(canOperate && status(agent.status), record ? status(record.status) : statusBadge(!history ? "正在读取" : "尚未检测"), canOperate && statusBadge(schedules.get(agent.id)?.enabled ? "定时检测已启用" : "定时检测已关闭", schedules.get(agent.id)?.enabled ? "ok" : "")),
+        actions(canOperate && status(agent.status), partial ? statusBadge("部分失败", "warn") : record ? status(record.status) : statusBadge(!history ? "正在读取" : "尚未检测"), canOperate && statusBadge(schedules.get(agent.id)?.enabled ? "定时检测已启用" : "定时检测已关闭", schedules.get(agent.id)?.enabled ? "ok" : "")),
         record && muted(lifecycle),
+        failures.map((failure, index) => muted(`${mask.checked ? `出口 ${index + 1}` : failure.ip} · ${reasons[failure.reason] || "检测失败"}`)),
         ["pending", "running"].includes(record?.status) && muted("检测可能需要数分钟，耗时受节点网络和探测源影响。"),
         (report || record) && actions(muted(report && report !== record ? "上次成功检测" : "检测时间"), node("time", { datetime: reportDate }, date(reportDate, {now:observedAt}))),
         reason && muted(reason), record?.error && notice(record.error),

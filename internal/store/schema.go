@@ -3,7 +3,7 @@ package store
 // Increment this whenever schemaSQL changes. migrate skips schemaSQL when the
 // database already reports this version, so leaving the version unchanged can
 // strand upgraded installations without newly added columns or constraints.
-const currentSchemaVersion = 126
+const currentSchemaVersion = 127
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS site_branding (
@@ -394,6 +394,28 @@ CREATE TABLE IF NOT EXISTS ip_quality_schedules (
     next_run_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS ip_quality_options jsonb;
+ALTER TABLE ip_quality_schedules ADD COLUMN IF NOT EXISTS options jsonb;
+ALTER TABLE ip_quality_archives ADD COLUMN IF NOT EXISTS source_text text;
+-- Existing archive URLs designate the first result of their family.
+DO $ip_quality_options$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='ip_quality_archives'::regclass
+        AND attname='ordinal' AND NOT attisdropped) THEN
+        ALTER TABLE ip_quality_archives ADD COLUMN ordinal integer NOT NULL DEFAULT 0 CHECK (ordinal>=0);
+        ALTER TABLE ip_quality_archives DROP CONSTRAINT ip_quality_archives_pkey,
+            ADD PRIMARY KEY(task_id,family,ordinal);
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid='ip_quality_reports'::regclass
+        AND conname='ip_quality_reports_result_check') THEN
+        -- All previously validated rows meet the stricter single-run limit.
+        ALTER TABLE ip_quality_reports DROP CONSTRAINT ip_quality_reports_result_check,
+            ADD CONSTRAINT ip_quality_reports_bounded CHECK (jsonb_typeof(result)='object' AND
+            octet_length(result::text)<=CASE WHEN result->'options'->>'all_ips'='true'
+                THEN 1572864 ELSE 262144 END) NOT VALID;
+    END IF;
+END
+$ip_quality_options$;
 CREATE INDEX IF NOT EXISTS ip_quality_schedules_due_idx
     ON ip_quality_schedules(next_run_at) WHERE enabled;
 

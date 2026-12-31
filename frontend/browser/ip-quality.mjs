@@ -6,6 +6,7 @@ import { ipQualityToday, nextIPQualityDay } from "../modules/ip-quality-model.js
 
 export async function testIPQualityRuntime(mode, preview = false) {
   const readonly = mode === "ip-quality-readonly";
+  const multi = mode.includes("-multi");
   if (mode.includes("mobile")) {
     assert.ok(innerWidth <= 480 && matchMedia("(pointer:coarse)").matches,
       "IP quality mobile scenario requires a real narrow touch viewport");
@@ -18,7 +19,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
   const session = { role: readonly ? "user" : "admin", user_id: readonly ? "quality-reader" : undefined,
     permissions: ["agents.read", "overview.read"], time_zone: timeZone, time_display: "absolute", csrf_token: "quality-test-csrf" };
   const agents = [
-    { id: "quality-a", name: "东京 · IPv4 / IPv6", status: "online", features: ["ip-quality-v2"] },
+    { id: "quality-a", name: "东京 · IPv4 / IPv6", status: "online", features: ["ip-quality-v2", "ip-quality-options-v1"] },
     { id: "quality-b", name: "新加坡 · 等待升级", status: "online", features: [] },
     { id: "quality-c", name: "法兰克福 · 离线", status: "offline", features: ["ip-quality-v2"] },
     { id: "quality-shared", name: "不应显示的共享主机", status: "online", features: ["ip-quality-v2"], can_manage: false },
@@ -46,6 +47,12 @@ export async function testIPQualityRuntime(mode, preview = false) {
     schedules: [{ agent_id: "quality-a", enabled: true, next_run_at: new Date(Date.now() + 86400000).toISOString() }],
     calls: [], failed: false, checks: 0, scheduleWrites: 0, prunedBefore: "",
   };
+  if (multi) {
+    fixture.schedules = [];
+    const record = fixture.records[0];
+    record.result.reports.splice(1, 0, report("203.0.113.2"));
+    record.archives.splice(1, 0, { ...record.archives[0], index: 1 });
+  }
   const historicalRecords = [completeRecord(), { ...completeRecord("quality-offline", offlineDay), agent_id: "quality-c" },
     completeRecord("quality-older", olderDay), { task_id: "historical-failure", agent_id: "quality-a", status: "failed",
       created_at: `${yesterday}T06:00:00Z`, error: "检测未完成，请检查节点网络。" }];
@@ -106,6 +113,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
     if (path === "/ip-quality" && method === "POST") {
       assert.ok(!readonly, "read-only page submitted a check");
       assert.equal(JSON.parse(options.body).agent_id, "quality-a");
+      fixture.lastCheck = JSON.parse(options.body);
       if (fixture.createGate) await fixture.createGate();
       if (fixture.createFailure) return json(fixture.createFailure, 500);
       fixture.checks += 1;
@@ -116,7 +124,7 @@ export async function testIPQualityRuntime(mode, preview = false) {
     if (path === "/ip-quality/schedules/quality-a" && method === "PUT") {
       assert.ok(!readonly, "read-only page changed a schedule");
       fixture.scheduleWrites += 1;
-      const schedule = { agent_id: "quality-a", enabled: JSON.parse(options.body).enabled, next_run_at: new Date(Date.now() + 86400000).toISOString() };
+      const schedule = { agent_id: "quality-a", ...JSON.parse(options.body), next_run_at: new Date(Date.now() + 86400000).toISOString() };
       fixture.schedules = [schedule];
       return json(schedule);
     }
@@ -159,8 +167,58 @@ export async function testIPQualityRuntime(mode, preview = false) {
   if (readonly) assert.equal(run(), null, "partial read exposed a read-only mutation");
   else assert.ok(run()?.disabled, "partial read enabled a mutation");
   releaseHistory();
-  await waitFor(() => card()?.querySelectorAll("img.a-report-image").length === 2 && settled(), "IP quality page did not load");
+  await waitFor(() => card()?.querySelectorAll("img.a-report-image").length === (multi ? 3 : 2) && settled(), "IP quality page did not load");
   if (preview) return;
+  if (multi) {
+    const second = () => card().querySelector('[data-family="4"][data-index="1"]');
+    const mask = document.querySelector('[name="mask_ip"]');
+    await waitFor(() => !mask.checked && !second().querySelector("img").src.includes("mask_ip"), "report preference did not settle");
+    assert.ok(second().textContent.includes("IPv4 报告 · 2"));
+    assert.ok(second().querySelector("img").src.includes("&index=1"));
+    // Use the same HTTP archive route as the browser, outside the API fetch fixture.
+    const text = await new Promise((resolve, reject) => {
+      const request = new XMLHttpRequest();
+      request.open("GET", second().querySelector("img").src);
+      request.responseType = "document";
+      request.onload = () => resolve(request.responseXML?.documentElement.textContent || "");
+      request.onerror = reject;
+      request.send();
+    });
+    assert.ok(text.includes("203.0.113.2"), `second report reused the first image: ${text.slice(0, 160)}`);
+    mask.click();
+    assert.ok(second().querySelector("a[download]").href.endsWith("download=1&index=1&mask_ip=true"));
+    assert.ok(!card().textContent.includes("203.0.113.2"));
+    const choose = async action => {
+      action.click();
+      const dialog = await waitFor(() => document.querySelector("dialog[open]"), "options missing");
+      const selects = [...dialog.querySelectorAll("select")];
+      assert.equal(selects.length, 3);
+      const toggle = dialog.querySelector('[name="all_ips"]');
+      assert.ok(!toggle.checked);
+      toggle.click();
+      selects[0].value = "4";
+      selects[1].value = "en";
+      selects[2].value = "120";
+      await refresh();
+      assert.ok(toggle.checked && selects[1].value === "en", "refresh discarded options");
+      await assertDialogFooter(dialog, ["取消", action === run() ? "开始 IP 检测" : "开启每日检测"]);
+      const bounds = selects.map(item => item.getBoundingClientRect());
+      assert.ok(bounds.every((rect, i) => Math.abs(rect.left - bounds[0].left) < 1 && Math.abs(rect.right - bounds[0].right) < 1 &&
+        rect.right <= innerWidth && (!i || rect.top >= bounds[i - 1].bottom)), "detection fields overlap or overflow");
+      dialog.querySelector("button.primary").click();
+    };
+    await choose(schedule());
+    await waitFor(() => schedule().getAttribute("aria-pressed") === "true" && settled(), "schedule not enabled");
+    await choose(run());
+    await waitFor(() => fixture.checks === 1, "multi-IP run not submitted");
+    for (const request of [fixture.schedules[0], fixture.lastCheck]) {
+      assert.equal(request.options.family, 4);
+      assert.equal(request.options.language, "en");
+      assert.equal(request.options.timeout_seconds, 120);
+      assert.equal(request.options.all_ips, true);
+    }
+    return;
+  }
   assert.ok(fixture.calls.filter(call => call.path === "/ip-quality").every(call => !new URLSearchParams(call.search).has("date")), "latest view requested a single day");
   assert.ok(fixture.calls.filter(call => call.path === "/ip-quality").every(call => new URLSearchParams(call.search).get("timezone") === timeZone), "history did not use the panel time zone");
   assert.equal(selectedDate().value, "", "latest view was presented as today's results");
