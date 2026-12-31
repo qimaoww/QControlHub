@@ -32,17 +32,18 @@ func (s *Store) CompleteTask(ctx context.Context, agentID, taskID string, result
 		}
 		return err
 	}
+	var options *core.IPQualityOptions
 	var action core.Action
 	var engine core.Engine
 	var transition, installIfMissing, shared, hasUpstream bool
 	var shareID, configID, runtimeSnapshot string
 	var configVersion int
 	if err := tx.QueryRow(ctx, `
-		SELECT action,engine,capability_transition,install_if_missing,shared_instance,shared_traffic_id,COALESCE(config_id,''),COALESCE(config_version,0),COALESCE(config_content,''),
+		SELECT ip_quality_options,action,engine,capability_transition,install_if_missing,shared_instance,shared_traffic_id,COALESCE(config_id,''),COALESCE(config_version,0),COALESCE(config_content,''),
 			CASE WHEN action='deploy' THEN EXISTS(SELECT 1 FROM port_forward_steps WHERE task_id=$1 AND position>0) ELSE false END
 		FROM tasks
 		WHERE id=$1 AND agent_id=$2 AND lease_id=$3 AND status='running'
-		FOR UPDATE`, taskID, agentID, result.LeaseID).Scan(&action, &engine, &transition, &installIfMissing, &shared, &shareID, &configID, &configVersion, &runtimeSnapshot, &hasUpstream); err != nil {
+		FOR UPDATE`, taskID, agentID, result.LeaseID).Scan(&options, &action, &engine, &transition, &installIfMissing, &shared, &shareID, &configID, &configVersion, &runtimeSnapshot, &hasUpstream); err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -187,6 +188,9 @@ func (s *Store) CompleteTask(ctx context.Context, agentID, taskID string, result
 	storedError := truncate(core.DiagnosticText(result.Error), 8<<10)
 	if action == core.ActionIPQuality && result.Success {
 		report, validationErr := core.NormalizeIPQualityResult(result.IPQuality)
+		if (options == nil) != (report.Options == nil) || (options != nil && report.Options != nil && *options != *report.Options) {
+			validationErr = errors.New("IPQuality result does not match requested options")
+		}
 		if validationErr == nil {
 			validationErr = saveIPQualityResultTx(ctx, tx, taskID, report, archives)
 			if validationErr != nil && !errors.Is(validationErr, ErrInvalid) {

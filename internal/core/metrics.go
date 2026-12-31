@@ -36,6 +36,9 @@ type HostMetrics struct {
 	// its routable IPv6, and vice versa.
 	PublicIPv4 string `json:"public_ipv4,omitempty"`
 	PublicIPv6 string `json:"public_ipv6,omitempty"`
+	// PublicIPBindings supplements the default egress addresses on multi-IP
+	// nodes. Only a successful, source-bound observation can add an entry.
+	PublicIPBindings []PublicIPBinding `json:"public_ip_bindings,omitzero"`
 	// Probe sources are fixed audit enums and never contain endpoint URLs.
 	PublicIPv4Source     string    `json:"public_ipv4_source,omitempty"`
 	PublicIPv6Source     string    `json:"public_ipv6_source,omitempty"`
@@ -49,6 +52,14 @@ type ClockSyncStatus struct {
 	Status             string    `json:"status"`
 	OffsetMilliseconds *float64  `json:"offset_milliseconds,omitempty"`
 	CheckedAt          time.Time `json:"checked_at,omitempty"`
+}
+
+// Bound checks share one deadline. Cap work independently of the number of NICs.
+const MaxPublicIPBindingsPerFamily = 16
+
+type PublicIPBinding struct {
+	Address      string `json:"address"`
+	LocalAddress string `json:"local_address"`
 }
 
 // HostNetworkInterface describes addresses assigned to an interface that

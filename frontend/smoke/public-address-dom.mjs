@@ -7,7 +7,7 @@ export async function run() {
 {
   const css = readFileSync(new URL("../analytics/theme.css", import.meta.url), "utf8");
   const nodes = readFileSync(new URL("../analytics/nodes.js", import.meta.url), "utf8");
-  assert.match(nodes, /for \(const row of rows\) \{/);
+  assert.match(nodes, /primary\.map\(row => addressButton\(row\)\)/);
   assert.match(nodes, /'data-ip-family':row.cls,'data-refresh-key':row.cls/);
   assert.match(nodes, /node\('button',\{type:'button',className:'nm-endpoint-value'/);
   assert.match(nodes, /title:`\$\{visible\} · 点击复制`/);

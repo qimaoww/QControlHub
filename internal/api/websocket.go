@@ -623,6 +623,12 @@ func (s *Server) agentConnect(w http.ResponseWriter, request *http.Request) {
 				}
 				message.Metrics.ObservedPublicIP = observedPublicIP
 				trust := publicIPProbeTrust()
+				// Only a delta within this authenticated session can inherit the
+				// prior bindings. Full snapshots and explicit [] must clear them.
+				if compactTelemetryCapable && !message.TelemetryFullSync && lastStoredMetrics != nil &&
+					lastMetricsTrust == trust && message.Metrics.PublicIPBindings == nil {
+					message.Metrics.PublicIPBindings = lastStoredMetrics.PublicIPBindings
+				}
 				keepaliveMax := min(wsMaxUnchangedMetricsKeepalive, max(time.Second, time.Duration(panelSettings.AgentOfflineThresholdSeconds)*time.Second/2))
 				shouldPersistMetrics := lastStoredMetrics == nil ||
 					message.TelemetryFullSync ||

@@ -17,7 +17,7 @@ func (s *Store) ListIPQualitySchedules(ctx context.Context) ([]core.IPQualitySch
 	// Its state follows host-management visibility, not the submitter's private
 	// report workspace. Do not expose the submitter identity or report data.
 	where := agentAdministrationClause(ctx, "q.agent_id", &args)
-	rows, err := s.pool.Query(ctx, `SELECT q.agent_id,q.enabled,q.next_run_at
+	rows, err := s.pool.Query(ctx, `SELECT q.agent_id,q.enabled,q.next_run_at,q.options
 		FROM ip_quality_schedules q JOIN agents a ON a.id=q.agent_id
 		WHERE a.revoked_at IS NULL`+where+` ORDER BY q.agent_id`, args...)
 	if err != nil {
@@ -27,7 +27,7 @@ func (s *Store) ListIPQualitySchedules(ctx context.Context) ([]core.IPQualitySch
 	result := make([]core.IPQualitySchedule, 0)
 	for rows.Next() {
 		var schedule core.IPQualitySchedule
-		if err := rows.Scan(&schedule.AgentID, &schedule.Enabled, &schedule.NextRunAt); err != nil {
+		if err := rows.Scan(&schedule.AgentID, &schedule.Enabled, &schedule.NextRunAt, &schedule.Options); err != nil {
 			return nil, err
 		}
 		result = append(result, schedule)
@@ -36,6 +36,15 @@ func (s *Store) ListIPQualitySchedules(ctx context.Context) ([]core.IPQualitySch
 }
 
 func (s *Store) SetIPQualitySchedule(ctx context.Context, agentID string, enabled bool) (core.IPQualitySchedule, error) {
+	return s.SetIPQualityScheduleOptions(ctx, agentID, enabled, nil)
+}
+
+func (s *Store) SetIPQualityScheduleOptions(ctx context.Context, agentID string, enabled bool, options *core.IPQualityOptions) (core.IPQualitySchedule, error) {
+	if options != nil {
+		if err := options.Validate(); err != nil {
+			return core.IPQualitySchedule{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+	}
 	scope := scopeForConfig(ctx)
 	// Compatibility role tokens have no durable grants to recheck tomorrow.
 	// The break-glass administrator uses the stable empty-owner workspace.
@@ -60,18 +69,27 @@ func (s *Store) SetIPQualitySchedule(ctx context.Context, agentID string, enable
 	if err := requireTaskPermission(ctx, tx, core.ActionIPQuality, false); err != nil {
 		return core.IPQualitySchedule{}, err
 	}
-	if enabled && !containsFeature(features, core.AgentFeatureIPQuality) {
+	// Omitted parameters retain the existing plan; an explicit {} resets it.
+	if options == nil {
+		err := tx.QueryRow(ctx, `SELECT options FROM ip_quality_schedules WHERE agent_id=$1`, agentID).Scan(&options)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return core.IPQualitySchedule{}, err
+		}
+	} else {
+		options = options.NonDefault()
+	}
+	if enabled && !supportsIPQualityOptions(features, options) {
 		return core.IPQualitySchedule{}, fmt.Errorf("%w: 请先升级 Agent，以支持 IPQuality 检测", ErrConflict)
 	}
 	var result core.IPQualitySchedule
-	err = tx.QueryRow(ctx, `INSERT INTO ip_quality_schedules(agent_id,owner_id,enabled,next_run_at)
-		VALUES($1,$2,$3,now()) ON CONFLICT(agent_id) DO UPDATE SET
-		owner_id=EXCLUDED.owner_id,enabled=EXCLUDED.enabled,updated_at=now(),
+	err = tx.QueryRow(ctx, `INSERT INTO ip_quality_schedules(agent_id,owner_id,enabled,next_run_at,options)
+		VALUES($1,$2,$3,now(),$4) ON CONFLICT(agent_id) DO UPDATE SET
+		owner_id=EXCLUDED.owner_id,enabled=EXCLUDED.enabled,options=EXCLUDED.options,updated_at=now(),
 		next_run_at=CASE WHEN EXCLUDED.enabled AND
 			(NOT ip_quality_schedules.enabled OR ip_quality_schedules.owner_id<>EXCLUDED.owner_id)
 			THEN now() ELSE ip_quality_schedules.next_run_at END
-		RETURNING agent_id,enabled,next_run_at`, agentID, scope.OwnerID, enabled).
-		Scan(&result.AgentID, &result.Enabled, &result.NextRunAt)
+		RETURNING agent_id,enabled,next_run_at,options`, agentID, scope.OwnerID, enabled, options).
+		Scan(&result.AgentID, &result.Enabled, &result.NextRunAt, &result.Options)
 	if err != nil {
 		return core.IPQualitySchedule{}, err
 	}
@@ -86,9 +104,9 @@ func (s *Store) SetIPQualitySchedule(ctx context.Context, agentID string, enable
 func (s *Store) QueueDueIPQualityChecks(ctx context.Context, now time.Time) error {
 	rows, err := s.pool.Query(ctx, `SELECT q.agent_id,q.owner_id FROM ip_quality_schedules q
 		JOIN agents ON agents.id=q.agent_id WHERE q.enabled AND q.next_run_at<=$1
-		AND agents.revoked_at IS NULL AND agents.features ? $2
+		AND agents.revoked_at IS NULL AND agents.features ? $2 AND (q.options IS NULL OR agents.features ? $3)
 		AND agents.last_seen>now()-`+agentOfflineThresholdSQL+`*interval '1 second'
-		ORDER BY q.next_run_at,q.agent_id LIMIT 100`, now, core.AgentFeatureIPQuality)
+		ORDER BY q.next_run_at,q.agent_id LIMIT 100`, now, core.AgentFeatureIPQuality, core.AgentFeatureIPQualityOptions)
 	if err != nil {
 		return err
 	}
@@ -148,8 +166,9 @@ func (s *Store) queueIPQualityCheck(ctx context.Context, agentID, ownerID string
 		return mapError(err)
 	}
 	var due bool
-	if err := tx.QueryRow(ctx, `SELECT enabled AND next_run_at<=$3 FROM ip_quality_schedules
-		WHERE agent_id=$1 AND owner_id=$2 FOR UPDATE`, agentID, ownerID, now).Scan(&due); errors.Is(err, pgx.ErrNoRows) {
+	var options core.IPQualityOptions
+	if err := tx.QueryRow(ctx, `SELECT enabled AND next_run_at<=$3,COALESCE(options,'{}'::jsonb) FROM ip_quality_schedules
+		WHERE agent_id=$1 AND owner_id=$2 FOR UPDATE`, agentID, ownerID, now).Scan(&due, &options); errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	} else if err != nil {
 		return err
@@ -174,7 +193,7 @@ func (s *Store) queueIPQualityCheck(ctx context.Context, agentID, ownerID string
 		}
 		return tx.Commit(ctx)
 	}
-	task, err := s.createTaskTx(scoped, tx, core.TaskRequest{AgentID: agentID, Action: core.ActionIPQuality}, 0)
+	task, err := s.createTaskTx(scoped, tx, core.TaskRequest{AgentID: agentID, Action: core.ActionIPQuality, IPQualityOptions: options}, 0)
 	if err != nil {
 		return err
 	}

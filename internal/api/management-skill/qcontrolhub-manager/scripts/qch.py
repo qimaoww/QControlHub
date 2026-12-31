@@ -330,6 +330,30 @@ def project_rows(rows, projection):
     return [projection(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
+def quality_options(options):
+    if not isinstance(options, dict):
+        return {}
+    result = telemetry(options, booleans=("all_ips",), integers=("family", "timeout_seconds"))
+    if allowed(options.get("language"), {"cn", "en"}):
+        result["language"] = options["language"]
+    return result
+
+
+def quality_record(row):
+    # Never pass through detector JSON, addresses, diagnostics or printed text.
+    result = resource(row)
+    result.update(telemetry(row, booleans=("enabled", "reused"), times=("next_run_at", "created_at", "finished_at")))
+    report = row.get("result") if isinstance(row.get("result"), dict) else {}
+    options = row.get("options", row.get("ip_quality_options", report.get("options")))
+    if options is not None:
+        result["options"] = quality_options(options)
+    if report:
+        result["failures"] = [{"reason": item["reason"]} for item in report.get("failures", [])
+                              if isinstance(item, dict) and allowed(item.get("reason"), {"failed", "timeout", "mismatch", "size"})]
+        result["archives"] = project_rows(row.get("archives"), lambda item: telemetry(item, integers=("family", "index", "size")))
+    return result
+
+
 def measurement_record(row):
     result = resource(row)
     result.update(telemetry(row, booleans=("bidirectional", "reverse"), numbers=("value",), times=("created_at",)))
@@ -607,6 +631,11 @@ def project(path, value, contract):
             result["mode"] = value["mode"]
         return result
     if isinstance(value, dict):
+        if path == "/ip-quality" and isinstance(value.get("records"), list):
+            return {"records": project_rows(value["records"], quality_record),
+                    "schedules": project_rows(value.get("schedules"), quality_record)}
+        if path == "/ip-quality" or path.startswith("/ip-quality/schedules/"):
+            return quality_record(value)
         if path == "/settings/web-access":
             return telemetry(value, booleans=("node_ip_only",), integers=("revision",))
         if path == "/dashboard/probes":

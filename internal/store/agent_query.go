@@ -88,6 +88,7 @@ func scopeAgentPresentation(ctx context.Context, agent *core.Agent) {
 		// recipient only needs the globally routable address that builds their
 		// client profiles, so drop everything else before serialization.
 		agent.Metrics.NetworkInterfaces = routableInterfaceAddresses(agent.Metrics.NetworkInterfaces)
+		agent.Metrics.PublicIPBindings = nil
 		for engine, runtime := range agent.Runtime {
 			if !containsEngine(agent.SharedEngines, engine) {
 				delete(agent.Runtime, engine)

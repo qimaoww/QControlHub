@@ -119,7 +119,7 @@ func decodeAgentMetrics(snapshot []byte, observedAddress string, metrics *core.H
 // other metrics and the receipt time of the last actual sample. The history
 // recorder may still need the CPU reading that belonged to that timestamp.
 func (s *Store) clearAgentLiveStateProbes(ctx context.Context, agentID string) error {
-	keys := []string{"cpu_available", "cpu_percent", "public_ipv4", "public_ipv6", "public_ipv4_source", "public_ipv6_source"}
+	keys := []string{"cpu_available", "cpu_percent", "public_ipv4", "public_ipv6", "public_ipv4_source", "public_ipv6_source", "public_ip_bindings"}
 	if _, err := s.pool.Exec(ctx, `
 		UPDATE agent_live_state SET metrics = (metrics - $2::text[]) ||
 			CASE WHEN metrics->>'cpu_available' = 'true'

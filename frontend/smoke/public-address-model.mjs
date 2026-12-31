@@ -31,8 +31,8 @@ assert.equal(publicAddressRows({
 })[0].value, "", "unknown probe provenance must fail closed");
 
 const fallbackRows = publicAddressRows({ observed_public_ip: "93.184.216.34" });
-assert.equal(fallbackRows[0].value, "93.184.216.34");
-assert.equal(fallbackRows[0].source, "已验证连接来源");
+assert.equal(fallbackRows[0].value, "");
+assert.equal(fallbackRows[0].ok, false);
 assert.equal(fallbackRows[1].value, "");
 assert.equal(fallbackRows[1].ok, false);
 
@@ -179,19 +179,20 @@ assert.equal(normalizedProbeRows[1].source, "Agent 探测（来源未知）");
 const normalizedObservedRows = publicAddressRows({
   observed_public_ip: "::ffff:0101:0101",
 });
-assert.equal(normalizedObservedRows[0].value, "1.1.1.1");
-assert.equal(normalizedObservedRows[0].source, "已验证连接来源");
+assert.equal(normalizedObservedRows[0].value, "");
+assert.equal(normalizedObservedRows[0].ok, false);
 assert.equal(normalizedObservedRows[1].value, "");
 
+const namedInterface = { node_ip_mode: "interface", node_ip_interface: "eth0" };
 const mappedInterfaceRows = publicAddressRows({
   network_interfaces: [
     { name: "eth0", addresses: ["::ffff:0101:0101", "2001:4860::192.0.2.1"] },
   ],
-});
+}, namedInterface);
 assert.equal(mappedInterfaceRows[0].value, "1.1.1.1");
-assert.equal(mappedInterfaceRows[0].source, "默认路由接口 eth0");
+assert.equal(mappedInterfaceRows[0].source, "网卡 eth0");
 assert.equal(mappedInterfaceRows[1].value, "2001:4860::192.0.2.1");
-assert.equal(mappedInterfaceRows[1].source, "默认路由接口 eth0");
+assert.equal(mappedInterfaceRows[1].source, "网卡 eth0");
 
 const canonicalManualRows = publicAddressRows(
   {},
@@ -201,8 +202,7 @@ assert.equal(canonicalManualRows[0].value, "1.1.1.1");
 assert.equal(canonicalManualRows[0].source, "手动设置");
 assert.equal(manualConnectionAddressNote({ client_address: "1.1.1.1" }), "");
 
-// An observed relay (e.g. a Cloudflare edge) must never beat a genuine
-// default-route interface address that reports the same family.
+// Neither a relay nor an untested public-looking NIC is an automatic exit.
 const relayRows = publicAddressRows({
   observed_public_ip: "2400:cb00::1",
   network_interfaces: [{ name: "eth0", addresses: ["2001:4860:4860::8888"] }],
@@ -210,8 +210,8 @@ const relayRows = publicAddressRows({
 assert.equal(relayRows[0].value, "");
 assert.equal(relayRows[0].source, "公网探测未启用 · 可手动设置");
 assert.equal(relayRows[0].ok, false);
-assert.equal(relayRows[1].value, "2001:4860:4860::8888");
-assert.equal(relayRows[1].source, "默认路由接口 eth0");
+assert.equal(relayRows[1].value, "");
+assert.equal(relayRows[1].ok, false);
 
 for (const relayAddress of [
   "104.22.17.83",
@@ -231,7 +231,7 @@ const cloudflareIPv6Rows = publicAddressRows({ observed_public_ip: "2606:4700::1
 assert.equal(cloudflareIPv6Rows[1].value, "", "Cloudflare IPv6 relay must be filtered");
 const cloudflareInterfaceRows = publicAddressRows({
   network_interfaces: [{ name: "eth0", addresses: ["104.22.17.83", "2606:4700::1111"] }],
-});
+}, namedInterface);
 assert.equal(cloudflareInterfaceRows[0].value, "", "Cloudflare IPv4 interface must be filtered");
 assert.equal(cloudflareInterfaceRows[1].value, "", "Cloudflare IPv6 interface must be filtered");
 const relayProbeFallbackRows = publicAddressRows({
@@ -242,35 +242,32 @@ const relayProbeFallbackRows = publicAddressRows({
     { name: "eth0", addresses: ["198.35.26.96", "2001:4860:4860::8888"] },
   ],
 });
-assert.equal(relayProbeFallbackRows[0].value, "198.35.26.96");
-assert.equal(relayProbeFallbackRows[0].source, "默认路由接口 eth0");
-assert.equal(relayProbeFallbackRows[1].value, "2001:4860:4860::8888");
-assert.equal(relayProbeFallbackRows[1].source, "默认路由接口 eth0");
+assert.ok(relayProbeFallbackRows.every(row => !row.ok && !row.value));
+const oldPanelRows = publicAddressRows({}, {}, [], [
+  { address: "198.35.26.96", source: "interface", interface: "eth0" },
+  { address: "2001:4860:4860::8888", source: "observed" },
+]);
+assert.ok(oldPanelRows.every(row => !row.ok && !row.value));
 const relayProbeVerifiedFallbackRows = publicAddressRows({
   collected_at: "now",
   public_ipv4: "104.22.17.83",
   observed_public_ip: "93.184.216.34",
 });
-assert.equal(relayProbeVerifiedFallbackRows[0].value, "93.184.216.34");
-assert.equal(relayProbeVerifiedFallbackRows[0].source, "已验证连接来源");
-const realObservedRows = publicAddressRows({ observed_public_ip: "93.184.216.34" });
-assert.equal(realObservedRows[0].value, "93.184.216.34");
-assert.equal(realObservedRows[0].source, "已验证连接来源");
-assert.equal(relayRows[1].ok, true);
+assert.equal(relayProbeVerifiedFallbackRows[0].value, "");
+assert.equal(relayProbeVerifiedFallbackRows[0].ok, false);
 
-// Interface fallback is strictly filtered: private, CGNAT, documentation and
-// link-local addresses are dropped while a truly routable address surfaces.
+// Explicit interface mode still filters special-use addresses.
 const filteredRows = publicAddressRows({
   network_interfaces: [
     { name: "tailscale0", addresses: ["100.64.0.8", "fd00::8"] },
     { name: "docker0", addresses: ["172.17.0.1"] },
     { name: "eth0", addresses: ["192.0.2.9", "198.35.26.96", "2001:db8::8", "2001:4860:4860::8888", "fe80::1%eth0"] },
   ],
-});
+}, namedInterface);
 assert.equal(filteredRows[0].value, "198.35.26.96");
-assert.equal(filteredRows[0].source, "默认路由接口 eth0");
+assert.equal(filteredRows[0].source, "网卡 eth0");
 assert.equal(filteredRows[1].value, "2001:4860:4860::8888");
-assert.equal(filteredRows[1].source, "默认路由接口 eth0");
+assert.equal(filteredRows[1].source, "网卡 eth0");
 
 // The frontend IANA special-purpose policy must stay equivalent to Go
 // internal/netpolicy instead of the loose IsGlobalUnicast. These are exact
@@ -280,27 +277,27 @@ const boundaryRows = publicAddressRows({
   network_interfaces: [
     { name: "eth0", addresses: ["198.19.0.1", "198.18.0.1", "2620:4f:8000::1", "2606:4700:4700::1111%eth0"] },
   ],
-});
+}, namedInterface);
 assert.equal(boundaryRows[0].value, "");
-assert.equal(boundaryRows[0].source, "公网探测未启用 · 可手动设置");
+assert.equal(boundaryRows[0].source, "所选网卡暂无公网地址");
 assert.equal(boundaryRows[0].ok, false);
 assert.equal(boundaryRows[1].value, "");
-assert.equal(boundaryRows[1].source, "公网探测未启用 · 可手动设置");
+assert.equal(boundaryRows[1].source, "所选网卡暂无公网地址");
 assert.equal(boundaryRows[1].ok, false);
 
 const outsideBoundaryRows = publicAddressRows({
   network_interfaces: [
     { name: "eth0", addresses: ["198.20.0.1", "2620:4f:8001::1"] },
   ],
-});
+}, namedInterface);
 assert.equal(outsideBoundaryRows[0].value, "198.20.0.1");
-assert.equal(outsideBoundaryRows[0].source, "默认路由接口 eth0");
+assert.equal(outsideBoundaryRows[0].source, "网卡 eth0");
 assert.equal(outsideBoundaryRows[0].ok, true);
 assert.equal(outsideBoundaryRows[1].value, "2620:4f:8001::1");
-assert.equal(outsideBoundaryRows[1].source, "默认路由接口 eth0");
+assert.equal(outsideBoundaryRows[1].source, "网卡 eth0");
 assert.equal(outsideBoundaryRows[1].ok, true);
 
-// The same denylist also guards probed and verified-WSS fallbacks, so a
+// The same denylist also guards probe results, so a
 // special-purpose or zoned value can never be shown or copied even if a stale
 // value reaches the metrics payload.
 const staleSourceRows = publicAddressRows({

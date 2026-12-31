@@ -503,7 +503,8 @@ export function createDashboardProbeController(ctx, { getAgents, getOrderIDs, ge
       const target = ipInput.value.trim();
       const validTarget = isValidProbeIPAddress(target);
       const matches = item => !validTarget || isIPv6(item.address) === isIPv6(target);
-      const preferred = preferredAddress && customChoices.find(item => isIPv6(item.address) === isIPv6(preferredAddress));
+      const preferred = preferredAddress && (customChoices.find(item => item.address === preferredAddress)
+        || customChoices.find(item => isIPv6(item.address) === isIPv6(preferredAddress)));
       const selected = preferred && matches(preferred) ? preferred
         : customChoices.find(matches) || preferred;
       if (!items.length) items.push(["", "暂无探测地址", true]);

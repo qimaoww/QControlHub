@@ -127,7 +127,12 @@ func (s *Store) RetryTask(ctx context.Context, id string) (core.Task, error) {
 		return core.Task{}, err
 	}
 	defer tx.Rollback(ctx)
+	var options core.IPQualityOptions
+	if previous.IPQualityOptions != nil {
+		options = *previous.IPQualityOptions
+	}
 	task, err := s.createTaskTx(ctx, tx, core.TaskRequest{
+		IPQualityOptions: options,
 		InstallIfMissing: previous.InstallIfMissing, ExpectedConfigVersion: expectedVersion,
 		TCPSettings: previous.TCPSettings, ExistingSourceID: previous.ExistingSourceID,
 		AgentID: previous.AgentID, Action: previous.Action, Engine: previous.Engine,

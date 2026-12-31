@@ -456,7 +456,8 @@ export function networkToolsPage(ctx) {
     const old = previous?.key === value(`node${i}`) && previous.choices.find(item => item.address === select.value);
     const choices = diagnosticAddresses(n);
     addressChoices.set(i, { key: value(`node${i}`), choices });
-    const current = old && choices.find(item => addressFamily(item.address) === addressFamily(old.address));
+    const current = old && (choices.find(item => item.address === old.address)
+      || choices.find(item => addressFamily(item.address) === addressFamily(old.address)));
     options(select, [
       ["", n && !choices.length ? "暂无探测地址" : "自动"],
       ...choices.map(({ address }) => [address, node("span", { className: "a-tools-ip" },

@@ -109,3 +109,45 @@ func TestIPQualityPrintedCaptureRejectsIncompleteReports(t *testing.T) {
 		})
 	}
 }
+
+func TestIPQualityVerifiedEgressBatch(t *testing.T) {
+	p := &PublicIPProber{enabled: true, addresses: [2]string{"8.8.8.8", "2001:4860:4860::8888"},
+		interfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{"8.8.8.8", "9.9.9.9", "10.0.0.1", "10.0.0.2", "10.0.0.4"}}},
+		bindings: []core.PublicIPBinding{
+			{Address: "8.8.8.8", LocalAddress: "8.8.8.8"},
+			{Address: "8.8.4.4", LocalAddress: "10.0.0.1"},
+			{Address: "9.9.9.10", LocalAddress: "10.0.0.2"},
+			{Address: "9.9.9.11", LocalAddress: "10.0.0.3"}, // withdrawn
+			{Address: "9.9.9.12", LocalAddress: "10.0.0.4"},
+		}}
+	targets := p.ipQualityTargets(4)
+	if len(targets) != 4 || targets[1].LocalAddress != "10.0.0.1" || len(p.ipQualityTargets(6)) != 1 || len(p.ipQualityTargets(0)) != 5 {
+		t.Fatalf("unverified, stale or missing egress: %+v", targets)
+	}
+	dir := t.TempDir()
+	script := `set -eu
+[[ "$1 $2 $3 $4 $5 $7 $8 $9 ${10}" = '-n -y -p -f -o -4 -l en -i' ]]
+case "${11}" in
+  8.8.8.8) ip=8.8.8.8 ;;
+  10.0.0.1) ip=8.8.4.4 ;;
+  10.0.0.2) ip=8.8.8.8 ;;
+  *) exit 1 ;;
+esac
+printf '{"Head":{"IP":"%s"},"Info":{},"Type":{},"Score":{},"Factor":{},"Media":{},"Mail":{}}' "$ip" > "$6"
+printf 'IP QUALITY CHECK REPORT: %s\n' "$ip"`
+	if err := os.WriteFile(filepath.Join(dir, "detector.sh"), []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	options := core.IPQualityOptions{AllIPs: true, Family: 4, Language: "en", TimeoutSeconds: 30}
+	result, err := executeIPQualityTargets(t.Context(), "/bin/bash", ipQualityProgram, dir, options, targets, func(string) {})
+	if err != nil || len(result.Reports) != 2 || len(result.Failures) != 2 || result.Failures[0].Reason != "mismatch" || result.Failures[1].Reason != "failed" {
+		t.Fatalf("incorrect batch: %+v %v", result, err)
+	}
+	if _, err := core.NormalizeIPQualityResult(&result); err != nil {
+		t.Fatal(err)
+	}
+	p.enabled = false
+	if len(p.ipQualityTargets(0)) != 0 {
+		t.Fatal("disabled probe provided stale targets")
+	}
+}

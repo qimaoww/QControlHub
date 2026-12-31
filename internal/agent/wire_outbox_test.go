@@ -469,3 +469,32 @@ func TestTrafficWatermarkRoundTripAndFallback(t *testing.T) {
 		t.Fatal("resynchronization omitted counters")
 	}
 }
+
+func TestCompactPublicIPBindingWithdrawal(t *testing.T) {
+	state := newCompactTelemetryState()
+	binding := []core.PublicIPBinding{{Address: "198.35.26.96", LocalAddress: "10.0.0.2"}}
+	frame := func(values []core.PublicIPBinding) string {
+		message := state.CompactMetrics(core.WireMessage{Type: core.WireMetrics, Metrics: &core.HostMetrics{PublicIPBindings: values}})
+		raw, err := json.Marshal(message.Metrics)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		return string(fields["public_ip_bindings"])
+	}
+	first := frame(binding)
+	if first == "" || frame(binding) != "" || frame(nil) != "[]" || frame(nil) != "" {
+		t.Fatal("unchanged bindings must be omitted and withdrawal sent once")
+	}
+	state.RecordHeartbeat(core.WireMessage{Heartbeat: &core.HeartbeatRequest{Metrics: &core.HostMetrics{PublicIPBindings: binding}}})
+	if frame(binding) != "" {
+		t.Fatal("heartbeat did not establish the binding baseline")
+	}
+	state.Invalidate()
+	if frame(binding) != first {
+		t.Fatal("resync omitted bindings")
+	}
+}

@@ -120,38 +120,25 @@ func ClientAddressCandidates(agent core.Agent) []ClientAddressCandidate {
 			}
 		}
 	}
-	// The Agent probes each family outbound, so both routable egress addresses
-	// are known even when the control-plane connection itself used only one.
-	for _, probed := range []struct {
-		value      string
-		provenance string
-		wantIPv4   bool
-	}{
-		{agent.Metrics.PublicIPv4, agent.Metrics.PublicIPv4Source, true},
-		{agent.Metrics.PublicIPv6, agent.Metrics.PublicIPv6Source, false},
-	} {
-		if probed.provenance != "" && probed.provenance != core.PublicIPProbeSourceAgent && probed.provenance != core.PublicIPProbeSourceControlPlane {
+	// Include every verified egress before considering raw interface fallbacks.
+	probes := netpolicy.ResolveNodeIPs(agent.Metrics, map[string]string{core.NodeIPModeLabel: core.NodeIPModeProbe})
+	for _, probe := range probes {
+		address := probe.Address
+		if _, exists := seen[address]; exists {
 			continue
 		}
-		address := authn.NormalizePublicIP(probed.value)
-		parsed, parseErr := netip.ParseAddr(address)
-		if parseErr != nil || address == "" || parsed.Is4() != probed.wantIPv4 || netpolicy.IsCloudflareAddress(parsed) {
-			continue
+		seen[address] = struct{}{}
+		family, provenance := "IPv4", agent.Metrics.PublicIPv4Source
+		if strings.Contains(address, ":") {
+			family, provenance = "IPv6", agent.Metrics.PublicIPv6Source
 		}
-		if _, exists := seen[address]; !exists {
-			seen[address] = struct{}{}
-			family := "IPv6"
-			if probed.wantIPv4 {
-				family = "IPv4"
-			}
-			source := "Agent 本地直连探测 · " + family
-			if probed.provenance == "" {
-				source = "Agent 探测（来源未知） · " + family
-			} else if probed.provenance == core.PublicIPProbeSourceControlPlane {
-				source = "控制面配置的 Agent 直连探测 · " + family
-			}
-			result = append(result, ClientAddressCandidate{Address: address, Source: source, Family: ClientAddressFamily(address)})
+		source := "Agent 本地直连探测 · " + family
+		if provenance == "" {
+			source = "Agent 探测（来源未知） · " + family
+		} else if provenance == core.PublicIPProbeSourceControlPlane {
+			source = "控制面配置的 Agent 直连探测 · " + family
 		}
+		result = append(result, ClientAddressCandidate{Address: address, Source: source, Family: ClientAddressFamily(address)})
 	}
 	// Default-route interface addresses are the next fallback per family. Only
 	// actual globally routable unicast addresses are accepted; private, CGNAT,

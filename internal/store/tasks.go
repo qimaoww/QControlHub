@@ -50,7 +50,7 @@ func taskReadColumns(view string, ownerIndex int) string {
 		output = `CASE WHEN status='failed' AND COALESCE(error,'')='' THEN COALESCE(output,'') ELSE '' END`
 	}
 	return `id,COALESCE(agent_id,''),action,engine,COALESCE(config_id,''),COALESCE(config_version,0),COALESCE(core_version,''),COALESCE(core_source,''),status,attempt,
-	       ` + output + `,COALESCE(error,''),created_at,started_at,finished_at,tcp_settings,install_if_missing,shared_instance,shared_traffic_id,
+	       ` + output + `,COALESCE(error,''),created_at,started_at,finished_at,tcp_settings,ip_quality_options,install_if_missing,shared_instance,shared_traffic_id,
 	       COALESCE(` + taskForwardOperationSQL + `,''),` + fmt.Sprintf("owner_id=$%d", ownerIndex)
 }
 
@@ -162,7 +162,7 @@ func scanTask(row rowScanner, includeContent bool) (core.Task, error) {
 		var mainlandPoliciesJSON []byte
 		err = row.Scan(&task.ID, &task.AgentID, &task.Action, &task.Engine, &task.ConfigID, &task.ConfigVersion,
 			&task.ConfigContent, &mainlandPoliciesJSON, &task.CoreVersion, &task.CoreSource, &task.Status, &task.Attempt, &task.LeaseID, &task.Output, &task.Error,
-			&task.CreatedAt, &task.StartedAt, &task.FinishedAt, &tcpSettingsJSON, &task.SharedTrafficID, &task.CNIPSource, &task.InstallIfMissing, &task.SharedInstance)
+			&task.CreatedAt, &task.StartedAt, &task.FinishedAt, &tcpSettingsJSON, &task.IPQualityOptions, &task.SharedTrafficID, &task.CNIPSource, &task.InstallIfMissing, &task.SharedInstance)
 		if err == nil && len(mainlandPoliciesJSON) > 0 {
 			err = json.Unmarshal(mainlandPoliciesJSON, &task.MainlandAccessPolicies)
 		}
@@ -170,7 +170,7 @@ func scanTask(row rowScanner, includeContent bool) (core.Task, error) {
 		var own bool
 		err = row.Scan(&task.ID, &task.AgentID, &task.Action, &task.Engine, &task.ConfigID, &task.ConfigVersion,
 			&task.CoreVersion, &task.CoreSource, &task.Status, &task.Attempt, &task.Output, &task.Error,
-			&task.CreatedAt, &task.StartedAt, &task.FinishedAt, &tcpSettingsJSON, &task.InstallIfMissing, &task.SharedInstance, &task.SharedTrafficID, &task.ForwardOperationID, &own)
+			&task.CreatedAt, &task.StartedAt, &task.FinishedAt, &tcpSettingsJSON, &task.IPQualityOptions, &task.InstallIfMissing, &task.SharedInstance, &task.SharedTrafficID, &task.ForwardOperationID, &own)
 		task.ForwardChain = task.ForwardOperationID != ""
 		if !own {
 			task.ForwardOperationID = ""

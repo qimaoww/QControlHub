@@ -77,6 +77,17 @@ func (g *generator) annotateModel(name string, schema object) {
 	}
 	states := []string{"succeeded", "failed", "rolled_back", "recovery_incomplete"}
 	switch name {
+	case "core.IPQualityOptions":
+		fields["family"] = object{"enum": []any{0, 4, 6, nil}, "default": 0, "description": "省略、null 或 0 为自动双栈，4 或 6 为单一地址族。"}
+		fields["all_ips"] = object{"type": []string{"boolean", "null"}, "default": false, "description": "仅 true 逐一检测执行时 Agent 已验证的所选族公网出口；无可用出口则失败。"}
+		fields["language"] = object{"enum": []any{"", "cn", "en", nil}, "default": "cn", "description": "报告语言；空、null 或省略为中文。"}
+		fields["timeout_seconds"] = object{"anyOf": []object{{"enum": []any{0, nil}}, {"type": "integer", "minimum": 30, "maximum": 600}}, "description": "单次执行上限（秒），省略、null 或 0 为 600；整批共享 600 秒总预算。"}
+	case "core.IPQualityArchiveInfo":
+		fields["index"] = object{"type": "integer", "minimum": 0, "maximum": core.MaxIPQualityFamilyReports - 1, "default": 0, "description": "同族序号，省略为第一份。"}
+	case "core.IPQualityFailure":
+		fields["reason"] = object{"type": "string", "enum": []string{"failed", "timeout", "mismatch", "size"}}
+	case "core.IPQualityResult":
+		delete(fields, "reports_text")
 	case "core.APIKey", "core.APIKeyInput":
 		fields["mode"].(object)["default"] = "read_only"
 		fields["mode"].(object)["description"] = "省略为 read_only；读写模式不自动增加业务权限。"
@@ -142,16 +153,16 @@ func (g *generator) annotateModel(name string, schema object) {
 		fields["independent_topology_ping"].(object)["description"] = "此轮拓扑 Ping 使用独立于工具测量和部署任务的执行队列；只有实际执行节点均支持时启用。"
 		fields["reserved_agents"].(object)["description"] = "拓扑测量实际需要执行未复用跳段的节点标识。"
 	case "core.DiagnosticEndpoint":
-		fields["use_node_ip"].(object)["description"] = "托管端点使用 Agent 探测到的公网 IP。工具测量须提供当前诊断节点 node_ips 中的 address，变更后需刷新；拓扑按该地址族跟随探测结果。省略或 false 固定地址。自定义 IP 目标不可启用。"
+		fields["use_node_ip"].(object)["description"] = "托管端点使用 Agent 探测到的公网 IP。工具测量须提供当前诊断节点 node_ips 中的 address，变更后需刷新；拓扑优先保留所选 IP，失效时跟随同族探测结果。省略或 false 固定地址。自定义 IP 目标不可启用。"
 		fields["next_address"].(object)["description"] = "仅拓扑 nodes 中间节点：连接下一节点使用的本端 IP。省略时沿用 address 和 use_node_ip。每段两端地址族须一致，前后两段可不同。"
-		fields["next_use_node_ip"].(object)["description"] = "仅指定 next_address 时有效：跟随 Agent 探测的同族公网地址，否则固定使用 next_address。"
+		fields["next_use_node_ip"].(object)["description"] = "仅指定 next_address 时有效：优先使用所选 IP，失效时跟随 Agent 探测的同族公网地址，否则固定使用 next_address。"
 	case "core.DashboardProbeNodeStatus":
 		fields["next_address_error"].(object)["description"] = "从当前节点到下一节点的选址错误；不影响其他段的地址解析。"
 		fields["next_address"].(object)["description"] = "中继连接下一节点的实际地址；两侧共用同一地址时可省略。"
 	case "core.DiagnosticNode":
-		fields["node_ips"].(object)["description"] = "Agent 探测到的公网 IP，每个地址族最多一个；无结果时不回退到网卡、手动地址或连接来源。"
+		fields["node_ips"].(object)["description"] = "Agent 探测到的公网 IP，同族可有多个，默认出口在前；无结果时不回退到网卡、手动地址或连接来源。"
 	case "core.Agent":
-		fields["node_ips"].(object)["description"] = "节点设置解析出的当前公网 IP，每个地址族最多一个；未获得对应地址时不返回该地址族。"
+		fields["node_ips"].(object)["description"] = "节点设置解析出的当前公网 IP，同族可有多个，默认出口在前；未获得对应地址时不返回该地址族。"
 	case "core.DashboardProbeDirectionMetrics":
 		fields["loss_percent"].(object)["description"] = "有效测量的丢包百分比。outcome 为 inconclusive 时未测得丢包率，请勿使用该值。"
 	case "core.DashboardProbeHistoryDirectionStats":
@@ -277,6 +288,17 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			copySchema["properties"].(object)["operation_id"] = object{"type": []string{"string", "null"}, "pattern": "^([0-9a-f]{32}|)$", "description": "预存随机操作 ID；空串、null、缺省保留原行为。创建和续期共用同账号、原 Key 的标识空间；同输入复用，冲突 409。"}
 		}
 		switch handler {
+		case "createIPQualityCheck", "putIPQualitySchedule":
+			required = []string{"agent_id"}
+			example := object{"agent_id": "agt_0000000000000001", "options": object{"all_ips": true, "family": 4, "language": "cn", "timeout_seconds": 120}}
+			if handler == "putIPQualitySchedule" {
+				required = []string{"enabled"}
+				delete(example, "agent_id")
+				example["enabled"] = true
+				copySchema["properties"].(object)["enabled"] = object{"type": "boolean"}
+			}
+			copySchema["properties"].(object)["options"] = object{"anyOf": []object{g.named("core.IPQualityOptions"), {"type": "null"}}}
+			media["example"] = example
 		case "putWebAccess":
 			required = []string{"node_ip_only", "revision"}
 			copySchema["additionalProperties"] = false
@@ -418,6 +440,12 @@ func (g *generator) annotate(op object, handler, method, path string) {
 		}
 	}
 	switch handler {
+	case "createIPQualityCheck":
+		op["description"] = "最多 4096 字节。options 省略、null 或 {} 使用默认出口。非默认参数要求 ip-quality-options-v1。相同身份和参数复用活动任务；参数或身份冲突返回 409。超时先按节点查询检测记录并核对 task_id。受理不代表完成。"
+	case "putIPQualitySchedule":
+		op["description"] = "最多 4096 字节。按节点启停每日检测；options 省略或 null 保留原计划参数，{} 重置。执行时重新解析已验证的出口。非默认参数启用时需 ip-quality-options-v1。"
+	case "ipQualityHistory":
+		op["description"] = "按账号和节点返回最近任务。succeeded 表示有有效报告；result.failures 非空表示部分出口失败。下载按 task_id、archives.family 和同族 index 定位。last_successful 仅为旧报告。"
 	case "getManagedProxies":
 		op["summary"] = "读取节点 Nginx/Caddy 状态"
 		op["description"] = "读取节点已上报的运行版本、磁盘版本、官方候选、检查时间和影响范围。supported=false 表示需升级 QAgent。读取缓存不会联系上游。"
@@ -502,9 +530,9 @@ func (g *generator) annotate(op object, handler, method, path string) {
 	case "listTasks":
 		op["description"] = "按创建时间、ID 倒序排列。拓扑监测组的定时和手动探测均不属于任务；普通网络诊断仍属于任务。forward_chain=true 的部署必须按原链路继续；仅同一所有者且具有 agent-config.read 时返回 forward_operation_id，先读取链路当前步骤，通用重试与编辑重试返回 409。"
 	case "diagnosticNodes":
-		op["description"] = "node_ips 仅含 Agent 探测的公网 IP，用于拓扑和工具测量；capabilities.addresses 是 Agent 本地可绑定地址，不是公网探测结果。"
+		op["description"] = "node_ips 仅含 Agent 探测的公网 IP，同族多出口去重后保留，可用于拓扑和工具测量；capabilities.addresses 是 Agent 本地可绑定地址，不是公网探测结果。"
 	case "createDiagnostic":
-		op["description"] = "托管端点可用 use_node_ip 选择 Agent 当前探测的公网 IP；固定地址请求仍可指定本地网卡地址。NAT 出站自动绑定同族本地地址，不建立端口映射。两端地址族须一致。重复 request_id 仅可用于同一请求。"
+		op["description"] = "托管端点可用 use_node_ip 选择 Agent 当前探测的公网 IP；固定地址请求仍可指定本地网卡地址。NAT 出站优先绑定探测该出口的本地源地址，不建立端口映射。两端地址族须一致。重复 request_id 仅可用于同一请求。"
 	case "dashboardProbeHistory":
 		op["summary"] = "查询链路延迟与丢包历史"
 		op["x-resource-scope"] = "仅可读取当前认证所有者的监测链路；其他所有者的链路返回 404。"
@@ -728,9 +756,12 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			legacy := object{"type": "object", "properties": object{"status": object{"const": "queued"}}, "required": []string{"status"}, "additionalProperties": false}
 			response["202"] = object{"description": "续期已入队，不代表签发成功", "headers": location, "content": object{"application/json": object{"schema": object{"oneOf": []object{receipt, legacy}}, "example": example}}}
 		}
-	case "createTask", "createConfigExecutionTask":
+	case "createTask", "createConfigExecutionTask", "createIPQualityCheck":
 		for _, code := range []string{"200", "201"} {
 			example := object{"id": "tsk_0000000000000001", "agent_id": "agt_0000000000000001", "engine": "", "action": "upgrade-agent", "status": "pending", "attempt": 0, "created_at": "2026-11-10T12:00:00Z"}
+			if handler == "createIPQualityCheck" {
+				example["action"] = "ip-quality"
+			}
 			if handler == "createConfigExecutionTask" {
 				example["engine"], example["action"] = "mihomo", "validate"
 				example["config_id"], example["config_version"] = "cfg_0000000000000001", 1

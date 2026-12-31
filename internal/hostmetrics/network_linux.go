@@ -97,10 +97,31 @@ func networkInterfaceDetails(names []string) ([]core.HostNetworkInterface, error
 			return addresses[i] < addresses[j]
 		})
 		if len(addresses) > 0 {
-			details = append(details, core.HostNetworkInterface{Name: name, Addresses: addresses})
+			details = append(details, core.HostNetworkInterface{Name: name, Addresses: limitInterfaceAddresses(addresses)})
 		}
 	}
 	return details, nil
+}
+
+// Keep each family's preferred sources within the telemetry budget. A large
+// number of IPv4 aliases must neither crowd out IPv6 nor reject the heartbeat.
+func limitInterfaceAddresses(addresses []string) []string {
+	if len(addresses) <= core.MaxPublicIPBindingsPerFamily {
+		return addresses
+	}
+	var counts [2]int
+	kept := addresses[:0]
+	for _, address := range addresses {
+		family := 0
+		if strings.Contains(address, ":") {
+			family = 1
+		}
+		if counts[family] < core.MaxPublicIPBindingsPerFamily {
+			kept = append(kept, address)
+			counts[family]++
+		}
+	}
+	return kept
 }
 
 func usableNetworkAddress(ip net.IP) bool {

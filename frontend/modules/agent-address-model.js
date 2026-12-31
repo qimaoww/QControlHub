@@ -257,9 +257,10 @@ function publicAddressUnavailableSource(metrics, features) {
   return "无可验证公网地址 · 可手动设置";
 }
 
-function interfacePublicAddress(metrics, wantIPv4) {
+function interfacePublicAddress(metrics, name, wantIPv4) {
   const interfaces = Array.isArray(metrics.network_interfaces) ? metrics.network_interfaces : [];
   for (const networkInterface of interfaces) {
+    if (!name || networkInterface.name !== name) continue;
     const addresses = Array.isArray(networkInterface.addresses) ? networkInterface.addresses : [];
     for (const raw of addresses) {
       const normalized = normalizeInterfaceAddress(raw);
@@ -274,72 +275,57 @@ function interfacePublicAddress(metrics, wantIPv4) {
   return null;
 }
 
-// Resolves the display rows for the node's dual-stack public addresses.
-// Managed literal IP labels win, followed by probed egress addresses, then a
-// default-route interface address of the same family, then the verified WSS
-// connection source as a last resort. Hostnames and non-public labels remain
-// connection settings and are never inferred into an IP family.
+// The server resolves address policy. For older responses without node_ips,
+// never substitute a NIC or a previous panel connection for a failed probe.
 export function publicAddressRows(metrics = {}, labels = {}, features = [], resolved) {
-  const observedCandidate = normalizeInterfaceAddress(metrics.observed_public_ip || "");
-  const observed = isCloudflareRelayNormalized(observedCandidate)
-    ? ""
-    : observedCandidate;
-  const observedIPv4 =
-    observed.startsWith("IPv4:") && isGloballyRoutableNormalized(observed)
-      ? observed.slice(5)
-      : "";
-  const observedIPv6 =
-    observed.startsWith("IPv6:") && isGloballyRoutableNormalized(observed)
-      ? observed.slice(5)
-      : "";
+  const mode = labels?.node_ip_mode;
   const families = [
     {
       label: "IPv4",
       cls: "v4",
-      manualSource: manualPublicAddress(labels, true),
       probed: metrics.public_ipv4,
       probeSource: metrics.public_ipv4_source,
-      interfaceSource: interfacePublicAddress(metrics, true),
-      fallback: observedIPv4,
     },
     {
       label: "IPv6",
       cls: "v6",
-      manualSource: manualPublicAddress(labels, false),
       probed: metrics.public_ipv6,
       probeSource: metrics.public_ipv6_source,
-      interfaceSource: interfacePublicAddress(metrics, false),
-      fallback: observedIPv6,
     },
   ];
-  return families.map((family) => {
+  return families.flatMap((family) => {
+    const ipv4 = family.cls === 'v4';
     if (Array.isArray(resolved)) {
-      const selected = resolved.find(({ address }) => address.includes(':') === (family.cls === 'v6'));
-      const mode = labels?.node_ip_mode;
-      if (!selected) {
+      const candidates = resolved.filter(item => {
+        if (item.address.includes(':') === ipv4 || item.source === 'observed') return false;
+        if (mode === 'interface') return item.source === 'interface' && item.interface === labels.node_ip_interface;
+        return item.source === 'probe' || (mode !== 'probe' && item.source !== 'interface');
+      });
+      if (!candidates.length) {
         const source = mode === 'interface' ? '所选网卡暂无公网地址'
           : mode === 'probe' ? '公网探测暂无结果' : publicAddressUnavailableSource(metrics, features);
         return { ...family, value: '', source, ok: false };
       }
       const provenance = family.probeSource === 'control-plane-config' ? '控制面配置的 Agent 直连探测'
         : family.probeSource === 'agent-config' ? 'Agent 本地直连探测' : 'Agent 探测（来源未知）';
-      const source = selected.source === 'interface' ? `网卡 ${selected.interface}`
-        : selected.source === 'probe' ? provenance
-        : selected.source === 'observed' ? '已验证连接来源'
-        : manualAddressLabels.find(({ key }) => key === selected.source)?.source || '手动设置';
-      return {
-        ...family, value: selected.address, source, ok: true,
-        ...(selected.source === 'probe' ? { observedAt: metrics[`public_ip${family.cls}_observed_at`], changedAt: metrics[`public_ip${family.cls}_changed_at`] } : {}),
-      };
+      return candidates.map(selected => {
+        const source = selected.source === 'interface' ? `网卡 ${selected.interface}`
+          : selected.source === 'probe' ? provenance
+          : manualAddressLabels.find(({ key }) => key === selected.source)?.source || '手动设置';
+        return {
+          ...family, value: selected.address, source, ok: true,
+          ...(selected.source === 'probe' ? { probedExit: true, observedAt: metrics[`public_ip${family.cls}_observed_at`], changedAt: metrics[`public_ip${family.cls}_changed_at`] } : {}),
+        };
+      });
     }
-    if (family.manualSource) {
-      return {
-        ...family,
-        value: family.manualSource.value,
-        source: family.manualSource.source,
-        ok: true,
-      };
+    if (mode === 'interface') {
+      const selected = interfacePublicAddress(metrics, labels.node_ip_interface, ipv4);
+      return selected
+        ? { ...family, value: selected.value, source: `网卡 ${selected.name}`, ok: true }
+        : { ...family, value: '', source: '所选网卡暂无公网地址', ok: false };
     }
+    const manual = mode !== 'probe' && manualPublicAddress(labels, ipv4);
+    if (manual) return { ...family, ...manual, ok: true };
     const probed = normalizeInterfaceAddress(family.probed || "");
     const probedIsIPv4 = probed.startsWith("IPv4:");
     const probeSourceValid = !family.probeSource || [
@@ -358,19 +344,6 @@ export function publicAddressRows(metrics = {}, labels = {}, features = [], reso
         : family.probeSource === "agent-config" ? "Agent 本地直连探测" : "Agent 探测（来源未知）";
       return { ...family, value: probed.slice(5), source, ok: true,
         observedAt: metrics[`public_ip${family.cls}_observed_at`], changedAt: metrics[`public_ip${family.cls}_changed_at`] };
-    }
-    if (family.interfaceSource) {
-      return {
-        ...family,
-        value: family.interfaceSource.value,
-        source: family.interfaceSource.name
-          ? `默认路由接口 ${family.interfaceSource.name}`
-          : "默认路由接口",
-        ok: true,
-      };
-    }
-    if (family.fallback) {
-      return { ...family, value: family.fallback, source: "已验证连接来源", ok: true };
     }
     return {
       ...family,
@@ -403,6 +376,7 @@ export function matchDiagnosticAddresses(left, right, preferred = '') {
     const target = b.find(item => sameFamily(source.address, item.address) && item.address !== source.address);
     return target ? [[source, target]] : [];
   });
-  const preferredPair = preferred && matches.find(([source]) => sameFamily(source.address, preferred));
+  const preferredPair = preferred && (matches.find(([source, target]) => source.address === preferred || target.address === preferred)
+    || matches.find(([source]) => sameFamily(source.address, preferred)));
   return preferredPair || matches[0] || [a[0], b[0]];
 }

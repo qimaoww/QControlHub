@@ -17,6 +17,7 @@ const (
 	defaultPublicIPProbeEvery = 5 * time.Minute
 	minPublicIPProbeEvery     = time.Minute
 	publicIPProbeTimeout      = 5 * time.Second
+	publicIPPanelTimeout      = 3 * time.Second
 	publicIPProbeMaxBodyBytes = 64
 	publicIPProbeUserAgent    = "QControlHub-Agent"
 )
@@ -25,6 +26,7 @@ const (
 type PublicIPProber struct {
 	mu                    sync.Mutex
 	addresses             [2]string
+	bindings              []core.PublicIPBinding
 	sources               [2]string
 	observedAt, changedAt [2]time.Time
 	withdrawn             [2]bool
@@ -93,15 +95,20 @@ func (prober *PublicIPProber) probeFamily(ctx context.Context, panel panelIPProb
 	case <-prober.wake[family]:
 	default:
 	}
-	if !prober.enabled || prober.seeded[family] {
-		// The initial direct WSS connection already measured this family.
-		prober.seeded[family] = false
+	if !prober.enabled {
 		prober.mu.Unlock()
 		return interval
 	}
-	client := prober.httpV4
-	if family == 1 {
-		client = prober.httpV6
+	sources := probeSources(prober.interfaces, family == 0)
+	seed := ""
+	if prober.seeded[family] {
+		// The initial WSS connection measured one route, not every source.
+		prober.seeded[family] = false
+		if len(sources) < 2 {
+			prober.mu.Unlock()
+			return interval
+		}
+		seed = prober.addresses[family]
 	}
 	done := make(chan struct{})
 	probeCtx, cancel := context.WithCancel(ctx)
@@ -110,11 +117,7 @@ func (prober *PublicIPProber) probeFamily(ctx context.Context, panel panelIPProb
 	prober.inflight[family] = done
 	prober.mu.Unlock()
 
-	deadline := time.Now().Add(publicIPProbeTimeout)
-	address := panel.probeFamily(probeCtx, client, family == 0)
-	if address == "" {
-		address = probePublicIPFallback(probeCtx, prober.fallback[family], family == 0, deadline)
-	}
+	address, bindings := prober.discoverFamily(probeCtx, panel, family, seed, sources)
 	prober.mu.Lock()
 	close(done)
 	prober.inflight[family] = nil
@@ -129,6 +132,7 @@ func (prober *PublicIPProber) probeFamily(ctx context.Context, panel panelIPProb
 		prober.changedAt[family] = now
 	}
 	prober.addresses[family] = address
+	prober.replaceBindingsLocked(family, bindings)
 	if address == "" {
 		prober.sources[family] = ""
 		prober.observedAt[family] = time.Time{}
@@ -182,6 +186,7 @@ func (prober *PublicIPProber) ApplyManagedConfig(config core.PublicIPProbeConfig
 		prober.withdrawn = [2]bool{}
 		prober.interfaces = nil
 		prober.addresses = [2]string{}
+		prober.bindings = nil
 		prober.sources = [2]string{}
 		prober.observedAt, prober.changedAt = [2]time.Time{}, [2]time.Time{}
 	}
@@ -240,6 +245,7 @@ func (prober *PublicIPProber) applySnapshot(m *core.HostMetrics) {
 	defer prober.mu.Unlock()
 	prober.observeInterfacesLocked(m.NetworkInterfaces)
 	m.PublicIPv4, m.PublicIPv6 = prober.addresses[0], prober.addresses[1]
+	m.PublicIPBindings = prober.bindings
 	m.PublicIPv4Source, m.PublicIPv6Source = prober.sources[0], prober.sources[1]
 	m.PublicIPv4ObservedAt, m.PublicIPv6ObservedAt = prober.observedAt[0], prober.observedAt[1]
 	m.PublicIPv4ChangedAt, m.PublicIPv6ChangedAt = prober.changedAt[0], prober.changedAt[1]
@@ -248,7 +254,7 @@ func (prober *PublicIPProber) applySnapshot(m *core.HostMetrics) {
 // A nil list is a partial collection, not a removal. Keep NAT addresses
 // until rechecked: they were never assigned to the local interface.
 func (prober *PublicIPProber) observeInterfacesLocked(current []core.HostNetworkInterface) {
-	if current == nil || !prober.enabled {
+	if current == nil {
 		return
 	}
 	previous := prober.interfaces
@@ -256,19 +262,43 @@ func (prober *PublicIPProber) observeInterfacesLocked(current []core.HostNetwork
 		return
 	}
 	prober.interfaces = cloneNetworkInterfaces(current)
-	if previous == nil {
+	// The first heartbeat precedes delivery of the managed policy. Retain
+	// those bind candidates so a verified handshake can seed a multi-IP scan.
+	if !prober.enabled {
 		return
 	}
 	for family, address := range prober.addresses {
+		if previous == nil && len(probeSources(current, family == 0)) < 2 {
+			continue
+		}
 		if slices.Equal(interfaceBindings(previous, family), interfaceBindings(current, family)) {
 			continue
 		}
 		prober.requestRefreshLocked(family)
-		if address != "" && core.HasInterfaceAddress(previous, address) && !core.HasInterfaceAddress(current, address) {
+		lost := address != "" && core.HasInterfaceAddress(previous, address) && !core.HasInterfaceAddress(current, address)
+		if len(prober.bindings) > 0 {
+			prober.bindings = slices.DeleteFunc(slices.Clone(prober.bindings), func(binding core.PublicIPBinding) bool {
+				removed := strings.Contains(binding.LocalAddress, ":") == (family == 1) && !core.HasInterfaceAddress(current, binding.LocalAddress)
+				if removed && binding.Address == address {
+					lost = true
+				}
+				return removed
+			})
+		}
+		if lost {
 			prober.withdrawn[family] = true
 			prober.addresses[family], prober.sources[family] = "", ""
-			prober.observedAt[family] = time.Time{}
 			prober.changedAt[family] = time.Now().UTC()
+			for _, binding := range prober.bindings {
+				if strings.Contains(binding.Address, ":") == (family == 1) {
+					prober.addresses[family] = binding.Address
+					prober.sources[family] = core.PublicIPProbeSourceControlPlane
+					break
+				}
+			}
+			if prober.addresses[family] == "" {
+				prober.observedAt[family] = time.Time{}
+			}
 		}
 	}
 }

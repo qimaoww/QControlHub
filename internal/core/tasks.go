@@ -95,6 +95,7 @@ const (
 )
 
 type Task struct {
+	IPQualityOptions       *IPQualityOptions       `json:"ip_quality_options,omitempty"`
 	ForwardChain           bool                    `json:"forward_chain,omitempty"`
 	ForwardOperationID     string                  `json:"forward_operation_id,omitempty"`
 	TLSMigration           *TLSMigration           `json:"tls_migration,omitempty"`
@@ -132,8 +133,9 @@ type Task struct {
 }
 
 type TaskRequest struct {
-	ExpectedTCPParameters TCPSettings `json:"expected_tcp_parameters,omitempty"`
-	ExistingSourceID      string      `json:"existing_source_id,omitempty"`
+	IPQualityOptions      IPQualityOptions `json:"-"`
+	ExpectedTCPParameters TCPSettings      `json:"expected_tcp_parameters,omitempty"`
+	ExistingSourceID      string           `json:"existing_source_id,omitempty"`
 	// Optional comparison guard; the authenticated allocation still determines
 	// the target. An empty value pins the main instance.
 	ExpectedInstanceID *string `json:"expected_instance_id,omitempty"`

@@ -102,3 +102,38 @@ func TestIPQualityMigratesVersion61AndPreservesData(t *testing.T) {
 		t.Fatalf("migration changed the schedule: %+v %v", schedules, err)
 	}
 }
+
+func TestIPQualityUpgradeKeepsLegacyArchive(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	qualityHeartbeat(t, db, ctx, agent.ID)
+	task, err := db.CreateTask(ctx, core.TaskRequest{Action: core.ActionIPQuality, AgentID: agent.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := db.ClaimTask(ctx, agent.ID)
+	if err != nil || lease == nil {
+		t.Fatalf("claim: %v", err)
+	}
+	report := storeQualityResult(t)
+	if err := db.CompleteTask(ctx, agent.ID, task.ID, core.TaskResultRequest{LeaseID: lease.LeaseID, Success: true, IPQuality: report}, storeQualityArchives(t, report)...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.pool.Exec(ctx, `UPDATE ip_quality_reports SET result=result || '{"reports_text":["legacy IPv4"]}'::jsonb;
+ ALTER TABLE ip_quality_archives DROP COLUMN source_text,DROP COLUMN ordinal;
+ ALTER TABLE ip_quality_archives ADD PRIMARY KEY(task_id,family);
+ ALTER TABLE ip_quality_schedules DROP COLUMN options;
+ ALTER TABLE tasks DROP COLUMN ip_quality_options;
+ ALTER TABLE ip_quality_reports DROP CONSTRAINT ip_quality_reports_bounded, ADD CHECK (jsonb_typeof(result)='object' AND octet_length(result::text)<=262144);
+ DELETE FROM qcontrolhub_schema_migrations WHERE version>=127;
+ INSERT INTO qcontrolhub_schema_migrations(version) VALUES(126) ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetIPQualityArchive(ctx, task.ID, 4)
+	if err != nil || got.Index != 0 || got.SourceText != "legacy IPv4" {
+		t.Fatalf("legacy archive: %+v %v", got, err)
+	}
+}

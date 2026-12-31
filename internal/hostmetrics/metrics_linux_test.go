@@ -131,6 +131,22 @@ malformed
 	}
 }
 
+func TestInterfaceAddressBudgetKeepsBothFamilies(t *testing.T) {
+	limit := core.MaxPublicIPBindingsPerFamily
+	var addresses []string
+	for _, first := range []string{"10.0.0.1", "2001:db8::1"} {
+		address := netip.MustParseAddr(first)
+		for range limit + 1 {
+			addresses = append(addresses, address.String())
+			address = address.Next()
+		}
+	}
+	want := slices.Concat(addresses[:limit], addresses[limit+1:2*limit+1])
+	if got := limitInterfaceAddresses(addresses); !slices.Equal(got, want) {
+		t.Fatalf("unexpected interface addresses: %v", got)
+	}
+}
+
 func TestUsableNetworkAddressAndPreference(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"192.168.31.205", "203.0.113.20", "2001:db8::20", "fd00::20"} {

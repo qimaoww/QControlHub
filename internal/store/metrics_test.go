@@ -135,3 +135,43 @@ func TestEncodeHeartbeatMetricsClearsCloudflareProbes(t *testing.T) {
 		t.Fatalf("genuine probes were not retained: %+v", decoded)
 	}
 }
+
+func TestPublicIPBindingValidationAndTrust(t *testing.T) {
+	ipv4 := core.PublicIPBinding{Address: "198.35.26.96", LocalAddress: "10.0.0.2"}
+	ipv6 := core.PublicIPBinding{Address: "2001:4860:4860::8888", LocalAddress: "fd00::2"}
+	m := core.HostMetrics{PublicIPBindings: []core.PublicIPBinding{ipv4, ipv6}}
+	sample := m
+	applyPublicIPProbeTrust(&sample, PublicIPProbeTrust{ControlPlaneIPv6: true})
+	if len(sample.PublicIPBindings) != 1 || sample.PublicIPBindings[0] != ipv6 || m.PublicIPBindings[0] != ipv4 {
+		t.Fatal("managed checks crossed trust or snapshot boundaries")
+	}
+	applyPublicIPProbeTrust(&sample, PublicIPProbeTrust{})
+	if len(sample.PublicIPBindings) != 0 {
+		t.Fatal("stale bindings retained")
+	}
+	for _, bad := range []core.PublicIPBinding{
+		{Address: "10.0.0.1", LocalAddress: "10.0.0.1"},
+		{Address: "172.69.135.152", LocalAddress: "10.0.0.2"},
+		{Address: ipv6.Address, LocalAddress: ipv4.LocalAddress},
+		{Address: ipv4.Address, LocalAddress: "127.0.0.1"},
+	} {
+		if _, err := encodeHeartbeatMetrics(&core.HostMetrics{PublicIPBindings: []core.PublicIPBinding{bad}}, time.Now()); err == nil {
+			t.Errorf("accepted invalid binding %+v", bad)
+		}
+	}
+}
+
+func TestSharedNodeIPsHidePrivateProbeBindings(t *testing.T) {
+	agent := core.Agent{OwnerID: "owner", Metrics: core.HostMetrics{
+		PublicIPv4:        "8.8.8.8",
+		NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{"10.0.0.2"}}},
+		PublicIPBindings:  []core.PublicIPBinding{{Address: "9.9.9.9", LocalAddress: "10.0.0.2"}},
+	}}
+	scopeAgentPresentation(WithConfigScope(t.Context(), "recipient", false), &agent)
+	if len(agent.NodeIPs) != 2 || agent.NodeIPs[1].Address != "9.9.9.9" {
+		t.Fatalf("public observations lost: %+v", agent.NodeIPs)
+	}
+	if len(agent.Metrics.NetworkInterfaces) != 0 || len(agent.Metrics.PublicIPBindings) != 0 {
+		t.Fatal("private probe bindings exposed to a shared user")
+	}
+}
