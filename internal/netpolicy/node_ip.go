@@ -47,9 +47,10 @@ func ResolveNodeIPs(metrics core.HostMetrics, labels map[string]string) []core.N
 				}
 			}
 		}
-		if selected.Address == "" && mode != core.NodeIPModeProbe {
+		// A routable-looking address is not evidence of a working exit.
+		if mode == core.NodeIPModeInterface && labels[core.NodeIPInterfaceLabel] != "" {
 			for _, iface := range metrics.NetworkInterfaces {
-				if mode == core.NodeIPModeInterface && iface.Name != labels[core.NodeIPInterfaceLabel] {
+				if iface.Name != labels[core.NodeIPInterfaceLabel] {
 					continue
 				}
 				for _, raw := range iface.Addresses {
@@ -62,9 +63,6 @@ func ResolveNodeIPs(metrics core.HostMetrics, labels map[string]string) []core.N
 					break
 				}
 			}
-		}
-		if selected.Address == "" && mode != core.NodeIPModeInterface && mode != core.NodeIPModeProbe {
-			selected = core.NodeIP{Address: public(metrics.ObservedPublicIP), Source: "observed"}
 		}
 		if selected.Address != "" {
 			result = append(result, selected)

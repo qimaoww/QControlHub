@@ -24,7 +24,8 @@ export async function testNodeAddressRuntime({ testAPI, mode }) {
     dialog.querySelector('[data-ns-tab=node]').click();
     if (multi) {
       const status = form.querySelector('[role=status]');
-      for (const { address } of agent.node_ips) assert.ok(status.textContent.includes(address), '节点设置遗漏同族出口');
+      assert.equal(status.querySelector('.nm-ip-more').textContent, '+2');
+      assert.ok(!status.textContent.includes(agent.node_ips[1].address), '同族出口未收起');
       status.scrollIntoView({ block: 'center' });
       return;
     }

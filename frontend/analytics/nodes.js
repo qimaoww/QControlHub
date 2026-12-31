@@ -6,7 +6,7 @@ import { skeletonBlock, readRegion, loadingTable, dialogContext } from "./loadin
 import { createNodeOrderSync, orderNodesBySavedOrder } from "../modules/node-order.js";
 import { accountStorage } from "../modules/account-storage.js";
 import { nodeTimeZone } from "./node-time-zone.js";
-import { nodeAddress } from './node-address.js';
+import { compactAddresses, nodeAddress } from './node-address.js';
 import { openNodeBatch } from "./node-batch.js";
 import { bindNodeOrdering } from "./node-ordering.js";
 import { patch, poll } from "./live-dom.js";
@@ -201,7 +201,7 @@ export async function nodesPage(context) {
       title: note ? (hideAddresses ? '手动连接地址已隐藏' : note) : undefined,
       onclick:event => event.stopPropagation(), onpointerdown:event => event.stopPropagation()});
     if (!rows.length) bar.append(muted('暂无公网 IP'));
-    for (const row of rows) {
+    const addressButton = (row, index) => {
       const visible = !hideAddresses ? row.value : row.cls === 'v6'
         ? row.value.split(':').slice(0,2).join(':').replace(/:+$/,'')+'::****'
         : row.value.split('.').slice(0,2).join('.')+'.*.*';
@@ -217,10 +217,16 @@ export async function nodesPage(context) {
           if (ctx.current()) ctx.announce('复制失败，请重试。','error');
         } finally { pendingCopies.delete(key); }
       };
-      bar.append(node('button',{type:'button',className:'nm-endpoint-value','data-ip-family':row.cls,'data-refresh-key':row.cls + '-' + bar.childElementCount,
+      return node('button',{type:'button',className:'nm-endpoint-value','data-ip-family':row.cls,'data-refresh-key':row.cls + (index ?? ''),
         title:`${visible} · 点击复制`, 'aria-label':`${row.label} ${visible}，点击复制`, onclick:copy},
         node('span',{className:'nm-ip-label'},row.label),
-        node('span',{className:'nm-ip-value',dir:'ltr'},visible)));
+        node('span',{className:'nm-ip-value',dir:'ltr'},visible));
+    };
+    const { primary, more } = compactAddresses('monitor:' + agent.id, rows, addressButton);
+    bar.append(...primary.map(row => addressButton(row)));
+    if (more) {
+      bar.classList.add('nm-ip-summary');
+      bar.append(more);
     }
     return bar;
   }

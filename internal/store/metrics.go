@@ -134,7 +134,7 @@ func encodeHeartbeatMetrics(input *core.HostMetrics, receivedAt time.Time) ([]by
 		return nil, errors.New("agent reported too many network interfaces")
 	}
 	for _, networkInterface := range metrics.NetworkInterfaces {
-		if !validReportedInterfaceName(networkInterface.Name) || len(networkInterface.Addresses) == 0 || len(networkInterface.Addresses) > 16 {
+		if !validReportedInterfaceName(networkInterface.Name) || len(networkInterface.Addresses) == 0 || len(networkInterface.Addresses) > 2*core.MaxPublicIPBindingsPerFamily {
 			return nil, errors.New("agent reported invalid network interface")
 		}
 		for _, address := range networkInterface.Addresses {

@@ -2,7 +2,7 @@ import { positionElement } from './motion.js';
 import { button, node } from './ui.js';
 
 // Keep the floating panel in its invoker's dialog so nested modals retain native focus handling.
-export function anchoredPopover(anchor, panel, { alignEnd = false } = {}) {
+export function anchoredPopover(anchor, panel, { alignEnd = false, fitAround = null, bottomBoundary = null } = {}) {
   const lifetime = new AbortController();
   const owner = anchor.closest('dialog') || document.body;
   if (!anchor.isConnected || !owner.isConnected) return () => {};
@@ -23,14 +23,19 @@ export function anchoredPopover(anchor, panel, { alignEnd = false } = {}) {
   }
   function position() {
     if (!anchor.isConnected || !anchor.getClientRects().length || !panel.isConnected) { close(); return; }
-    const rect = anchor.getBoundingClientRect(), margin = 8;
+    const rect = (fitAround || anchor).getBoundingClientRect(), margin = 8;
+    const bottom = Math.min(innerHeight, bottomBoundary?.getBoundingClientRect().top ?? innerHeight);
+    if (fitAround) {
+      const room = Math.max(rect.top, bottom - rect.bottom) - margin - 4;
+      positionElement(panel, { maxHeight: Math.max(0, room) });
+    }
     const bounds = panel.getBoundingClientRect();
     const left = alignEnd ? rect.right - bounds.width : rect.left;
-    const above = innerHeight - rect.bottom < bounds.height + margin && rect.top > innerHeight - rect.bottom;
+    const above = bottom - rect.bottom < bounds.height + margin && rect.top > bottom - rect.bottom;
     const top = above ? rect.top - bounds.height - 4 : rect.bottom + 4;
     positionElement(panel, {
       left: Math.max(margin, Math.min(left, innerWidth - bounds.width - margin)),
-      top: Math.max(margin, Math.min(top, innerHeight - bounds.height - margin)),
+      top: Math.max(margin, Math.min(top, bottom - bounds.height - margin)),
     });
   }
   panel.addEventListener(attached ? 'beforetoggle' : 'toggle', event => {
@@ -42,6 +47,7 @@ export function anchoredPopover(anchor, panel, { alignEnd = false } = {}) {
   document.addEventListener('scroll', event => { if (!panel.contains(event.target)) position(); }, { capture: true, signal: lifetime.signal });
   const observer = new ResizeObserver(position);
   observer.observe(panel); observer.observe(anchor);
+  if (fitAround) observer.observe(fitAround);
   lifetime.signal.addEventListener('abort', () => observer.disconnect(), {once:true});
   anchor.setAttribute('aria-expanded', 'true');
   try { panel.showPopover({source:anchor}); }

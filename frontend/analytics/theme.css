@@ -1854,11 +1854,27 @@ body.analytics .ns-panel [data-agent-timezone] select > button { min-height:0; }
 .a-layout:has(.a-nodes-page) .a-top-inner { max-width:2416px; }
 .a-node-results { min-width:0; }
 .nm-endpoint { display:flex; flex-direction:column; justify-content:center; gap:4px; min-width:0; min-height:42px; }
-/* Keep the charts in one row aligned when a peer has multiple exits. */
-.nm-grid:has(.nm-endpoint > :nth-child(3)) .a-node-card > .nm-endpoint { flex-grow:1; }
-.nm-endpoint:has(> :nth-child(5)) { max-height:88px; overflow-y:auto; justify-content:flex-start; scrollbar-width:thin; }
+.nm-ip-summary { position:relative; padding-inline-end:50px; min-width:0; }
+.nm-ip-more {
+  position:absolute; inset-inline-end:0; top:50%; transform:translateY(-50%);
+  min-width:38px; min-height:30px; padding:0 6px; border:0; border-radius:6px;
+  background:transparent; color:var(--soft-ink); font:500 12px/1 var(--font-ui); cursor:pointer;
+}
+.nm-ip-more:is(:hover,:focus-visible,[aria-expanded=true]) { background:var(--tint); color:var(--ink); }
+.a-action-menu.nm-ip-popover:popover-open { width:max-content; min-width:min(222px,calc(100vw - 16px)); max-width:min(390px,calc(100vw - 16px)); }
+.nm-ip-popover[data-max-height] { max-height:min(420px,64dvh,attr(data-max-height type(<length>))); }
+.nm-ip-options { min-width:0; }
+.nm-ip-observation > :last-child { display:none; }
+@media(max-width:640px) {
+  .nm-ip-observation > :first-child { display:none; }
+  .nm-ip-observation > :last-child { display:inline; }
+}
+.nm-ip-options .nm-endpoint-value { min-height:34px; padding:5px 9px; }
+.nm-ip-options .nm-endpoint-value:is(:hover,:focus-visible) { background:var(--tint); }
+.nm-ip-options .nm-ip-value { white-space:normal; overflow-wrap:anywhere; }
 @media(max-width:640px),(pointer:coarse) {
-  .nm-endpoint:has(> :nth-child(5)) { max-height:188px; }
+  .nm-ip-more { min-width:44px; min-height:44px; }
+  .nm-ip-options .nm-endpoint-value { min-height:44px; }
 }
 .nm-endpoint > .a-muted { color:#94a3b8; font-size:12px; }
 .nm-endpoint-value {

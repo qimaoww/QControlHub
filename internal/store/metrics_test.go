@@ -160,3 +160,18 @@ func TestPublicIPBindingValidationAndTrust(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedNodeIPsHidePrivateProbeBindings(t *testing.T) {
+	agent := core.Agent{OwnerID: "owner", Metrics: core.HostMetrics{
+		PublicIPv4:        "8.8.8.8",
+		NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{"10.0.0.2"}}},
+		PublicIPBindings:  []core.PublicIPBinding{{Address: "9.9.9.9", LocalAddress: "10.0.0.2"}},
+	}}
+	scopeAgentPresentation(WithConfigScope(t.Context(), "recipient", false), &agent)
+	if len(agent.NodeIPs) != 2 || agent.NodeIPs[1].Address != "9.9.9.9" {
+		t.Fatalf("public observations lost: %+v", agent.NodeIPs)
+	}
+	if len(agent.Metrics.NetworkInterfaces) != 0 || len(agent.Metrics.PublicIPBindings) != 0 {
+		t.Fatal("private probe bindings exposed to a shared user")
+	}
+}

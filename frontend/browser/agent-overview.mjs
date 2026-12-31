@@ -95,8 +95,10 @@ async function testNativeAddressRefresh(testAPI) {
     const stableAddress=row('v4');
     await update(original.labels,{public_ipv4:'::ffff:0101:0101',public_ipv6:''},()=>address()==='1.1.1.1');
     assert.equal(row('v4'),stableAddress,'address refresh replaced existing family row');
-    await update(original.labels,{public_ipv4:'172.69.135.152',observed_public_ip:'93.184.216.34',public_ipv6:''},()=>address()==='93.184.216.34');
-    assert.ok((await observations()).includes('已验证连接来源'));
+    await update(original.labels,{public_ipv4:'172.69.135.152',observed_public_ip:'93.184.216.34',public_ipv6:'',
+      network_interfaces:[{name:'eth0', addresses:['198.35.26.96']}]},()=>endpoint()?.dataset.ipStack==='none');
+    assert.ok(!endpoint().querySelector('button'), '不可把网卡或连接来源当成可复制的探测结果');
+    assert.ok((await observations()).includes('控制面连接来源 · 93.184.216.34'));
     await update(original.labels,{public_ipv4:'104.22.17.83',observed_public_ip:'',public_ipv6:''},()=>endpoint()?.dataset.ipStack==='none');
     assert.ok(endpoint().textContent.includes('暂无公网 IP')&&!endpoint().querySelector('button'));
     await update(original.labels,{public_ipv4:'198.35.26.96',public_ipv6:'2001:4860:4860::8888'},()=>endpoint()?.dataset.ipStack==='dual');

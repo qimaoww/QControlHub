@@ -26,6 +26,14 @@ func TestResolveNodeIPsKeepsOnlyUsableProbedExits(t *testing.T) {
 	if got := ResolveNodeIPs(metrics, labels); !slices.Equal(got, want) {
 		t.Fatalf("unexpected candidates: %+v", got)
 	}
+	metrics.ObservedPublicIP = "9.9.9.9"
+	if got := ResolveNodeIPs(metrics, nil); !slices.Equal(got, want) {
+		t.Fatalf("automatic monitoring inferred an unprobed address: %+v", got)
+	}
+	configured := map[string]string{core.NodeIPModeLabel: core.NodeIPModeInterface, core.NodeIPInterfaceLabel: "eth0"}
+	if got := ResolveNodeIPs(metrics, configured); len(got) != 2 || got[0].Address != "8.8.8.8" || got[0].Source != "interface" {
+		t.Fatalf("explicit interface selection lost: %+v", got)
+	}
 	metrics.NetworkInterfaces[0].Addresses = []string{first}
 	if got := ResolveNodeIPs(metrics, labels); !slices.Equal(got, want[:1]) {
 		t.Fatalf("retained a dead source: %+v", got)

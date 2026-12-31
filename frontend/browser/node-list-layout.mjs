@@ -266,9 +266,10 @@ export async function testNodeListLayout({ testAPI }) {
   assert.ok(pages.hidden && !pages.checkVisibility(), '卡片视图仍显示分页');
   if (multi) {
     const buttons = [...cardEndpoint(online.id).querySelectorAll('.nm-endpoint-value')];
-    assert.equal(buttons.length, online.node_ips.length);
+    assert.equal(buttons.length, 2);
+    assert.equal(cardEndpoint(online.id).querySelector('.nm-ip-more').textContent, '+2');
     assert.equal(new Set(buttons.map(button => button.dataset.refreshKey)).size, buttons.length);
-    buttons.forEach((button, i) => assert.ok(button.textContent.includes(online.node_ips[i].address)));
+    buttons.forEach((button, i) => assert.ok(button.textContent.includes(online.node_ips[i * 2].address)));
     const first = cardFor(online.id), second = cardFor(ipv4Only.id);
     if (box(first).top === box(second).top) {
       assert.ok(Math.abs(box(first.querySelector('.nm-stage')).top - box(second.querySelector('.nm-stage')).top) <= 1, '多出口卡片速率区未对齐');
@@ -375,6 +376,25 @@ export async function testNodeListLayout({ testAPI }) {
       document.querySelectorAll('.a-toast-close').forEach(control => control.click());
     }
     checkMask(() => cardEndpoint(online.id));
+    const moreAddress = '192.0.2.12';
+    online.node_ips = [ipv4, moreAddress, ipv6].map(address => ({ address, source:'probe' }));
+    document.dispatchEvent(new Event('visibilitychange'));
+    const more = await waitFor(() => cardEndpoint(online.id).querySelector('.nm-ip-more'), '缺少额外出口入口');
+    assert.equal(more.textContent, '+1');
+    const popup = () => document.querySelector('.nm-ip-popover:popover-open');
+    more.dispatchEvent(new PointerEvent('pointerenter', { pointerType:'mouse' }));
+    const menu = await waitFor(popup, '悬停未展开地址清单');
+    assert.equal(menu.querySelectorAll('button').length, 3);
+    assert.ok(box(menu).left >= 0 && box(menu).right <= innerWidth && box(menu).bottom <= innerHeight);
+    await checkCopy(menu.querySelectorAll('button')[1], moreAddress);
+    menu.hidePopover();
+    more.click();
+    await waitFor(popup, '点击未展开地址清单');
+    more.click();
+    await waitFor(() => !popup(), '再次点击未收起地址清单');
+    delete online.node_ips;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => !cardEndpoint(online.id).querySelector('.nm-ip-more'), '地址撤销后保留了展开入口');
 
     const duplicateCards=[...cards.querySelectorAll('.a-node-card')].filter(item=>item.querySelector('.nm-id strong')?.textContent==='prod-tokyo-edge');
     assert.equal(duplicateCards.length,2,'重名节点未同时展示');
