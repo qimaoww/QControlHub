@@ -79,24 +79,6 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 	return parsed
 }
 
-// envList parses a comma-separated environment variable into a list, dropping
-// blank entries. An empty variable yields nil so no default probe endpoint is
-// ever applied on the agent's behalf.
-func envList(key string) []string {
-	value := strings.TrimSpace(os.Getenv(key))
-	if value == "" {
-		return nil
-	}
-	parts := strings.Split(value, ",")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part = strings.TrimSpace(part); part != "" {
-			out = append(out, part)
-		}
-	}
-	return out
-}
-
 func configuredEngines() []core.Engine {
 	if value := strings.TrimSpace(os.Getenv("QCH_AGENT_ENGINES")); value != "" {
 		return parseEngines(value)

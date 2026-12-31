@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/qimaoww/qcontrolhub/internal/authn"
 	"github.com/qimaoww/qcontrolhub/internal/netpolicy"
 )
 
@@ -21,7 +23,25 @@ import (
 // a response carrying extra content on another line is rejected.
 var publicIPProbeResponse = regexp.MustCompile(`^\s*([0-9a-fA-F:.]+)\s*$`)
 
-func publicIPProbeClient(network string) *http.Client {
+type panelIPProbe struct {
+	endpoint   string
+	agentID    string
+	privateKey ed25519.PrivateKey
+}
+
+func (c *Client) directPanelConnection(handshake *http.Request) bool {
+	transport, ok := c.http.Transport.(*http.Transport)
+	if !ok || handshake == nil {
+		return false
+	}
+	if transport.Proxy == nil {
+		return true
+	}
+	proxy, err := transport.Proxy(handshake)
+	return err == nil && proxy == nil
+}
+
+func publicIPProbeClient(network string, tlsConfig *tls.Config) *http.Client {
 	dialer := &net.Dialer{Timeout: publicIPProbeTimeout, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
 		// Never honor an operator HTTP(S)_PROXY here: the probe must report the
@@ -34,7 +54,7 @@ func publicIPProbeClient(network string) *http.Client {
 		DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
 			return dialer.DialContext(ctx, network, address)
 		},
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSClientConfig:       tlsConfig.Clone(),
 		ForceAttemptHTTP2:     true,
 		TLSHandshakeTimeout:   publicIPProbeTimeout,
 		ResponseHeaderTimeout: publicIPProbeTimeout,
@@ -48,54 +68,44 @@ func publicIPProbeClient(network string) *http.Client {
 	}
 }
 
-// probePublicIPFamily tries only the ordered same-family chain. A two-endpoint
-// chain shares the five-second family budget, so a failed primary cannot turn
-// into an unbounded second request.
-func probePublicIPFamily(ctx context.Context, client *http.Client, endpoints []string, wantIPv4 bool) string {
-	familyContext, cancel := context.WithTimeout(ctx, publicIPProbeTimeout)
-	defer cancel()
-	for index, endpoint := range endpoints {
-		if endpoint == "" {
-			continue
-		}
-		attemptContext := familyContext
-		var attemptCancel context.CancelFunc
-		if len(endpoints) > 1 {
-			attemptContext, attemptCancel = context.WithTimeout(familyContext, publicIPProbeTimeout/2)
-		}
-		address, err := probePublicIPEndpoint(attemptContext, client, endpoint, wantIPv4)
-		if attemptCancel != nil {
-			attemptCancel()
-		}
-		if err == nil {
-			return address
-		}
-		// Only a bounded category reaches the log. A raw transport error formats
-		// the configured endpoint URL and its underlying network address, which
-		// could expose operator host/path detail even though credentials and
-		// query strings are rejected before a request is built.
-		slog.Debug("public IP probe endpoint failed", "family_ipv4", wantIPv4, "provider_index", index, "error", publicIPProbeErrorCategory(err))
-		if familyContext.Err() != nil {
-			break
-		}
+func (panel panelIPProbe) probeFamily(ctx context.Context, client *http.Client, wantIPv4 bool) string {
+	address, err := panel.request(ctx, client, wantIPv4)
+	if err != nil {
+		// Raw transport errors can contain the panel URL or network address.
+		slog.Debug("public IP probe endpoint failed", "family_ipv4", wantIPv4, "error", publicIPProbeErrorCategory(err))
+		return ""
 	}
-	return ""
+	return address
 }
 
-func probePublicIPEndpoint(ctx context.Context, client *http.Client, endpoint string, wantIPv4 bool) (string, error) {
+// Both the initial WSS observation and subsequent direct requests must
+// identify a single public client address, never a relay or scoped address.
+func verifiedPanelAddress(value string) (netip.Addr, bool) {
+	address, err := netip.ParseAddr(value)
+	address = address.Unmap()
+	return address, err == nil && address.Zone() == "" && netpolicy.IsPublicAddress(address) && !netpolicy.IsCloudflareAddress(address)
+}
+
+func (panel panelIPProbe) request(ctx context.Context, client *http.Client, wantIPv4 bool) (string, error) {
 	requestContext, cancel := context.WithTimeout(ctx, publicIPProbeTimeout)
 	defer cancel()
-	request, err := http.NewRequestWithContext(requestContext, http.MethodGet, endpoint, nil)
+	request, err := http.NewRequestWithContext(requestContext, http.MethodGet, panel.endpoint, nil)
 	if err != nil {
 		return "", publicIPProbeSafeError(err)
 	}
 	request.Header.Set("User-Agent", publicIPProbeUserAgent)
 	request.Header.Set("Accept", "text/plain")
+	if err := authn.SignRequest(request, nil, panel.agentID, panel.privateKey, time.Now().UTC()); err != nil {
+		return "", publicIPProbeSafeError(err)
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return "", publicIPProbeSafeError(err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusNoContent {
+		return "", nil
+	}
 	if response.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("probe endpoint returned HTTP status %d", response.StatusCode)
 	}
@@ -110,12 +120,8 @@ func probePublicIPEndpoint(ctx context.Context, client *http.Client, endpoint st
 	if match == nil {
 		return "", errors.New("probe response is not a bare IP address")
 	}
-	address, err := netip.ParseAddr(string(match[1]))
-	if err != nil {
-		return "", errors.New("probe response contained an invalid address")
-	}
-	address = address.Unmap()
-	if !netpolicy.IsPublicAddress(address) || netpolicy.IsCloudflareAddress(address) {
+	address, ok := verifiedPanelAddress(string(match[1]))
+	if !ok {
 		return "", errors.New("probe response is not a trusted globally routable address")
 	}
 	if address.Is4() != wantIPv4 {

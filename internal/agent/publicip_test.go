@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +22,19 @@ import (
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
+
+func testPanelProbe(endpoint string) panelIPProbe {
+	return panelIPProbe{endpoint: endpoint, agentID: "agt_0123456789abcdef", privateKey: ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))}
+}
+
+func testManagedProber(t testing.TB, initialIP string) *PublicIPProber {
+	t.Helper()
+	prober := newPublicIPProber(&tls.Config{MinVersion: tls.VersionTLS12})
+	if err := prober.ApplyManagedConfig(core.PublicIPProbeConfig{Enabled: true, IntervalSeconds: 3600, InitialIP: initialIP}); err != nil {
+		t.Fatal(err)
+	}
+	return prober
+}
 
 func TestProbePublicIPEndpointValidatesResponse(t *testing.T) {
 	cases := []struct {
@@ -50,7 +65,7 @@ func TestProbePublicIPEndpointValidatesResponse(t *testing.T) {
 				_, _ = w.Write([]byte(testCase.body))
 			}))
 			defer server.Close()
-			got, err := probePublicIPEndpoint(context.Background(), server.Client(), server.URL, testCase.wantIPv4)
+			got, err := testPanelProbe(server.URL).request(context.Background(), server.Client(), testCase.wantIPv4)
 			if testCase.want == "" {
 				if err == nil {
 					t.Fatalf("expected rejection, got %q", got)
@@ -72,62 +87,34 @@ func TestProbePublicIPEndpointRejectsOversizedBody(t *testing.T) {
 		_, _ = w.Write(make([]byte, publicIPProbeMaxBodyBytes+2))
 	}))
 	defer server.Close()
-	if got, err := probePublicIPEndpoint(context.Background(), server.Client(), server.URL, true); err == nil {
+	if got, err := testPanelProbe(server.URL).request(context.Background(), server.Client(), true); err == nil {
 		t.Fatalf("expected oversized response to be rejected, got %q", got)
 	}
 }
 
-func TestPublicIPProbeFamilyUsesOrderedSameFamilyFallback(t *testing.T) {
-	tests := []struct {
-		name          string
-		primaryStatus int
-		primaryBody   string
-		primaryDelay  time.Duration
-		fallbackBody  string
-		want          string
-		wantFallback  bool
-	}{
-		{name: "primary success does not call fallback", primaryStatus: http.StatusOK, primaryBody: "198.35.26.10", fallbackBody: "198.35.26.11", want: "198.35.26.10", wantFallback: false},
-		{name: "status failure calls fallback", primaryStatus: http.StatusBadGateway, primaryBody: "198.35.26.10", fallbackBody: "198.35.26.11", want: "198.35.26.11", wantFallback: true},
-		{name: "invalid family calls fallback", primaryStatus: http.StatusOK, primaryBody: "2001:db8::1", fallbackBody: "198.35.26.11", want: "198.35.26.11", wantFallback: true},
-		{name: "timeout calls fallback", primaryStatus: http.StatusOK, primaryDelay: 3 * time.Second, primaryBody: "198.35.26.10", fallbackBody: "198.35.26.12", want: "198.35.26.12", wantFallback: true},
-		{name: "oversized response calls fallback", primaryStatus: http.StatusOK, primaryBody: string(make([]byte, publicIPProbeMaxBodyBytes+1)), fallbackBody: "198.35.26.13", want: "198.35.26.13", wantFallback: true},
+func TestPublicIPProbeNeverFollowsRedirectsOrFallsBack(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path == "/other" {
+			t.Error("followed probe redirect")
+			return
+		}
+		http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	panel := testPanelProbe(server.URL)
+	if got := panel.probeFamily(t.Context(), publicIPProbeClient("tcp4", &tls.Config{MinVersion: tls.VersionTLS12}), true); got != "" || calls.Load() != 1 {
+		t.Fatalf("redirect result %q, attempts %d", got, calls.Load())
 	}
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
-			primaryCalls, fallbackCalls := 0, 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-				switch request.URL.Path {
-				case "/primary":
-					primaryCalls++
-					if testCase.primaryDelay > 0 {
-						select {
-						case <-request.Context().Done():
-							return
-						case <-time.After(testCase.primaryDelay):
-						}
-					}
-					w.WriteHeader(testCase.primaryStatus)
-					_, _ = w.Write([]byte(testCase.primaryBody))
-				case "/fallback":
-					fallbackCalls++
-					_, _ = w.Write([]byte(testCase.fallbackBody))
-				default:
-					http.NotFound(w, request)
-				}
-			}))
-			defer server.Close()
-			got := probePublicIPFamily(context.Background(), server.Client(), []string{server.URL + "/primary", server.URL + "/fallback"}, true)
-			if got != testCase.want {
-				t.Fatalf("probePublicIPFamily() = %q, want %q", got, testCase.want)
-			}
-			if primaryCalls != 1 {
-				t.Fatalf("primary calls = %d, want 1", primaryCalls)
-			}
-			if (fallbackCalls > 0) != testCase.wantFallback {
-				t.Fatalf("fallback calls = %d, want called=%v", fallbackCalls, testCase.wantFallback)
-			}
-		})
+}
+
+func TestPublicIPProbeDoesNotSeedFromOutboundProxy(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "https://panel.example.test/agent/v1/connect", nil)
+	proxy, _ := url.Parse("http://proxy.example.test")
+	c := &Client{http: &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}}
+	if c.directPanelConnection(req) {
+		t.Fatal("treated proxied WSS connection as a direct observation")
 	}
 }
 
@@ -138,7 +125,7 @@ func TestPublicIPProbeClientIgnoresEnvironmentProxy(t *testing.T) {
 		_, _ = w.Write([]byte("198.35.26.96"))
 	}))
 	defer server.Close()
-	if got, err := probePublicIPEndpoint(context.Background(), publicIPProbeClient("tcp4"), server.URL, true); err != nil || got != "198.35.26.96" {
+	if got, err := testPanelProbe(server.URL).request(context.Background(), publicIPProbeClient("tcp4", &tls.Config{MinVersion: tls.VersionTLS12}), true); err != nil || got != "198.35.26.96" {
 		t.Fatalf("direct probe used environment proxy: address=%q error=%v", got, err)
 	}
 }
@@ -156,10 +143,10 @@ func TestPublicIPProbeUsesFreshConnection(t *testing.T) {
 	server.EnableHTTP2 = true
 	server.StartTLS()
 	defer server.Close()
-	client := publicIPProbeClient("tcp4")
+	client := publicIPProbeClient("tcp4", &tls.Config{MinVersion: tls.VersionTLS12})
 	client.Transport.(*http.Transport).TLSClientConfig.RootCAs = server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 	for range 2 {
-		if _, err := probePublicIPEndpoint(t.Context(), client, server.URL, true); err != nil {
+		if _, err := testPanelProbe(server.URL).request(t.Context(), client, true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -171,10 +158,10 @@ func TestPublicIPProbeUsesFreshConnection(t *testing.T) {
 func TestPublicIPProberRechecksRotatedInterface(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const oldIP, newIP = "2001:4860:4860::8844", "2001:4860:4860::8888"
-		prober, err := NewPublicIPProber(time.Hour, nil, []string{"https://probe.example.test/v6"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		prober := testManagedProber(t, "198.35.26.96")
+		prober.httpV4 = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 204, Body: http.NoBody}, nil
+		})}
 		var calls atomic.Int32
 		release := make(chan struct{})
 		prober.httpV6 = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -189,7 +176,7 @@ func TestPublicIPProberRechecksRotatedInterface(t *testing.T) {
 		})}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		go prober.Run(ctx)
+		go prober.Run(ctx, testPanelProbe("https://panel.example.test/agent/v1/public-ip"))
 		synctest.Wait()
 		sample := func(ip string) core.HostMetrics {
 			m := core.HostMetrics{NetworkInterfaces: []core.HostNetworkInterface{{Name: "eth0", Addresses: []string{ip}}}}
@@ -211,7 +198,7 @@ func TestPublicIPProberRechecksRotatedInterface(t *testing.T) {
 		if changed.PublicIPv6 != "" || changed.PublicIPv6Source != "" || !changed.PublicIPv6ObservedAt.IsZero() {
 			t.Fatalf("advertised removed IP during refresh: %s", changed.PublicIPv6)
 		}
-		if got := sample(newIP); got.PublicIPv6 != newIP || got.PublicIPv6Source != core.PublicIPProbeSourceAgent || got.PublicIPv6ChangedAt.IsZero() || calls.Load() != 3 {
+		if got := sample(newIP); got.PublicIPv6 != newIP || got.PublicIPv6Source != core.PublicIPProbeSourceControlPlane || got.PublicIPv6ChangedAt.IsZero() || calls.Load() != 3 {
 			t.Fatalf("late response won or refresh was delayed: %s, %d calls", got.PublicIPv6, calls.Load())
 		}
 	})
@@ -220,10 +207,7 @@ func TestPublicIPProberRechecksRotatedInterface(t *testing.T) {
 func TestPublicIPProberRefreshesFamiliesIndependently(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const v4, oldV6, newV6 = "198.35.26.96", "2001:4860:4860::8844", "2001:4860:4860::8888"
-		prober, err := NewPublicIPProber(time.Hour, []string{"https://probe.example.test/v4"}, []string{"https://probe.example.test/v6"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		prober := testManagedProber(t, "")
 		var calls4, calls6 atomic.Int32
 		release := make(chan struct{})
 		prober.httpV4 = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -243,7 +227,7 @@ func TestPublicIPProberRefreshesFamiliesIndependently(t *testing.T) {
 		})}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		go prober.Run(ctx)
+		go prober.Run(ctx, testPanelProbe("https://panel.example.test/agent/v1/public-ip"))
 		synctest.Wait()
 		_, first := prober.Snapshot()
 		close(release)
@@ -294,10 +278,7 @@ func BenchmarkPublicIPSnapshot(b *testing.B) {
 		samples[1].NetworkInterfaces[count-1].Addresses[1] = fmt.Sprintf("2001:db8::%x", count+1)
 		for _, rotate := range []bool{false, true} {
 			b.Run(fmt.Sprintf("nic%d/rotate%t", count, rotate), func(b *testing.B) {
-				prober, err := NewPublicIPProber(time.Hour, []string{"https://echo.example.test/4"}, []string{"https://echo.example.test/6"})
-				if err != nil {
-					b.Fatal(err)
-				}
+				prober := testManagedProber(b, "")
 				prober.applySnapshot(&samples[0])
 				b.ReportAllocs()
 				index := 0
@@ -324,7 +305,7 @@ func TestPublicIPProbeFamilyRedactsEndpointFromDebugLog(t *testing.T) {
 	const secretPath = "/vendor-private-probe-path-7f3"
 	endpoint := server.URL + secretPath
 	server.Close()
-	if got := probePublicIPFamily(context.Background(), publicIPProbeClient("tcp4"), []string{endpoint}, true); got != "" {
+	if got := testPanelProbe(endpoint).probeFamily(context.Background(), publicIPProbeClient("tcp4", &tls.Config{MinVersion: tls.VersionTLS12}), true); got != "" {
 		t.Fatalf("closed endpoint must fail, got %q", got)
 	}
 	logged := logBytes.String()
@@ -355,7 +336,7 @@ func TestPublicIPProbeFamilyLogsTimeoutCategory(t *testing.T) {
 	const secretPath = "/vendor-timeout-probe-path-8c1"
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	if got := probePublicIPFamily(ctx, server.Client(), []string{server.URL + secretPath}, true); got != "" {
+	if got := testPanelProbe(server.URL+secretPath).probeFamily(ctx, server.Client(), true); got != "" {
 		t.Fatalf("deadline endpoint must fail, got %q", got)
 	}
 	logged := logBytes.String()
@@ -382,7 +363,7 @@ func TestPublicIPProbeFamilyLogsTLSCategory(t *testing.T) {
 	defer server.Close()
 
 	const secretPath = "/vendor-tls-probe-path-9d2"
-	if got := probePublicIPFamily(context.Background(), publicIPProbeClient("tcp4"), []string{server.URL + secretPath}, true); got != "" {
+	if got := testPanelProbe(server.URL+secretPath).probeFamily(context.Background(), publicIPProbeClient("tcp4", &tls.Config{MinVersion: tls.VersionTLS12}), true); got != "" {
 		t.Fatalf("untrusted TLS endpoint must fail, got %q", got)
 	}
 	logged := logBytes.String()
@@ -424,7 +405,7 @@ func TestPublicIPProbeErrorCategoryPreservedThroughSafeError(t *testing.T) {
 
 func TestProbePublicIPEndpointRedactsMalformedEndpoint(t *testing.T) {
 	const secret = "https://[private-vendor-host:bad"
-	_, err := probePublicIPEndpoint(context.Background(), publicIPProbeClient("tcp4"), secret, true)
+	_, err := testPanelProbe(secret).request(context.Background(), publicIPProbeClient("tcp4", &tls.Config{MinVersion: tls.VersionTLS12}), true)
 	if err == nil {
 		t.Fatalf("expected malformed endpoint to fail")
 	}
@@ -438,7 +419,7 @@ func TestProbePublicIPEndpointRedactsResponseAddress(t *testing.T) {
 		_, _ = w.Write([]byte("999.999.999.999"))
 	}))
 	defer server.Close()
-	_, err := probePublicIPEndpoint(context.Background(), server.Client(), server.URL, true)
+	_, err := testPanelProbe(server.URL).request(context.Background(), server.Client(), true)
 	if err == nil {
 		t.Fatalf("expected invalid response address to fail")
 	}
@@ -460,9 +441,9 @@ func TestPublicIPProberClearsFailedFamilyWithoutPollutingOtherFamily(t *testing.
 	defer server.Close()
 	prober := &PublicIPProber{
 		httpV4: server.Client(), httpV6: server.Client(), interval: time.Minute,
-		config: publicIPProbeRuntimeConfig{endpoints: [2][]string{{server.URL}, {}}, source: core.PublicIPProbeSourceAgent},
+		enabled: true,
 	}
-	prober.probeFamily(context.Background(), 0)
+	prober.probeFamily(context.Background(), testPanelProbe(server.URL), 0)
 	ipv4, ipv6 := prober.Snapshot()
 	if ipv4 != "198.35.26.10" {
 		t.Fatalf("expected direct endpoint result, got ipv4=%q ipv6=%q", ipv4, ipv6)
@@ -470,7 +451,7 @@ func TestPublicIPProberClearsFailedFamilyWithoutPollutingOtherFamily(t *testing.
 	if ipv6 != "" {
 		t.Fatalf("expected no IPv6 probe result, got %q", ipv6)
 	}
-	prober.probeFamily(context.Background(), 0)
+	prober.probeFamily(context.Background(), testPanelProbe(server.URL), 0)
 	if got, _ := prober.Snapshot(); got != "" {
 		t.Fatalf("failed probe must clear the stale address, got %q", got)
 	}
@@ -481,93 +462,48 @@ func TestPublicIPProberNilIsSafe(t *testing.T) {
 	if ipv4, ipv6 := prober.Snapshot(); ipv4 != "" || ipv6 != "" {
 		t.Fatal("nil prober snapshot must be empty")
 	}
-	prober.Run(context.Background())
+	prober.Run(context.Background(), panelIPProbe{})
 }
 
-func TestSingleProbeEndpointDropsBlankAndRejectsFallbackLists(t *testing.T) {
-	if got, err := singleProbeEndpoint(nil); err != nil || got != "" {
-		t.Fatalf("nil endpoints must yield empty, got %q, %v", got, err)
-	}
-	if got, err := singleProbeEndpoint([]string{" ", "https://echo.example.com"}); err != nil || got != "https://echo.example.com" {
-		t.Fatalf("blank endpoints must be dropped, got %q, %v", got, err)
-	}
-	if _, err := singleProbeEndpoint([]string{"https://one.example.com", "https://two.example.com"}); err == nil {
-		t.Fatal("multiple endpoints must not create a silent fallback chain")
-	}
-}
-
-func TestPublicIPProberEmptyEndpointsDisables(t *testing.T) {
-	prober, err := NewPublicIPProber(0, nil, nil)
-	if err != nil || prober.Enabled() {
-		t.Fatalf("empty endpoint lists must disable probing, got %+v, %v", prober, err)
-	}
-	prober, err = NewPublicIPProber(0, []string{"https://echo.example.com"}, nil)
-	if err != nil || !prober.Enabled() {
-		t.Fatalf("a non-empty IPv4 endpoint must enable probing: %+v, %v", prober, err)
-	}
-}
-
-func TestNormalizePublicIPProbeEvery(t *testing.T) {
-	cases := map[time.Duration]time.Duration{
-		0:                      defaultPublicIPProbeEvery,
-		10 * time.Millisecond:  minPublicIPProbeEvery,
-		time.Duration(1 << 62): maxPublicIPProbeEvery,
-		30 * time.Minute:       30 * time.Minute,
-	}
-	for input, want := range cases {
-		if got := normalizePublicIPProbeEvery(input); got != want {
-			t.Fatalf("normalizePublicIPProbeEvery(%v) = %v, want %v", input, got, want)
+func TestManagedPublicIPProbeSeedsOnlyVerifiedFamilyAndClearsOnDisable(t *testing.T) {
+	for _, address := range []string{"10.0.0.1", "2001:db8::1", "104.16.0.1", "bad"} {
+		prober := testManagedProber(t, address)
+		if v4, v6 := prober.Snapshot(); v4 != "" || v6 != "" {
+			t.Errorf("accepted invalid initial address %q", address)
 		}
 	}
-}
-
-func TestManagedPublicIPProbeConfigClearsCacheAndLocalConfigWins(t *testing.T) {
-	prober, err := NewPublicIPProber(0, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	prober.addresses = [2]string{"198.35.26.96", "2001:4860:4860::8888"}
-	prober.sources = [2]string{core.PublicIPProbeSourceControlPlane, core.PublicIPProbeSourceControlPlane}
-	if err := prober.ApplyManagedConfig(core.PublicIPProbeConfig{IPv4Endpoint: "https://probe.example.test/v4", IntervalSeconds: 60}); err != nil {
-		t.Fatal(err)
-	}
-	if ipv4, ipv6, source4, source6 := prober.SnapshotWithSources(); ipv4 != "" || ipv6 != "" || source4 != "" || source6 != "" {
-		t.Fatalf("changed config retained stale cache: %q %q %q %q", ipv4, ipv6, source4, source6)
-	}
-
-	local, err := NewPublicIPProber(0, []string{"https://local.example.test/v4"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := local.ApplyManagedConfig(core.PublicIPProbeConfig{IPv4Endpoint: "https://managed.example.test/v4"}); err != nil {
-		t.Fatal(err)
-	}
-	local.mu.Lock()
-	endpoint, source := local.config.endpoints[0][0], local.config.source
-	local.mu.Unlock()
-	if endpoint != "https://local.example.test/v4" || source != core.PublicIPProbeSourceAgent {
-		t.Fatalf("managed config overrode local trust choice: endpoint=%q source=%q", endpoint, source)
-	}
-}
-
-func TestManagedPublicIPProbeConfigKeepsApprovedFamilyFallback(t *testing.T) {
-	prober, err := NewPublicIPProber(0, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := prober.ApplyManagedConfig(core.PublicIPProbeConfig{
-		IPv4Endpoint:         core.DefaultPublicIPProbeIPv4Endpoint,
-		IPv4FallbackEndpoint: core.DefaultPublicIPProbeIPv4Fallback,
-		IntervalSeconds:      60,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	prober.mu.Lock()
-	endpoints := append([]string(nil), prober.config.endpoints[0]...)
-	prober.mu.Unlock()
-	if len(endpoints) != 2 || endpoints[0] != core.DefaultPublicIPProbeIPv4Endpoint || endpoints[1] != core.DefaultPublicIPProbeIPv4Fallback {
-		t.Fatalf("managed IPv4 endpoint chain = %v, want approved primary/fallback", endpoints)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		prober := testManagedProber(t, "198.35.26.96")
+		var calls4, calls6 atomic.Int32
+		mock := func(calls *atomic.Int32, body string) *http.Client {
+			return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+		}
+		prober.httpV4 = mock(&calls4, "198.35.26.97")
+		prober.httpV6 = mock(&calls6, "2001:4860:4860::8888")
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go prober.Run(ctx, testPanelProbe("https://panel.example.test"))
+		synctest.Wait()
+		if v4, v6 := prober.Snapshot(); v4 != "198.35.26.96" || v6 != "2001:4860:4860::8888" || calls4.Load() != 0 || calls6.Load() != 1 {
+			t.Fatal("WSS family was not reused exactly once")
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if v4, _ := prober.Snapshot(); v4 != "198.35.26.97" || calls4.Load() != 1 || calls6.Load() != 2 {
+			t.Fatal("timer did not refresh the WSS address")
+		}
+		if err := prober.ApplyManagedConfig(core.PublicIPProbeConfig{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(2 * time.Hour)
+		synctest.Wait()
+		if v4, v6 := prober.Snapshot(); prober.Enabled() || v4 != "" || v6 != "" || calls4.Load() != 1 || calls6.Load() != 2 {
+			t.Fatal("disabled policy retained addresses or continued probing")
+		}
+	})
 }
 
 func TestManagedPublicIPProbeRunAppliesConfigImmediately(t *testing.T) {
@@ -575,16 +511,13 @@ func TestManagedPublicIPProbeRunAppliesConfigImmediately(t *testing.T) {
 		_, _ = w.Write([]byte("198.35.26.96"))
 	}))
 	defer server.Close()
-	prober, err := NewPublicIPProber(0, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	prober := newPublicIPProber(server.Client().Transport.(*http.Transport).TLSClientConfig)
 	prober.httpV4 = server.Client()
 	prober.httpV6 = server.Client()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go prober.Run(ctx)
-	if err := prober.ApplyManagedConfig(core.PublicIPProbeConfig{IPv4Endpoint: server.URL, IntervalSeconds: 60}); err != nil {
+	go prober.Run(ctx, testPanelProbe(server.URL))
+	if err := prober.ApplyManagedConfig(core.PublicIPProbeConfig{Enabled: true, IntervalSeconds: 60}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -609,15 +542,21 @@ func TestPublicIPProberCoalescesConcurrentRefresh(t *testing.T) {
 		})}
 		prober := &PublicIPProber{
 			httpV4: client, httpV6: client, interval: time.Minute,
-			config: publicIPProbeRuntimeConfig{endpoints: [2][]string{{"https://probe.example.test/v4"}, {}}, source: core.PublicIPProbeSourceAgent},
+			enabled: true,
 		}
 		done := make(chan struct{}, 2)
-		go func() { prober.probeFamily(context.Background(), 0); done <- struct{}{} }()
+		go func() {
+			prober.probeFamily(context.Background(), testPanelProbe("https://panel.example.test"), 0)
+			done <- struct{}{}
+		}()
 		// Keep the response blocked until both callers have reached their wait
 		// points. Merely starting the second goroutine can leave it unscheduled
 		// until after the first refresh has already completed.
 		synctest.Wait()
-		go func() { prober.probeFamily(context.Background(), 0); done <- struct{}{} }()
+		go func() {
+			prober.probeFamily(context.Background(), testPanelProbe("https://panel.example.test"), 0)
+			done <- struct{}{}
+		}()
 		synctest.Wait()
 		if len(done) != 0 {
 			t.Error("refresh returned before the shared response was released")

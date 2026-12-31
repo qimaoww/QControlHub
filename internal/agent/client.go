@@ -29,15 +29,6 @@ type ClientConfig struct {
 	AllowHTTP         bool
 	AllowInsecureLive bool
 	TLSCAFile         string
-	// PublicIPProbe enables the outbound dual-stack egress probe; the interval
-	// is clamped to between one minute and one day.
-	PublicIPProbe      bool
-	PublicIPProbeEvery time.Duration
-	// PublicIPProbeIPv4Endpoints and PublicIPProbeIPv6Endpoints are the probe
-	// echo URLs supplied by the operator. No third-party default is applied;
-	// both empty disables the probe in NewClient.
-	PublicIPProbeIPv4Endpoints []string
-	PublicIPProbeIPv6Endpoints []string
 }
 
 type credentials struct {
@@ -232,15 +223,6 @@ func NewClient(config ClientConfig, executor *Executor) (*Client, error) {
 	warmupContext, warmupCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	_, _ = metricsCollector.Collect(warmupContext)
 	warmupCancel()
-	var ipv4ProbeEndpoints, ipv6ProbeEndpoints []string
-	if config.PublicIPProbe {
-		ipv4ProbeEndpoints = config.PublicIPProbeIPv4Endpoints
-		ipv6ProbeEndpoints = config.PublicIPProbeIPv6Endpoints
-	}
-	publicIP, err := NewPublicIPProber(config.PublicIPProbeEvery, ipv4ProbeEndpoints, ipv6ProbeEndpoints)
-	if err != nil {
-		return nil, fmt.Errorf("invalid public IP probe configuration: %w", err)
-	}
 	return &Client{
 		config:         config,
 		executor:       executor,
@@ -250,7 +232,7 @@ func NewClient(config ClientConfig, executor *Executor) (*Client, error) {
 		traffic:        NewTrafficManagerForServiceManager(config.StatePath, executor.serviceManager()),
 		mainland:       NewMainlandAccessManager(config.StatePath, executor.serviceManager()),
 		logs:           NewCoreLogCollectorForExecutor(executor),
-		publicIP:       publicIP,
+		publicIP:       newPublicIPProber(transport.TLSClientConfig),
 		bbr:            NewSystemBBRManager(executor.serviceManager()),
 		runtimeRefresh: make(chan struct{}, 1),
 		http: &http.Client{

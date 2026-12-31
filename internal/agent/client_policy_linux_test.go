@@ -105,12 +105,21 @@ func TestWebSocketAppliesShortManagedMetricsIntervals(t *testing.T) {
 
 func TestRunWebSocketAppliesCapabilityGatedPublicIPProbeMessage(t *testing.T) {
 	requireAgentRoot(t)
-	_, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	heartbeatSeen := make(chan core.HeartbeatRequest, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/agent/v1/public-ip" {
+			if _, err := authn.VerifyRequest(request, nil, publicKey, time.Now().UTC()); err != nil {
+				t.Errorf("unsigned panel IP request: %v", err)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte("198.35.26.96"))
+			return
+		}
 		connection, err := websocket.Accept(w, request, &websocket.AcceptOptions{Subprotocols: []string{"qcontrolhub.agent.v1"}})
 		if err != nil {
 			return
@@ -124,7 +133,7 @@ func TestRunWebSocketAppliesCapabilityGatedPublicIPProbeMessage(t *testing.T) {
 			return
 		}
 		heartbeatSeen <- *heartbeat.Heartbeat
-		probe := core.PublicIPProbeConfig{IPv4Endpoint: "https://probe.example.test/v4", IntervalSeconds: 300}
+		probe := core.PublicIPProbeConfig{Enabled: true, InitialIP: "2001:4860:4860::8888", IntervalSeconds: 300}
 		if err := wsjson.Write(request.Context(), connection, core.WireMessage{Type: core.WirePublicIPProbe, PublicIPProbe: &probe}); err != nil {
 			return
 		}
@@ -162,14 +171,8 @@ func TestRunWebSocketAppliesCapabilityGatedPublicIPProbeMessage(t *testing.T) {
 		t.Fatal("timed out waiting for initial heartbeat")
 	}
 	for {
-		client.publicIP.mu.Lock()
-		endpoint := ""
-		if len(client.publicIP.config.endpoints[0]) > 0 {
-			endpoint = client.publicIP.config.endpoints[0][0]
-		}
-		source := client.publicIP.config.source
-		client.publicIP.mu.Unlock()
-		if endpoint == "https://probe.example.test/v4" && source == core.PublicIPProbeSourceControlPlane {
+		v4, v6, source4, source6 := client.publicIP.SnapshotWithSources()
+		if v4 == "198.35.26.96" && v6 == "2001:4860:4860::8888" && source4 == core.PublicIPProbeSourceControlPlane && source6 == source4 {
 			break
 		}
 		select {

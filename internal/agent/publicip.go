@@ -2,11 +2,9 @@ package agent
 
 import (
 	"context"
-	"errors"
-	"fmt"
+	"crypto/tls"
 	"log/slog"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -18,17 +16,12 @@ import (
 const (
 	defaultPublicIPProbeEvery = 5 * time.Minute
 	minPublicIPProbeEvery     = time.Minute
-	maxPublicIPProbeEvery     = 24 * time.Hour
 	publicIPProbeTimeout      = 5 * time.Second
 	publicIPProbeMaxBodyBytes = 64
 	publicIPProbeUserAgent    = "QControlHub-Agent"
 )
 
-// PublicIPProber discovers the node's public egress address for each family
-// with outbound probes to operator-selected echo services. The control plane's
-// connection-derived observation can only ever see the family the WSS
-// connection used, so these probes close the dual-stack blind spot for
-// client-access address candidates.
+// PublicIPProber verifies both families against the Agent's own panel.
 type PublicIPProber struct {
 	mu                    sync.Mutex
 	addresses             [2]string
@@ -36,8 +29,8 @@ type PublicIPProber struct {
 	observedAt, changedAt [2]time.Time
 	withdrawn             [2]bool
 	interfaces            []core.HostNetworkInterface
-	config                publicIPProbeRuntimeConfig
-	local                 bool
+	enabled               bool
+	seeded                [2]bool
 	generation            [2]uint64
 	wake                  [2]chan struct{}
 	inflight              [2]chan struct{}
@@ -47,78 +40,18 @@ type PublicIPProber struct {
 	interval time.Duration
 }
 
-type publicIPProbeRuntimeConfig struct {
-	endpoints [2][]string
-	source    string
-}
-
-// normalizePublicIPProbeEvery clamps the configured probe interval. Zero means
-// the default cadence.
-func normalizePublicIPProbeEvery(value time.Duration) time.Duration {
-	if value == 0 {
-		return defaultPublicIPProbeEvery
-	}
-	if value < minPublicIPProbeEvery {
-		return minPublicIPProbeEvery
-	}
-	if value > maxPublicIPProbeEvery {
-		return maxPublicIPProbeEvery
-	}
-	return value
-}
-
-// NewPublicIPProber builds a managed-capable prober from optional local
-// operator-supplied endpoints. Local configuration is one endpoint per family;
-// only managed zero-configuration supplies the approved same-family fallback.
-// Probes use a direct connection so an operator proxy can never turn a proxy
-// egress address into a node address.
-func NewPublicIPProber(interval time.Duration, ipv4Endpoints, ipv6Endpoints []string) (*PublicIPProber, error) {
-	ipv4, err := singleProbeEndpoint(ipv4Endpoints)
-	if err != nil {
-		return nil, fmt.Errorf("IPv4 public IP probe: %w", err)
-	}
-	ipv6, err := singleProbeEndpoint(ipv6Endpoints)
-	if err != nil {
-		return nil, fmt.Errorf("IPv6 public IP probe: %w", err)
-	}
-	config := core.PublicIPProbeConfig{IPv4Endpoint: ipv4, IPv6Endpoint: ipv6, IntervalSeconds: uint32(normalizePublicIPProbeEvery(interval) / time.Second)}
-	if err := config.Validate(); err != nil {
-		return nil, err
-	}
-	prober := &PublicIPProber{
-		httpV4:   publicIPProbeClient("tcp4"),
-		httpV6:   publicIPProbeClient("tcp6"),
-		interval: normalizePublicIPProbeEvery(interval),
+func newPublicIPProber(tlsConfig *tls.Config) *PublicIPProber {
+	return &PublicIPProber{
+		httpV4:   publicIPProbeClient("tcp4", tlsConfig),
+		httpV6:   publicIPProbeClient("tcp6", tlsConfig),
+		interval: defaultPublicIPProbeEvery,
 		wake:     [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)},
 	}
-	if ipv4 != "" || ipv6 != "" {
-		prober.local = true
-		prober.config = publicIPProbeRuntimeConfig{endpoints: [2][]string{compactProbeEndpoints(ipv4, ""), compactProbeEndpoints(ipv6, "")}, source: core.PublicIPProbeSourceAgent}
-	}
-	return prober, nil
-}
-
-// singleProbeEndpoint returns the one explicit trust anchor for a family.
-// Multiple endpoints are rejected so failure cannot silently switch owners.
-func singleProbeEndpoint(configured []string) (string, error) {
-	filtered := make([]string, 0, len(configured))
-	for _, endpoint := range configured {
-		if endpoint = strings.TrimSpace(endpoint); endpoint != "" {
-			filtered = append(filtered, endpoint)
-		}
-	}
-	if len(filtered) > 1 {
-		return "", errors.New("exactly one endpoint per address family is allowed")
-	}
-	if len(filtered) == 0 {
-		return "", nil
-	}
-	return filtered[0], nil
 }
 
 // Run each family independently. A slow or changing IPv6 path must not
 // postpone IPv4 verification, or reset the IPv4 timer (and vice versa).
-func (prober *PublicIPProber) Run(ctx context.Context) {
+func (prober *PublicIPProber) Run(ctx context.Context, panel panelIPProbe) {
 	if prober == nil {
 		return
 	}
@@ -126,7 +59,7 @@ func (prober *PublicIPProber) Run(ctx context.Context) {
 	for family := range prober.wake {
 		workers.Go(func() {
 			for ctx.Err() == nil {
-				delay := prober.probeFamily(ctx, family)
+				delay := prober.probeFamily(ctx, panel, family)
 				timer := time.NewTimer(delay)
 				select {
 				case <-ctx.Done():
@@ -140,7 +73,7 @@ func (prober *PublicIPProber) Run(ctx context.Context) {
 	workers.Wait()
 }
 
-func (prober *PublicIPProber) probeFamily(ctx context.Context, family int) time.Duration {
+func (prober *PublicIPProber) probeFamily(ctx context.Context, panel panelIPProbe, family int) time.Duration {
 	prober.mu.Lock()
 	interval := prober.interval
 	if done := prober.inflight[family]; done != nil {
@@ -156,9 +89,9 @@ func (prober *PublicIPProber) probeFamily(ctx context.Context, family int) time.
 	case <-prober.wake[family]:
 	default:
 	}
-	config := prober.config
-	endpoints := config.endpoints[family]
-	if len(endpoints) == 0 {
+	if !prober.enabled || prober.seeded[family] {
+		// The initial direct WSS connection already measured this family.
+		prober.seeded[family] = false
 		prober.mu.Unlock()
 		return interval
 	}
@@ -171,7 +104,7 @@ func (prober *PublicIPProber) probeFamily(ctx context.Context, family int) time.
 	prober.inflight[family] = done
 	prober.mu.Unlock()
 
-	address := probePublicIPFamily(ctx, client, endpoints, family == 0)
+	address := panel.probeFamily(ctx, client, family == 0)
 	prober.mu.Lock()
 	close(done)
 	prober.inflight[family] = nil
@@ -194,7 +127,7 @@ func (prober *PublicIPProber) probeFamily(ctx context.Context, family int) time.
 			interval = minPublicIPProbeEvery
 		}
 	} else {
-		prober.sources[family] = config.source
+		prober.sources[family] = core.PublicIPProbeSourceControlPlane
 		prober.observedAt[family] = now
 	}
 	prober.withdrawn[family] = false
@@ -202,63 +135,65 @@ func (prober *PublicIPProber) probeFamily(ctx context.Context, family int) time.
 	if previous != address {
 		label := [2]string{"IPv4", "IPv6"}[family]
 		if address == "" {
-			slog.Info("cleared unverifiable public egress address", "family", label, "source", config.source)
+			slog.Info("cleared unverifiable public egress address", "family", label, "source", core.PublicIPProbeSourceControlPlane)
 		} else {
-			slog.Info("verified public egress address", "family", label, "source", config.source)
+			slog.Info("verified public egress address", "family", label, "source", core.PublicIPProbeSourceControlPlane)
 		}
 	}
 	return interval
 }
 
-// ApplyManagedConfig atomically replaces the control-plane supplied config.
-// A local Agent configuration is authoritative and cannot be silently
-// overridden. Any accepted change clears cached values before a fresh probe.
+// ApplyManagedConfig never accepts a URL or reuses the handshake observation
+// on a policy refresh. Each later verification needs a fresh connection.
 func (prober *PublicIPProber) ApplyManagedConfig(config core.PublicIPProbeConfig) error {
 	if prober == nil {
 		return nil
 	}
-	config.IPv4Endpoint = strings.TrimSpace(config.IPv4Endpoint)
-	config.IPv4FallbackEndpoint = strings.TrimSpace(config.IPv4FallbackEndpoint)
-	config.IPv6Endpoint = strings.TrimSpace(config.IPv6Endpoint)
-	config.IPv6FallbackEndpoint = strings.TrimSpace(config.IPv6FallbackEndpoint)
 	if err := config.Validate(); err != nil {
 		return err
-	}
-	prober.mu.Lock()
-	if prober.local {
-		prober.mu.Unlock()
-		return nil
 	}
 	interval := defaultPublicIPProbeEvery
 	if config.IntervalSeconds != 0 {
 		interval = time.Duration(config.IntervalSeconds) * time.Second
 	}
-	endpoints := [2][]string{
-		compactProbeEndpoints(config.IPv4Endpoint, config.IPv4FallbackEndpoint),
-		compactProbeEndpoints(config.IPv6Endpoint, config.IPv6FallbackEndpoint),
-	}
-	next := publicIPProbeRuntimeConfig{endpoints: endpoints, source: core.PublicIPProbeSourceControlPlane}
-	if reflect.DeepEqual(prober.config, next) && prober.interval == interval {
-		prober.mu.Unlock()
+	prober.mu.Lock()
+	defer prober.mu.Unlock()
+	if prober.enabled == config.Enabled && prober.interval == interval {
 		return nil
 	}
-	prober.config = next
+	initial := !prober.enabled && config.Enabled
+	prober.enabled = config.Enabled
 	prober.interval = interval
 	for family := range prober.generation {
 		prober.requestRefreshLocked(family)
 	}
-	prober.withdrawn = [2]bool{}
-	prober.interfaces = nil
-	prober.addresses = [2]string{}
-	prober.sources = [2]string{}
-	prober.observedAt, prober.changedAt = [2]time.Time{}, [2]time.Time{}
-	prober.mu.Unlock()
+	if !config.Enabled {
+		prober.withdrawn = [2]bool{}
+		prober.interfaces = nil
+		prober.addresses = [2]string{}
+		prober.sources = [2]string{}
+		prober.observedAt, prober.changedAt = [2]time.Time{}, [2]time.Time{}
+	}
+	if !initial {
+		return nil
+	}
+	if address, ok := verifiedPanelAddress(config.InitialIP); ok {
+		family := 0
+		if address.Is6() {
+			family = 1
+		}
+		prober.seeded[family] = true
+		prober.addresses[family] = address.String()
+		prober.sources[family] = core.PublicIPProbeSourceControlPlane
+		prober.observedAt[family] = time.Now().UTC()
+	}
 	return nil
 }
 
 func (prober *PublicIPProber) requestRefreshLocked(family int) {
 	// Discard responses that were started on the previous network or config.
 	prober.generation[family]++
+	prober.seeded[family] = false
 	select {
 	case prober.wake[family] <- struct{}{}:
 	default:
@@ -300,7 +235,7 @@ func (prober *PublicIPProber) applySnapshot(m *core.HostMetrics) {
 // A nil list is a partial collection, not a removal. Keep NAT addresses
 // until rechecked: they were never assigned to the local interface.
 func (prober *PublicIPProber) observeInterfacesLocked(current []core.HostNetworkInterface) {
-	if current == nil || (len(prober.config.endpoints[0]) == 0 && len(prober.config.endpoints[1]) == 0) {
+	if current == nil || !prober.enabled {
 		return
 	}
 	previous := prober.interfaces
@@ -312,7 +247,7 @@ func (prober *PublicIPProber) observeInterfacesLocked(current []core.HostNetwork
 		return
 	}
 	for family, address := range prober.addresses {
-		if len(prober.config.endpoints[family]) == 0 || slices.Equal(interfaceBindings(previous, family), interfaceBindings(current, family)) {
+		if slices.Equal(interfaceBindings(previous, family), interfaceBindings(current, family)) {
 			continue
 		}
 		prober.requestRefreshLocked(family)
@@ -344,16 +279,5 @@ func (prober *PublicIPProber) Enabled() bool {
 	}
 	prober.mu.Lock()
 	defer prober.mu.Unlock()
-	return len(prober.config.endpoints[0]) > 0 || len(prober.config.endpoints[1]) > 0
-}
-
-func compactProbeEndpoints(primary, fallback string) []string {
-	endpoints := make([]string, 0, 2)
-	if primary = strings.TrimSpace(primary); primary != "" {
-		endpoints = append(endpoints, primary)
-	}
-	if fallback = strings.TrimSpace(fallback); fallback != "" {
-		endpoints = append(endpoints, fallback)
-	}
-	return endpoints
+	return prober.enabled
 }

@@ -10,7 +10,7 @@ import (
 // publicIPProbeErrorCategory maps an endpoint failure to a bounded, log-safe
 // label. A raw *url.Error formats the full endpoint URL and any underlying
 // network address, so it must never be logged directly; only the category is
-// retained alongside the family and provider index.
+// retained alongside the address family.
 func publicIPProbeErrorCategory(err error) string {
 	if err == nil {
 		return ""

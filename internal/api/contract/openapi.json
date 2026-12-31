@@ -9805,6 +9805,63 @@
         "x-resource-scope": "公开服务状态或独立的身份接入流程；不赋予业务资源访问权。"
       }
     },
+    "/agent/v1/public-ip": {
+      "get": {
+        "operationId": "agentPublicIP_agent_v1_public-ip",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "example": "2001:db8::1",
+                "schema": {
+                  "maxLength": 45,
+                  "type": "string"
+                }
+              }
+            },
+            "description": "单个经验证的 IPv4 或 IPv6 地址，不可缓存。"
+          },
+          "204": {
+            "description": "探测已关闭或无法确认公网来源，无响应体。"
+          },
+          "400": {
+            "$ref": "#/components/responses/error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/error409"
+          },
+          "429": {
+            "$ref": "#/components/responses/error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/error500"
+          }
+        },
+        "security": [
+          {
+            "agentSignature": []
+          }
+        ],
+        "summary": "查询签名 Agent 本次连接的公网地址",
+        "x-api-key": false,
+        "x-authentication": "agent_signature",
+        "x-effect": "read",
+        "x-permissions": {
+          "any": false,
+          "permissions": []
+        },
+        "x-resource-scope": "仅返回当前签名请求的来源地址。需提供 Agent ID、时间戳、nonce 和签名，不支持会话或 API Key。"
+      }
+    },
     "/agent/v1/tasks/{id}/diagnostics": {
       "post": {
         "operationId": "uploadTaskDiagnostic_agent_v1_tasks_{id}_diagnostics",

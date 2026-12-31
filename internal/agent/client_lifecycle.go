@@ -189,7 +189,6 @@ func (c *Client) Run(ctx context.Context) error {
 	c.logs.ApplyPolicy(core.AgentPolicy{CoreLogMaxMiB: 1, CoreLogRotateCount: 0})
 	go c.executor.maintainTLSCertificates(ctx)
 	go c.logs.Run(ctx)
-	go c.publicIP.Run(ctx)
 	c.executor.migrateNativeAccounting(ctx)
 	if c.traffic != nil {
 		c.traffic.nativeSource = c.executor.nativeAccounting
@@ -415,8 +414,7 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	c.sessionResponsive = false
 	// A managed probe choice is scoped to the current authenticated WSS
 	// session. Clear it before reconnect so an older/downgraded control plane
-	// that omits the capability-gated config cannot leave stale addresses behind. A local
-	// Agent override is intentionally unaffected.
+	// that omits the capability-gated config cannot leave stale addresses behind.
 	if err := c.publicIP.ApplyManagedConfig(core.PublicIPProbeConfig{}); err != nil {
 		return err
 	}
@@ -471,6 +469,12 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 	var workers sync.WaitGroup
 	defer workers.Wait()
 	defer cancel(nil)
+
+	// Keep credentials and in-flight probes scoped to this authenticated
+	// session. Never take the probe destination from a wire message.
+	directPanel := c.directPanelConnection(response.Request)
+	panel := panelIPProbe{endpoint: c.config.ServerURL + "/agent/v1/public-ip", agentID: c.creds.AgentID, privateKey: privateKey}
+	workers.Go(func() { c.publicIP.Run(sessionContext, panel) })
 
 	incoming := make(chan core.WireMessage, 4)
 	outbox := newWireOutbox(16)
@@ -744,7 +748,12 @@ func (c *Client) runWebSocket(ctx context.Context) error {
 				if message.PublicIPProbe == nil {
 					return errors.New("control plane returned an invalid public IP probe configuration")
 				}
-				if err := c.publicIP.ApplyManagedConfig(*message.PublicIPProbe); err != nil {
+				probe := *message.PublicIPProbe
+				if !directPanel {
+					// A proxied WSS handshake observes the proxy, not the node.
+					probe.InitialIP = ""
+				}
+				if err := c.publicIP.ApplyManagedConfig(probe); err != nil {
 					return fmt.Errorf("control plane supplied invalid public IP probe configuration: %w", err)
 				}
 				continue

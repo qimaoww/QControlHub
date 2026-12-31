@@ -114,7 +114,7 @@ func TestHotPolicyReloadIsolationAndLegacyFallbackWithPostgreSQL(t *testing.T) {
 	db, ctx, _, alice, bob := newConfigScopeAPIFixture(t)
 	cfg := configScopeFixtureConfig()
 	cfg.PublicIPProbe = core.PublicIPProbeConfig{
-		IPv4Endpoint:    core.DefaultPublicIPProbeIPv4Endpoint,
+		Enabled:         true,
 		IntervalSeconds: 300,
 	}
 	server := New(db, cfg)
@@ -339,7 +339,7 @@ func TestWSSInboundTelemetryFloodProtectionWithPostgreSQL(t *testing.T) {
 		AgentBinary:    []byte("test-agent-binary"),
 		AgentVersion:   "test-version",
 		PublicIPProbe: core.PublicIPProbeConfig{
-			IPv4Endpoint:    core.DefaultPublicIPProbeIPv4Endpoint,
+			Enabled:         true,
 			IntervalSeconds: 300,
 		},
 	}).Handler())
@@ -419,7 +419,7 @@ func TestWSSChallengeSignalCompactTelemetryAndDuplicateSuppressionWithPostgreSQL
 
 	cfg := configScopeFixtureConfig()
 	cfg.PublicIPProbe = core.PublicIPProbeConfig{
-		IPv4Endpoint:    core.DefaultPublicIPProbeIPv4Endpoint,
+		Enabled:         true,
 		IntervalSeconds: 300,
 	}
 	server := New(db, cfg)

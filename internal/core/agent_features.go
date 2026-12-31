@@ -30,11 +30,9 @@ const AgentFeatureMihomoDevelopmentSource = "mihomo-development-source-v1"
 // IPv4 and IPv6 egress addresses and report both families in metrics.
 const AgentFeaturePublicIPProbe = "public-ip-probe-v1"
 
-// AgentFeatureManagedPublicIPProbe identifies Agents that can receive an
-// operator-supplied probe configuration over the authenticated WSS session.
-// The control plane sends that configuration only after the current session's
-// first complete heartbeat advertises this feature.
-const AgentFeatureManagedPublicIPProbe = "managed-public-ip-probe-v1"
+// AgentFeatureManagedPublicIPProbe negotiates panel-only discovery. Do not
+// advertise v1: older panels would send third-party endpoints to that feature.
+const AgentFeatureManagedPublicIPProbe = "managed-public-ip-probe-v2"
 
 // AgentFeatureManagedPolicy identifies Agents that can apply reporting and
 // local core-log retention policy updates without a reinstall or restart.

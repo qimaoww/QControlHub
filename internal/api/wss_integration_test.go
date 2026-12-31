@@ -52,7 +52,7 @@ func TestWSSAgentLifecycleWithPostgreSQL(t *testing.T) {
 		AgentBinary:    []byte("test-agent-binary"),
 		AgentVersion:   "test-version",
 		PublicIPProbe: core.PublicIPProbeConfig{
-			IPv4Endpoint: "https://probe.example.test/v4", IntervalSeconds: 300,
+			Enabled: true, IntervalSeconds: 300,
 		},
 	})
 	apiServer.roleTokens[sha256.Sum256([]byte(tasksReadToken))] = tokenPrincipal{
