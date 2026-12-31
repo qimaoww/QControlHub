@@ -76,6 +76,24 @@ func TestClientConnectionRollingHourCorrections(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(owner, 3, 2, 4)
+	// Also cover upgrades where daily discovery has not yet visited today:
+	// pre-discovery reads must fall back to raw, and discovery must seed hours
+	// before advancing next_day past the window.
+	if _, err := db.pool.Exec(ctx, `DELETE FROM client_connection_rollup_hours;
+	 DELETE FROM client_connection_rollup_days;
+	 UPDATE client_connection_rollup_scan SET next_day='-infinity' WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	check(owner, 3, 2, 4)
+	for range 20 {
+		idle, err := db.BuildClientConnectionRollup(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idle {
+			break
+		}
+	}
 	drainConnectionHours(t, db)
 	check(owner, 3, 2, 4)
 	check(other, 1, 1, 1)
@@ -135,7 +153,16 @@ func TestDashboardReadBudgets(t *testing.T) {
 		t.Fatal(err)
 	}
 	drainConnectionHours(t, db)
-	if _, err := db.pool.Exec(ctx, `ANALYZE agents; ANALYZE client_connections; ANALYZE client_connection_hour_masks; ANALYZE client_connection_rollup_hours; ANALYZE ip_quality_history`); err != nil {
+	for range 20 {
+		idle, err := db.BuildClientConnectionRollup(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if idle {
+			break
+		}
+	}
+	if _, err := db.pool.Exec(ctx, `ANALYZE agents; ANALYZE client_connections; ANALYZE client_connection_hour_masks; ANALYZE client_connection_rollup_hours; ANALYZE client_connection_rollup_scan; ANALYZE ip_quality_history`); err != nil {
 		t.Fatal(err)
 	}
 	q := ClientConnectionQuery{Since: end.Add(-24 * time.Hour), Until: end, Limit: 1, Bucket: "hour", Dashboard: true}
@@ -154,6 +181,18 @@ func TestDashboardReadBudgets(t *testing.T) {
 		checkDashboardRead(t, db, mode, sql, args, "client_connections", 26, 1920, 300)
 		sql, args = ipQualityDashboardQuery(ctx)
 		checkDashboardRead(t, db, mode, sql, args, "ip_quality_history", 4, 4, 100)
+	}
+	// Adding idle nodes with no connection logs must not degrade covered hours
+	// back into full bucket-index scans across busy nodes.
+	for range 12 {
+		seedPerformanceAgent(t, db, 0)
+	}
+	if _, err := db.pool.Exec(ctx, `ANALYZE agents`); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		sql, args := connectionDashboardQuery(ctx, q)
+		checkDashboardRead(t, db, mode, sql, args, "client_connections", 26, 1920, 300)
 	}
 }
 

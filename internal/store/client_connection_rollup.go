@@ -82,10 +82,11 @@ func (s *Store) BuildClientConnectionHour(ctx context.Context) (bool, error) {
 	 AND hour_start>=date_trunc('hour',now(),'UTC')-interval '24 hours'
 	 ORDER BY hour_start DESC,agent_id DESC LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&agent, &hour)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// Expire one node/hour with its masks. An idle tick never scans raw history.
+		// Expire one node/hour with its masks after a 1-hour grace window past
+		// the 24-hour read horizon. An idle tick never scans raw history.
 		tag, err := tx.Exec(ctx, `DELETE FROM client_connection_rollup_hours WHERE (agent_id,hour_start)=(
 		 SELECT agent_id,hour_start FROM client_connection_rollup_hours
-		 WHERE hour_start<date_trunc('hour',now(),'UTC')-interval '24 hours'
+		 WHERE hour_start<date_trunc('hour',now(),'UTC')-interval '25 hours'
 		 ORDER BY hour_start,agent_id LIMIT 1 FOR UPDATE SKIP LOCKED)`)
 		if err != nil {
 			return false, err
@@ -163,6 +164,13 @@ func discoverConnectionRollupDay(ctx context.Context, tx pgx.Tx) (bool, error) {
 	 ORDER BY 1 ON CONFLICT DO NOTHING`, *day, end); err != nil {
 		return false, err
 	}
+	if _, err := tx.Exec(ctx, `INSERT INTO client_connection_rollup_hours(agent_id,hour_start)
+	 SELECT DISTINCT agent_id,date_trunc('hour',bucket,'UTC') FROM client_connections
+	 WHERE bucket>=greatest($1::timestamptz,date_trunc('hour',now(),'UTC')-interval '25 hours')
+	  AND bucket<$2 AND source='core_logs'
+	 ORDER BY 1,2 ON CONFLICT DO NOTHING`, *day, end); err != nil {
+		return false, err
+	}
 	_, err = tx.Exec(ctx, `UPDATE client_connection_rollup_scan SET next_day=$1 WHERE id=1`, end)
 	return false, err
 }
@@ -220,16 +228,42 @@ func (r connectionReadRanges) ranges(nodes string) string {
 	if !r.hourly {
 		return connectionDayRanges(nodes)
 	}
-	// Enumerate even absent markers for pre-upgrade data. Never trust masks
-	// beyond the horizon where the ingestion trigger tracks corrections.
+	// Trust absent markers only inside the trigger/migration horizon and after
+	// discovery covers the window. Idle nodes and quiet hours never enter ranges
+	// in steady state, avoiding bucket-index scans across busy nodes.
 	return `nodes AS MATERIALIZED (` + nodes + `), days AS MATERIALIZED (
-	 SELECT n.id agent_id,h.start_at AS day,COALESCE(d.state='ready'
+	 SELECT d.agent_id,d.hour_start AS day,(d.state='ready'
+	  AND d.hour_start>=date_trunc('hour',statement_timestamp(),'UTC')-interval '24 hours'
+	  AND d.hour_start>=$1 AND d.hour_start+interval '1 hour'<=$2) covered
+	 FROM nodes JOIN client_connection_rollup_hours d ON d.agent_id=nodes.id
+	 WHERE d.hour_start>=date_trunc('hour',$1::timestamptz,'UTC') AND d.hour_start<$2
+	), gaps AS (
+	 SELECT agent_id,day FROM days WHERE NOT covered
+	 UNION ALL
+	 SELECT nodes.id,h.start_at FROM nodes CROSS JOIN generate_series(
+	  date_trunc('hour',$1::timestamptz,'UTC'),
+	  least($2::timestamptz-interval '1 microsecond',
+	   date_trunc('hour',statement_timestamp(),'UTC')-interval '24 hours'-interval '1 microsecond'),
+	  interval '1 hour') h(start_at)
+	 WHERE NOT EXISTS(SELECT 1 FROM days d WHERE d.agent_id=nodes.id AND d.day=h.start_at)
+	 UNION ALL
+	 SELECT nodes.id,h.start_at FROM nodes CROSS JOIN generate_series(
+	  greatest(date_trunc('hour',$1::timestamptz,'UTC'),
+	   date_trunc('hour',statement_timestamp(),'UTC')+interval '1 hour'),
+	  $2::timestamptz-interval '1 microsecond',
+	  interval '1 hour') h(start_at)
+	 WHERE NOT EXISTS(SELECT 1 FROM days d WHERE d.agent_id=nodes.id AND d.day=h.start_at)
+	 UNION ALL
+	 SELECT nodes.id,h.start_at FROM client_connection_rollup_scan scan CROSS JOIN nodes
+	 CROSS JOIN LATERAL generate_series(
+	  greatest(date_trunc('hour',scan.next_day,'UTC'),date_trunc('hour',$1::timestamptz,'UTC')),
+	  least($2::timestamptz-interval '1 microsecond',
+	   date_trunc('hour',statement_timestamp(),'UTC')),
+	  interval '1 hour') h(start_at)
+	 WHERE scan.next_day<$2
 	  AND h.start_at>=date_trunc('hour',statement_timestamp(),'UTC')-interval '24 hours'
-	  AND h.start_at>=$1 AND h.start_at+interval '1 hour'<=$2,false) covered
-	 FROM nodes n CROSS JOIN generate_series(date_trunc('hour',$1::timestamptz,'UTC'),
-	 $2::timestamptz-interval '1 microsecond',interval '1 hour') h(start_at)
-	 LEFT JOIN client_connection_rollup_hours d ON d.agent_id=n.id AND d.hour_start=h.start_at
-	), ranges AS (SELECT day,array_agg(agent_id) agents FROM days WHERE NOT covered GROUP BY day),`
+	  AND NOT EXISTS(SELECT 1 FROM days d WHERE d.agent_id=nodes.id AND d.day=h.start_at)
+	), ranges AS (SELECT day,array_agg(agent_id) agents FROM gaps GROUP BY day),`
 }
 
 func connectionDayRanges(nodes string) string {
