@@ -481,7 +481,7 @@ export async function run() {
   const manualOrder = [c, "deleted", b, a];
   const renamedGroups = groupModels.map(group => ({ ...group, groupName: `renamed ${group.id}` }));
   assert.deepEqual(
-    filterAndSortProbeGroups(renamedGroups, { sortBy: "manual", manualOrder }).map(group => group.id),
+    filterAndSortProbeGroups(renamedGroups, { manualOrder }).map(group => group.id),
     [c, b, a, d], "renames keep positions and new groups follow the saved order",
   );
   assert.deepEqual(mergeProbeGroupOrder(groupModels, manualOrder, [a, c]), [a, b, c, d],
@@ -498,12 +498,12 @@ export async function run() {
     ["外部黑洞检测"],
   );
   assert.deepEqual(
-    filterAndSortProbeGroups(groupModels, { statusFilter: "all", sortBy: "latency_desc", metricDir: "forward" }).map((g) => g.groupName),
-    ["跨洲十跳链", "核心双节点", "外部黑洞检测", "离线节点组"],
+    filterAndSortProbeGroups(groupModels, { sortBy: "latency_desc", metricDir: "forward" }).map(group => group.id),
+    [a, b, c, d], "a legacy automatic sort must not reorder the source list",
   );
   assert.deepEqual(
-    filterAndSortProbeGroups(groupModels, { statusFilter: "all", sortBy: "loss_desc", metricDir: "both" }).map((g) => g.groupName),
-    ["外部黑洞检测", "跨洲十跳链", "核心双节点", "离线节点组"],
+    filterAndSortProbeGroups(groupModels, { sortBy: "loss_desc", manualOrder }).map(group => group.id),
+    [c, b, a, d], "a legacy automatic sort must not override the saved order",
   );
 
   assert.deepEqual(

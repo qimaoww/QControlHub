@@ -51,7 +51,6 @@ const VALID_TOPO_DOMAINS = new Set([
   "domain:external",
 ]);
 const VALID_TOPO_FILTERS = new Set(["all", "abnormal", "running", "multihop", "paused"]);
-const VALID_TOPO_SORTS = new Set(["default", "manual", "abnormal", "latency_desc", "loss_desc", "name_asc"]);
 const VALID_TOPO_DIRS = new Set(["both", "forward", "reverse"]);
 
 function normalizeDomainPref(value) {
@@ -346,14 +345,12 @@ export function createDashboardTopologySection(ctx, {
   let topoDomainGroup = "all";
   let topoSelectedGroup = "";
   let topoStatusFilter = "all";
-  let topoSortBy = "default";
   let topoGroupOrder = [];
   let orderDraft = null;
   let topoMetricDir = "both";
   let topoDomainTouched = false;
   let topoGroupTouched = false;
   let topoFilterTouched = false;
-  let topoSortTouched = false;
   let topoDirTouched = false;
 
   // Standalone #topology route panel preferences & ephemeral live-trace state
@@ -713,13 +710,9 @@ export function createDashboardTopologySection(ctx, {
         topoStatusFilter = saved.status_filter;
         changed = true;
       }
-      if (!topoSortTouched && VALID_TOPO_SORTS.has(saved.sort_by) && saved.sort_by !== topoSortBy) {
-        topoSortBy = saved.sort_by;
-        changed = true;
-      }
       if (Array.isArray(saved.group_order) && !sameReadValue(saved.group_order, topoGroupOrder)) {
         topoGroupOrder = saved.group_order;
-        if (topoSortBy === "manual") changed = true;
+        changed = true;
       }
       if (!topoDirTouched && VALID_TOPO_DIRS.has(saved.metric_dir) && saved.metric_dir !== topoMetricDir) {
         topoMetricDir = saved.metric_dir;
@@ -818,17 +811,6 @@ export function createDashboardTopologySection(ctx, {
     }
   };
 
-  const setTopoSort = (sortBy) => {
-    if (!VALID_TOPO_SORTS.has(sortBy)) return;
-    topoSortTouched = true;
-    const changed = topoSortBy !== sortBy;
-    topoSortBy = sortBy;
-    if (changed) {
-      ctx.preferences?.patch?.("topology", { sort_by: sortBy });
-      paint(true);
-    }
-  };
-
   const setTopoMetricDir = (dir) => {
     if (!VALID_TOPO_DIRS.has(dir)) return;
     topoDirTouched = true;
@@ -864,8 +846,8 @@ export function createDashboardTopologySection(ctx, {
   const startGroupOrder = () => {
     const pairs = getProbes()?.pairs;
     if (!pairs || lastFilteredGroups.length < 2) return;
-    const keyboard = controlsHost.querySelector("select:focus-visible");
-    orderDraft = mergeProbeGroupOrder(pairs, topoGroupOrder, visibleGroupIDs());
+    const keyboard = bodyHost.querySelector(":focus-visible");
+    orderDraft = mergeProbeGroupOrder(pairs, topoGroupOrder, []);
     paint(true);
     if (!keyboard) return;
     const target = bodyHost.querySelector(".a-topo-order-row .is-active")?.previousElementSibling
@@ -881,15 +863,28 @@ export function createDashboardTopologySection(ctx, {
     }
     const pairs = getProbes()?.pairs;
     if (save && orderDraft && pairs?.length) {
-      topoGroupOrder = mergeProbeGroupOrder(pairs, orderDraft, []);
-      topoSortBy = "manual";
-      topoSortTouched = true;
-      ctx.preferences.patch("topology", { sort_by: topoSortBy, group_order: topoGroupOrder });
+      const next = mergeProbeGroupOrder(pairs, orderDraft, []);
+      if (!sameReadValue(next, mergeProbeGroupOrder(pairs, topoGroupOrder, []))) {
+        topoGroupOrder = next;
+        // Older clients still use sort_by to decide whether to apply the ID list.
+        ctx.preferences.patch("topology", { sort_by: "manual", group_order: next });
+      }
     }
+    const keyboard = document.activeElement?.matches('[data-topo-order]:focus-visible');
     orderDraft = null;
     paint(true);
-    controlsHost.querySelector('select[name="topo_sort_by"]')?.focus({ preventScroll: true });
+    if (keyboard) {
+      const target = bodyHost.querySelector('[data-topo-order="start"], select[name="topo_group_picker"], .a-con-link-item.is-active');
+      (target || controlsHost.querySelector("select"))?.focus({ preventScroll: true });
+    }
   };
+
+  const renderOrderActions = () => node("div", {
+    className: "a-topo-order-actions", "data-refresh-key": "topo-order-actions",
+  },
+    button("取消", () => finishGroupOrder(false), { "data-topo-order": "cancel" }),
+    button("完成", () => finishGroupOrder(true), { "data-topo-order": "save", tone: "primary" }),
+  );
 
   const moveActiveGroup = (offset) => {
     const ids = visibleGroupIDs();
@@ -1601,7 +1596,10 @@ export function createDashboardTopologySection(ctx, {
           node("span", { className: `a-topo-dot ${fleetActive ? "is-accent" : "is-ok"}`, "aria-hidden": "true" }),
           node("span", { className: "a-con-link-item-name" }, "同图全景"),
         ),
-        node("span", { className: "a-con-link-item-metric" }, `${groups.length} 组`)))
+        !orderDraft && node("span", { className: "a-con-link-item-metric" }, `${groups.length} 组`)),
+        orderDraft ? renderOrderActions() : button("调整顺序", startGroupOrder, {
+          "data-topo-order": "start", "data-refresh-key": "topo-order-start",
+        }))
       : null;
     const rows = [];
     const pinnedSlotMap = new Map();
@@ -1704,7 +1702,10 @@ export function createDashboardTopologySection(ctx, {
     const options = [];
     const editing = orderDraft && groups.length > 1;
     const activeIndex = fleetActive ? -1 : groups.indexOf(activeGroup);
-    if (includeFleetOverview) options.push(["__fleet__", `同图全景 (${groups.length} 组)`]);
+    if (includeFleetOverview) {
+      options.push(["__fleet__", `同图全景 (${groups.length} 组)`]);
+      if (!editing) options.push(["", "调整顺序"]);
+    }
     for (const [index, g] of groups.entries()) {
       const prefix = editing ? `${index + 1}. ` : "";
       options.push([g.groupName, `${prefix}${g.groupName} · ${groupMetricText(g, metricDir)}`]);
@@ -1720,7 +1721,8 @@ export function createDashboardTopologySection(ctx, {
         refreshOptions: true,
         className: "a-con-link-select-field",
         onChange: (val) => {
-          if (val === "__fleet__") onSelectFleet?.();
+          if (val === "" && includeFleetOverview) startGroupOrder();
+          else if (val === "__fleet__") onSelectFleet?.();
           else onSelect(val);
         },
       }),
@@ -2153,7 +2155,7 @@ export function createDashboardTopologySection(ctx, {
     );
   };
 
-  const buildStandaloneControlStrip = (groups, domainBuckets, effectiveDomain, domainStats) => {
+  const buildStandaloneControlStrip = (groups, domainBuckets, effectiveDomain, domainStats, showOrderActions) => {
     const domainOptions = [
       ["all", `全部域 (${groups.length})`],
       ...domainBuckets.map(d => [d.id, `${d.title} (${d.chains.length})`]),
@@ -2207,33 +2209,8 @@ export function createDashboardTopologySection(ctx, {
       "data-refresh-key": `dir-${dir}`,
     })));
 
-    const sortOptions = [
-      ["default", "默认顺序"],
-      ...(topoGroupOrder.length || topoSortBy === "manual" ? [["manual", "自定义"]] : []),
-      ["abnormal", "异常优先"],
-      ["latency_desc", "延迟降序"],
-      ["loss_desc", "丢包降序"],
-      ["name_asc", "名称 A–Z"],
-      ...(lastFilteredGroups.length > 1 ? [["edit", "调整顺序"]] : []),
-    ];
-    const sortSelect = orderDraft ? node("div", {
-      className: "a-topo-order-actions", "data-refresh-key": "topo-order-actions",
-    },
-      button("取消", () => finishGroupOrder(false), { "data-topo-order": "cancel" }),
-      button("完成", () => finishGroupOrder(true), { "data-topo-order": "save", tone: "primary" }),
-    ) : makeNativeSelect({
-      name: "topo_sort_by",
-      ariaLabel: "分组排序方式",
-      options: sortOptions,
-      value: topoSortBy,
-      refreshKey: "topo-sort-select",
-      refreshOptions: true,
-      className: "a-topo-strip-select",
-      onChange: (val) => val === "edit" ? startGroupOrder() : setTopoSort(val),
-    });
-
     return node("div", { className: "a-topo-strip-bar", "data-refresh-key": "topo-controls" },
-      domainSelect, filterGroup, dirSwitch, sortSelect,
+      domainSelect, filterGroup, dirSwitch, showOrderActions && renderOrderActions(),
     );
   };
 
@@ -2282,9 +2259,7 @@ export function createDashboardTopologySection(ctx, {
     const filteredGroups = isStandalonePage
       ? filterAndSortProbeGroups(domainScopedGroups, {
           statusFilter: topoStatusFilter,
-          sortBy: orderDraft ? "manual" : topoSortBy,
           manualOrder: orderDraft || topoGroupOrder,
-          metricDir: topoMetricDir,
         })
       : groups;
     lastFilteredGroups = filteredGroups;
@@ -2339,7 +2314,6 @@ export function createDashboardTopologySection(ctx, {
       effectiveDomain,
       topoSelectedGroup,
       topoStatusFilter,
-      topoSortBy,
       topoGroupOrder,
       orderDraft,
       topoMetricDir,
@@ -2396,8 +2370,10 @@ export function createDashboardTopologySection(ctx, {
     const blank = !groups.length && !waiting && !failed && !denied;
     if (isStandalonePage) {
       controlsHost.hidden = denied || waiting || (failed && !groups.length);
+      // Keep an exit when a filter or live update removes the pinned overview.
+      const showOrderActions = orderDraft && (isCompact || filteredGroups.length < 2);
       patchChildren(controlsHost, controlsHost.hidden ? [] : [
-        buildStandaloneControlStrip(groups, domainBuckets, effectiveDomain, domainStats),
+        buildStandaloneControlStrip(groups, domainBuckets, effectiveDomain, domainStats, showOrderActions),
       ]);
     } else {
       const alertCount = stats.bad + stats.warn;
@@ -2582,7 +2558,6 @@ export function createDashboardTopologySection(ctx, {
       const el = host.querySelector(selector);
       if (el && document.activeElement !== el && el.value !== val) el.value = val;
     };
-    syncVal(controlsHost, 'select[name="topo_sort_by"]', topoSortBy);
     syncVal(controlsHost, 'select[name="topo_domain_select"]', effectiveDomain);
     syncVal(bodyHost, 'select[name="topo_group_picker"]', fleetActive ? "__fleet__" : (activeGroup?.groupName || ""));
 

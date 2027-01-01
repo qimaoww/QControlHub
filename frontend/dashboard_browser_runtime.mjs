@@ -239,8 +239,10 @@ export async function testDashboardRuntime(mode, preview = false) {
     });
   };
   const editOrderPreview = preview && location.hash === "#topology?sort=edit";
-  if (editOrderPreview || (preview && location.hash === "#topology?sort=manual")) {
-    if (!editOrderPreview) fixture.uiPrefs.values.topology = { sort_by: "manual", group_order: ["prb_1", "prb_long", "prb_2"] };
+  const focusOrderPreview = preview && location.hash === "#topology?sort=focus";
+  const savedOrderPreview = preview && location.hash === "#topology?sort=manual";
+  if (editOrderPreview || focusOrderPreview || savedOrderPreview) {
+    if (savedOrderPreview) fixture.uiPrefs.values.topology = { sort_by: "loss_desc", group_order: ["prb_1", "prb_long", "prb_2"] };
     location.hash = "#topology";
   }
   if (preview && location.hash === "#topology") addPublicTargets();
@@ -715,7 +717,16 @@ export async function testDashboardRuntime(mode, preview = false) {
   const liveReceiveSeries = () => find(firstOfMonth ? ".a-flux-solo-rx" : ".a-flux-line-rx", traffic());
   const rank = () => all(".a-flux-side [data-lane]");
   const topology = () => card(".a-dash-topo-card");
-  const sortBy = () => find('select[name="topo_sort_by"]');
+  const orderButton = () => find('[data-topo-order="start"]', topology());
+  function editGroupOrder() {
+    if (orderButton()) orderButton().click();
+    else {
+      const picker = find('select[name="topo_group_picker"]', topology());
+      const action = [...picker.options].find(option => option.label === "调整顺序");
+      assert(action, "missing manual edit action in the compact picker");
+      change(picker, action.value);
+    }
+  }
   const globe = () => find("svg.a-lm", topology());
   const cpu = () => find('.a-host-gauge[data-refresh-key="CPU 使用率"] strong', panel());
   const dialog = () => all("dialog.a-dialog[open]").at(-1);
@@ -758,7 +769,8 @@ export async function testDashboardRuntime(mode, preview = false) {
       chooseGroup(singlePreview ? singlePreviewGroup : longGroup, "topo");
       await waitFor(() => find(".a-probe-history-hit", topology()), "topology detail preview not ready");
     }
-    if (editOrderPreview) change(sortBy(), "edit");
+    if (editOrderPreview) editGroupOrder();
+    if (focusOrderPreview) orderButton().focus();
     return;
   }
   await waitFor(() => document.title.startsWith("仪表盘") && kpiValue("节点")?.includes("/"), "dashboard not ready");
@@ -1629,7 +1641,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     const filterBar = find(".a-dash-topo-filter-group", find(".a-topo-strip-bar")).getBoundingClientRect();
     const direction = find(".a-dash-topo-mode-switch", find(".a-topo-strip-bar")).getBoundingClientRect();
     const selects = all(".a-topo-strip-select");
-    assert(selects.length === 2 && selects[0].offsetTop === selects[1].offsetTop && Math.abs(selects[0].offsetWidth - selects[1].offsetWidth) <= 1, "mobile selects do not share the first row equally");
+    assert(selects.length === 1 && selects[0].offsetWidth >= strip.width - 1, "domain selector must fill the first row without a sort menu");
     assert(filterBar.width >= strip.width - 1 && direction.width >= strip.width - 1 && direction.top >= filterBar.bottom, "mobile segmented controls do not fill separate rows");
     for (const track of all(".a-topo-strip-bar .a-view-control")) {
       const buttons = [...track.children];
@@ -1684,11 +1696,21 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => stageTitle()?.textContent.includes(longGroup), "standalone topology did not open the six-station chain");
   const groupNames = () => wideWorkspace
     ? all('.a-con-link-list [data-group-name]', topology()).map(row => row.dataset.groupName)
-    : all('select[name="topo_group_picker"] option', topology()).slice(1).map(option => option.value);
+    : all('select[name="topo_group_picker"] option', topology()).slice(1).map(option => option.value).filter(Boolean);
   const initialGroups = groupNames();
   const originalIndex = initialGroups.indexOf(longGroup);
   const orderControls = () => find('[data-node-drag], [data-topo-move]', topology());
-  assert(originalIndex > 0 && sortBy().value === "default" && !orderControls(), "manual sorting must be opt-in");
+  assert(originalIndex > 0 && !find('select[name="topo_sort_by"]') && !orderControls(), "manual ordering must not have a persistent sort menu or handles");
+  if (wideWorkspace) {
+    const frame = find(".a-topo-rail-frame", topology());
+    const top = find(".a-con-link-list", frame).getBoundingClientRect().top;
+    if (!frame.matches(":hover, :has(:focus-visible)")) {
+      assert(!orderButton().checkVisibility({ opacityProperty: true }), "order action is permanently visible");
+    }
+    orderButton().focus();
+    assert(orderButton().checkVisibility({ opacityProperty: true }) && find(".a-con-link-list", frame).getBoundingClientRect().top === top,
+      "keyboard focus must reveal the edit action without shifting the list");
+  }
   const moveGroupUp = async () => {
     if (wideWorkspace) press(find('[data-node-drag="prb_long"]', topology()), "ArrowUp");
     else find('[data-topo-move="up"]', topology()).click();
@@ -1699,7 +1721,7 @@ export async function testDashboardRuntime(mode, preview = false) {
       assert(saveButton.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)), "draft feedback blocked completion");
     }
   };
-  change(sortBy(), "edit");
+  editGroupOrder();
   if (wideWorkspace) {
     const grip = find('[data-node-drag="prb_long"]', topology());
     assert(grip && !find('.is-overview [data-node-drag]', topology()), "only groups can be dragged");
@@ -1712,19 +1734,22 @@ export async function testDashboardRuntime(mode, preview = false) {
   await moveGroupUp();
   find('[data-topo-order="cancel"]').click();
   assert(!orderControls() && groupNames()[originalIndex] === longGroup && !fixture.uiPrefs.values.topology?.group_order, "cancel persisted a draft");
-  change(sortBy(), "edit");
+  editGroupOrder();
   await moveGroupUp();
   find('[data-topo-order="save"]').click();
   await waitFor(() => fixture.uiPrefs.values.topology?.group_order?.[originalIndex - 1] === "prb_long", "manual order not persisted");
   assert(groupNames()[originalIndex - 1] === longGroup && stageTitle()?.textContent.includes(longGroup), "moving a group lost the selection");
-  assert(!orderControls() && sortBy().value === "manual", "saved order left editing controls visible");
+  assert(!orderControls() && !find('[data-topo-order="save"], select[name="topo_sort_by"]'), "saving left editing controls or a sort menu visible");
   const label = find('select[name="topo_group_picker"] selectedcontent', topology());
   if (label?.textContent) assert(label.textContent.startsWith(longGroup), "editing index leaked into the saved group picker");
-  change(sortBy(), "default");
-  assert(groupNames().join() === initialGroups.join(), "default order did not restore");
-  change(sortBy(), "manual");
-  assert(!orderControls() && groupNames()[originalIndex - 1] === longGroup, "automatic sorting discarded the manual order or reopened editing");
-  change(sortBy(), "default");
+  await refresh("/dashboard/probes");
+  assert(!orderControls() && groupNames()[originalIndex - 1] === longGroup, "refresh lost the manual order or reopened editing");
+  editGroupOrder();
+  if (wideWorkspace) press(find('[data-node-drag="prb_long"]', topology()), "ArrowDown");
+  else find('[data-topo-move="down"]', topology()).click();
+  await waitFor(() => groupNames().join() === initialGroups.join(), "manual move back did not restore the source order");
+  find('[data-topo-order="save"]').click();
+  await waitFor(() => fixture.uiPrefs.values.topology?.group_order?.[originalIndex] === "prb_long", "restored order was not saved");
   checkLongStageTitle();
   assert(globeHeight() >= (stageLayout() === "wide" ? 430 : 320), `single-chain globe is compressed: ${globeHeight()}`);
   await waitFor(isDefaultCamera, "Pacific chain did not settle at its default camera");
