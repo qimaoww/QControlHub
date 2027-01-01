@@ -288,6 +288,14 @@ func (g *generator) annotate(op object, handler, method, path string) {
 			copySchema["properties"].(object)["operation_id"] = object{"type": []string{"string", "null"}, "pattern": "^([0-9a-f]{32}|)$", "description": "预存随机操作 ID；空串、null、缺省保留原行为。创建和续期共用同账号、原 Key 的标识空间；同输入复用，冲突 409。"}
 		}
 		switch handler {
+		case "patchUIPreferences":
+			media["example"] = object{
+				"revision": 0,
+				"values": object{"topology": object{
+					"sort_by":     "manual",
+					"group_order": []string{"dpb_0000000000000002", "dpb_0000000000000001"},
+				}},
+			}
 		case "createIPQualityCheck", "putIPQualitySchedule":
 			required = []string{"agent_id"}
 			example := object{"agent_id": "agt_0000000000000001", "options": object{"all_ips": true, "family": 4, "language": "cn", "timeout_seconds": 120}}
