@@ -1417,10 +1417,22 @@ func aggregateChainDirectionMetrics(dirs []*core.DashboardProbeDirectionMetrics,
 	return out
 }
 
-// syncDashboardProbeSampleTx persists a compact latency/loss sample whenever a
-// network diagnostic session referenced by any dashboard probe pair finishes.
+// A recovered command closes the execution but is not a measurement. A
+// sample represents the whole run, even when another direction finished.
+func dashboardProbeInterrupted(d core.DiagnosticSession) bool {
+	if d.State == "succeeded" {
+		return false
+	}
+	for _, result := range d.Results {
+		if result.State == "failed" && result.Error == core.DiagnosticRestartError {
+			return true
+		}
+	}
+	return false
+}
+
 func syncDashboardProbeSampleTx(ctx context.Context, tx pgx.Tx, d core.DiagnosticSession) error {
-	if !slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State) {
+	if !slices.Contains([]string{"succeeded", "failed", "canceled"}, d.State) || dashboardProbeInterrupted(d) {
 		return nil
 	}
 	rows, err := tx.Query(ctx, `SELECT id FROM dashboard_probe_pairs WHERE last_session_id=$1`, d.ID)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/qimaoww/qcontrolhub/internal/apidoc"
 	"github.com/qimaoww/qcontrolhub/internal/core"
+	"github.com/qimaoww/qcontrolhub/internal/store"
 )
 
 func TestAPIContractMatchesSourceAndEveryKeyPolicy(t *testing.T) {
@@ -96,6 +97,17 @@ func TestAPIContractMatchesSourceAndEveryKeyPolicy(t *testing.T) {
 	}
 	if len(deletion["204"]) == 0 {
 		t.Fatal("dashboard probe deletion must declare 204 No Content")
+	}
+	preferences := document.Paths["/api/v1/preferences/ui"]["patch"].RequestBody.Content["application/json"]
+	var patch struct {
+		Revision *int64                                `json:"revision"`
+		Values   map[string]map[string]json.RawMessage `json:"values"`
+	}
+	if err := json.Unmarshal(preferences.Example, &patch); err != nil {
+		t.Fatal(err)
+	}
+	if patch.Revision == nil || *patch.Revision < 0 || !store.ValidUIPreferencePatch(patch.Values) {
+		t.Fatal("the documented UI preference patch must pass request validation")
 	}
 	const routes = "/api/v1/dashboard/probes/{id}/routes"
 	start := document.Paths[routes+"/trace"]["post"]

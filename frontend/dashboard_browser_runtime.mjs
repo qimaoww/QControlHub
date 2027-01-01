@@ -238,6 +238,13 @@ export async function testDashboardRuntime(mode, preview = false) {
       });
     });
   };
+  const editOrderPreview = preview && location.hash === "#topology?sort=edit";
+  const focusOrderPreview = preview && location.hash === "#topology?sort=focus";
+  const savedOrderPreview = preview && location.hash === "#topology?sort=manual";
+  if (editOrderPreview || focusOrderPreview || savedOrderPreview) {
+    if (savedOrderPreview) fixture.uiPrefs.values.topology = { sort_by: "loss_desc", group_order: ["prb_1", "prb_long", "prb_2"] };
+    location.hash = "#topology";
+  }
   if (preview && location.hash === "#topology") addPublicTargets();
   const singlePreview = mode === "dashboard-topology-single";
   const doublePreview = mode === "dashboard-topology-double";
@@ -705,8 +712,21 @@ export async function testDashboardRuntime(mode, preview = false) {
   const card = selector => find(`.a-main ${selector}`);
   const panel = () => card(".a-dash-host-card");
   const traffic = () => card(".a-flux");
+  // On the first UTC day, the live month renders a single pair of bars.
+  const firstOfMonth = new Date().getUTCDate() === 1;
+  const liveReceiveSeries = () => find(firstOfMonth ? ".a-flux-solo-rx" : ".a-flux-line-rx", traffic());
   const rank = () => all(".a-flux-side [data-lane]");
   const topology = () => card(".a-dash-topo-card");
+  const orderButton = () => find('[data-topo-order="start"]', topology());
+  function editGroupOrder() {
+    if (orderButton()) orderButton().click();
+    else {
+      const picker = find('select[name="topo_group_picker"]', topology());
+      const action = [...picker.options].find(option => option.label === "调整顺序");
+      assert(action, "missing manual edit action in the compact picker");
+      change(picker, action.value);
+    }
+  }
   const globe = () => find("svg.a-lm", topology());
   const cpu = () => find('.a-host-gauge[data-refresh-key="CPU 使用率"] strong', panel());
   const dialog = () => all("dialog.a-dialog[open]").at(-1);
@@ -749,6 +769,8 @@ export async function testDashboardRuntime(mode, preview = false) {
       chooseGroup(singlePreview ? singlePreviewGroup : longGroup, "topo");
       await waitFor(() => find(".a-probe-history-hit", topology()), "topology detail preview not ready");
     }
+    if (editOrderPreview) editGroupOrder();
+    if (focusOrderPreview) orderButton().focus();
     return;
   }
   await waitFor(() => document.title.startsWith("仪表盘") && kpiValue("节点")?.includes("/"), "dashboard not ready");
@@ -765,7 +787,7 @@ export async function testDashboardRuntime(mode, preview = false) {
       assert(!traffic() && !topology() && !find('[href="#topology"]'), "overview-only view exposed unauthorized cards or route");
       assert(all(".a-dash-kpi").length === 2, "overview-only user exposed unauthorized KPIs");
     } else {
-      await waitFor(() => globe() && find(".a-flux-line-rx", traffic()), "readonly user could not read traffic and topology");
+      await waitFor(() => globe() && liveReceiveSeries(), "readonly user could not read traffic and topology");
       assert(!find('[data-refresh-key^="edit-"]', topology()) && !find('[data-refresh-key^="run-"]', topology()), "readonly user exposed probe write controls");
       chooseGroup("新加坡外部测速");
       await waitFor(() => groupKey() === "新加坡外部测速", "readonly user could not switch group");
@@ -783,7 +805,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     await refresh("/traffic-usage");
     assert(lanes.hidden && rank().length, "traffic ranking did not recover");
   }
-  await waitFor(() => globe() && find(".a-flux-line-rx", traffic()) && find(".a-host-status")?.textContent !== "无有效采样", "independent dashboard reads did not finish");
+  await waitFor(() => globe() && liveReceiveSeries() && find(".a-host-status")?.textContent !== "无有效采样", "independent dashboard reads did not finish");
   if (fixture.failed) {
     assert(cpu().textContent === "—" && panel().textContent.includes("读取失败"), "failed initial host sample became zero");
     assert(globe() && traffic(), "optional host failure blocked the dashboard");
@@ -857,6 +879,13 @@ export async function testDashboardRuntime(mode, preview = false) {
     }
   }
   await waitFor(() => fixture.uiPrefs.values.dashboard?.traffic_period === "month", "selected period not saved to account");
+  const baselineMonth = month().value;
+  const pastMonth = offset => new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() - offset, 1)).toISOString().slice(0, 7);
+  if (firstOfMonth) {
+    assert(picks().length === 1 && liveReceiveSeries(), "the first day must render a single day target");
+    change(month(), pastMonth(1));
+    await waitFor(() => rangeLabel()?.startsWith(pastMonth(1)), "multi-day navigation needs a completed month");
+  }
   assert(picks().length > 1, "trend did not render interactive day targets");
   const first = picks()[0];
   first.focus({ preventScroll: true });
@@ -916,11 +945,11 @@ export async function testDashboardRuntime(mode, preview = false) {
   press(pinned, "Escape");
   assert(pinned.getAttribute("aria-pressed") === "false", "Escape did not clear the pin");
 
-  const baselineMonth = month().value;
+  const selectedMonth = month().value;
   const readsBeforeInvalidMonth = reads("/traffic-usage");
   change(month(), "2026-13");
-  assert(month().value === baselineMonth && reads("/traffic-usage") === readsBeforeInvalidMonth, "invalid month changed the active range or requested usage");
-  const historicMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() - 1, 1)).toISOString().slice(0, 7);
+  assert(month().value === selectedMonth && reads("/traffic-usage") === readsBeforeInvalidMonth, "invalid month changed the active range or requested usage");
+  const historicMonth = pastMonth(firstOfMonth ? 2 : 1);
   fixture.wideAxisMonth = historicMonth;
   let release;
   fixture.trafficGate = new Promise(resolve => { release = resolve; });
@@ -990,7 +1019,7 @@ export async function testDashboardRuntime(mode, preview = false) {
   fixture.trafficFailed = true;
   await refresh();
   assert(cpu().textContent === "9.4%" && panel().textContent.includes("刷新失败"), "host failure discarded the last sample");
-  assert(find(".a-flux-line-rx", traffic()) && find(".a-flux-summary", traffic()).textContent.includes("刷新失败"), "traffic failure removed history or omitted feedback");
+  assert(liveReceiveSeries() && find(".a-flux-summary", traffic()).textContent.includes("刷新失败"), "traffic failure removed history or omitted feedback");
   fixture.failed = fixture.trafficFailed = false;
   await refresh();
   assert(find(".a-host-status").textContent === "实时", "host did not recover");
@@ -1612,7 +1641,7 @@ export async function testDashboardRuntime(mode, preview = false) {
     const filterBar = find(".a-dash-topo-filter-group", find(".a-topo-strip-bar")).getBoundingClientRect();
     const direction = find(".a-dash-topo-mode-switch", find(".a-topo-strip-bar")).getBoundingClientRect();
     const selects = all(".a-topo-strip-select");
-    assert(selects.length === 2 && selects[0].offsetTop === selects[1].offsetTop && Math.abs(selects[0].offsetWidth - selects[1].offsetWidth) <= 1, "mobile selects do not share the first row equally");
+    assert(selects.length === 1 && selects[0].offsetWidth >= strip.width - 1, "domain selector must fill the first row without a sort menu");
     assert(filterBar.width >= strip.width - 1 && direction.width >= strip.width - 1 && direction.top >= filterBar.bottom, "mobile segmented controls do not fill separate rows");
     for (const track of all(".a-topo-strip-bar .a-view-control")) {
       const buttons = [...track.children];
@@ -1665,6 +1694,62 @@ export async function testDashboardRuntime(mode, preview = false) {
   await waitFor(() => globe() && !globe().classList.contains("is-fleet"), "fleet link did not open the selected group");
   chooseGroup(longGroup, "topo");
   await waitFor(() => stageTitle()?.textContent.includes(longGroup), "standalone topology did not open the six-station chain");
+  const groupNames = () => wideWorkspace
+    ? all('.a-con-link-list [data-group-name]', topology()).map(row => row.dataset.groupName)
+    : all('select[name="topo_group_picker"] option', topology()).slice(1).map(option => option.value).filter(Boolean);
+  const initialGroups = groupNames();
+  const originalIndex = initialGroups.indexOf(longGroup);
+  const orderControls = () => find('[data-node-drag], [data-topo-move]', topology());
+  assert(originalIndex > 0 && !find('select[name="topo_sort_by"]') && !orderControls(), "manual ordering must not have a persistent sort menu or handles");
+  if (wideWorkspace) {
+    const frame = find(".a-topo-rail-frame", topology());
+    const top = find(".a-con-link-list", frame).getBoundingClientRect().top;
+    if (!frame.matches(":hover, :has(:focus-visible)")) {
+      assert(!orderButton().checkVisibility({ opacityProperty: true }), "order action is permanently visible");
+    }
+    orderButton().focus();
+    assert(orderButton().checkVisibility({ opacityProperty: true }) && find(".a-con-link-list", frame).getBoundingClientRect().top === top,
+      "keyboard focus must reveal the edit action without shifting the list");
+  }
+  const moveGroupUp = async () => {
+    if (wideWorkspace) press(find('[data-node-drag="prb_long"]', topology()), "ArrowUp");
+    else find('[data-topo-move="up"]', topology()).click();
+    await waitFor(() => groupNames()[originalIndex - 1] === longGroup, "group did not move up");
+    const saveButton = find('[data-topo-order="save"]');
+    const rect = saveButton.getBoundingClientRect();
+    if (rect.top > find('.a-top').getBoundingClientRect().bottom && rect.bottom < innerHeight) {
+      assert(saveButton.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)), "draft feedback blocked completion");
+    }
+  };
+  editGroupOrder();
+  if (wideWorkspace) {
+    const grip = find('[data-node-drag="prb_long"]', topology());
+    assert(grip && !find('.is-overview [data-node-drag]', topology()), "only groups can be dragged");
+    press(grip, "Enter");
+    press(grip, "ArrowUp");
+    assert(groupNames()[originalIndex - 1] === longGroup, "drag preview did not move the group");
+    press(grip, "Escape");
+    assert(groupNames()[originalIndex] === longGroup, "cancel did not restore original order");
+  }
+  await moveGroupUp();
+  find('[data-topo-order="cancel"]').click();
+  assert(!orderControls() && groupNames()[originalIndex] === longGroup && !fixture.uiPrefs.values.topology?.group_order, "cancel persisted a draft");
+  editGroupOrder();
+  await moveGroupUp();
+  find('[data-topo-order="save"]').click();
+  await waitFor(() => fixture.uiPrefs.values.topology?.group_order?.[originalIndex - 1] === "prb_long", "manual order not persisted");
+  assert(groupNames()[originalIndex - 1] === longGroup && stageTitle()?.textContent.includes(longGroup), "moving a group lost the selection");
+  assert(!orderControls() && !find('[data-topo-order="save"], select[name="topo_sort_by"]'), "saving left editing controls or a sort menu visible");
+  const label = find('select[name="topo_group_picker"] selectedcontent', topology());
+  if (label?.textContent) assert(label.textContent.startsWith(longGroup), "editing index leaked into the saved group picker");
+  await refresh("/dashboard/probes");
+  assert(!orderControls() && groupNames()[originalIndex - 1] === longGroup, "refresh lost the manual order or reopened editing");
+  editGroupOrder();
+  if (wideWorkspace) press(find('[data-node-drag="prb_long"]', topology()), "ArrowDown");
+  else find('[data-topo-move="down"]', topology()).click();
+  await waitFor(() => groupNames().join() === initialGroups.join(), "manual move back did not restore the source order");
+  find('[data-topo-order="save"]').click();
+  await waitFor(() => fixture.uiPrefs.values.topology?.group_order?.[originalIndex] === "prb_long", "restored order was not saved");
   checkLongStageTitle();
   assert(globeHeight() >= (stageLayout() === "wide" ? 430 : 320), `single-chain globe is compressed: ${globeHeight()}`);
   await waitFor(isDefaultCamera, "Pacific chain did not settle at its default camera");

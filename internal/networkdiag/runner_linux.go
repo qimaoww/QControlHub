@@ -940,7 +940,7 @@ func New(ctx context.Context, path string, life *sync.Mutex) (*Manager, error) {
 			if e.Command.TopologyPing {
 				e.Result.Sequence++
 			}
-			e.Result.Error = "Agent 重启中断测量"
+			e.Result.Error = core.DiagnosticRestartError
 			e.Result.Cleaned = reclaim(e)
 			e.Result.At = time.Now().UTC()
 		}

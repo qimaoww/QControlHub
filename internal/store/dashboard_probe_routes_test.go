@@ -4,18 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
-func topologyTestEndpoints(t *testing.T, ctx context.Context, db *Store) []core.DiagnosticEndpoint {
+func topologyTestEndpoints(t *testing.T, ctx context.Context, db *Store, count int) []core.DiagnosticEndpoint {
 	t.Helper()
 	var points []core.DiagnosticEndpoint
-	for i := range 2 {
+	for i := range count {
 		a, _ := enrollTaskTestAgent(t, ctx, db)
-		address := []string{"192.0.2.11", "192.0.2.12"}[i]
+		address := fmt.Sprintf("192.0.2.%d", 11+i)
 		features := append(a.Features,
 			core.AgentFeatureNetworkDiagnostics,
 			core.AgentFeatureIndependentTopologyPing,
@@ -46,7 +47,7 @@ func topologyTestEndpoints(t *testing.T, ctx context.Context, db *Store) []core.
 
 func TestDashboardProbeTCPPortOverrideAndReuseIsolation(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
-	points := topologyTestEndpoints(t, ctx, db)
+	points := topologyTestEndpoints(t, ctx, db, 2)
 	// Node 2 overrides the TCP port to 8443 while Node 1 falls back to group port 443.
 	tcpNodes := []core.DiagnosticEndpoint{
 		points[0],
@@ -283,7 +284,7 @@ func TestDashboardProbeRouteRequiresDestinationEvidence(t *testing.T) {
 
 func TestDashboardProbeRouteStopRetainsObservedProgress(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
-	points := topologyTestEndpoints(t, ctx, db)
+	points := topologyTestEndpoints(t, ctx, db, 2)
 	pair, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{GroupName: "partial-route", Nodes: points})
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +334,7 @@ func TestDashboardProbeRouteStopRetainsObservedProgress(t *testing.T) {
 
 func TestDashboardProbeRouteAdmissionAndUndispatchedExpiry(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
-	points := topologyTestEndpoints(t, ctx, db)
+	points := topologyTestEndpoints(t, ctx, db, 2)
 	create := func(name string) string {
 		t.Helper()
 		pair, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{GroupName: name, Nodes: points, Bidirectional: true})
@@ -581,7 +582,7 @@ func TestAnomalyRouteCaptureHonorsRevokedPermissions(t *testing.T) {
 
 func TestAnomalyRouteCaptureRotatesAndResetsOnProtocolChange(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
-	points := topologyTestEndpoints(t, ctx, db)
+	points := topologyTestEndpoints(t, ctx, db, 2)
 	req := core.DashboardProbePairRequest{GroupName: "route-quality", Nodes: points, Bidirectional: true, CaptureRouteOnAnomaly: true}
 	pair, err := db.CreateDashboardProbePair(ctx, req)
 	if err != nil {
@@ -670,7 +671,7 @@ func TestAnomalyRouteCaptureRotatesAndResetsOnProtocolChange(t *testing.T) {
 
 func TestAnomalyRouteCaptureReusedSampleAndFailedTraceCooldown(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
-	points := topologyTestEndpoints(t, ctx, db)
+	points := topologyTestEndpoints(t, ctx, db, 2)
 	req := core.DashboardProbePairRequest{GroupName: "source", Nodes: points}
 	create := func() core.DashboardProbePair {
 		t.Helper()

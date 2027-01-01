@@ -64,7 +64,7 @@ export function bindNodeOrdering(ctx, root, { enabled, order, save, redraw, save
   function commit(ids, id) {
     saving = true;
     writing = (async () => {
-    try { await save(ids); if (ctx.current()) ctx.announce(saved); }
+    try { await save(ids); if (saved && ctx.current()) ctx.announce(saved); }
     catch (error) { if (ctx.current() && error.name !== 'AbortError') ctx.announce(error.orderUnconfirmed ? '顺序尚未确认，请重试。' : error.message, 'error'); }
     finally { saving = false; if (ctx.current()) { redraw(); focus(id); } }
     })();
@@ -150,5 +150,5 @@ export function bindNodeOrdering(ctx, root, { enabled, order, save, redraw, save
     } else { moves.push({ id: grip.dataset.nodeDrag, direction }); void drain(); }
   });
   ctx.signal.addEventListener('abort', () => { moves.length = 0; clear(); }, { once: true });
-  return { active };
+  return { active, preview: () => source ? preview : null, cancelPreview: clear };
 }

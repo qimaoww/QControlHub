@@ -89,12 +89,13 @@ const overlapping = createUIPreferences({
     reads++;
     if (reads === 1) return { values: {}, revision: 0 };
     if (reads === 2) return stale.promise;
-    return { values: { 'network-tools': { advanced: true } }, revision: 1 };
+    return { values: { 'network-tools': { advanced: true }, topology: { group_order: ['b', 'a'] } }, revision: 1 };
   },
 });
 await overlapping.ready();
 const refreshing = overlapping.refresh();
 overlapping.patch('network-tools', { advanced: true });
+overlapping.patch('topology', { group_order: ['b', 'a'] });
 const writing = overlapping.flush();
 stale.resolve({ values: {}, revision: 0 });
 await Promise.all([refreshing, writing]);

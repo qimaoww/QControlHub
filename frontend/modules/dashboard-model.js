@@ -877,7 +877,7 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
   }
   const orderIndex = new Map((orderIDs || []).map((id, idx) => [id, idx]));
 
-  return (pairs || []).map((pair, pairIdx) => {
+  return (pairs || []).map((pair) => {
     const isExternal = pair?.target_mode === "ip";
     const bidirectional = Boolean(pair?.bidirectional) && !isExternal;
     const protocol = String(pair?.parameters?.protocol || "icmp").trim().toLowerCase() === "tcp" ? "tcp" : "icmp";
@@ -1088,7 +1088,6 @@ export function buildProbeGroupModels({ pairs = [], agents = [], orderIDs = [] }
       },
       history: Array.isArray(pair?.history) ? pair.history : [],
       orderHint: firstOrder,
-      sourceIndex: pairIdx,
       raw: pair,
     };
   });
@@ -1224,9 +1223,32 @@ export function groupMetricForDirection(group, metricDir = "both") {
   };
 }
 
+// Resolve saved IDs against the current list, appending new groups in source order.
+function manualProbeGroups(groups, order) {
+  const remaining = new Map(groups.map(group => [group.id, group]));
+  const result = [];
+  for (const id of order) {
+    const group = remaining.get(id);
+    if (group) {
+      result.push(group);
+      remaining.delete(id);
+    }
+  }
+  return result.concat([...remaining.values()]);
+}
+
+export function mergeProbeGroupOrder(groups, order, visibleIDs) {
+  // Only permute visible slots, even if a group disappeared during the drag.
+  const current = new Set(groups.map(group => group.id));
+  const moved = visibleIDs.filter(id => current.has(id));
+  const visible = new Set(moved);
+  let index = 0;
+  return manualProbeGroups(groups, order).map(group => visible.has(group.id) ? moved[index++] : group.id);
+}
+
 export function filterAndSortProbeGroups(
   groups = [],
-  { statusFilter = "all", sortBy = "default", metricDir = "both" } = {},
+  { statusFilter = "all", manualOrder = [] } = {},
 ) {
   const filtered = groups.filter((g) => {
     if (statusFilter === "abnormal") {
@@ -1238,43 +1260,7 @@ export function filterAndSortProbeGroups(
     return true;
   });
 
-  const toneRank = { bad: 0, warn: 1, "": 2, ok: 3 };
-  return [...filtered].sort((a, b) => {
-    if (sortBy === "name_asc") {
-      return a.groupName.localeCompare(b.groupName, "zh-CN") || a.id.localeCompare(b.id);
-    }
-    if (sortBy === "latency_desc") {
-      const la = groupMetricForDirection(a, metricDir).latencyMS;
-      const lb = groupMetricForDirection(b, metricDir).latencyMS;
-      if (la == null && lb == null) return a.sourceIndex - b.sourceIndex;
-      if (la == null) return 1;
-      if (lb == null) return -1;
-      if (lb !== la) return lb - la;
-      return a.groupName.localeCompare(b.groupName, "zh-CN");
-    }
-    if (sortBy === "loss_desc") {
-      const la = groupMetricForDirection(a, metricDir).lossPercent ?? -1;
-      const lb = groupMetricForDirection(b, metricDir).lossPercent ?? -1;
-      if (lb !== la) return lb - la;
-      const ma = groupMetricForDirection(a, metricDir).latencyMS ?? -1;
-      const mb = groupMetricForDirection(b, metricDir).latencyMS ?? -1;
-      if (mb !== ma) return mb - ma;
-      return a.groupName.localeCompare(b.groupName, "zh-CN");
-    }
-    if (sortBy === "abnormal") {
-      const ra = toneRank[a.overall?.tone || ""] ?? 2;
-      const rb = toneRank[b.overall?.tone || ""] ?? 2;
-      if (ra !== rb) return ra - rb;
-      const la = groupMetricForDirection(a, metricDir).lossPercent ?? -1;
-      const lb = groupMetricForDirection(b, metricDir).lossPercent ?? -1;
-      if (lb !== la) return lb - la;
-      const ma = groupMetricForDirection(a, metricDir).latencyMS ?? -1;
-      const mb = groupMetricForDirection(b, metricDir).latencyMS ?? -1;
-      if (mb !== ma) return mb - ma;
-      return a.groupName.localeCompare(b.groupName, "zh-CN");
-    }
-    return a.sourceIndex - b.sourceIndex || a.id.localeCompare(b.id);
-  });
+  return manualOrder.length ? manualProbeGroups(filtered, manualOrder) : filtered;
 }
 
 export function resolveSelectedProbeGroup(groups = [], savedGroupName = "") {
