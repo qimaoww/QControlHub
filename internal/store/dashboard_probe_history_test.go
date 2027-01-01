@@ -9,6 +9,75 @@ import (
 	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
+func TestDashboardProbeRestartIsNotASample(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	points := topologyTestEndpoints(t, ctx, db, 3)
+	pair, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{
+		GroupName: "restart", Nodes: points, Bidirectional: true, CaptureRouteOnAnomaly: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A successful reverse receipt closes the run after both forward hops
+	// were interrupted. Replay each receipt as on a reconnect.
+	run := func(interrupted bool) string {
+		t.Helper()
+		started, err := db.RunDashboardProbePair(ctx, pair.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, index := range []int{0, 1, 1, 2} {
+			agent := points[index].AgentID
+			cmds, err := db.AgentDiagnosticCommands(ctx, agent)
+			if err != nil || len(cmds) != 1 || cmds[0].SessionID != started.LastSessionID {
+				t.Fatalf("node %d commands = %+v, %v", index, cmds, err)
+			}
+			r := core.DiagnosticResult{ID: cmds[0].ID, State: "succeeded", Cleaned: true, Sequence: 2,
+				Output: []byte(`{"sent":5,"received":5,"avg_ms":12}`)}
+			if interrupted {
+				if r.ID == started.LastSessionID+"-f0" || r.ID == started.LastSessionID+"-f1" {
+					r.State, r.Error, r.Output = "failed", core.DiagnosticRestartError, nil
+				} else {
+					r.Output = []byte(`{"sent":5,"received":4,"avg_ms":235}`)
+				}
+			}
+			for range 2 {
+				if err := db.CompleteTopologyProbeReceipt(ctx, agent, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return started.LastSessionID
+	}
+	first := run(false)
+	interrupted := run(true)
+	got, err := db.GetDashboardProbePair(ctx, pair.ID)
+	if err != nil || got.Availability.Running || got.ActiveState != "failed" || got.LastSessionID != interrupted ||
+		len(got.History) != 1 || got.Latest == nil || got.Latest.SessionID != first {
+		t.Fatalf("interrupted execution replaced the last sample: %+v, %v", got, err)
+	}
+	d, err := db.GetDiagnostic(ctx, interrupted)
+	if err != nil || d.State != "failed" || len(d.Results) != 4 || d.Results[interrupted+"-r0"].State != "succeeded" {
+		t.Fatalf("execution receipts lost: %+v, %v", d, err)
+	}
+	var routes int
+	if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM network_diagnostic_sessions WHERE document ? 'topology_route'`).Scan(&routes); err != nil || routes != 0 {
+		t.Fatalf("unexpected anomaly traces: %d, %v", routes, err)
+	}
+	last := run(false)
+	got, err = db.GetDashboardProbePair(ctx, pair.ID)
+	if err != nil || len(got.History) != 2 || got.Latest == nil || got.Latest.SessionID != last {
+		t.Fatalf("next measurement did not recover: %+v, %v", got, err)
+	}
+	for _, hop := range []*int{nil, new(0), new(1)} {
+		history, err := db.DashboardProbeHistory(ctx, pair.ID, "7d", hop)
+		summary := history.Summary
+		if err != nil || summary.SampleCount != 2 || summary.Reverse == nil || summary.Reverse.SampleCount != 2 || summary.Reverse.LossPercent != 0 {
+			t.Fatalf("interrupted run counted in history: %+v, %v", summary, err)
+		}
+	}
+}
+
 func TestDashboardProbeSampleRetention(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
 	agent, _ := enrollTaskTestAgent(t, ctx, db)

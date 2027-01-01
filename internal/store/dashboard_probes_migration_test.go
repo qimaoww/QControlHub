@@ -165,3 +165,49 @@ func TestDashboardProbeGroupsMigrationPreservesLinksAndSamples(t *testing.T) {
 		t.Fatalf("expected ErrConflict when creating duplicate group after migration, got %v", err)
 	}
 }
+
+func TestDashboardProbeRestartMigration(t *testing.T) {
+	db, ctx, _ := isolatedConfigScopeStore(t)
+	agent, _ := enrollTaskTestAgent(t, ctx, db)
+	if _, err := db.pool.Exec(ctx, `INSERT INTO dashboard_probe_pairs(id,owner_id,group_name,node1_agent_id,node1_address,node2_address,parameters,nodes,bidirectional)
+		VALUES ('chain','','chain',$1,'','','{}','[{},{},{}]',true)`, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Include a rollup with mixed evidence, and a second one that should
+	// disappear entirely. A similar error message is not a restart receipt.
+	if _, err := db.pool.Exec(ctx, `INSERT INTO dashboard_probe_samples(id,pair_id,session_id,state,forward,reverse,hops,error,sampled_at)
+		VALUES ('chain-restart','chain','a','failed',
+			'{"error":"[A→B] Agent 重启中断测量"}', '{"outcome":"reachable","avg_ms":235}',
+			'[{"forward":{"state":"failed","error":"Agent 重启中断测量"},"reverse":{"outcome":"reachable","avg_ms":235}}]',
+			'[A→B] Agent 重启中断测量',now()-interval '4 hours'),
+		('valid','chain','b','failed', '{"state":"failed","error":"not Agent 重启中断测量"}',
+			'{"outcome":"reachable","avg_ms":12}', '[]', 'not Agent 重启中断测量',now()-interval '4 hours'),
+		('legacy','chain','c','canceled',NULL,'{"state":"failed","error":"Agent 重启中断测量"}',
+			'[]','Agent 重启中断测量',now()-interval '5 hours')`); err != nil {
+		t.Fatal(err)
+	}
+	drainProbeRollups(t, db)
+	if _, err := db.pool.Exec(ctx, `DELETE FROM qcontrolhub_schema_migrations WHERE version>129;
+		INSERT INTO qcontrolhub_schema_migrations(version) VALUES(129) ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := db.migrate(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var retained int
+		if err := db.pool.QueryRow(ctx, `SELECT retained FROM dashboard_probe_sample_counts WHERE pair_id='chain'`).Scan(&retained); err != nil || retained != 1 {
+			t.Fatalf("retained = %d, want 1: %v", retained, err)
+		}
+		history, err := db.DashboardProbeHistory(ctx, "chain", "7d", nil)
+		reverse := history.Summary.Reverse
+		if err != nil || history.Summary.SampleCount != 1 || reverse == nil || reverse.AvgMS == nil || *reverse.AvgMS != 12 {
+			t.Fatalf("stale rollup after migration: %+v, %v", history.Summary, err)
+		}
+		drainProbeRollups(t, db)
+		var spans int
+		if err := db.pool.QueryRow(ctx, `SELECT count(*) FROM dashboard_probe_rollups WHERE pair_id='chain'`).Scan(&spans); err != nil || spans != 1 {
+			t.Fatalf("expected just the mixed span after rebuilding, got %d: %v", spans, err)
+		}
+	}
+}

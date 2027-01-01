@@ -23,6 +23,10 @@ const WireTopologyProbeAck = "topology_probe_ack"
 const DiagnosticCommandLease = 10 * time.Second
 const TopologyProbeReceiptGrace = 2 * DiagnosticCommandLease
 
+// DiagnosticRestartError is also the wire value sent by older Agents when
+// recovering an unfinished command from the execution journal.
+const DiagnosticRestartError = "Agent 重启中断测量"
+
 // TopologyPingConfirmationCount bounds the extra traffic of a loss check.
 func TopologyPingConfirmationCount(count int) int { return min(count, 3) }
 

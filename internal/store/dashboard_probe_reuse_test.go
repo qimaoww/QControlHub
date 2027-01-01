@@ -42,9 +42,11 @@ func TestTopologyReuseOnlyScansFreshSamples(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	if _, err := db.pool.Exec(ctx, `
 		INSERT INTO dashboard_probe_pairs(id,owner_id,group_name,node1_agent_id,node1_address,node2_address,
-			parameters,auto_enabled,auto_interval_seconds)
-		SELECT 'reuse-'||i,'','reuse-'||i,$1,'192.0.2.1','192.0.2.2','{}',true,60
-		FROM generate_series(0,7) i`, a.ID); err != nil {
+			parameters,auto_enabled,auto_interval_seconds,last_session_id,last_run_at)
+		SELECT 'reuse-'||i,'','reuse-'||i,$1,'192.0.2.1','192.0.2.2','{}',true,60,
+			CASE WHEN i=0 THEN '' ELSE 'reuse-session-'||(23992+i) END,
+			CASE WHEN i>0 THEN $2::timestamptz-interval '50 seconds' END
+		FROM generate_series(0,7) i`, a.ID, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.pool.Exec(ctx, `
@@ -101,9 +103,12 @@ func TestTopologyReuseOnlyScansFreshSamples(t *testing.T) {
 		if err := json.Unmarshal(raw, &plan); err != nil || len(plan) != 1 {
 			t.Fatalf("invalid plan: %s, %v", raw, err)
 		}
-		blocks := planSharedBlocks(plan[0])
-		t.Logf("%s shared blocks: %d", mode, blocks)
-		if blocks > 1000 {
+		// Parent counts include child work. Allow twice the roughly 75
+		// root blocks needed for seven sources and fourteen session reads.
+		root := plan[0].Plan
+		blocks := root.SharedHitBlocks + root.SharedReadBlocks
+		t.Logf("%s root shared blocks: %.0f", mode, blocks)
+		if blocks > 160 || root.TempWrittenBlocks != 0 {
 			t.Fatalf("reuse walked retained history in %s: %s", mode, raw)
 		}
 	}
@@ -326,7 +331,7 @@ func consumeProbeSignal(db *Store, point core.DiagnosticEndpoint) bool {
 
 func TestTopologyReuseNeedsNewEvidenceAfterFailure(t *testing.T) {
 	db, ctx, _ := isolatedConfigScopeStore(t)
-	points := topologyTestEndpoints(t, ctx, db)
+	points := topologyTestEndpoints(t, ctx, db, 2)
 	start := func(name string) core.DashboardProbePair {
 		t.Helper()
 		pair, err := db.CreateDashboardProbePair(ctx, core.DashboardProbePairRequest{GroupName: name, Nodes: points})
@@ -395,4 +400,21 @@ func TestTopologyReuseNeedsNewEvidenceAfterFailure(t *testing.T) {
 	if recovered := start("recovered"); recovered.Latest == nil || !recovered.Latest.Forward.Reached {
 		t.Fatalf("new physical success failed to restore reuse: %+v", recovered.Latest)
 	}
+
+	// The failed command is still the newest physical attempt even though
+	// an interrupted run must not publish a sample of its own.
+	third, err = db.RunDashboardProbePair(ctx, third.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(third, core.DiagnosticResult{State: "failed", Error: core.DiagnosticRestartError})
+	interrupted, err := db.GetDashboardProbePair(ctx, third.ID)
+	if err != nil || len(interrupted.History) != 1 || interrupted.Latest == nil || interrupted.Latest.SessionID == third.LastSessionID {
+		t.Fatalf("restart became a sample: %+v, %v", interrupted.History, err)
+	}
+	fresh := start("after restart")
+	if fresh.Latest != nil {
+		t.Fatal("reused stale success after an interrupted physical attempt")
+	}
+	finish(fresh, success)
 }

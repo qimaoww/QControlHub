@@ -845,7 +845,8 @@ func detectRouteBackbone(hops []core.DashboardProbeRouteHop) string {
 // Reused probes can finish on admission, and an expired run may still have
 // conclusive results for other hops. Always inspect the committed sample.
 func (s *Store) captureProbeAnomalyAfterCommit(ctx context.Context, d core.DiagnosticSession) {
-	if !isTopologyProbe(d) || d.Request.Parameters.Tool != "ping" || (d.State != "succeeded" && d.State != "failed") {
+	if !isTopologyProbe(d) || d.Request.Parameters.Tool != "ping" ||
+		(d.State != "succeeded" && d.State != "failed") || dashboardProbeInterrupted(d) {
 		return
 	}
 	runAfterCommit(ctx, func() {

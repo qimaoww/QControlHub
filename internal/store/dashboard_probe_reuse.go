@@ -146,8 +146,16 @@ const dashboardProbeReuseSQL = `
 	) freshness
 	CROSS JOIN LATERAL (
 		SELECT session_id FROM dashboard_probe_samples
-		WHERE pair_id=p.id
-		  AND sampled_at>freshness.since
+		WHERE pair_id=p.id AND sampled_at>freshness.since AND session_id<>p.last_session_id
+		UNION ALL
+		-- Include the latest execution exactly once, even if a restart
+		-- prevented a sample. Its receipt blocks older successes. A run
+		-- started inside the window needs no extra sample lookup.
+		SELECT p.last_session_id
+		WHERE p.last_session_id<>'' AND (p.last_run_at>freshness.since OR NOT EXISTS (
+			SELECT 1 FROM dashboard_probe_samples
+			WHERE pair_id=p.id AND session_id=p.last_session_id AND sampled_at<=freshness.since
+		))
 		OFFSET 0
 	) sample
 	CROSS JOIN LATERAL (

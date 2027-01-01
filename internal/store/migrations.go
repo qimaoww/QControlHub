@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/qimaoww/qcontrolhub/internal/core"
 )
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -391,6 +392,20 @@ func (s *Store) migrate(ctx context.Context) error {
 			SELECT DISTINCT pair_id,date_bin('5 minutes',sampled_at,'epoch') FROM dashboard_probe_samples
 			ORDER BY 1,2 ON CONFLICT DO NOTHING`); err != nil {
 			return fmt.Errorf("initialize probe history rollups: %w", err)
+		}
+	}
+	if appliedVersion < 130 {
+		// Only remove derived samples, never the execution receipts. Match
+		// individual directions, not the summary containing user-defined names.
+		// The delete trigger adjusts counts and invalidates just the affected spans.
+		restart := map[string]string{"state": "failed", "error": core.DiagnosticRestartError}
+		if _, err := tx.Exec(ctx, `DELETE FROM dashboard_probe_samples
+			WHERE state IN ('failed','canceled') AND (
+				forward @> $1::jsonb OR reverse @> $1::jsonb
+				OR hops @> jsonb_build_array(jsonb_build_object('forward',$1::jsonb))
+				OR hops @> jsonb_build_array(jsonb_build_object('reverse',$1::jsonb))
+			)`, restart); err != nil {
+			return fmt.Errorf("discard restart-interrupted probe samples: %w", err)
 		}
 	}
 	// Older databases may have a generated FK name. Validate before dropping
