@@ -30781,7 +30781,8 @@
                           "group_order": {
                             "description": "手动排序的监测组 ID，按显示顺序排列。忽略已删除的组，未列出的组按默认顺序追加。",
                             "items": {
-                              "pattern": "^dpb_[0-9a-f]{16}$",
+                              "maxLength": 100,
+                              "pattern": "^dpb_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*$",
                               "type": "string"
                             },
                             "maxItems": 24,

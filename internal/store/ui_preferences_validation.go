@@ -53,7 +53,9 @@ func preferencePattern(pattern string, max int) preferenceRule {
 }
 
 func preferenceProbeOrder() preferenceRule {
-	id := regexp.MustCompile(`^dpb_[0-9a-f]{16}$`)
+	// Stored pairs can predate the current 16-hex suffix and use segmented IDs.
+	const maxIDLength = 100
+	id := regexp.MustCompile(`^dpb_[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*$`)
 	return preferenceRule{func(raw json.RawMessage) bool {
 		var ids []string
 		if json.Unmarshal(raw, &ids) != nil || ids == nil || len(ids) > core.DashboardProbeMaxPairsPerOwner {
@@ -61,7 +63,7 @@ func preferenceProbeOrder() preferenceRule {
 		}
 		seen := make(map[string]bool, len(ids))
 		for _, value := range ids {
-			if !id.MatchString(value) || seen[value] {
+			if len(value) > maxIDLength || !id.MatchString(value) || seen[value] {
 				return false
 			}
 			seen[value] = true
@@ -69,7 +71,7 @@ func preferenceProbeOrder() preferenceRule {
 		return true
 	}, map[string]any{
 		"type": "array", "maxItems": core.DashboardProbeMaxPairsPerOwner, "uniqueItems": true,
-		"items":       map[string]any{"type": "string", "pattern": id.String()},
+		"items":       map[string]any{"type": "string", "pattern": id.String(), "maxLength": maxIDLength},
 		"description": "手动排序的监测组 ID，按显示顺序排列。忽略已删除的组，未列出的组按默认顺序追加。",
 	}}
 }
