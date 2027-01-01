@@ -1,3 +1,5 @@
+import { sameReadValue } from './read-coordinator.js';
+
 // One account-bound queue, shared by all routes. Only changed fields are sent;
 // a revision conflict rebases that patch onto the latest server document.
 export function createUIPreferences({ request, isCurrent = () => true, report = () => {}, delay = 350 }) {
@@ -43,7 +45,7 @@ export function createUIPreferences({ request, isCurrent = () => true, report = 
     for (const [key, value] of Object.entries(fields)) {
       if (value === undefined) continue;
       const id = keyOf(page, key), existing = dirty.get(id);
-      if (existing && Object.is(existing.value, value)) continue;
+      if (existing && sameReadValue(existing.value, value)) continue;
       dirty.set(id, { page, key, value });
     }
     clearTimeout(timer);
@@ -91,7 +93,7 @@ export function createUIPreferences({ request, isCurrent = () => true, report = 
             if (!active()) return;
             let confirmed = true;
             for (const item of batch) {
-              if (Object.is(values[item.page]?.[item.key], item.value)) acknowledge(item);
+              if (sameReadValue(values[item.page]?.[item.key], item.value)) acknowledge(item);
               else confirmed = false;
             }
             if (confirmed) {

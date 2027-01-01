@@ -1224,9 +1224,32 @@ export function groupMetricForDirection(group, metricDir = "both") {
   };
 }
 
+// Resolve saved IDs against the current list, appending new groups in source order.
+function manualProbeGroups(groups, order) {
+  const remaining = new Map(groups.map(group => [group.id, group]));
+  const result = [];
+  for (const id of order) {
+    const group = remaining.get(id);
+    if (group) {
+      result.push(group);
+      remaining.delete(id);
+    }
+  }
+  return result.concat([...remaining.values()]);
+}
+
+export function mergeProbeGroupOrder(groups, order, visibleIDs) {
+  // Only permute visible slots, even if a group disappeared during the drag.
+  const current = new Set(groups.map(group => group.id));
+  const moved = visibleIDs.filter(id => current.has(id));
+  const visible = new Set(moved);
+  let index = 0;
+  return manualProbeGroups(groups, order).map(group => visible.has(group.id) ? moved[index++] : group.id);
+}
+
 export function filterAndSortProbeGroups(
   groups = [],
-  { statusFilter = "all", sortBy = "default", metricDir = "both" } = {},
+  { statusFilter = "all", sortBy = "default", metricDir = "both", manualOrder = [] } = {},
 ) {
   const filtered = groups.filter((g) => {
     if (statusFilter === "abnormal") {
@@ -1238,6 +1261,7 @@ export function filterAndSortProbeGroups(
     return true;
   });
 
+  if (sortBy === "manual") return manualProbeGroups(filtered, manualOrder);
   const toneRank = { bad: 0, warn: 1, "": 2, ok: 3 };
   return [...filtered].sort((a, b) => {
     if (sortBy === "name_asc") {

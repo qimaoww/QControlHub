@@ -3,12 +3,14 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -181,8 +183,22 @@ func TestAccountUIPreferences(t *testing.T) {
 	if gotTopo := gotDevice.Values["topology"]; string(gotTopo["view_mode"]) != `"focus"` || string(gotTopo["domain_group"]) != `"domain:apac"` || string(gotTopo["selected_group"]) != `"核心互联"` || string(gotTopo["focus_viz"]) != `"map"` || string(gotTopo["status_filter"]) != `"abnormal"` || string(gotTopo["sort_by"]) != `"latency_desc"` || string(gotTopo["metric_dir"]) != `"forward"` || string(gotTopo["history_range"]) != `"7d"` {
 		t.Fatalf("topology selectable options did not restore across client session: %+v", gotTopo)
 	}
+	order := []string{"dpb_0000000000000002", "dpb_0000000000000001"}
+	dashPref = patch(alice, map[string]any{"topology": map[string]any{"sort_by": "manual", "group_order": order}}, dashPref.Revision, 200)
+	var restoredOrder []string
+	topology := read(device).Values["topology"]
+	if string(topology["sort_by"]) != `"manual"` || json.Unmarshal(topology["group_order"], &restoredOrder) != nil || !slices.Equal(restoredOrder, order) {
+		t.Fatalf("manual topology order did not restore: %v", restoredOrder)
+	}
+	if len(read(bob).Values["topology"]) != 0 {
+		t.Fatal("manual topology order leaked across accounts")
+	}
 	for _, validMode := range []string{"flow", "map", "overview"} {
 		dashPref = patch(alice, map[string]any{"topology": map[string]any{"view_mode": validMode}}, dashPref.Revision, 200)
+	}
+	tooMany := make([]string, core.DashboardProbeMaxPairsPerOwner+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("dpb_%016x", i)
 	}
 	for _, badDash := range []any{
 		map[string]any{"dashboard": map[string]any{"topo_group": strings.Repeat("组", 41)}},
@@ -194,6 +210,10 @@ func TestAccountUIPreferences(t *testing.T) {
 		map[string]any{"topology": map[string]any{"focus_viz": "graph"}},
 		map[string]any{"topology": map[string]any{"status_filter": "invalid"}},
 		map[string]any{"topology": map[string]any{"sort_by": "random"}},
+		map[string]any{"topology": map[string]any{"group_order": []string{order[0], order[0]}}},
+		map[string]any{"topology": map[string]any{"group_order": []string{"not-a-probe"}}},
+		map[string]any{"topology": map[string]any{"group_order": nil}},
+		map[string]any{"topology": map[string]any{"group_order": tooMany}},
 		map[string]any{"topology": map[string]any{"metric_dir": "all"}},
 	} {
 		patch(alice, badDash, dashPref.Revision, 400)

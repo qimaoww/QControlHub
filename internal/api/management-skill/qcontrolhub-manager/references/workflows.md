@@ -55,6 +55,7 @@ Search with `python3 scripts/operations.py list TERM`. Paths below are relative 
 - Read current settings or branding before saving. For notifications, inspect the channel and revision, preview the requested event, and send a test only when authorized to contact that channel. Check the delivery history afterwards. Keep existing credentials when the documented request permits it.
 - For node metrics reporting, use the `agent_metrics_interval_seconds` enum in the `/settings` contract. Save with the current settings revision, then read settings back. This setting applies to nodes owned by the account, not borrowed nodes. Older Agents that support managed policy use 5 seconds if the saved 2- or 3-second interval is unsupported.
 - Personal settings live under `/preferences` and include theme, node order and view, traffic order, per-page size and UI choices. Read the current user's value and revision, change the intended fields, then fetch the same preference under the same identity to verify it.
+- For manual topology ordering, read the account's `/dashboard/probes` pairs and PATCH `/preferences/ui` with the current `revision`, `values.topology.sort_by` set to `manual`, and `values.topology.group_order` set to the ordered, unique pair IDs. Keep filtered-out groups in their slots. Changing only `sort_by` preserves the manual order; this does not reschedule probes.
 
 ## Reading results
 

@@ -51,6 +51,29 @@ func preferencePattern(pattern string, max int) preferenceRule {
 		return ok && len(value) <= max && compiled.MatchString(value)
 	}, map[string]any{"type": "string", "pattern": pattern, "maxLength": max}}
 }
+
+func preferenceProbeOrder() preferenceRule {
+	id := regexp.MustCompile(`^dpb_[0-9a-f]{16}$`)
+	return preferenceRule{func(raw json.RawMessage) bool {
+		var ids []string
+		if json.Unmarshal(raw, &ids) != nil || ids == nil || len(ids) > core.DashboardProbeMaxPairsPerOwner {
+			return false
+		}
+		seen := make(map[string]bool, len(ids))
+		for _, value := range ids {
+			if !id.MatchString(value) || seen[value] {
+				return false
+			}
+			seen[value] = true
+		}
+		return true
+	}, map[string]any{
+		"type": "array", "maxItems": core.DashboardProbeMaxPairsPerOwner, "uniqueItems": true,
+		"items":       map[string]any{"type": "string", "pattern": id.String()},
+		"description": "手动排序的监测组 ID，按显示顺序排列。忽略已删除的组，未列出的组按默认顺序追加。",
+	}}
+}
+
 func preferenceCalendar(layout string, empty bool) preferenceRule {
 	format := "date"
 	pattern := `^\d{4}-\d{2}-\d{2}$`
@@ -182,7 +205,8 @@ var uiPreferenceRules = map[string]map[string]preferenceRule{
 		"selected_group":                   preferenceText(40),
 		"focus_viz":                        preferenceEnum("flow", "map"),
 		"status_filter":                    preferenceEnum("all", "abnormal", "running", "multihop", "paused"),
-		"sort_by":                          preferenceEnum("default", "abnormal", "latency_desc", "loss_desc", "name_asc"),
+		"sort_by":                          preferenceEnum("default", "manual", "abnormal", "latency_desc", "loss_desc", "name_asc"),
+		"group_order":                      preferenceProbeOrder(),
 		"metric_dir":                       preferenceEnum("both", "forward", "reverse"),
 		"route_mode":                       preferenceEnum("mtr", "traceroute"),
 		"route_protocol":                   preferenceEnum("icmp", "tcp"),

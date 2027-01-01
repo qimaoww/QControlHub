@@ -13,6 +13,7 @@ import {
   isProbeRunning,
   isValidProbeIPAddress,
   mergePanelMetricsHistory,
+  mergeProbeGroupOrder,
   niceTrafficScaleMax,
   panelNetworkRatesValid,
   probeDirectionStatus,
@@ -475,6 +476,18 @@ export async function run() {
   assert.equal(groupMetricForDirection(groupModels[2], "reverse").unavailableReverse, true);
   assert.equal(groupMetricForDirection(groupModels[1], "forward").latencyMS, 360);
   assert.equal(groupMetricForDirection(groupModels[1], "both").lossPercent, 25);
+
+  const [a, b, c, d] = groupModels.map(group => group.id);
+  const manualOrder = [c, "deleted", b, a];
+  const renamedGroups = groupModels.map(group => ({ ...group, groupName: `renamed ${group.id}` }));
+  assert.deepEqual(
+    filterAndSortProbeGroups(renamedGroups, { sortBy: "manual", manualOrder }).map(group => group.id),
+    [c, b, a, d], "renames keep positions and new groups follow the saved order",
+  );
+  assert.deepEqual(mergeProbeGroupOrder(groupModels, manualOrder, [a, c]), [a, b, c, d],
+    "reordering a filtered list must not move hidden groups");
+  assert.deepEqual(mergeProbeGroupOrder(groupModels, manualOrder, [d, "deleted", c]), [d, b, a, c],
+    "a group deleted during a drag must not displace surviving groups");
 
   assert.deepEqual(
     filterAndSortProbeGroups(groupModels, { statusFilter: "multihop" }).map((g) => g.groupName),
