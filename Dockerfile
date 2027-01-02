@@ -118,6 +118,7 @@ COPY frontend/modules/ui-preferences.js frontend/modules/read-coordinator.js fro
     frontend/modules/failure-records.js \
     frontend/modules/config-import.js \
     frontend/modules/managed-core-state.js \
+    frontend/modules/inbound-listen-model.js \
     frontend/modules/inbound-options-model.js \
     frontend/modules/ip-quality-controller.js \
     frontend/modules/ip-quality-model.js \

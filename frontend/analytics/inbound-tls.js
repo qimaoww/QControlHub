@@ -1,7 +1,7 @@
 import { muted, stack, node } from "./ui.js";
 
 // Keep the native editor's active controls aligned with the submitted protocol.
-export function bindInboundTransport(form, protocol, { requireManagedCertificate = false } = {}) {
+export function bindInboundTransport(form, protocol, { requireManagedCertificate = false, onListenSync } = {}) {
   const input = name => form.elements.namedItem(name);
   const wrap = control => control?.closest(".a-field,.a-check");
   const show = (name, visible, required = false) => {
@@ -43,9 +43,10 @@ export function bindInboundTransport(form, protocol, { requireManagedCertificate
     previousMode = mode?.value;
     if (mode) {
       if (managed) listen.value = "127.0.0.1";
-      else if (wasManaged && listen.value === "127.0.0.1") listen.value = "0.0.0.0";
+      else if (wasManaged && listen.value === "127.0.0.1") listen.value = protocol.default_listen || "0.0.0.0";
       listen.readOnly = Boolean(managed);
       wasManaged = managed;
+      onListenSync?.();
       if (domain) domain.required = Boolean(managed || protocol.key === "vless-xhttp-tls");
       if (managed && publicPort && (!publicPort.value || publicPort.value === "0")) publicPort.value = "443";
       show("tls_public_port", managed, true);

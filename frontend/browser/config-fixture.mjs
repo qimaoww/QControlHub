@@ -94,7 +94,7 @@ export async function createConfigFixture(engine, options = {}) {
   }
   let disabled = structuredClone(options.disabled || []);
   const inboundSection = engine === "mihomo" ? "listeners" : engine === "ss-rust" ? "servers" : "inbounds";
-  const workspace = () => ({client_source:`source-${saved?.version || 0}`, agent:structuredClone(agent), config:saved && {...saved, version:saved.version+(test.stale?1:0)},
+  const workspace = () => ({client_source:`source-${saved?.version || 0}`, agent:structuredClone(agent), listen_addresses:structuredClone(options.listenAddresses || []), config:saved && {...saved, version:saved.version+(test.stale?1:0)},
     deployment:{state: test.deploymentState || ([...tasks.values()].some(task=>task.action==='deploy'&&task.config_version===saved?.version) ?
       test.taskStatus==='succeeded'?'applied':test.taskStatus==='failed'?'failed':test.taskStatus==='canceled'?'canceled':'deploying' : 'pending'),
       service_status:agent.status==='online'?agent.runtime[engine].service_status:'unknown',

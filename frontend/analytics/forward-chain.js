@@ -3,6 +3,7 @@ import { duplicateNodeNames, nodeName, nodeRegionFlag } from './node-region.js';
 import { resourceField } from './resource-picker.js';
 import { beginRead, readRegion, skeletonBlock } from './loading.js';
 import { previewForwardChain } from './forward-receipt.js';
+import { bindInboundListenField } from './inbound-listen.js';
 
 const compactLayout = '(max-width: 699px), (max-height: 540px) and (orientation: landscape)';
 const instanceLabel = peer => `${peer.engine} · ${peer.instance_id ? '共享实例' : '主实例'}`;
@@ -293,6 +294,9 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
     });
     const tag = field('入站名称','tag',item.tag,{required:true});
     const listen = field('监听地址','listen',item.listen,{required:true});
+    const listenControl = bindInboundListenField(listen.querySelector('input'), {
+      listenAddresses: item.peer.listen_addresses, defaultListen: '0.0.0.0',
+    });
     const port = portField('监听端口','port',item.port);
     const net = field('网络','network',network,{options:protocol.forward_networks.map(n => [n,networkLabel(n)])});
     const update = event => {
@@ -333,6 +337,9 @@ export function editForwardChain(ctx, box, {agent, engine, version, plan, protoc
     const switchPeer = (peer) => {
       if (!peer) return;
       dismissConflict?.();
+      if (peer.agent_id !== item.peer.agent_id && listenControl.hasAgentIP(item.listen)) {
+        item.listen = '0.0.0.0';
+      }
       item.peer = peer;
       item.unavailable = blocked(peer);
       if (!entry) item.port = freePort(peer,item.port);

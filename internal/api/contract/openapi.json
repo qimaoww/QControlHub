@@ -400,6 +400,13 @@
             },
             "type": "array"
           },
+          "listen_addresses": {
+            "description": "从节点读取并去重后的可绑定监听地址列表（优先本机网卡地址，NAT 场景保留 local address 并在 public_address 标注对应公网出口）；缺少 metrics.read 权限时不返回主机指标地址。",
+            "items": {
+              "$ref": "#/components/schemas/serverconfig_ListenAddressCandidate"
+            },
+            "type": "array"
+          },
           "managed_objects": {
             "items": {
               "$ref": "#/components/schemas/serverconfig_ManagedObject"
@@ -1274,6 +1281,13 @@
           },
           "instance_id": {
             "type": "string"
+          },
+          "listen_addresses": {
+            "description": "从节点读取并去重后的可绑定监听地址列表（优先本机网卡地址，NAT 场景保留 local address 并在 public_address 标注对应公网出口）；缺少 metrics.read 权限时不返回主机指标地址。",
+            "items": {
+              "$ref": "#/components/schemas/serverconfig_ListenAddressCandidate"
+            },
+            "type": "array"
           },
           "ports": {
             "items": {
@@ -8656,6 +8670,43 @@
         },
         "type": "object"
       },
+      "serverconfig_ListenAddressCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "family": {
+            "enum": [
+              "ipv4",
+              "ipv6"
+            ],
+            "type": "string"
+          },
+          "interface": {
+            "description": "来源为本机网卡时的接口名称。",
+            "type": "string"
+          },
+          "public_address": {
+            "description": "该监听地址对应的已核实公网出口地址（NAT 节点与本机监听 IP 不同时用于参考及自动推导客户端接入地址）。",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "interface",
+              "probe",
+              "manual"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "family",
+          "source"
+        ],
+        "type": "object"
+      },
       "serverconfig_ManagedObject": {
         "additionalProperties": false,
         "properties": {
@@ -13707,6 +13758,7 @@
                   "xhttp_tls_host": "example",
                   "xhttp_tls_port": 1
                 },
+                "listen_mode": "",
                 "protocol": "example"
               },
               "schema": {
@@ -13728,6 +13780,18 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "listen_mode": {
+                    "default": "",
+                    "description": "入站监听地址模式。省略、空值或 wildcard 默认使用协议全监听（0.0.0.0 或 ::；托管反代固定 127.0.0.1）；agent、agent_ipv4、agent_ipv6 直接复用读取到的节点可绑定 IP（需要 metrics.read 权限，且不支持托管反代或 sing-box WireGuard）。修改现有入站传 input 且省略 listen_mode 时保留原 listen。",
+                    "enum": [
+                      "",
+                      "wildcard",
+                      "agent",
+                      "agent_ipv4",
+                      "agent_ipv6"
+                    ],
+                    "type": "string"
                   },
                   "protocol": {
                     "type": "string"
@@ -15596,6 +15660,15 @@
                       "xhttp_tls_port": 1
                     }
                   ],
+                  "listen_addresses": [
+                    {
+                      "address": "example",
+                      "family": "ipv4",
+                      "interface": "example",
+                      "public_address": "example",
+                      "source": "interface"
+                    }
+                  ],
                   "managed_objects": [
                     {
                       "enabled": false,
@@ -16047,6 +16120,15 @@
                       "xhttp_tls_client_port": 1,
                       "xhttp_tls_host": "example",
                       "xhttp_tls_port": 1
+                    }
+                  ],
+                  "listen_addresses": [
+                    {
+                      "address": "example",
+                      "family": "ipv4",
+                      "interface": "example",
+                      "public_address": "example",
+                      "source": "interface"
                     }
                   ],
                   "managed_objects": [

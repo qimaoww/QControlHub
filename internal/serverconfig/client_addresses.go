@@ -14,6 +14,7 @@ type ClientAddressCandidate struct {
 	Address       string
 	Source        string
 	Family        string
+	LocalAddress  string
 	ProfileOnly   bool
 	TLSDomainOnly bool
 }
@@ -61,8 +62,14 @@ func ClientDialAddress(engine core.Engine, input Input, candidates []ClientAddre
 		available := candidates
 		if domain := ManagedTLSClientDomain(input); domain != "" && strings.TrimSpace(labels["client_address"]) == "" {
 			available = append([]ClientAddressCandidate{{Address: domain, Family: "hostname"}}, candidates...)
+		} else if mode == core.SubStoreAddressModeAuto && strings.TrimSpace(labels["client_address"]) == "" && strings.TrimSpace(labels["public_host"]) == "" && strings.TrimSpace(labels["public_ip"]) == "" {
+			if bound := boundListenClientAddress(input.Listen, candidates); bound != "" {
+				address = bound
+			}
 		}
-		address = clientProfileAddress(available, mode).Address
+		if address == "" {
+			address = clientProfileAddress(available, mode).Address
+		}
 	}
 	if !overridden && input.ClientAddress != "" {
 		address, overridden = input.ClientAddress, true
@@ -88,16 +95,65 @@ func ClientAddressFamily(address string) string {
 	return core.SubStoreAddressModeIPv6
 }
 
+func boundListenClientAddress(listen string, candidates []ClientAddressCandidate) string {
+	ip, ok := parseBindableIP(listen)
+	if !ok {
+		return ""
+	}
+	canonical := ip.String()
+	for _, candidate := range candidates {
+		if candidate.Address == canonical || candidate.LocalAddress == canonical {
+			return candidate.Address
+		}
+	}
+	if netpolicy.IsPublicAddress(ip) {
+		return canonical
+	}
+	return ""
+}
+
+func localAddressForPublic(agent core.Agent, publicAddr string) string {
+	for _, binding := range agent.Metrics.PublicIPBindings {
+		if strings.TrimSpace(binding.Address) == publicAddr {
+			if localIP, ok := parseBindableIP(binding.LocalAddress); ok {
+				return localIP.String()
+			}
+		}
+	}
+	if core.HasInterfaceAddress(agent.Metrics.NetworkInterfaces, publicAddr) {
+		return publicAddr
+	}
+	wantV4 := !strings.Contains(publicAddr, ":")
+	var sole string
+	count := 0
+	for _, iface := range agent.Metrics.NetworkInterfaces {
+		for _, raw := range iface.Addresses {
+			ip, ok := parseBindableIP(raw)
+			if !ok || ip.Is4() != wantV4 {
+				continue
+			}
+			sole = ip.String()
+			count++
+		}
+	}
+	if count == 1 {
+		return sole
+	}
+	return ""
+}
+
 func ClientAddressCandidates(agent core.Agent) []ClientAddressCandidate {
 	if mode := agent.Labels[core.NodeIPModeLabel]; mode == core.NodeIPModeProbe || mode == core.NodeIPModeInterface {
 		ips := netpolicy.ResolveNodeIPs(agent.Metrics, agent.Labels)
 		result := make([]ClientAddressCandidate, 0, len(ips))
 		for _, ip := range ips {
 			source := "Agent 公网探测"
+			local := localAddressForPublic(agent, ip.Address)
 			if ip.Interface != "" {
 				source = "网卡 " + ip.Interface
+				local = ip.Address
 			}
-			result = append(result, ClientAddressCandidate{Address: ip.Address, Source: source, Family: ClientAddressFamily(ip.Address)})
+			result = append(result, ClientAddressCandidate{Address: ip.Address, Source: source, Family: ClientAddressFamily(ip.Address), LocalAddress: local})
 		}
 		return result
 	}
@@ -138,7 +194,7 @@ func ClientAddressCandidates(agent core.Agent) []ClientAddressCandidate {
 		} else if provenance == core.PublicIPProbeSourceControlPlane {
 			source = "控制面配置的 Agent 直连探测 · " + family
 		}
-		result = append(result, ClientAddressCandidate{Address: address, Source: source, Family: ClientAddressFamily(address)})
+		result = append(result, ClientAddressCandidate{Address: address, Source: source, Family: ClientAddressFamily(address), LocalAddress: localAddressForPublic(agent, address)})
 	}
 	// Default-route interface addresses are the next fallback per family. Only
 	// actual globally routable unicast addresses are accepted; private, CGNAT,
@@ -147,7 +203,7 @@ func ClientAddressCandidates(agent core.Agent) []ClientAddressCandidate {
 	for _, item := range PublicInterfaceAddresses(agent.Metrics.NetworkInterfaces) {
 		if _, exists := seen[item.Address]; !exists {
 			seen[item.Address] = struct{}{}
-			result = append(result, ClientAddressCandidate{Address: item.Address, Source: "Agent 默认路由接口 " + item.name, Family: ClientAddressFamily(item.Address)})
+			result = append(result, ClientAddressCandidate{Address: item.Address, Source: "Agent 默认路由接口 " + item.name, Family: ClientAddressFamily(item.Address), LocalAddress: item.Address})
 		}
 	}
 	// The WSS observation is now only populated when the proxy chain resolved

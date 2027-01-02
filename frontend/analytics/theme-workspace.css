@@ -1201,6 +1201,10 @@ body.analytics .a-substore-nodes td .a-field :is(input,select) {
 }
 .a-inbound-dialog .a-field > .a-actions { gap:6px; margin-top:2px; flex-wrap:wrap; }
 .a-inbound-dialog .a-field > .a-actions > .a-button { min-height:28px; padding:2px 8px; font-size:12px; background:var(--paper); border-color:var(--border); }
+.a-field > select.a-listen-select { min-height:28px; height:28px; margin-top:2px; padding:2px 8px; font-size:12px; line-height:20px; border-radius:6px; border-color:var(--border); background:var(--paper); color:var(--ink); }
+@media (pointer:coarse) {
+  .a-field > select.a-listen-select { min-height:36px; height:auto; padding-block:6px; }
+}
 .a-shared-instance-overview .a-card-head { flex-wrap:wrap; gap:8px 14px; }
 .a-shared-instance-overview .a-card-head h2 { margin:0; }
 .a-instance-facts .a-button { justify-self:start; width:fit-content; }

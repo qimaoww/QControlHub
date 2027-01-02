@@ -30,6 +30,7 @@ import "./panel_metrics_smoke.mjs";
 const fixtures = {};
 await (await import("./smoke/read-coordinator.mjs")).run();
 await (await import("./smoke/inbound-options.mjs")).run();
+await (await import("./smoke/inbound-listen.mjs")).run();
 await (await import("./smoke/config-mutations.mjs")).run();
 await (await import("./smoke/batch-receipts.mjs")).run();
 await (await import("./smoke/motion.mjs")).run();
