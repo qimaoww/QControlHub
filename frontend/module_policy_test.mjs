@@ -53,7 +53,7 @@ console.log(`frontend/module_policy_test.mjs: ${files.length} modules satisfy th
 const sharedLogic = new Set([
   "card-move-scroll.js",
   "core-log-preferences.js", "core-log-scope.js", "core-log-read.js", "core-log-cache.js", "core-log-model.js", "core-log-projection.js", "core-log-source-status.js", "client-connection-model.js", "client-connection-cache.js",
-  "inbound-options-model.js", "archive-draft-model.js", "config-defaults.js", "config-mutations.js",
+  "inbound-options-model.js", "inbound-listen-model.js", "archive-draft-model.js", "config-defaults.js", "config-mutations.js",
   "ui-preferences.js", "read-coordinator.js", "account-request.js", "account-storage.js", "agent-service-state.js",
   "agent-address-model.js", "agent-time-zone-model.js", "agent-batch.js", "region-model.js",
   "core-install-state.js", "core-install-source.js", "core-version.js", "xray-api.js", "enrollment-command.js",
@@ -66,7 +66,7 @@ const sharedLogic = new Set([
   "task-model.js", "runtime-defaults.js",
   "theme-registry.js", "theme-lifecycle.js", "traffic-model.js", "shared-instance-model.js", "user-model.js",
 ]);
-for (const name of ["agent-address-model.js", "agent-time-zone-model.js", "agent-batch.js", "region-model.js", "core-install-source.js", "enrollment-command.js", "config-file-model.js", "config-field-model.js", "config-outbound-model.js", "outbound-preset-model.js", "config-mutations.js", "shared-instance-model.js", "wall-time.js"]) {
+for (const name of ["agent-address-model.js", "agent-time-zone-model.js", "agent-batch.js", "region-model.js", "core-install-source.js", "enrollment-command.js", "config-file-model.js", "config-field-model.js", "config-outbound-model.js", "outbound-preset-model.js", "inbound-listen-model.js", "config-mutations.js", "shared-instance-model.js", "wall-time.js"]) {
   assert.doesNotMatch(readFileSync(resolve(modulesDir, name), "utf8"), /innerHTML|document\.(?:createElement|querySelector|getElementById)|\.classList\b|\.animate\(/, `${name}: shared logic must not render either theme`);
 }
 const analyticsRoot = resolve(root, "analytics");

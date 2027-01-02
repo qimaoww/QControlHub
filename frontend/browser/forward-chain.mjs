@@ -16,6 +16,9 @@ function chainFixture() {
   const instances = nodes.map(([agent_id,agent_name,region_code,engine,tag,port], index) => ({
     agent_id, agent_name, region_code, engine, instance_id:index === 1 ? 'shared' : '',
     agent_status:'online', address:`${agent_id}.example.test`,version:index ? 0 : 1,
+    listen_addresses:[
+      {address:`198.35.26.${10 + index}`,family:'ipv4',source:'interface',interface:'eth0',public_address:`198.35.26.${10 + index}`},
+    ],
     ports:[], allowed_ports:index === 1 ? [port] : undefined,
   }));
   const lookup = id => instances.find(peer => peer.agent_id === id);
@@ -97,7 +100,14 @@ function chainFixture() {
 
 export async function testForwardChain(scene) {
   const mock = chainFixture();
-  const test = await createConfigFixture('xray',{forwardChain:mock,agentName:'香港',emptyInbounds:true});
+  const test = await createConfigFixture('xray',{
+    forwardChain:mock,agentName:'香港',emptyInbounds:true,
+    listenAddresses:[
+      {address:'198.35.26.10',family:'ipv4',source:'interface',interface:'eth0',public_address:'198.35.26.10'},
+      {address:'10.0.0.5',family:'ipv4',source:'interface',interface:'ens3',public_address:'93.184.216.34'},
+      {address:'2001:4860:4860::8888',family:'ipv6',source:'interface',interface:'eth0',public_address:'2001:4860:4860::8888'},
+    ],
+  });
   const compact = matchMedia('(max-width:699px),(max-height:540px) and (orientation:landscape)').matches;
   const find = selector => test.topDialog()?.querySelector(selector);
   const click = selector => {
@@ -170,6 +180,14 @@ export async function testForwardChain(scene) {
         change(tag, '');
         assert(!entry.querySelector('.a-forward-note'), 'empty tag retained the previous label');
         change(tag, 'hk-entry');
+        const listenSelect = find('[data-listen-preset]');
+        assert(find('[name=listen]').value === '0.0.0.0' && listenSelect?.value === '0.0.0.0', 'forward entry did not default to wildcard listen');
+        listenSelect.value = '198.35.26.10';
+        listenSelect.dispatchEvent(new Event('change', {bubbles:true}));
+        assert(find('[name=listen]').value === '198.35.26.10', 'forward entry did not reuse selected Agent IP');
+        listenSelect.value = '0.0.0.0';
+        listenSelect.dispatchEvent(new Event('change', {bubbles:true}));
+        assert(find('[name=listen]').value === '0.0.0.0', 'forward entry did not switch back to wildcard listen');
         assert(entry.querySelector('.a-forward-note')?.textContent === 'hk-entry', 'tag not restored');
       }
       click(point(1));

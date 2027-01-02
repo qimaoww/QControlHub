@@ -18,17 +18,18 @@ import (
 )
 
 type forwardInstance struct {
-	AllowedPorts []int       `json:"allowed_ports,omitempty"`
-	Unavailable  string      `json:"unavailable,omitempty"`
-	AgentID      string      `json:"agent_id"`
-	AgentName    string      `json:"agent_name"`
-	AgentStatus  string      `json:"agent_status"`
-	RegionCode   string      `json:"region_code"`
-	Engine       core.Engine `json:"engine"`
-	InstanceID   string      `json:"instance_id"`
-	Address      string      `json:"address"`
-	Version      int         `json:"version"`
-	Ports        []int       `json:"ports"`
+	AllowedPorts    []int                                 `json:"allowed_ports,omitempty"`
+	Unavailable     string                                `json:"unavailable,omitempty"`
+	AgentID         string                                `json:"agent_id"`
+	AgentName       string                                `json:"agent_name"`
+	AgentStatus     string                                `json:"agent_status"`
+	RegionCode      string                                `json:"region_code"`
+	Engine          core.Engine                           `json:"engine"`
+	InstanceID      string                                `json:"instance_id"`
+	Address         string                                `json:"address"`
+	ListenAddresses []serverconfig.ListenAddressCandidate `json:"listen_addresses"`
+	Version         int                                   `json:"version"`
+	Ports           []int                                 `json:"ports"`
 }
 
 type forwardNode struct {
@@ -106,16 +107,22 @@ func (s *Server) forwardWorkspaces(r *http.Request, nodes []forwardNode) ([]forw
 	if err != nil {
 		return nil, err
 	}
-	return buildForwardWorkspaces(agents, configs), nil
+	return buildForwardWorkspaces(agents, configs, s.sessionAllows(r, core.PermissionMetricsRead)), nil
 }
 
-func buildForwardWorkspaces(agents []core.Agent, configs []store.ForwardConfig) []forwardWorkspace {
+func buildForwardWorkspaces(agents []core.Agent, configs []store.ForwardConfig, allowMetrics bool) []forwardWorkspace {
 	byKey := make(map[forwardKey]store.ForwardConfig, len(configs))
 	for _, item := range configs {
 		byKey[forwardKey{item.Config.AgentID, item.Config.Engine}] = item
 	}
 	var workspaces []forwardWorkspace
 	for _, agent := range agents {
+		listenSource := agent
+		if !allowMetrics {
+			listenSource.Metrics = core.HostMetrics{}
+			listenSource.NodeIPs = nil
+		}
+		listenAddresses := serverconfig.ListenAddressCandidates(listenSource)
 		for _, engine := range agent.Capabilities {
 			item := byKey[forwardKey{agent.ID, engine}]
 			if protocol, ok := serverconfig.FindProtocol(engine, serverconfig.ProtocolPortForward); !ok || !protocol.PortForward {
@@ -123,7 +130,7 @@ func buildForwardWorkspaces(agents []core.Agent, configs []store.ForwardConfig) 
 			}
 			instance := forwardInstance{
 				AgentID: agent.ID, AgentName: agent.Name, AgentStatus: agent.Status, RegionCode: agent.RegionCode,
-				Engine: engine, Version: item.Config.Version, Ports: []int{},
+				Engine: engine, Version: item.Config.Version, Ports: []int{}, ListenAddresses: listenAddresses,
 			}
 			runtime := agent.Runtime[engine]
 			instance.Unavailable = runtime.ManagedBlockReason(agent.Features, agent.SharedAllocation != nil)
@@ -183,7 +190,7 @@ func (s *Server) listForwardInstances(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.resolveAgentRegions(r, agents)
-		workspaces = buildForwardWorkspaces(agents, configs)
+		workspaces = buildForwardWorkspaces(agents, configs, s.sessionAllows(r, core.PermissionMetricsRead))
 		targets = forwardTargetOptions(agents, listeners)
 	} else {
 		workspaces, err = s.forwardWorkspaces(r, nil)

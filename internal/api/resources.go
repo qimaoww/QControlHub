@@ -29,23 +29,24 @@ type configInboundRowResource struct {
 }
 
 type agentConfigWorkspaceResource struct {
-	SourceContent     string                           `json:"source_content,omitempty"`
-	OutboundBindings  map[string]string                `json:"outbound_bindings"`
-	OutboundFallbacks map[string][]string              `json:"outbound_fallbacks"`
-	ClientSource      string                           `json:"client_source,omitempty"`
-	Deployment        store.ConfigManagementDeployment `json:"deployment"`
-	Management        serverconfig.ManagedState        `json:"management"`
-	ManagedObjects    []serverconfig.ManagedObject     `json:"managed_objects"`
-	AccountingPlan    *serverconfig.AccountingPlan     `json:"accounting_plan,omitempty"`
-	AccountingError   string                           `json:"accounting_error,omitempty"`
-	Agent             core.Agent                       `json:"agent"`
-	Config            *core.Config                     `json:"config,omitempty"`
-	Catalog           configschema.Catalog             `json:"catalog"`
-	Protocols         []serverconfig.Protocol          `json:"protocols"`
-	Inbounds          []serverconfig.Input             `json:"inbounds"`
-	InboundTargets    []configInboundTargetResource    `json:"inbound_targets"`
-	InboundRows       []configInboundRowResource       `json:"inbound_rows"`
-	PresentFields     map[string]bool                  `json:"present_fields"`
+	SourceContent     string                                `json:"source_content,omitempty"`
+	OutboundBindings  map[string]string                     `json:"outbound_bindings"`
+	OutboundFallbacks map[string][]string                   `json:"outbound_fallbacks"`
+	ClientSource      string                                `json:"client_source,omitempty"`
+	Deployment        store.ConfigManagementDeployment      `json:"deployment"`
+	Management        serverconfig.ManagedState             `json:"management"`
+	ManagedObjects    []serverconfig.ManagedObject          `json:"managed_objects"`
+	AccountingPlan    *serverconfig.AccountingPlan          `json:"accounting_plan,omitempty"`
+	AccountingError   string                                `json:"accounting_error,omitempty"`
+	Agent             core.Agent                            `json:"agent"`
+	ListenAddresses   []serverconfig.ListenAddressCandidate `json:"listen_addresses"`
+	Config            *core.Config                          `json:"config,omitempty"`
+	Catalog           configschema.Catalog                  `json:"catalog"`
+	Protocols         []serverconfig.Protocol               `json:"protocols"`
+	Inbounds          []serverconfig.Input                  `json:"inbounds"`
+	InboundTargets    []configInboundTargetResource         `json:"inbound_targets"`
+	InboundRows       []configInboundRowResource            `json:"inbound_rows"`
+	PresentFields     map[string]bool                       `json:"present_fields"`
 }
 
 type workspaceRevision struct {
@@ -146,7 +147,7 @@ func (s *Server) agentConfigWorkspace(w http.ResponseWriter, request *http.Reque
 	}
 	var result agentConfigWorkspaceResource
 	result = agentConfigWorkspaceResource{
-		Agent: agent, Deployment: deployment, Catalog: catalog, Protocols: serverconfig.Protocols(engine),
+		Agent: agent, ListenAddresses: serverconfig.ListenAddressCandidates(agent), Deployment: deployment, Catalog: catalog, Protocols: serverconfig.Protocols(engine),
 		Inbounds: []serverconfig.Input{}, PresentFields: map[string]bool{},
 		InboundTargets: []configInboundTargetResource{}, InboundRows: []configInboundRowResource{},
 	}

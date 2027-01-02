@@ -17,6 +17,7 @@ func (s *Server) newServerPlan(w http.ResponseWriter, request *http.Request) {
 	}
 	var input struct {
 		Protocol           string              `json:"protocol"`
+		ListenMode         string              `json:"listen_mode"`
 		AddWireGuardClient bool                `json:"add_wireguard_client"`
 		GeneratePort       bool                `json:"generate_port"`
 		Input              *serverconfig.Input `json:"input"`
@@ -73,6 +74,28 @@ func (s *Server) newServerPlan(w http.ResponseWriter, request *http.Request) {
 			writeInternalError(w, err)
 			return
 		}
+	}
+	if mode := strings.TrimSpace(input.ListenMode); mode != "" {
+		if plan.TLSMode == "caddy" || plan.TLSMode == "nginx" || plan.TLSMode == "external" {
+			writeError(w, http.StatusBadRequest, "托管反代入站的监听地址固定为 127.0.0.1，不支持修改监听地址模式")
+			return
+		}
+		if mode != serverconfig.ListenModeWildcard {
+			if engine == core.EngineSingBox && protocol.UsesWireGuard {
+				writeError(w, http.StatusBadRequest, "sing-box WireGuard 端点监听所有接口，不支持自定义监听地址")
+				return
+			}
+			if !s.sessionAllows(request, core.PermissionMetricsRead) {
+				writeError(w, http.StatusForbidden, "复用节点 IP 作为监听地址需要 metrics.read 权限")
+				return
+			}
+		}
+		resolvedListen, listenErr := serverconfig.ResolveListenMode(agent, protocol, mode)
+		if listenErr != nil {
+			writeError(w, http.StatusBadRequest, listenErr.Error())
+			return
+		}
+		plan.Listen = resolvedListen
 	}
 	if protocol.SupportsManagedTLS && !agent.CanManage && (plan.TLSMode == "caddy" || plan.TLSMode == "nginx") {
 		if input.Input == nil {

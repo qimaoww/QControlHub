@@ -30,6 +30,12 @@ func (g *generator) annotateField(name string, field object) {
 		field["description"] = "首个客户端使用既有 wireguard_client_* 字段。此列表保存额外设备，每个公钥及隧道地址须唯一。修改多客户端入站时传完整列表，空数组移除全部额外设备。"
 	case "add_wireguard_client":
 		field["description"] = "传入当前 WireGuard input，在草稿中追加一个独立客户端，保留监听参数和已有密钥。"
+	case "listen_mode":
+		field["enum"] = []string{"", "wildcard", "agent", "agent_ipv4", "agent_ipv6"}
+		field["default"] = ""
+		field["description"] = "入站监听地址模式。省略、空值或 wildcard 默认使用协议全监听（0.0.0.0 或 ::；托管反代固定 127.0.0.1）；agent、agent_ipv4、agent_ipv6 直接复用读取到的节点可绑定 IP（需要 metrics.read 权限，且不支持托管反代或 sing-box WireGuard）。修改现有入站传 input 且省略 listen_mode 时保留原 listen。"
+	case "listen_addresses":
+		field["description"] = "从节点读取并去重后的可绑定监听地址列表（优先本机网卡地址，NAT 场景保留 local address 并在 public_address 标注对应公网出口）；缺少 metrics.read 权限时不返回主机指标地址。"
 	case "tls_mode":
 		field["enum"] = []string{"", "native", "nginx", "caddy", "external"}
 		field["description"] = "空或 native 使用原生配置。Xray/Mihomo 独立 VLESS XHTTP TLS 支持 native、nginx、caddy。sing-box TLS WebSocket/HTTPUpgrade 支持托管或 external，HTTP/H2 托管仅 Caddy。托管后端绑定 127.0.0.1，不支持 REALITY；external 自行管理证书。面板证书按引用授权。"
@@ -116,6 +122,12 @@ func (g *generator) annotateModel(name string, schema object) {
 		schema["required"] = []string{"operation_id", "certificate_id", "status"}
 		fields["operation_id"] = object{"type": "string", "pattern": "^[0-9a-f]{32}$"}
 		fields["status"] = object{"type": "string", "enum": []string{"queued", "running", "retrying", "waiting_dns", "validating", "canceling", "succeeded", "failed", "canceled", "issued", "unknown"}}
+	case "serverconfig.ListenAddressCandidate":
+		schema["required"] = []string{"address", "family", "source"}
+		fields["family"] = object{"type": "string", "enum": []string{"ipv4", "ipv6"}}
+		fields["source"] = object{"type": "string", "enum": []string{"interface", "probe", "manual"}}
+		fields["interface"].(object)["description"] = "来源为本机网卡时的接口名称。"
+		fields["public_address"].(object)["description"] = "该监听地址对应的已核实公网出口地址（NAT 节点与本机监听 IP 不同时用于参考及自动推导客户端接入地址）。"
 	case "serverconfig.ForwardTarget":
 		schema["required"] = []string{"agent_id", "config_id", "engine", "tag", "protocol", "port"}
 		fields["instance_id"].(object)["description"] = "主实例为空或省略，共享实例须与目标的实际分配 ID 一致。"

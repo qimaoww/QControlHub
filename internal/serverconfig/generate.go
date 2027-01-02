@@ -93,7 +93,8 @@ func generate(engine core.Engine, input Input, requireWireGuardClient bool) (str
 	if input.Port < 1 || input.Port > 65535 {
 		return "", errors.New("监听端口必须在 1 到 65535 之间")
 	}
-	if strings.TrimSpace(input.Listen) == "" || (net.ParseIP(input.Listen) == nil && input.Listen != "localhost") {
+	input.Listen = strings.TrimSpace(input.Listen)
+	if input.Listen == "" || (net.ParseIP(input.Listen) == nil && input.Listen != "localhost") {
 		return "", errors.New("监听地址必须是 IP 地址或 localhost")
 	}
 	if protocol.PortForward {

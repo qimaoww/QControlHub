@@ -9,6 +9,7 @@ import { recoverConfigInstance } from "./config-status-recovery.js";
 import { labels, numeric, booleans, multiline } from "./inbound-fields.js";
 import { bindAnalyticsCertificateSelector } from "./certificate-selector.js";
 import { bindInboundTransport } from "./inbound-tls.js";
+import { bindInboundListenField } from "./inbound-listen.js";
 import { bindForwardTarget } from './forward-target.js';
 import { readServerPlanInput, generatedFieldActions, isXHTTPGroup, isCompatibleMethodCredential } from "../modules/inbound-options-model.js";
 import { actionMenu, compactFooter } from './action-menu.js';
@@ -566,7 +567,10 @@ export function configStudio(ctx, { agent, engine, base, workspace, getDraft, ac
       });
       const tlsMode = form.elements.namedItem('tls_mode');
       if (tlsMode) segmentedField(tlsMode.closest('.a-field'), 'TLS 终止方式');
-      bindInboundTransport(form, protocol, { requireManagedCertificate: operation === 'add' });
+      const listenControl = bindInboundListenField(form.elements.namedItem('listen'), {
+        listenAddresses: chosen.listen_addresses, agent: chosen.agent, defaultListen: protocol.default_listen || '0.0.0.0',
+      });
+      bindInboundTransport(form, protocol, { requireManagedCertificate: operation === 'add', onListenSync: () => listenControl.sync() });
       form.removeAttribute('data-forward-pending');
       forwardTarget = protocol.port_forward ? bindForwardTarget(ctx, form, plan, {
         configID: chosen.config?.id, originalTag: row?.target_tag, syncSubmit: () => syncSubmit(form, box),
