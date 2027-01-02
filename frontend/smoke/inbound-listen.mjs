@@ -18,9 +18,9 @@ export async function run() {
     { address: "[2001:4860:4860::8888]", family: "ipv6", source: "interface", interface: "eth0" },
   ]);
   assert.equal(fromServer.length, 3);
-  assert.equal(formatListenCandidateLabel(fromServer[0]), "节点 IP · 198.35.26.96 (eth0)");
-  assert.equal(formatListenCandidateLabel(fromServer[1]), "节点 IP · 10.0.0.5 (ens3 · 公网 93.184.216.34)");
-  assert.equal(formatListenCandidateLabel(fromServer[2]), "节点 IP · 2001:4860:4860::8888 (eth0)");
+  assert.equal(formatListenCandidateLabel(fromServer[0]), "198.35.26.96 (eth0)");
+  assert.equal(formatListenCandidateLabel(fromServer[1]), "10.0.0.5 (ens3 · 公网 93.184.216.34)");
+  assert.equal(formatListenCandidateLabel(fromServer[2]), "2001:4860:4860::8888 (eth0)");
 
   // Fallback to older workspace payloads without listen_addresses.
   const fallback = normalizeListenAddresses(undefined, {
@@ -34,16 +34,16 @@ export async function run() {
   // Empty array from server (e.g. caller lacks metrics.read) must not fall back to agent fields.
   assert.deepEqual(normalizeListenAddresses([], { node_ips: [{ address: "93.184.216.34", source: "probe" }] }), []);
 
-  // Default wildcard ordering matches protocol default (0.0.0.0 vs ::).
+  // Default wildcard ordering matches protocol default (0.0.0.0 vs ::) with concise labels.
   const v4Options = listenPresetOptions(fromServer, "0.0.0.0");
-  assert.equal(v4Options[0][0], "0.0.0.0");
-  assert.equal(v4Options[1][0], "::");
+  assert.deepEqual(v4Options[0], ["0.0.0.0", "0.0.0.0"]);
+  assert.deepEqual(v4Options[1], ["::", "::"]);
   assert.equal(v4Options[2][0], "198.35.26.96");
-  assert.equal(v4Options.at(-1)[0], CUSTOM_LISTEN_PRESET);
+  assert.deepEqual(v4Options.at(-1), [CUSTOM_LISTEN_PRESET, "自定义"]);
 
   const v6DefaultOptions = listenPresetOptions(fromServer, "::");
-  assert.equal(v6DefaultOptions[0][0], "::");
-  assert.equal(v6DefaultOptions[1][0], "0.0.0.0");
+  assert.deepEqual(v6DefaultOptions[0], ["::", "::"]);
+  assert.deepEqual(v6DefaultOptions[1], ["0.0.0.0", "0.0.0.0"]);
 
   assert.equal(matchListenPreset("0.0.0.0", v4Options), "0.0.0.0");
   assert.equal(matchListenPreset("10.0.0.5", v4Options), "10.0.0.5");
