@@ -68,14 +68,14 @@ export function formatListenCandidateLabel(candidate) {
     details.push(`公网 ${candidate.public_address}`);
   }
   const suffix = details.length ? ` (${details.join(" · ")})` : "";
-  return `节点 IP · ${candidate.address}${suffix}`;
+  return `${candidate.address}${suffix}`;
 }
 
 export function listenPresetOptions(candidates = [], defaultListen = "0.0.0.0") {
   const primaryWildcard = defaultListen === "::" ? "::" : "0.0.0.0";
   const wildcards = primaryWildcard === "::"
-    ? [["::", "全监听双栈 · ::"], ["0.0.0.0", "全监听 · 0.0.0.0"]]
-    : [["0.0.0.0", "全监听 · 0.0.0.0"], ["::", "全监听双栈 · ::"]];
+    ? [["::", "::"], ["0.0.0.0", "0.0.0.0"]]
+    : [["0.0.0.0", "0.0.0.0"], ["::", "::"]];
   const seen = new Set(wildcards.map(([value]) => value));
   const options = [...wildcards];
   for (const candidate of candidates) {
@@ -83,7 +83,7 @@ export function listenPresetOptions(candidates = [], defaultListen = "0.0.0.0") 
     seen.add(candidate.address);
     options.push([candidate.address, formatListenCandidateLabel(candidate)]);
   }
-  options.push([CUSTOM_LISTEN_PRESET, "自定义地址"]);
+  options.push([CUSTOM_LISTEN_PRESET, "自定义"]);
   return options;
 }
 

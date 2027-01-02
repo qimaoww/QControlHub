@@ -181,13 +181,17 @@ export async function testForwardChain(scene) {
         assert(!entry.querySelector('.a-forward-note'), 'empty tag retained the previous label');
         change(tag, 'hk-entry');
         const listenSelect = find('[data-listen-preset]');
-        assert(find('[name=listen]').value === '0.0.0.0' && listenSelect?.value === '0.0.0.0', 'forward entry did not default to wildcard listen');
+        const listenInput = find('[name=listen]');
+        assert(listenInput.value === '0.0.0.0' && listenInput.hidden && listenSelect?.value === '0.0.0.0' && !listenSelect.hidden, 'forward entry did not default to single wildcard listen dropdown');
         listenSelect.value = '198.35.26.10';
         listenSelect.dispatchEvent(new Event('change', {bubbles:true}));
-        assert(find('[name=listen]').value === '198.35.26.10', 'forward entry did not reuse selected Agent IP');
+        assert(listenInput.value === '198.35.26.10' && listenInput.hidden, 'forward entry did not reuse selected Agent IP');
+        listenSelect.value = 'custom';
+        listenSelect.dispatchEvent(new Event('change', {bubbles:true}));
+        assert(!listenInput.hidden, 'forward entry custom mode did not reveal listen input');
         listenSelect.value = '0.0.0.0';
         listenSelect.dispatchEvent(new Event('change', {bubbles:true}));
-        assert(find('[name=listen]').value === '0.0.0.0', 'forward entry did not switch back to wildcard listen');
+        assert(listenInput.value === '0.0.0.0' && listenInput.hidden, 'forward entry did not switch back to wildcard listen');
         assert(entry.querySelector('.a-forward-note')?.textContent === 'hk-entry', 'tag not restored');
       }
       click(point(1));

@@ -251,33 +251,38 @@ async function testInboundListenAddressReuse() {
     await xray.open('add');
     const preset = () => xray.form().querySelector('[data-listen-preset]');
     assert(xray.control('listen').value === '0.0.0.0' && preset().value === '0.0.0.0', 'new inbound did not default to wildcard listen');
+    assert(!preset().hidden && xray.control('listen').hidden, 'preset listen mode must show a single dropdown without a redundant input');
+    assert([...preset().options].every(opt => !opt.textContent.includes('全监听') && !opt.textContent.includes('节点 IP')), 'listen selector retained redundant prefix labels');
     assert([...preset().options].some(opt => opt.value === '10.0.0.5' && opt.textContent.includes('公网 93.184.216.34')), 'NAT listen candidate label missing');
     preset().value = '10.0.0.5';
     preset().dispatchEvent(new Event('change', { bubbles: true }));
-    assert(xray.control('listen').value === '10.0.0.5', 'selecting Agent IP did not update listen input');
+    assert(xray.control('listen').value === '10.0.0.5' && xray.control('listen').hidden, 'selecting Agent IP did not update listen or revealed input');
     xray.edit('reality_server_name', 'www.microsoft.com');
     const saved = await xray.save();
-    assert(saved.listen === '10.0.0.5' && xray.control('listen').value === '10.0.0.5' && preset().value === '10.0.0.5', 'saved Agent IP listen did not round-trip');
+    assert(saved.listen === '10.0.0.5' && xray.control('listen').value === '10.0.0.5' && preset().value === '10.0.0.5' && xray.control('listen').hidden, 'saved Agent IP listen did not round-trip');
+    preset().value = 'custom';
+    preset().dispatchEvent(new Event('change', { bubbles: true }));
+    assert(!xray.control('listen').hidden, 'selecting custom did not reveal manual listen input');
     xray.edit('listen', '127.0.0.1');
-    assert(preset().value === 'custom', 'manual listen input did not sync selector to custom');
+    assert(preset().value === 'custom' && !xray.control('listen').hidden, 'manual listen input did not stay in custom mode');
     preset().value = '::';
     preset().dispatchEvent(new Event('change', { bubbles: true }));
-    assert(xray.control('listen').value === '::', 'switching back to dual-stack wildcard failed');
+    assert(xray.control('listen').value === '::' && xray.control('listen').hidden, 'switching back to dual-stack wildcard failed or left custom input visible');
   } finally { xray.dispose(); }
 
   const tls = await createPresetEditor('sing-box', { protocol: 'vless-ws-tls', listenAddresses, certificates: [certificate] });
   try {
     await tls.open('add');
     const preset = () => tls.form().querySelector('[data-listen-preset]');
-    assert(tls.control('listen').value === '127.0.0.1' && preset().hidden && preset().disabled, 'managed TLS did not hide listen preset selector');
+    assert(tls.control('listen').value === '127.0.0.1' && !tls.control('listen').hidden && preset().hidden && preset().disabled, 'managed TLS did not show only the locked listen input');
     tls.edit('tls_mode', 'native');
-    assert(tls.control('listen').value === '0.0.0.0' && !preset().hidden && !preset().disabled && preset().value === '0.0.0.0', 'native TLS did not re-enable wildcard listen selector');
+    assert(tls.control('listen').value === '0.0.0.0' && tls.control('listen').hidden && !preset().hidden && !preset().disabled && preset().value === '0.0.0.0', 'native TLS did not restore single wildcard listen dropdown');
   } finally { tls.dispose(); }
 
   const ss = await createPresetEditor('ss-rust', { protocol: 'ss2022', listenAddresses });
   try {
     await ss.open('add');
     const preset = () => ss.form().querySelector('[data-listen-preset]');
-    assert(ss.control('listen').value === '::' && preset().value === '::' && preset().options[0].value === '::', 'ss-rust did not default to :: wildcard listen');
+    assert(ss.control('listen').value === '::' && ss.control('listen').hidden && preset().value === '::' && preset().options[0].value === '::', 'ss-rust did not default to :: wildcard listen');
   } finally { ss.dispose(); }
 }
