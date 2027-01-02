@@ -82,9 +82,9 @@ export async function runAnalyticsBrowser({ base, mode, fixture, createPage, log
     assert.equal(await evaluate(page, "document.querySelectorAll('.a-main > .a-heading, .a-main h1').length"), 0, `${route}: page title appears only in the top bar`);
     if (route === "core-logs" && mode === "desktop") {
       assert.ok(await evaluate(page, `(() => {
-        const controls=[...document.querySelectorAll('.a-log-toolbar .a-field :is(input,select,.a-resource-trigger):not([hidden])')].map(el=>el.getBoundingClientRect());
+        const controls=[...document.querySelectorAll('.a-log-toolbar .a-field:not([hidden]) :is(input,select,.a-resource-trigger):not([hidden])')].map(el=>el.getBoundingClientRect());
         const rows=new Map();controls.forEach(rect=>{const key=Math.round(rect.top/10);const row=rows.get(key)||[];row.push(rect.top);rows.set(key,row);});
-        return controls.length===6 && !document.querySelector('.a-log-toolbar button[type=submit]') && [...rows.values()].every(row=>Math.max(...row)-Math.min(...row)<2);
+        return controls.length===5 && !document.querySelector('.a-log-toolbar button[type=submit]') && [...rows.values()].every(row=>Math.max(...row)-Math.min(...row)<2);
       })()`), "complete log scope and content filters keep aligned rows without a confirmation button");
     }
     await screenshot(page, `analytics-${route}`);

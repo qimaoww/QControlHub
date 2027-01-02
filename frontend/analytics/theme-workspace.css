@@ -152,13 +152,16 @@ body.analytics .a-nodes-page .a-view-control > .a-button:hover:not([aria-pressed
 .a-summary-toolbar > .a-archive-filters { flex:1 1 18rem; }
 .a-summary-toolbar .a-archive-filters > .a-field:first-child { flex:1 1 10rem; }
 .a-summary-toolbar .a-archive-filters > .a-field:last-child { flex:0 1 8rem; }
-.a-task-filters > .a-form-fields { display:flex; flex-wrap:wrap; align-items:center; flex:1 1 32rem; gap:8px; min-width:0; }
-.a-task-filters .a-field { flex:1 1 8rem; }
+.a-task-filters { gap:8px 10px; }
+.a-task-filters > .a-form-fields { display:flex; flex-wrap:nowrap; align-items:center; flex:1 1 24rem; gap:8px; min-width:0; }
+.a-task-filters .a-field { flex:1 1 6.75rem; }
 .a-task-filters .a-field:has([name=limit]) {
-  display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:6px; flex:0 0 7.5rem;
+  display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:6px; flex:0 0 6.5rem;
 }
 .a-task-filters .a-field:has([name=limit]) > .a-field-label { position:static; width:auto; height:auto; clip-path:none; }
-.a-summary-toolbar > .a-tcp-filters { flex:1 1 37rem; min-width:0; }
+.a-task-filters > .a-form-fields > .a-actions { flex:none; }
+.a-task-filters > .a-form-fields > .a-actions > .a-button { height:var(--toolbar-control-height); min-height:var(--toolbar-control-height); padding-block:0; }
+.a-summary-toolbar > .a-tcp-filters { flex:1 1 25rem; min-width:0; }
 body.analytics .a-summary-toolbar :is(input,select,.a-resource-trigger),
 body.analytics .a-summary-toolbar > .a-button,
 body.analytics .a-summary-toolbar > .a-actions > .a-button,
@@ -190,7 +193,8 @@ body.analytics .a-nodes-page:not(.a-phone-node-list) > .a-summary-toolbar {
 }
 @media (max-width:40rem) {
   .a-summary-toolbar > .a-field, .a-nodes-page:not(.a-phone-node-list) > .a-summary-toolbar > .a-field { flex-basis:100%; }
-  .a-task-filters > .a-form-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .a-task-filters > .a-form-fields { display:grid; flex-basis:100%; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .a-task-filters > .a-form-fields > .a-actions { justify-self:end; }
 }
 
 /* Account management, shared grants and appearance workspaces. */

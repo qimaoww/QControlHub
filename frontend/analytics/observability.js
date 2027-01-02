@@ -75,17 +75,19 @@ export async function logsPage(ctx) {
     const download = node('a', {href:url, download:'core-logs.txt'}); download.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }, {disabled:true,className:"a-log-export"});
+  const levelFilter = field("级别", "level", filters.level, { options: [["", "全部级别"], ["info", "信息"], ["warning", "警告"], ["error", "错误"]] });
+  levelFilter.hidden = true;
   const mobileFilters = observationFilters("log-secondary-filters", [
     resourceField("节点", "agent_id", filters.agent_id, { options: [["", "全部获授权节点"], ...(filters.agent_id ? [[filters.agent_id, '所选节点']] : [])] }),
     field("使用用户 / 实例", "instance_id", filters.instance_id, { options: [["", "全部授权实例"], ...(filters.instance_id ? [[filters.instance_id, '所选实例']] : [])] }),
     field("内核", "engine", filters.engine, { options: [["", "全部内核"], ...engines] }),
-    field("级别", "level", filters.level, { options: [["", "全部级别"], ["info", "信息"], ["warning", "警告"], ["error", "错误"]] }),
     field("每内核上限", "limit", filters.limit, { options: coreLogFilterLimits.map(value => [String(value), `每核 ${value} 条`]) }),
     button("重置", () => {
       for (const name of ["engine", "level", "q"]) controls.elements[name].value = "";
       preferenceFields.save({ engine: '', level: '', q: '' }); changed();
-    })], () => [filters.agent_id, filters.instance_id, filters.engine, filters.level].filter(Boolean).length);
+    })], () => [filters.agent_id, filters.instance_id, filters.engine].filter(Boolean).length);
   const controls = node("form", { className: "a-log-toolbar", "data-log-filters": "" },
+    levelFilter,
     field("关键词", "q", filters.q, { type: "search", maxlength: 120, placeholder: "搜索日志关键词…" }),
     mobileFilters.toggle, mobileFilters.group);
   collection.pending(sourceContext());

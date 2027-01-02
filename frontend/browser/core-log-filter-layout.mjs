@@ -17,7 +17,7 @@ export async function testCoreLogFilterLayout({ testAPI }) {
     assert.equal(disclosure.getAttribute('aria-expanded'), 'true');
     assert.ok(secondary.getClientRects().length, '移动端无法展开次要筛选');
   }
-  const controls = () => [...form.querySelectorAll('.a-field')];
+  const controls = () => [...form.querySelectorAll('.a-field:not([hidden])')];
   const button = text => [...form.querySelectorAll('button')].find(item => item.textContent === text);
   document.querySelector('.a-log-live[aria-checked=true]')?.click();
   button('重置').click();
@@ -46,14 +46,19 @@ export async function testCoreLogFilterLayout({ testAPI }) {
     assert.equal([...select.options].map(option => option.textContent.split(' · ').at(-1)).join(','), '1334,317,6,11,1000', '内核筛选丢失精确结果数量');
     change(select, 'mihomo');
     const reads = testAPI.calls.length;
-    change(form.elements.level, 'error');
-    change(form.elements.level, '');
+    assert.ok(form.elements.level.closest('.a-field').hidden, '日志工具条仍显示重复的级别下拉框');
+    const levelButtons = [...root.querySelectorAll('.a-log-overview .a-summary-strip button')];
+    assert.equal(levelButtons.length, 4, '日志状态条缺少四个级别筛选');
+    levelButtons[3].click();
+    assert.equal(form.elements.level.value, 'error', '点击日志状态条未同步级别筛选');
+    levelButtons[0].click();
+    assert.equal(form.elements.level.value, '', '点击全部日志未恢复级别筛选');
     assert.equal(testAPI.calls.length, reads, '本地内核和级别筛选请求了远端数据库');
     await Promise.all(root.getAnimations({ subtree: true }).filter(animation => Number.isFinite(animation.effect.getComputedTiming().endTime)).map(animation => animation.finished.catch(() => {})));
     for (const value of [innerWidth]) {
       await frame();
       const fields = controls();
-      assert.equal(fields.length, 6, '工具条必须保留六项筛选');
+      assert.equal(fields.length, 5, '工具条应保留五项非重复筛选');
       const container = form.getBoundingClientRect();
       if (container.width > 900) assert.equal(new Set(geometry().map(rect => rect[1])).size, 1, '桌面筛选没有排成一行');
       for (const field of fields) {

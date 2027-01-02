@@ -176,10 +176,16 @@ export async function testSystemTCPRuntime({ mode, testAPI, initialAnchor }, pre
   assert.equal(document.querySelector('dialog[open]'), null, '403 后残留节点弹窗');
   assert.equal(region().querySelectorAll('tbody tr').length, 0, '403 后继续保留受保护节点数据'); testAPI.agentsFailure = false; await refresh();
   if (mode === 'bbr') {
+    assert.ok(document.querySelector('.a-summary-toolbar [name=status]').closest('.a-field').hidden, 'TCP 筛选区仍显示重复的状态下拉框');
+    assert.equal(document.querySelectorAll('.a-tcp-filters .a-field:not([hidden])').length, 3, 'TCP 筛选区应保留三项非重复控件');
     const stats = document.querySelectorAll('.a-tcp-stats button');
+    assert.equal(stats.length, 5, 'TCP 状态统计条应覆盖全部五类状态');
     stats[3].click();
     assert.equal(card(), null, '需关注过滤仍显示正常节点');
     assert.ok(card('charlie'), '需关注漏掉离线节点');
+    stats[4].click();
+    assert.equal(card(), null, '离线过滤仍显示在线节点');
+    assert.ok(card('charlie'), '离线过滤漏掉离线节点');
     stats[0].click();
     card().querySelector('[data-tcp-expand]').click();
     assert.ok(card().nextElementSibling.querySelector('.a-tcp-quick'));
