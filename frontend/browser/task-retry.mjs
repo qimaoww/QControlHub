@@ -102,6 +102,9 @@ export async function testEditedRetryDialog(preview = false, anchor = location.h
   await mount();
   if(preview){await open();return;}
   try{
+    assert.ok(document.querySelector('.a-task-filters [name=status]').closest('.a-field').hidden, 'task filter toolbar still renders duplicate status select');
+    assert.equal(document.querySelectorAll('.a-task-filters .a-summary-strip button').length, 6, 'task status summary strip must cover all six task statuses');
+    assert.equal(document.querySelectorAll('.a-task-filters .a-field:not([hidden])').length, 3, 'task filter toolbar must render three non-duplicate fields');
     for (const status of ['failed', 'canceled']) for (const config_version of [undefined, null, 0]) {
       Object.assign(task, originalTask, { status, config_version });
       await mount();

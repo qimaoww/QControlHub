@@ -2327,13 +2327,16 @@ body.analytics .a-nodes-page .a-view-control > .a-button:hover:not([aria-pressed
 .a-summary-toolbar > .a-archive-filters { flex:1 1 18rem; }
 .a-summary-toolbar .a-archive-filters > .a-field:first-child { flex:1 1 10rem; }
 .a-summary-toolbar .a-archive-filters > .a-field:last-child { flex:0 1 8rem; }
-.a-task-filters > .a-form-fields { display:flex; flex-wrap:wrap; align-items:center; flex:1 1 32rem; gap:8px; min-width:0; }
-.a-task-filters .a-field { flex:1 1 8rem; }
+.a-task-filters { gap:8px 10px; }
+.a-task-filters > .a-form-fields { display:flex; flex-wrap:nowrap; align-items:center; flex:1 1 24rem; gap:8px; min-width:0; }
+.a-task-filters .a-field { flex:1 1 6.75rem; }
 .a-task-filters .a-field:has([name=limit]) {
-  display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:6px; flex:0 0 7.5rem;
+  display:grid; grid-template-columns:max-content minmax(0,1fr); align-items:center; gap:6px; flex:0 0 6.5rem;
 }
 .a-task-filters .a-field:has([name=limit]) > .a-field-label { position:static; width:auto; height:auto; clip-path:none; }
-.a-summary-toolbar > .a-tcp-filters { flex:1 1 37rem; min-width:0; }
+.a-task-filters > .a-form-fields > .a-actions { flex:none; }
+.a-task-filters > .a-form-fields > .a-actions > .a-button { height:var(--toolbar-control-height); min-height:var(--toolbar-control-height); padding-block:0; }
+.a-summary-toolbar > .a-tcp-filters { flex:1 1 25rem; min-width:0; }
 body.analytics .a-summary-toolbar :is(input,select,.a-resource-trigger),
 body.analytics .a-summary-toolbar > .a-button,
 body.analytics .a-summary-toolbar > .a-actions > .a-button,
@@ -2365,7 +2368,8 @@ body.analytics .a-nodes-page:not(.a-phone-node-list) > .a-summary-toolbar {
 }
 @media (max-width:40rem) {
   .a-summary-toolbar > .a-field, .a-nodes-page:not(.a-phone-node-list) > .a-summary-toolbar > .a-field { flex-basis:100%; }
-  .a-task-filters > .a-form-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .a-task-filters > .a-form-fields { display:grid; flex-basis:100%; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .a-task-filters > .a-form-fields > .a-actions { justify-self:end; }
 }
 
 /* Account management, shared grants and appearance workspaces. */
@@ -3647,7 +3651,7 @@ body.analytics[data-page=core-logs] :is(.a-log-live,[data-log-source-status]) { 
 [data-log-source-status][data-tone=bad] { color:var(--danger); border-color:var(--border); background:var(--paper); }
 [data-log-source-status][data-tone=warn] { color:#92400e; border-color:#fde68a; background:#fffbeb; }
 [data-log-source-status]:is([data-tone=warn],[data-tone=bad])::before { background:currentColor; }
-.a-log-toolbar { display:grid; grid-template-columns:minmax(130px,1.55fr) minmax(110px,1.16fr) minmax(110px,1fr) minmax(104px,1fr) minmax(84px,.75fr) minmax(7.75rem,.84fr) minmax(52px,.45fr); gap:8px; align-items:center; }
+.a-log-toolbar { display:grid; grid-template-columns:minmax(150px,1.7fr) minmax(120px,1.2fr) minmax(116px,1.05fr) minmax(108px,1fr) minmax(7.75rem,.85fr) minmax(56px,.45fr); gap:8px; align-items:center; }
 .a-observation-filter-fields { display: contents; }
 .a-observation-filter-toggle.a-button { display: none; }
 .a-log-toolbar :is(input,select,.a-resource-current) { max-width:100%; }
@@ -3679,7 +3683,7 @@ body.analytics[data-page=core-logs] .a-log-detail-dialog .a-log-full[data-tone=b
 .a-log-source-list td:first-child .a-muted { padding-inline-start:30px; }
 .a-log-source-list .a-badge { white-space:normal; }
 @container core-logs (max-width:900px) {
-  .a-log-toolbar { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .a-log-toolbar { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .a-log-list th:nth-child(3) { width:164px; }
   .a-log-list th:nth-child(4) { width:100px; }
 }
@@ -4104,7 +4108,7 @@ body.analytics[data-page="system-bbr"] .a-tcp-table .a-tcp-list .a-table-scroll 
   .a-tcp-list tbody td:is([data-column=内核],[data-column=拥塞与队列],[data-column=托管状态])::before { content: none; }
 }
 @container workspace (width >= 56rem) {
-  .a-tcp-filters { grid-template-columns:minmax(7.5rem,1fr) minmax(7rem,.9fr) minmax(7rem,.9fr) minmax(10.5rem,1.35fr); }
+  .a-tcp-filters { grid-template-columns:minmax(8rem,1fr) minmax(7.5rem,.85fr) minmax(11rem,1.35fr); }
   .a-tcp-list tr:has(.a-tcp-expand[aria-expanded=true]) > td { background:#fafafb; }
   .a-tcp-list .a-expanded-detail > td { border-top:1px solid #f0f1f4; }
 }

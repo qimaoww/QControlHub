@@ -325,14 +325,15 @@ export async function tcpPage(ctx) {
   const algorithm = field('拥塞算法','algorithm','',{options:[['','全部算法']]});
   const statuses = [['','全部状态'],['bbr','已启用 BBR'],['managed','托管持久化'],['attention','配置漂移 / 需关注'],['offline','节点离线']];
   const status = field('状态','status','',{options:statuses});
+  status.hidden = true;
   const search = field('搜索','search','',{type:'search',placeholder:'节点 / 内核 / 算法'});
   const picker = filter.querySelector('select'), alg = algorithm.querySelector('select'), state = status.querySelector('select'), query = search.querySelector('input');
-  const stats = summaryStrip([['','全部'], ['bbr','BBR','ok'], ['managed','托管'], ['attention','漂移/关注','warn']], key => {
+  const stats = summaryStrip([['','全部'], ['bbr','BBR','ok'], ['managed','托管'], ['attention','漂移/关注','warn'], ['offline','离线','bad']], key => {
     state.value = key;
     state.dispatchEvent(new Event('change',{bubbles:true}));
   });
   stats.element.classList.add('a-tcp-stats');
-  const filters = node('div',{className:'a-tcp-filters'},filter,algorithm,status,search);
+  const filters = node('div',{className:'a-tcp-filters'},filter,algorithm,search);
   picker.addEventListener('change', () => {
     selectionTouched = true;
     selectedID = picker.value;
@@ -372,7 +373,7 @@ export async function tcpPage(ctx) {
       return {agent, metrics, current, task, flags, drift};
     });
     const counts = {'':records.length};
-    for (const key of ['bbr','managed','attention']) counts[key] = records.filter(record => record.flags[key]).length;
+    for (const key of ['bbr','managed','attention','offline']) counts[key] = records.filter(record => record.flags[key]).length;
     stats.update(counts,state.value);
     const term = query.value.trim().toLowerCase();
     const visible = records.filter(({agent,metrics,flags}) => (!selectedID || agent.id === selectedID)
@@ -421,7 +422,7 @@ export async function tcpPage(ctx) {
     return viewRefresh;
   }
   results.className = 'a-tcp-list';
-  const toolbar = node('div', {className:'a-summary-toolbar'}, stats.element, filters);
+  const toolbar = node('div', {className:'a-summary-toolbar'}, stats.element, status, filters);
   if (batch) ctx.pageActions(batch);
   ctx.onRefresh(refreshView);
   poll(ctx, () => refreshView({background:true}), 5000);

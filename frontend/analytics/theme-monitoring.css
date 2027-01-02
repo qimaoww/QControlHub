@@ -115,7 +115,7 @@ body.analytics[data-page=core-logs] :is(.a-log-live,[data-log-source-status]) { 
 [data-log-source-status][data-tone=bad] { color:var(--danger); border-color:var(--border); background:var(--paper); }
 [data-log-source-status][data-tone=warn] { color:#92400e; border-color:#fde68a; background:#fffbeb; }
 [data-log-source-status]:is([data-tone=warn],[data-tone=bad])::before { background:currentColor; }
-.a-log-toolbar { display:grid; grid-template-columns:minmax(130px,1.55fr) minmax(110px,1.16fr) minmax(110px,1fr) minmax(104px,1fr) minmax(84px,.75fr) minmax(7.75rem,.84fr) minmax(52px,.45fr); gap:8px; align-items:center; }
+.a-log-toolbar { display:grid; grid-template-columns:minmax(150px,1.7fr) minmax(120px,1.2fr) minmax(116px,1.05fr) minmax(108px,1fr) minmax(7.75rem,.85fr) minmax(56px,.45fr); gap:8px; align-items:center; }
 .a-observation-filter-fields { display: contents; }
 .a-observation-filter-toggle.a-button { display: none; }
 .a-log-toolbar :is(input,select,.a-resource-current) { max-width:100%; }
@@ -147,7 +147,7 @@ body.analytics[data-page=core-logs] .a-log-detail-dialog .a-log-full[data-tone=b
 .a-log-source-list td:first-child .a-muted { padding-inline-start:30px; }
 .a-log-source-list .a-badge { white-space:normal; }
 @container core-logs (max-width:900px) {
-  .a-log-toolbar { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .a-log-toolbar { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .a-log-list th:nth-child(3) { width:164px; }
   .a-log-list th:nth-child(4) { width:100px; }
 }
@@ -572,7 +572,7 @@ body.analytics[data-page="system-bbr"] .a-tcp-table .a-tcp-list .a-table-scroll 
   .a-tcp-list tbody td:is([data-column=内核],[data-column=拥塞与队列],[data-column=托管状态])::before { content: none; }
 }
 @container workspace (width >= 56rem) {
-  .a-tcp-filters { grid-template-columns:minmax(7.5rem,1fr) minmax(7rem,.9fr) minmax(7rem,.9fr) minmax(10.5rem,1.35fr); }
+  .a-tcp-filters { grid-template-columns:minmax(8rem,1fr) minmax(7.5rem,.85fr) minmax(11rem,1.35fr); }
   .a-tcp-list tr:has(.a-tcp-expand[aria-expanded=true]) > td { background:#fafafb; }
   .a-tcp-list .a-expanded-detail > td { border-top:1px solid #f0f1f4; }
 }

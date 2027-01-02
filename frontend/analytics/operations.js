@@ -704,12 +704,17 @@ export async function tasksPage(context) {
     agentPicker.value = selected;
     agentSignature = signature;
   }
+  const statusChoices = [
+    ['', '全部'], ['pending', '准备中'], ['running', '执行中', 'warn'],
+    ['succeeded', '成功', 'ok'], ['failed', '失败', 'bad'], ['canceled', '已取消'],
+  ];
+  const statusField = field("状态", "status", filters.status || "", { options: statusChoices.map(([value, label]) => [value, label]) });
+  statusField.hidden = true;
   const filter = autoFilter(ctx, [
-    node("div", { className: "a-form-grid" },
-      field("状态", "status", filters.status || "", { options: [["", "全部"], ["pending", "准备中"], ["running", "执行中"], ["succeeded", "成功"], ["failed", "失败"], ["canceled", "已取消"]] }),
-      agentField,
-      field("操作", "action", filters.action || "", { options: [["", "全部操作"], ...taskFilterActions.map(action => [action, actionName(action)])] }),
-      field("条数", "limit", filters.limit ?? String(panelDefaults.task_page_size), { type: "number", min: 1, max: 500 })),
+    statusField,
+    agentField,
+    field("操作", "action", filters.action || "", { options: [["", "全部操作"], ...taskFilterActions.map(action => [action, actionName(action)])] }),
+    field("条数", "limit", filters.limit ?? String(panelDefaults.task_page_size), { type: "number", min: 1, max: 500 }),
   ], async (values, _, request) => {
     // A restored filter supersedes the same read region as a manual filter.
     // Only a response actually rendered there can mark the first read ready.
@@ -719,6 +724,8 @@ export async function tasksPage(context) {
     if (tasks && request.current()) ctx.state.data.taskFilters = values;
   }, () => ({ status: "", agent_id: "", action: "", limit: String(defaultPageSize()) }));
   filter.classList.add('a-task-filters', 'a-summary-toolbar');
+  const resetActions = filter.querySelector(':scope > .a-actions');
+  if (resetActions) filter.querySelector(':scope > .a-form-fields')?.append(resetActions);
   const currentFilters = () => Object.fromEntries(new FormData(filter));
   const preferenceFields = bindPreferenceFields(ctx, 'tasks', [filter], {
     explicit: failedLink ? ["status"] : [],
@@ -733,7 +740,6 @@ export async function tasksPage(context) {
   filter.addEventListener('reset', () => queueMicrotask(() => preferenceFields.save(Object.fromEntries(new FormData(filter)))));
   filter.addEventListener('input', () => { queryTouched = true; });
   filter.addEventListener('change', () => { queryTouched = true; });
-  const statusChoices = [['', '全部'], ['running', '执行中', 'warn'], ['succeeded', '成功', 'ok'], ['failed', '失败', 'bad']];
   const stats = summaryStrip(statusChoices, key => {
     filter.elements.status.value = key;
     filter.elements.status.dispatchEvent(new Event('change', {bubbles:true}));
